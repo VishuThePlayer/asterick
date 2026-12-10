@@ -98,12 +98,19 @@ export type Profile = {
 
 export type ProfileResponse = { profile: Profile; resume: { fileName: string; uploadedAt: string } | null };
 
-export type DiscoverQuery = { query: string; location: string; since: string; maxExperienceYears?: number };
+/** Company job boards the engine scans directly. */
+export const BOARD_SOURCES = ["greenhouse", "lever", "ashby", "workday", "smartrecruiters", "recruitee", "amazon", "keka"] as const;
+/** Searches that run through the user's browser (Comma) or the web, on top of the boards. */
+export type LiveSource = "web_search" | "linkedin";
+
+export type DiscoverQuery = { query: string; location: string; since: string; maxExperienceYears?: number; sources: string[] };
 
 export type DiscoverResult = {
   stats: { boardsScanned: number; postingsSeen: number; afterFilters: number };
   errors: unknown[];
   companiesAdded: number;
+  /** Per live search: postings found, or why it failed. */
+  extra: Partial<Record<"web" | "linkedin" | "extra", number | string>>;
 };
 
 export type AgentView = { image: string; at: number };
