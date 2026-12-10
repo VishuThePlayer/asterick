@@ -228,14 +228,17 @@ export function createApp(services: Services) {
       await services.bridge.call("system", "reload_extension", {}, 5_000),
     ),
   );
-  // Debug: drive the extension directly for testing. Laptop only (blocked for phones in remote.ts).
-  // Reading works on any page; clicking and typing work ONLY on Applyer's own site, so this can
-  // never act on a job form or any other website.
+  // Debug: drive the extension directly. Laptop only (blocked for phones in remote.ts).
+  // Reading works on any page. Where clicking and typing are allowed is decided by the extension, from a
+  // list only its side panel can change, so no API caller can widen it.
   app.post("/v1/debug/bridge", async (context) => {
     const body = (await context.req.json().catch(() => ({}))) as {
       tool?: string;
       args?: Record<string, unknown>;
+      /** Optional caller name. Each name gets its own tab, so two AIs don't move each other's page. */
+      client?: string;
     };
+    const client = /^[a-z0-9-]{1,40}$/.test(body.client ?? "") ? `:${body.client}` : "";
     const readOnly = [
       "read_page",
       "find",
@@ -248,37 +251,18 @@ export function createApp(services: Services) {
       "read_console",
       "screenshot",
       "wait",
+      "x_read_timeline",
+      "web_search",
     ];
     const acting = ["click", "type", "key", "form_input"];
     if (!body.tool || ![...readOnly, ...acting].includes(body.tool))
       return context.json({ error: "That tool is not available here." }, 400);
-    if (acting.includes(body.tool)) {
-      // `peek` returns the whole page (with its URL line) without touching the changed-lines cache.
-      const page = await services.bridge.call(
-        "debug",
-        "read_page",
-        { filter: "interactive", peek: true },
-        30_000,
-      );
-      const url = page.text.match(/^URL: (\S+)/m)?.[1] ?? "";
-      if (
-        !/^http:\/\/(localhost|127\.0\.0\.1):(3100(\/|$)|8787\/test\/)/.test(
-          url,
-        )
-      )
-        return context.json(
-          {
-            error: `Clicking and typing are only allowed on the Applyer site and its practice pages (current page: ${url || "unknown"}).`,
-          },
-          403,
-        );
-    }
     return context.json(
       await services.bridge.call(
-        "debug",
+        `debug${client}`,
         body.tool as never,
         body.args ?? {},
-        30_000,
+        body.tool === "x_read_timeline" ? 90_000 : 30_000,
       ),
     );
   });
