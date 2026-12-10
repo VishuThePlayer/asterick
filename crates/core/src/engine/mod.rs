@@ -1,0 +1,13 @@
+//! The post engine: turns incoming news into reviewed post drafts.
+
+pub mod checks;
+pub mod learn;
+pub mod material;
+pub mod media;
+pub mod news;
+pub mod pipeline;
+pub mod rank;
+pub mod reply;
+pub mod review;
+pub mod verify;
+pub mod write;
