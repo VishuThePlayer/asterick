@@ -1,0 +1,278 @@
+use chrono::{DateTime, Utc};
+use rusqlite::params;
+use serde::Serialize;
+
+use super::{Store, StoreError};
+use crate::xlab::Timeline;
+
+impl Store {
+    /// Inserts unseen posts and one metric snapshot per post. Returns the IDs of new posts.
+    pub async fn record_timeline(&self, timeline: Timeline) -> Result<Vec<String>, StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let mut new_posts = Vec::new();
+            {
+                let mut insert_post = tx.prepare_cached(
+                    "INSERT INTO posts (id, handle, created_at, created_precision, text, media_type,
+                                        has_link, is_reply, is_repost, quoted_id, source,
+                                        first_seen_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'bridge', ?11)
+                     ON CONFLICT (id) DO NOTHING",
+                )?;
+                let mut insert_snapshot = tx.prepare_cached(
+                    "INSERT INTO metric_snapshots (post_id, captured_at, replies, reposts, likes,
+                                                   bookmarks, views, followers_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?;
+                for post in timeline.posts.iter().filter(|post| !post.is_ad) {
+                    let precision = if post.created_at.is_some() {
+                        "exact"
+                    } else {
+                        "unknown"
+                    };
+                    let inserted = insert_post.execute(params![
+                        post.id,
+                        post.handle,
+                        post.created_at,
+                        precision,
+                        post.text,
+                        post.media_type,
+                        post.has_link,
+                        post.is_reply,
+                        post.is_repost,
+                        post.quoted_id,
+                        timeline.captured_at,
+                    ])?;
+                    if inserted > 0 {
+                        new_posts.push(post.id.clone());
+                    }
+                    insert_snapshot.execute(params![
+                        post.id,
+                        timeline.captured_at,
+                        post.replies,
+                        post.reposts,
+                        post.likes,
+                        post.bookmarks,
+                        post.views,
+                        timeline.profile_followers,
+                    ])?;
+                }
+            }
+            link_replies(&tx, &timeline)?;
+            tx.commit()?;
+            Ok(new_posts)
+        })
+        .await
+    }
+}
+
+pub(super) const POST_SELECT: &str = "SELECT p.id, p.created_at, p.text, p.media_type, p.is_reply,
+            m.views, m.likes, m.replies, m.reposts, m.followers_at, m.captured_at,
+            (SELECT COUNT(*) FROM metric_snapshots WHERE post_id = p.id),
+            p.reply_to_handle,
+            (SELECT views FROM metric_snapshots WHERE post_id = p.reply_to_id
+             ORDER BY captured_at DESC LIMIT 1)
+     FROM posts p
+     LEFT JOIN metric_snapshots m ON m.rowid = (
+         SELECT rowid FROM metric_snapshots WHERE post_id = p.id ORDER BY captured_at DESC LIMIT 1)";
+
+pub(super) fn post_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PostSummary> {
+    Ok(PostSummary {
+        id: row.get(0)?,
+        created_at: row.get(1)?,
+        text: row.get(2)?,
+        media_type: row.get(3)?,
+        is_reply: row.get(4)?,
+        views: row.get(5)?,
+        likes: row.get(6)?,
+        replies: row.get(7)?,
+        reposts: row.get(8)?,
+        followers: row.get(9)?,
+        captured_at: row.get(10)?,
+        snapshots: row.get(11)?,
+        reply_to_handle: row.get(12)?,
+        parent_views: row.get(13)?,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PostSummary {
+    pub id: String,
+    pub created_at: Option<DateTime<Utc>>,
+    pub text: String,
+    pub media_type: Option<String>,
+    pub is_reply: bool,
+    pub views: Option<i64>,
+    pub likes: Option<i64>,
+    pub replies: Option<i64>,
+    pub reposts: Option<i64>,
+    /// The author's follower count when the latest snapshot was taken.
+    pub followers: Option<i64>,
+    pub captured_at: Option<DateTime<Utc>>,
+    pub snapshots: i64,
+    /// For replies: whom it answered, and that post's latest view count.
+    pub reply_to_handle: Option<String>,
+    pub parent_views: Option<i64>,
+}
+
+impl Store {
+    /// A handle's posts, newest first, each with its most recent metric snapshot.
+    pub async fn posts_by_handle(
+        &self,
+        handle: String,
+        limit: usize,
+    ) -> Result<Vec<PostSummary>, StoreError> {
+        self.call(move |conn| {
+            let mut statement = conn.prepare_cached(&format!(
+                "{POST_SELECT} WHERE p.handle = ?1 AND p.is_repost = 0
+                 ORDER BY p.created_at DESC LIMIT ?2"
+            ))?;
+            let rows = statement.query_map(params![handle, limit], post_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+}
+
+impl Store {
+    /// Keeps every reply suggestion, so a posted reply can be traced back to the one it used.
+    pub async fn save_reply_suggestions(
+        &self,
+        parent_id: String,
+        suggestions: Vec<(String, String)>,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            for (kind, text) in &suggestions {
+                tx.execute(
+                    "INSERT INTO reply_suggestions (parent_id, kind, text, created_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![parent_id, kind, text, Utc::now()],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+/// On a replies page each reply sits right under the post it answers, so the nearest post above
+/// by someone else is its parent. Also ties a reply to the suggestion it was posted from.
+fn link_replies(conn: &rusqlite::Connection, timeline: &Timeline) -> rusqlite::Result<()> {
+    let posts: Vec<_> = timeline.posts.iter().filter(|post| !post.is_ad).collect();
+    for (index, reply) in posts.iter().enumerate().filter(|(_, post)| post.is_reply) {
+        let Some(parent) = posts[..index]
+            .iter()
+            .rev()
+            .find(|post| post.handle != reply.handle)
+        else {
+            continue;
+        };
+        conn.execute(
+            "UPDATE posts SET reply_to_id = ?2, reply_to_handle = ?3
+             WHERE id = ?1 AND reply_to_id IS NULL",
+            params![reply.id, parent.id, parent.handle],
+        )?;
+        conn.execute(
+            "UPDATE reply_suggestions SET post_id = ?1
+             WHERE post_id IS NULL AND parent_id = ?2
+               AND substr(lower(trim(text)), 1, 40) = substr(lower(trim(?3)), 1, 40)",
+            params![reply.id, parent.id, reply.text],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timeline() -> Timeline {
+        serde_json::from_str(
+            r#"{
+                "page": "https://x.com/_igmoni",
+                "captured_at": "2026-12-09T23:00:00Z",
+                "profile_followers": 447,
+                "stopped_by_wall": false,
+                "posts": [
+                    {"id": "1", "url": "u", "handle": "_igmoni", "author": "Mohan",
+                     "created_at": "2026-12-09T02:38:00.000Z", "text": "Introducing Vector UI",
+                     "replies": 13, "reposts": 17, "likes": 27, "bookmarks": null, "views": 1740,
+                     "media_type": "video", "has_link": true, "is_pinned": true, "is_repost": false,
+                     "reposted_by": null, "is_reply": false, "quoted_id": null, "is_ad": false},
+                    {"id": "2", "url": "u", "handle": "brand", "author": "Brand",
+                     "created_at": null, "text": "Buy now", "replies": null, "reposts": null,
+                     "likes": null, "bookmarks": null, "views": null, "media_type": "none",
+                     "has_link": true, "is_pinned": false, "is_repost": false, "reposted_by": null,
+                     "is_reply": false, "quoted_id": null, "is_ad": true}
+                ]
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn stores_new_posts_once_and_snapshots_every_read() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.record_timeline(timeline()).await.unwrap(), ["1"]);
+        assert_eq!(
+            store.record_timeline(timeline()).await.unwrap(),
+            Vec::<String>::new()
+        );
+
+        let (posts, snapshots): (i64, i64) = store
+            .call(|conn| {
+                Ok(conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM posts), (SELECT COUNT(*) FROM metric_snapshots)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!((posts, snapshots), (1, 2));
+    }
+
+    #[tokio::test]
+    async fn replies_link_to_their_parent_and_suggestion() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .save_reply_suggestions(
+                "p1".into(),
+                vec![("question".into(), "does it run offline?".into())],
+            )
+            .await
+            .unwrap();
+        let page: Timeline = serde_json::from_str(
+            r#"{"captured_at":"2026-12-10T10:00:00Z","profile_followers":28,"stopped_by_wall":false,
+                "posts":[
+                  {"id":"p1","handle":"bigacct","created_at":null,"text":"we shipped it","replies":40,
+                   "reposts":2,"likes":90,"bookmarks":null,"views":12000,"media_type":"none",
+                   "has_link":false,"is_repost":false,"is_reply":false,"quoted_id":null,"is_ad":false},
+                  {"id":"r1","handle":"vishubissa1","created_at":null,"text":"Does it run offline?",
+                   "replies":0,"reposts":0,"likes":3,"bookmarks":null,"views":800,"media_type":"none",
+                   "has_link":false,"is_repost":false,"is_reply":true,"quoted_id":null,"is_ad":false}]}"#,
+        )
+        .unwrap();
+        store.record_timeline(page).await.unwrap();
+
+        let replies = store
+            .posts_by_handle("vishubissa1".into(), 5)
+            .await
+            .unwrap();
+        assert_eq!(replies[0].reply_to_handle.as_deref(), Some("bigacct"));
+        assert_eq!(replies[0].parent_views, Some(12000));
+        let used: Option<String> = store
+            .call(|conn| {
+                Ok(
+                    conn.query_row("SELECT post_id FROM reply_suggestions", [], |row| {
+                        row.get(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(used.as_deref(), Some("r1"));
+    }
+}
