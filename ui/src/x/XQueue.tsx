@@ -1,0 +1,53 @@
+import { useEffect, useState } from "react";
+
+import { ScrollPage } from "../components/ScrollPage";
+import { DraftList } from "./DraftList";
+import { isOpenDraft, useDrafts } from "./hooks";
+import { EmptyState, SkeletonRows } from "./Placeholders";
+import { StaleDrafts } from "./StaleDrafts";
+import { StoryHeader } from "./StoryHeader";
+import { groupByStory, isStale, newestAt } from "./stories";
+import { useDraftTriage } from "./useDraftTriage";
+
+const isTyping = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+
+/** Proposed and approved drafts, one story at a time: its versions, best first, ready for the keyboard. */
+export function XQueue() {
+  const drafts = useDrafts();
+  const triage = useDraftTriage();
+  const [position, setPosition] = useState(0);
+
+  const open = (drafts.data ?? []).filter((draft) => isOpenDraft(draft) && !triage.isHeld(draft));
+  const stories = groupByStory(open.filter((draft) => !isStale(draft))).sort((a, b) => newestAt(b) - newestAt(a));
+  const index = Math.min(position, Math.max(stories.length - 1, 0));
+  const story = stories[index];
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "n" || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
+      setPosition((current) => (current + 1) % Math.max(stories.length, 1));
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [stories.length]);
+
+  return (
+    <ScrollPage>
+      {drafts.error && <p className="error">{drafts.error.message}</p>}
+      {drafts.isLoading && <SkeletonRows />}
+      {story && (
+        <section aria-label="Story">
+          <StoryHeader title={story.title} url={story.url} at={new Date(newestAt(story)).toISOString()} lead={`Story ${index + 1} of ${stories.length}`} />
+          <DraftList key={story.key} drafts={story.drafts} dimRest autoFocus onDiscard={triage.discard} />
+          <p className="queue-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> versions · <kbd>→</kbd> approve · <kbd>←</kbd> discard · <kbd>⇧←</kbd> discard all · <kbd>E</kbd> edit · <kbd>N</kbd> next story
+          </p>
+        </section>
+      )}
+      {drafts.data && !story && <EmptyState>No drafts waiting.</EmptyState>}
+      <StaleDrafts drafts={open.filter(isStale)} onDiscardAll={(stale) => triage.rejectNow(stale, "stale")} />
+      {triage.toast}
+    </ScrollPage>
+  );
+}

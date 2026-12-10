@@ -1,0 +1,64 @@
+import { Copy, Film, Image, Search } from "lucide-react";
+import { useState } from "react";
+
+import type { Draft } from "../api";
+
+/** Reply and quote target the draft's source post, so they need an X status link. */
+export function isXStatus(url: string | null | undefined): boolean {
+  return Boolean(url && /^https:\/\/(x|twitter)\.com\/[^/]+\/status\/\d+/.test(url));
+}
+
+function useCopy(text: string): [boolean, () => void] {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+  return [copied, () => void copy()];
+}
+
+/** The source link goes in the user's own first reply, not the post: link posts get less reach. */
+export function SourceLine({ draft }: { draft: Draft }) {
+  const [copied, copy] = useCopy(draft.story_url ?? "");
+  if (!draft.story_url) return null;
+  return (
+    <p className="draft-source">
+      <span>From</span>
+      <a href={draft.story_url} target="_blank" rel="noreferrer" title={draft.story_title ?? draft.story_url}>
+        {draft.story_title ?? draft.story_url}
+      </a>
+      <button type="button" className="chip-btn" onClick={copy} title="Paste it as your first reply">
+        <Copy aria-hidden="true" /> {copied ? "Copied" : "Link for first reply"}
+      </button>
+    </p>
+  );
+}
+
+/** A small marker in the compact meta row when the draft suggests media. */
+export function MediaIcon({ kind }: { kind: string | null | undefined }) {
+  const Icon = kind === "gif" ? Film : Image;
+  return <Icon className="media-icon" aria-label={`Suggests ${kind ?? "media"}`} role="img" />;
+}
+
+export function MediaSuggestion({ kind, query }: { kind: string | null | undefined; query: string }) {
+  const [copied, copy] = useCopy(query);
+  const isGif = kind === "gif";
+  const searchUrl = isGif
+    ? `https://giphy.com/search/${encodeURIComponent(query)}`
+    : `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(query)}`;
+  return (
+    <div className="media">
+      <span className="mono">Suggested {kind ?? "media"}</span>
+      <p>{query}</p>
+      <div className="media-actions">
+        <a className="chip-btn" href={searchUrl} target="_blank" rel="noreferrer">
+          <Search aria-hidden="true" /> {isGif ? "Search GIF" : "Search images"}
+        </a>
+        <button type="button" className="chip-btn" onClick={copy}>
+          <Copy aria-hidden="true" /> {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+    </div>
+  );
+}
