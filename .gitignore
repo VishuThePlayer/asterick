@@ -1,0 +1,7 @@
+/target
+/data
+*.sqlite
+*.sqlite-*
+/ui/node_modules
+/ui/.shots
+/web/dist
