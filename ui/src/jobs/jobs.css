@@ -18,6 +18,8 @@ details.stage > summary { cursor: pointer; list-style: none; }
 .discover { display: grid; gap: var(--s-2); }
 .discover-fields { display: grid; grid-template-columns: 2fr 1.2fr 1.2fr 0.8fr auto; gap: var(--s-2); }
 .discover-fields .select { display: flex; }
+.discover-sources { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); color: var(--text-2); font: var(--t-caption); }
+.discover-hint { color: var(--text-3); }
 .discover-note { display: flex; align-items: center; gap: var(--s-2); color: var(--text-2); font: var(--t-caption); }
 .discover-note svg { width: 14px; height: 14px; }
 .filter-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); overflow-x: auto; scrollbar-width: none; }
