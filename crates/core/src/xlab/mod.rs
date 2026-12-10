@@ -1,0 +1,128 @@
+//! X Lab: collecting X posts and learning what makes them perform.
+
+pub mod publish;
+
+/// System prompt of the X Manager conversation.
+pub const X_MANAGER_PROMPT: &str = include_str!("../../prompts/x_manager.md");
+
+use std::fmt::Write as _;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::bridge::{BridgeClient, BridgeError};
+use crate::store::{Store, StoreError};
+
+/// One read of an X page, as returned by the extension's `x_read_timeline` tool.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Timeline {
+    pub captured_at: DateTime<Utc>,
+    pub profile_followers: Option<u64>,
+    pub stopped_by_wall: bool,
+    pub posts: Vec<Post>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the extension's JSON"
+)]
+pub struct Post {
+    pub id: String,
+    pub handle: String,
+    #[serde(default)]
+    pub author: String,
+    pub created_at: Option<DateTime<Utc>>,
+    pub text: String,
+    pub replies: Option<u64>,
+    pub reposts: Option<u64>,
+    pub likes: Option<u64>,
+    pub bookmarks: Option<u64>,
+    pub views: Option<u64>,
+    pub media_type: String,
+    pub has_link: bool,
+    pub is_repost: bool,
+    pub is_reply: bool,
+    pub quoted_id: Option<String>,
+    pub is_ad: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Refreshed {
+    pub seen: usize,
+    pub new: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RefreshError {
+    #[error(transparent)]
+    Bridge(#[from] BridgeError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// Reads a profile once through the browser extension and stores a metric snapshot for every
+/// post on it. Run on a schedule, this builds each post's view curve.
+pub async fn refresh_profile(
+    bridge: &BridgeClient,
+    store: &Store,
+    handle: &str,
+) -> Result<Refreshed, RefreshError> {
+    let mut refreshed = Refreshed { seen: 0, new: 0 };
+    // Posts, then replies: the replies tab also shows each parent, which links and measures them.
+    for page in [
+        format!("https://x.com/{handle}"),
+        format!("https://x.com/{handle}/with_replies"),
+    ] {
+        let timeline: Timeline = bridge
+            .call("x_read_timeline", json!({ "url": page, "scrolls": 3 }))
+            .await?;
+        refreshed.seen += timeline.posts.len();
+        let own: Vec<String> = timeline
+            .posts
+            .iter()
+            .filter(|post| post.handle.eq_ignore_ascii_case(handle))
+            .map(|post| post.id.clone())
+            .collect();
+        let new_posts = store.record_timeline(timeline).await?;
+        for post in new_posts.into_iter().filter(|post| own.contains(post)) {
+            refreshed.new += 1;
+            store
+                .add_feed(crate::store::FeedKind::Performance, post)
+                .await?;
+        }
+    }
+    Ok(refreshed)
+}
+
+/// A few lines of current state for the X Manager's system prompt, computed from the database
+/// each turn so the conversation never needs the feed in its history.
+pub async fn state_brief(store: &Store, handle: &str) -> Result<String, StoreError> {
+    let drafts = store.open_drafts().await?;
+    let waiting = drafts
+        .iter()
+        .filter(|draft| draft.status == crate::store::DraftStatus::Proposed)
+        .count();
+    let posts = store.posts_by_handle(handle.to_owned(), 1).await?;
+    let mut brief = format!(
+        "Current state ({}):\n- drafts waiting for his decision: {waiting}\n",
+        Utc::now().format("%Y-%m-%d %H:%M UTC")
+    );
+    if let Some(post) = posts.first() {
+        let first_line = post.text.lines().next().unwrap_or_default();
+        let _ = writeln!(
+            brief,
+            "- his latest post: \"{first_line}\", {} views, {} likes",
+            post.views.unwrap_or(0),
+            post.likes.unwrap_or(0)
+        );
+        if let Some(followers) = post.followers {
+            let _ = writeln!(brief, "- followers: {followers}");
+        }
+    }
+    let rules = store.rules().await?;
+    let active = rules.iter().filter(|rule| rule.status == "active").count();
+    let _ = writeln!(brief, "- learned rules in use: {active}");
+    Ok(brief)
+}
