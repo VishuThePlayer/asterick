@@ -4,8 +4,9 @@ import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSna
 import { API_BASE, apiFetch } from './api';
 import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
-import { requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType } from './cdp';
-import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits } from './page-scripts';
+import { canActOn, hostOf, logAction } from './allowed-sites';
+import { requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
+import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits, pageSensitiveField } from './page-scripts';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -351,7 +352,31 @@ async function uploadResume(context: RunContext, ref: string, selector = ''): Pr
 }
 
 /** Execute one bridge request from the server-side agent. */
+const ACTING_TOOLS = new Set(['click', 'type', 'key', 'form_input']);
+
+/** Gate for outside AIs using the debug bridge: only sites you allowed, and never password or card fields. */
 export async function executeTool(request: BridgeRequest): Promise<BridgeResponse> {
+  // "debug" is the shared bridge session; "debug:<name>" is one caller's own tab. Both are gated.
+  const fromBridge = request.runId === 'debug' || request.runId.startsWith('debug:');
+  if (!fromBridge || !ACTING_TOOLS.has(request.tool)) return runTool(request);
+  const context: RunContext = { runId: request.runId, runTitle: request.runTitle ?? '' };
+  const url = (await browser.tabs.get(await ensureTab(context))).url ?? '';
+  const refuse = (text: string): BridgeResponse => ({ kind: 'result', id: request.id, ok: false, text });
+  if (!await canActOn(url)) {
+    return refuse(`Refused: clicking and typing are not allowed on ${hostOf(url) || url}. The user can allow it: open that page, then in the Applyer side panel use "AI access".`);
+  }
+  if (request.args.secret) return refuse('Refused: secrets cannot be filled through this bridge.');
+  if (request.tool !== 'click') {
+    const ref = typeof request.args.ref === 'string' ? request.args.ref : null;
+    const field = await inPage(context, pageSensitiveField, [ref]);
+    if (!field.ok) return refuse('Refused: this is a password or card field, or the field could not be checked. Ask the user to fill it.');
+  }
+  const response = await runTool(request);
+  if (response.kind === 'result') await logAction({ at: Date.now(), tool: request.tool, host: hostOf(url) || url, ok: response.ok, text: response.text.slice(0, 120) });
+  return response;
+}
+
+async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
   const a = request.args;
   const context: RunContext = { runId: request.runId, runTitle: request.runTitle ?? '' };
   const str = (key: string) => (typeof a[key] === 'string' ? a[key] as string : '');
@@ -590,7 +615,32 @@ export async function executeTool(request: BridgeRequest): Promise<BridgeRespons
           await waitForLoad(tabId, 20_000);
           await sleep(3000);
         }
-        result = await inPage(context, pageXTimeline as unknown as (n: number) => PageResult, [num('scrolls') ?? 4]);
+        await wakePage(await ensureTab(context)).catch(() => undefined);
+        // Scroll, wait and collect from here: timers inside a background tab's page are throttled.
+        const rounds = Math.min(10, Math.max(0, Math.floor(num('scrolls') ?? 4)));
+        type XRead = { page: string; captured_at: string; profile_followers: number | null; stopped_by_wall: boolean };
+        type XPostRef = { id: string; views: number | null };
+        const posts = new Map<string, XPostRef>();
+        let last: XRead | null = null;
+        let stale = 0;
+        let failure: PageResult | null = null;
+        for (let round = 0; round <= rounds && stale < 2; round += 1) {
+          const read = await inPage(context, pageXTimeline, [round > 0]);
+          if (!read.ok) { failure = read; break; }
+          const payload = JSON.parse(read.text) as XRead & { posts: XPostRef[] };
+          last = payload;
+          const before = posts.size;
+          for (const post of payload.posts) {
+            const previous = posts.get(post.id);
+            if (!previous || (post.views ?? -1) >= (previous.views ?? -1)) posts.set(post.id, post);
+          }
+          if (payload.stopped_by_wall) break;
+          stale = posts.size === before ? stale + 1 : 0;
+          if (round < rounds) await sleep(1800 + Math.random() * 1200);
+        }
+        result = failure ?? (last
+          ? { ok: true, text: JSON.stringify({ ...last, posts: [...posts.values()] }) }
+          : { ok: false, text: 'Nothing could be read from this page.' });
         break;
       }
       case 'linkedin_search': {
