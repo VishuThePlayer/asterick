@@ -13,7 +13,7 @@ export type AgentTab = { key: string; tabId: number | null; url: string; title: 
 /** `current` maps an owner (a run id, or "default") to the key of the tab it is working in. */
 type Registry = { tabs: AgentTab[]; current: Record<string, string> };
 
-const STORE_KEY = 'applyerAgentTabs';
+export const STORE_KEY = 'applyerAgentTabs';
 const MAX_TABS = 25;
 const DEFAULT_OWNER = 'default';
 /** Outside callers arrive as "caller:<name>" and get their own tab; only internal calls share. */
@@ -216,6 +216,14 @@ export async function focusRunTab(runId: string): Promise<boolean> {
   await browser.tabs.update(tab.id, { active: true });
   if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true });
   return true;
+}
+
+/** The address of the owner's current tab, or '' when it has none. Never creates a tab. */
+export async function currentUrl(runId: string): Promise<string> {
+  const registry = await read();
+  const entry = registry.tabs.find(item => item.key === registry.current[ownerOf(runId)]);
+  if (!entry) return '';
+  return (await tabExists(entry.tabId))?.url ?? entry.url;
 }
 
 /** Remembered tabs of one run (or of every run when `runId` is omitted, for the side panel). `current` is per run. */

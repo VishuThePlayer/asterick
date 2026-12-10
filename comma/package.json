@@ -1,7 +1,7 @@
 {
   "name": "comma",
   "private": true,
-  "version": "0.2.22",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "wxt build",
@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@applyer/shared": "link:../jobs/packages/shared",
+    "lucide-react": "1.89.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
