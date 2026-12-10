@@ -1,6 +1,9 @@
 import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
+import { resetLive } from '../lib/activity';
+import { refreshAttention, watchRequests } from '../lib/attention';
 import { ensureBridge } from '../lib/bridge-client';
+import { peek } from '../lib/tools';
 
 /**
  * The agent bridge lives here so it auto-connects whenever the browser runs — no need to
@@ -9,13 +12,22 @@ import { ensureBridge } from '../lib/bridge-client';
  */
 export default defineBackground(() => {
   void browser.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+  void resetLive();
+  watchRequests();
   ensureBridge();
   browser.runtime.onStartup.addListener(() => ensureBridge());
   browser.runtime.onInstalled.addListener(() => ensureBridge());
   void browser.alarms.create('applyer-bridge', { periodInMinutes: 1 });
-  browser.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'applyer-bridge') ensureBridge(); });
-  // The side panel can ask for an immediate reconnect.
-  browser.runtime.onMessage.addListener((message: unknown) => {
-    if ((message as { type?: string })?.type === 'BRIDGE_RECONNECT') ensureBridge();
+  browser.alarms.onAlarm.addListener(alarm => {
+    if (alarm.name !== 'applyer-bridge') return;
+    ensureBridge();
+    void refreshAttention().catch(() => undefined);
+  });
+  // The side panel can ask for an immediate reconnect, or for a look at an owner's tab.
+  browser.runtime.onMessage.addListener((message: unknown, _sender, respond: (answer: unknown) => void) => {
+    const { type, owner } = (message ?? {}) as { type?: string; owner?: string };
+    if (type === 'BRIDGE_RECONNECT') ensureBridge();
+    if (type === 'COMMA_PEEK' && owner) { void peek(owner).then(respond); return true; }
+    return false;
   });
 });

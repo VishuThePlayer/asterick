@@ -1,16 +1,14 @@
 import { browser } from 'wxt/browser';
 import { isInternalTestOrUiUrl } from './agent-tabs';
+import { closeSiteRequests } from './requests';
 
 // Sites where an outside caller (Asterick or another AI, through /v1/comma/call) may click and type. Only the side panel writes this list,
 // and it is kept in extension storage, so nothing that talks to the API can grant itself access.
 
 /** host -> expiry time in ms, or null for no expiry. */
 export type AllowedSites = Record<string, number | null>;
-export type ActionLogEntry = { at: number; tool: string; host: string; ok: boolean; text: string };
 
-const SITES_KEY = 'applyerAllowedSites';
-const LOG_KEY = 'applyerActionLog';
-const LOG_SIZE = 200;
+export const SITES_KEY = 'applyerAllowedSites';
 
 /** The host of an https URL, or '' for anything that can't be allowed. */
 export function hostOf(url: string): string {
@@ -28,6 +26,7 @@ export async function listAllowedSites(): Promise<AllowedSites> {
 export async function allowSite(host: string, minutes: number | null) {
   const until = minutes === null ? null : Date.now() + minutes * 60_000;
   await browser.storage.local.set({ [SITES_KEY]: { ...await listAllowedSites(), [host]: until } });
+  await closeSiteRequests(host);
 }
 
 export async function removeSite(host: string) {
@@ -40,12 +39,4 @@ export async function canActOn(url: string): Promise<boolean> {
   if (isInternalTestOrUiUrl(url)) return true;
   const host = hostOf(url);
   return host !== '' && host in await listAllowedSites();
-}
-
-export async function readActionLog(): Promise<ActionLogEntry[]> {
-  return ((await browser.storage.local.get(LOG_KEY))[LOG_KEY] ?? []) as ActionLogEntry[];
-}
-
-export async function logAction(entry: ActionLogEntry) {
-  await browser.storage.local.set({ [LOG_KEY]: [entry, ...await readActionLog()].slice(0, LOG_SIZE) });
 }

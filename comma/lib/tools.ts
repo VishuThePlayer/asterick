@@ -4,7 +4,10 @@ import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSna
 import { API_BASE, apiFetch } from './api';
 import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageArticle, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
-import { canActOn, hostOf, logAction } from './allowed-sites';
+import { begin, finish, start, waiting, type Refusal } from './activity';
+import { canActOn, hostOf } from './allowed-sites';
+import { isPaused, PAUSED_TEXT, readControl } from './control';
+import { approveSubmit as awaitSubmitApproval, raise } from './requests';
 import { requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
 import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits, pageSensitiveField } from './page-scripts';
 
@@ -42,12 +45,12 @@ let lastXRead = 0;
 let xReadsWaiting = 0;
 let xReadQueue: Promise<void> = Promise.resolve();
 /** Wait until this X read may start (one every 30 s). False when too many are already waiting. */
-function xReadTurn(): Promise<boolean> {
+function xReadTurn(callId: string): Promise<boolean> {
   if (xReadsWaiting >= X_READ_MAX_WAITING) return Promise.resolve(false);
   xReadsWaiting += 1;
   const turn = xReadQueue.then(async () => {
     const wait = lastXRead + X_READ_SPACING_MS - Date.now();
-    if (wait > 0) await sleep(wait);
+    if (wait > 0) { void quietly(waiting(callId, Date.now() + wait)); await sleep(wait); }
     lastXRead = Date.now();
     xReadsWaiting -= 1;
   });
@@ -105,7 +108,8 @@ async function screenshot(context: RunContext, passive = false, targetRunId = ''
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  lastShotToCss.set(tabId, cssWidth / canvas.width);
+  // A preview must not change how the agent's own x/y clicks are scaled.
+  if (!passive) lastShotToCss.set(tabId, cssWidth / canvas.width);
   return { ok: true, text: `Screenshot ${canvas.width}x${canvas.height}. Give click x/y in THIS image's pixels; they are converted to page coordinates automatically.`, image: `data:image/jpeg;base64,${btoa(binary)}` };
 }
 
@@ -386,34 +390,72 @@ function oneAtATime<T>(owner: string, work: () => Promise<T>): Promise<T> {
   return result;
 }
 
+/** Keeping the activity log is never a reason for a tool call to fail. */
+const quietly = (work: Promise<unknown>) => work.catch(() => undefined);
+
 /** Execute one bridge request: an agent run's, or an outside caller's ("caller:<name>"). */
-export function executeTool(request: BridgeRequest): Promise<BridgeResponse> {
-  if (UNQUEUED_TOOLS.has(request.tool) || (request.tool === 'screenshot' && request.args.passive === true)) return gateAndRun(request);
-  return oneAtATime(ownerOf(request.runId), () => gateAndRun(request));
+export async function executeTool(request: BridgeRequest): Promise<BridgeResponse> {
+  const owner = ownerOf(request.runId);
+  // The live view polls this; it is the user looking, not an agent acting.
+  if (request.tool === 'screenshot' && request.args.passive === true) return (await gateAndRun(request)).response;
+  void quietly(begin(request));
+  if (request.tool !== 'reload_extension' && isPaused(await readControl(), owner)) {
+    const response: BridgeResponse = { kind: 'result', id: request.id, ok: false, text: PAUSED_TEXT };
+    void quietly(finish(request.id, response, 'paused'));
+    return response;
+  }
+  const run = () => { void quietly(start(request.id)); return gateAndRun(request); };
+  const { response, refused } = UNQUEUED_TOOLS.has(request.tool) ? await run() : await oneAtATime(owner, run);
+  void quietly(finish(request.id, response, refused));
+  return response;
 }
 
+type Gated = { response: BridgeResponse; refused?: Refusal };
+
+const notApproved = (label: string): PageResult => ({ ok: false, text: `Refused: the user has not approved pressing "${label}". Ask them to approve it in the Comma panel, then try once more.` });
+
 /** Outside callers may click and type only on sites you allowed, and never in password or card fields. */
-async function gateAndRun(request: BridgeRequest): Promise<BridgeResponse> {
+async function gateAndRun(request: BridgeRequest): Promise<Gated> {
   const fromCaller = request.runId.startsWith('caller:');
-  if (!fromCaller || !ACTING_TOOLS.has(request.tool)) return runTool(request);
+  if (!fromCaller || !ACTING_TOOLS.has(request.tool)) return { response: await runTool(request) };
   const context: RunContext = { runId: request.runId, runTitle: request.runTitle ?? '' };
+  const owner = ownerOf(request.runId);
   const url = (await browser.tabs.get(await ensureTab(context))).url ?? '';
-  const refuse = (text: string): BridgeResponse => ({ kind: 'result', id: request.id, ok: false, text });
+  const host = hostOf(url);
+  const refuse = (text: string, refused?: Refusal): Gated => ({ response: { kind: 'result', id: request.id, ok: false, text }, ...(refused ? { refused } : {}) });
   if (!await canActOn(url)) {
-    return refuse(`Refused: clicking and typing are not allowed on ${hostOf(url) || url}. The user can allow it: open that page, then in the Comma side panel use "AI access".`);
+    if (host) await quietly(raise('site', owner, host));
+    return refuse(`Refused: clicking and typing are not allowed on ${host || url}. The user can allow it: open that page, then in the Comma side panel use "This site".`, 'site');
   }
   if (request.args.secret) return refuse('Refused: secrets cannot be filled through this bridge.');
   if (request.tool !== 'click') {
     const ref = typeof request.args.ref === 'string' ? request.args.ref : null;
     const field = await inPage(context, pageSensitiveField, [ref]);
-    if (!field.ok) return refuse('Refused: this is a password or card field, or the field could not be checked. Ask the user to fill it.');
+    if (!field.ok) {
+      if (host) await quietly(raise('protected', owner, host));
+      return refuse('Refused: this is a password or card field, or the field could not be checked. Ask the user to fill it.', 'protected');
+    }
   }
-  const response = await runTool(request);
-  if (response.kind === 'result') await logAction({ at: Date.now(), tool: request.tool, host: hostOf(url) || url, ok: response.ok, text: response.text.slice(0, 120) });
-  return response;
+  // A caller can send intent "submit" itself, so only the user's own answer in the panel lets a submit through.
+  let denied = false;
+  const approveSubmit = async (label: string) => {
+    const allowed = await awaitSubmitApproval(owner, host, label);
+    denied = !allowed;
+    return allowed;
+  };
+  const response = await runTool(request, approveSubmit);
+  return { response, ...(denied ? { refused: 'submit' as const } : {}) };
 }
 
-async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
+/** A passive look at the owner's current tab for the side panel; never stored and never given to an agent. */
+export async function peek(owner: string): Promise<{ state: 'ok' | 'no-tab' | 'background'; image?: string }> {
+  const shot = await screenshot({ runId: 'view', runTitle: '' }, true, owner).catch(() => null);
+  if (shot?.ok && shot.image) return { state: 'ok', image: shot.image };
+  return { state: shot && /No agent tab/.test(shot.text) ? 'no-tab' : 'background' };
+}
+
+/** `approveSubmit` is given for outside callers: they never get past a submit on their own say-so (see gateAndRun). */
+async function runTool(request: BridgeRequest, approveSubmit?: (label: string) => Promise<boolean>): Promise<BridgeResponse> {
   const a = request.args;
   const context: RunContext = { runId: request.runId, runTitle: request.runTitle ?? '' };
   const str = (key: string) => (typeof a[key] === 'string' ? a[key] as string : '');
@@ -555,13 +597,23 @@ async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
         const shotScale = lastShotToCss.get(tabId) ?? 1;
         // Locate → show the cursor gliding there → real (trusted) click; DOM click as fallback.
         await prepareTrustedInput(tabId).catch(() => undefined);
-        const point = x !== null && y !== null
+        const locate = async (): Promise<PageResult & { x?: number; y?: number }> => x !== null && y !== null
           ? { ok: true, text: '', x: Math.round(x * shotScale), y: Math.round(y * shotScale) }
           : await inPage(context, pageLocate, [str('ref') || null, null]) as PageResult & { x?: number; y?: number };
+        const submitCheck = (at: { x?: number; y?: number }) => inPage(context, pageSubmitLike, [str('ref') || null, at.x ?? null, at.y ?? null]);
+        let point = await locate();
         // Safety: the model's "intent" is not trusted. If the real target is a submit-type control,
         // only intent "submit" (which the server gates behind user approval) may click it.
-        const guard = await inPage(context, pageSubmitLike, [str('ref') || null, point.x ?? null, point.y ?? null]);
-        if (guard.ok && str('intent') !== 'submit') { result = { ok: false, text: `Refused: "${guard.text}" submits/sends something. Call click again with intent "submit" so the user can approve it.` }; break; }
+        let guard = await submitCheck(point);
+        if (guard.ok && !approveSubmit && str('intent') !== 'submit') { result = { ok: false, text: `Refused: "${guard.text}" submits/sends something. Call click again with intent "submit" so the user can approve it.` }; break; }
+        if (guard.ok && approveSubmit) {
+          const label = guard.text || 'submit';
+          if (!await approveSubmit(label)) { result = notApproved(label); break; }
+          // The page may have moved while the user decided: press only what they approved.
+          point = await locate();
+          guard = await submitCheck(point);
+          if (!guard.ok || (guard.text || 'submit') !== label) { result = notApproved(label); break; }
+        }
         // A link meant for a new tab: open its address ourselves. The browser does not let a page in a
         // background tab open tabs, so clicking it there silently does nothing.
         const newTabLink = str('ref') ? await inPage(context, pageNewTabLink, [str('ref')]) : { ok: false, text: '' };
@@ -620,7 +672,10 @@ async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
       }
       case 'key': {
         // Enter inside a form field submits the form: same approval rule as a submit click.
-        if (/enter|return/i.test(str('keys')) && (await inPage(context, pageEnterSubmits, [])).ok) { result = { ok: false, text: 'Refused: Enter here would submit the form. Click the submit button with intent "submit" instead.' }; break; }
+        if (/enter|return/i.test(str('keys')) && (await inPage(context, pageEnterSubmits, [])).ok) {
+          if (!approveSubmit) { result = { ok: false, text: 'Refused: Enter here would submit the form. Click the submit button with intent "submit" instead.' }; break; }
+          if (!await approveSubmit('Enter')) { result = notApproved('Enter'); break; }
+        }
         const tabId = await ensureTab(context);
         const watch = watchForNewTabs({ id: tabId, windowId: (await browser.tabs.get(tabId)).windowId });
         try {
@@ -657,7 +712,7 @@ async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
       case 'x_read_timeline': {
         // Read-only, in the run's own tab: optionally navigate, then scroll and parse posts.
         // At most one read starts every 30 s, across all callers: a read that comes early waits its turn.
-        if (!await xReadTurn()) { result = { ok: false, text: 'Too many X reads are waiting; try again in a minute.' }; break; }
+        if (!await xReadTurn(request.id)) { result = { ok: false, text: 'Too many X reads are waiting; try again in a minute.' }; break; }
         const url = str('url');
         if (url) {
           if (!/^https:\/\/(www\.)?(x|twitter)\.com\//.test(url)) { result = { ok: false, text: 'x_read_timeline only opens x.com URLs.' }; break; }
