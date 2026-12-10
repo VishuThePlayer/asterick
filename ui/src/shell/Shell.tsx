@@ -24,7 +24,7 @@ export function Shell() {
   useShortcuts();
 
   useEffect(() => {
-    document.title = needsYou > 0 ? `(${needsYou}) Harness` : "Harness";
+    document.title = needsYou > 0 ? `(${needsYou}) Asterick` : "Asterick";
   }, [needsYou]);
 
   return (

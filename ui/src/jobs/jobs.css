@@ -1,0 +1,110 @@
+/* Job Manager. Everything else comes from ui/. */
+
+/* sections and text blocks */
+.panel-heading { margin-bottom: var(--s-2); color: var(--text-3); font: var(--t-meta); letter-spacing: 0.04em; text-transform: uppercase; }
+.reasons { display: grid; gap: var(--s-1); padding-left: var(--s-4); list-style: disc; color: var(--text-2); font: var(--t-caption); }
+.reasons li::marker { color: var(--text-3); }
+.posting { color: var(--text-2); font: var(--t-ui); white-space: pre-wrap; overflow-wrap: anywhere; }
+.facts { display: grid; gap: var(--s-2); }
+.facts > div { display: grid; grid-template-columns: 8rem 1fr; gap: var(--s-3); }
+.facts dd { font: var(--t-ui); overflow-wrap: anywhere; }
+.fit-cell { display: inline-flex; align-items: center; gap: var(--s-2); }
+.fit-line { display: flex; align-items: baseline; gap: var(--s-2); margin-bottom: var(--s-2); }
+.stream-day, .run-section, .stage { display: grid; gap: 2px; }
+.stage-heading { display: flex; align-items: baseline; gap: var(--s-2); margin-top: var(--s-3); padding: 0 var(--s-3); font: var(--t-ui); font-weight: 600; }
+details.stage > summary { cursor: pointer; list-style: none; }
+
+/* jobs table */
+.discover { display: grid; gap: var(--s-2); }
+.discover-fields { display: grid; grid-template-columns: 2fr 1.2fr 1.2fr 0.8fr auto; gap: var(--s-2); }
+.discover-fields .select { display: flex; }
+.discover-note { display: flex; align-items: center; gap: var(--s-2); color: var(--text-2); font: var(--t-caption); }
+.discover-note svg { width: 14px; height: 14px; }
+.filter-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); overflow-x: auto; scrollbar-width: none; }
+.switch-label { display: inline-flex; align-items: center; gap: var(--s-2); flex: none; color: var(--text-2); font: var(--t-caption); }
+.row-check { width: 16px; height: 16px; accent-color: var(--accent); }
+.row-title { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.row-sub { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font: var(--t-caption); }
+.row-controls { display: inline-flex; align-items: center; gap: var(--s-1); }
+.bulk-bar { position: sticky; bottom: var(--s-3); display: flex; align-items: center; gap: var(--s-2); align-self: center; padding: var(--s-2) var(--s-3); border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-popover); }
+@media (max-width: 1023px) { .discover-fields { grid-template-columns: 1fr 1fr; } }
+
+/* job detail and runs in the panel */
+.job-detail, .run-view { display: grid; gap: var(--s-4); }
+.job-detail-chips, .job-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.job-runs { display: grid; gap: var(--s-2); }
+.job-runs li { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.run-view-head { display: flex; align-items: center; gap: var(--s-3); }
+.run-view-head .btn { margin-left: auto; }
+.run-pinned { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); background: var(--attention-soft); font: var(--t-ui); }
+.run-result { padding-left: var(--s-3); border-left: 2px solid var(--line); color: var(--text-2); font: var(--t-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* screenshot */
+.screenshot { display: grid; gap: var(--s-2); margin: 0; }
+.screenshot-hit { display: block; padding: 0; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; background: var(--surface-2); cursor: zoom-in; }
+.screenshot-hit img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; }
+.screenshot-caption { display: flex; align-items: center; gap: var(--s-2); }
+.screenshot-caption .icon-btn { margin-left: auto; }
+.screenshot-live { padding: 0 var(--s-2); border-radius: 999px; background: var(--info-soft); color: var(--info); }
+.screenshot-frame { aspect-ratio: 16 / 10; border-radius: var(--r-sm); }
+.screenshot-empty { display: grid; place-content: center; justify-items: center; gap: var(--s-2); border: 1px dashed var(--line); }
+.screenshot-zoom { display: block; width: 100%; height: auto; border-radius: var(--r-sm); }
+
+/* step log */
+.run-log { display: grid; gap: var(--s-1); }
+.run-log > .btn { justify-self: start; }
+.step { font: var(--t-caption); color: var(--text-2); }
+.step-head { display: flex; align-items: center; gap: var(--s-2); min-height: 28px; list-style: none; cursor: default; }
+summary.step-head { cursor: pointer; }
+summary.step-head::-webkit-details-marker { display: none; }
+.step-icon { flex: none; width: 14px; height: 14px; color: var(--text-3); }
+.step[data-state="ok"] .step-icon { color: var(--accent); }
+.step[data-state="busy"] .step-icon { color: var(--info); }
+.step[data-state="fail"], .step[data-state="error"] { color: var(--danger); }
+.step[data-state="fail"] .step-icon, .step[data-state="error"] .step-icon { color: var(--danger); }
+.step-chevron { flex: none; width: 14px; height: 14px; margin-right: calc(-1 * var(--s-1)); color: var(--text-3); transition: transform var(--dur-panel) var(--ease); }
+details[open] > summary .step-chevron { transform: rotate(90deg); }
+.step-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.step-detail { margin: 0 0 var(--s-2) var(--s-5); padding-left: var(--s-3); border-left: 2px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* queue cards */
+.job-deck { display: grid; gap: var(--s-2); }
+.job-card { cursor: grab; }
+.job-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-3); }
+.job-card-title { font: var(--t-body); font-weight: 500; overflow-wrap: anywhere; }
+.job-card-meta { overflow-wrap: anywhere; }
+.job-card-excerpt { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; color: var(--text-2); font: var(--t-ui); overflow-wrap: anywhere; }
+.job-card-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); min-height: 28px; }
+.job-card-tags, .job-card-actions { display: inline-flex; align-items: center; gap: var(--s-2); }
+.job-card:not(.expanded) .job-card-actions { display: none; }
+.deck-hint { margin-top: var(--s-4); color: var(--text-3); font: var(--t-caption); }
+.deck-hint kbd { margin-right: var(--s-1); }
+
+/* approval */
+.approval-card { display: grid; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.approval-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s-4); }
+.approval-detail { min-width: 0; }
+.approval-foot { display: flex; justify-content: space-between; gap: var(--s-2); }
+@media (max-width: 639px) { .approval-body { grid-template-columns: 1fr; } }
+
+/* handoff */
+.handoff { display: grid; gap: var(--s-3); }
+.handoff-actions { display: flex; justify-content: flex-end; gap: var(--s-2); }
+
+/* stream */
+.batch { display: grid; gap: 2px; }
+.batch-jobs { display: grid; gap: 2px; margin-left: var(--s-5); }
+.batch-more { padding: var(--s-2) var(--s-3); }
+.batch-more:hover { color: var(--text); }
+.inbox-list { display: grid; gap: var(--s-1); }
+
+/* profile */
+.anchor-list { display: flex; flex-wrap: wrap; gap: var(--s-4); }
+.anchor-list a:hover { color: var(--text); }
+.profile-section { display: grid; gap: var(--s-3); padding-top: var(--s-3); border-top: 1px solid var(--line); scroll-margin-top: var(--s-4); }
+.file-card { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-md); }
+.file-card > svg { flex: none; width: 20px; height: 20px; color: var(--text-3); }
+.file-card > div { flex: 1; min-width: 0; }
+.experience { display: grid; gap: var(--s-2); }
+.memory { margin: 0; max-height: 20rem; overflow: auto; padding: var(--s-3); border-radius: var(--r-md); background: var(--surface-2); font: var(--t-meta); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.row-controls .select { min-width: 8rem; }

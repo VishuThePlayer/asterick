@@ -3,12 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export const UNDO_WINDOW_MS = 5000;
 
 /**
- * Holds discarded drafts for a few seconds so they can be brought back.
+ * Holds discarded drafts or jobs for a few seconds so they can be brought back.
  * Discarding again, choosing a reason, the timer or leaving the screen commits the held ones.
  */
-export function useDeferredDiscard(commit: (id: number, reason?: string) => void) {
-  const [heldIds, setHeldIds] = useState<number[]>([]);
-  const held = useRef<number[]>([]);
+export function useDeferredDiscard<Id extends string | number>(commit: (id: Id, reason?: string) => void) {
+  const [heldIds, setHeldIds] = useState<Id[]>([]);
+  const held = useRef<Id[]>([]);
   const timer = useRef<number | undefined>(undefined);
   const commitRef = useRef(commit);
   commitRef.current = commit;
@@ -29,7 +29,7 @@ export function useDeferredDiscard(commit: (id: number, reason?: string) => void
   );
 
   const discard = useCallback(
-    (ids: number[]) => {
+    (ids: Id[]) => {
       flush();
       held.current = ids;
       setHeldIds(ids);

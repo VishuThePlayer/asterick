@@ -64,3 +64,5 @@
 .palette-keys { display: flex; gap: var(--s-1); margin-left: auto; }
 
 .workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+.brand-mark { color: var(--accent); font: 600 20px/1 var(--mono); margin-right: 6px; vertical-align: -2px; }

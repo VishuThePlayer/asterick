@@ -2,11 +2,9 @@ import type { ReactNode } from "react";
 
 import { Button } from "./Button";
 import { cx } from "./cx";
-import { SegmentedControl } from "./SegmentedControl";
 import { Skeleton } from "./Skeleton";
-import { useDensity } from "./useDensity";
 
-export type Column<Row> = { key: string; header: string; cell: (row: Row) => ReactNode; numeric?: boolean; /** Takes the leftover width and truncates. */ grow?: boolean };
+export type Column<Row> = { key: string; header: ReactNode; cell: (row: Row) => ReactNode; numeric?: boolean; /** Takes the leftover width and truncates. */ grow?: boolean };
 
 type Props<Row> = {
   label: string;
@@ -20,33 +18,24 @@ type Props<Row> = {
   empty: ReactNode;
   selectedKey?: string | null;
   onRowClick?: (row: Row) => void;
-  /** Left of the density toggle. */
   toolbar?: ReactNode;
 };
 
 const SKELETON_ROWS = 6;
 
-/** Ruled rows, comfortable (44 px) or compact (36 px). Rows are focusable and Enter opens one. */
+/** Ruled 44 px rows. Rows are focusable and Enter opens one. */
 export function DataTable<Row>({ label, columns, rows, rowKey, loading, error, onRetry, empty, selectedKey, onRowClick, toolbar }: Props<Row>) {
-  const [density, setDensity] = useDensity();
   const span = columns.length;
 
   return (
     <div className="table-block">
-      <div className="table-toolbar">
-        <div className="table-toolbar-main">{toolbar}</div>
-        <SegmentedControl
-          label="Row density"
-          value={density}
-          onChange={setDensity}
-          options={[
-            { value: "comfortable", label: "Comfortable" },
-            { value: "compact", label: "Compact" },
-          ]}
-        />
-      </div>
+      {toolbar && (
+        <div className="table-toolbar">
+          <div className="table-toolbar-main">{toolbar}</div>
+        </div>
+      )}
       <div className="table-wrap">
-        <table className="data-table" data-density={density} aria-label={label}>
+        <table className="data-table" aria-label={label}>
           <thead>
             <tr>
               {columns.map((column) => (

@@ -2,7 +2,14 @@ import { lazy, Suspense } from "react";
 import { Route, Routes } from "react-router";
 
 import { ChatPage, NewChat } from "./chat/ChatPage";
-import { JobsLayout, JobsPending } from "./jobs/JobsLayout";
+import { JobsLayout } from "./jobs/JobsLayout";
+import { JobsLearned } from "./jobs/JobsLearned";
+import { JobsPage } from "./jobs/JobsPage";
+import { ProfilePage } from "./jobs/ProfilePage";
+import { QueuePage } from "./jobs/QueuePage";
+import { RunsPage } from "./jobs/RunsPage";
+import { StreamPage } from "./jobs/StreamPage";
+import { TrackerPage } from "./jobs/TrackerPage";
 import { Settings } from "./screens/Settings";
 import { Inbox } from "./shell/Inbox";
 import { Shell } from "./shell/Shell";
@@ -31,8 +38,13 @@ export function App() {
           <Route path="learned" element={<Learned />} />
         </Route>
         <Route path="jobs" element={<JobsLayout />}>
-          <Route index element={<JobsPending />} />
-          <Route path=":tab" element={<JobsPending />} />
+          <Route index element={<StreamPage />} />
+          <Route path="queue" element={<QueuePage />} />
+          <Route path="jobs" element={<JobsPage />} />
+          <Route path="tracker" element={<TrackerPage />} />
+          <Route path="runs" element={<RunsPage />} />
+          <Route path="profile" element={<ProfilePage />} />
+          <Route path="learned" element={<JobsLearned />} />
         </Route>
         <Route path="settings" element={<Settings />} />
         <Route path="dev/ui" element={<Suspense fallback={null}><DevUi /></Suspense>} />

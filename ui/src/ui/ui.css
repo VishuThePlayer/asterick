@@ -174,7 +174,6 @@ a.stat-item:hover { color: var(--text); }
 .data-table { width: 100%; border-collapse: collapse; font: var(--t-ui); }
 .data-table th { height: 32px; padding: 0 var(--s-4) 0 var(--s-3); border-bottom: 1px solid var(--line); text-align: left; font: var(--t-meta); color: var(--text-3); white-space: nowrap; }
 .data-table td { height: 44px; padding: 0 var(--s-4) 0 var(--s-3); border-bottom: 1px solid var(--line); }
-.data-table[data-density="compact"] td { height: 36px; }
 .data-table .num { text-align: right; white-space: nowrap; font: var(--t-meta); color: var(--text); font-size: 13px; }
 .data-table th.num { color: var(--text-3); font-size: 12px; }
 .data-table td.grow { width: 100%; max-width: 0; }
@@ -203,3 +202,21 @@ a.stat-item:hover { color: var(--text); }
 @media (max-width: 1023px) {
   .context-panel, .context-panel[data-open="true"] { width: 100vw; }
 }
+
+/* secure and code inputs */
+.secure-input { position: relative; display: block; }
+.secure-input .field { padding-right: 40px; }
+.secure-input .icon-btn { position: absolute; top: 2px; right: 2px; }
+.code-input { display: flex; gap: var(--s-2); }
+.code-box { width: 100%; max-width: 44px; height: 48px; padding: 0; text-align: center; font: var(--t-stat); }
+
+/* swipe card */
+.swipe-wrap { position: relative; width: 100%; }
+.swipe-card { position: relative; z-index: 1; display: grid; gap: var(--s-2); padding: 14px var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); touch-action: pan-y; transition: opacity var(--dur-fast), border-color var(--dur-fast); }
+.swipe-card:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.swipe-card[aria-disabled="true"] { opacity: 0.6; }
+.swipe-hint { position: absolute; top: 50%; z-index: 0; translate: 0 -50%; font: var(--t-meta); font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; pointer-events: none; }
+.swipe-hint.right { left: var(--s-5); color: var(--accent); }
+.swipe-hint.left { right: var(--s-5); color: var(--text-2); }
+.dialog-wide { width: min(92vw, 64rem); }
+.feed-row-attention .feed-actions { opacity: 1; }

@@ -8,12 +8,12 @@ const SETTINGS: { id: string; name: string; table: string; detail: string }[] = 
   { id: "engine", name: "Story engine", table: "[engine]", detail: "draft_every_minutes and the [[engine.sources]] the news feed watches." },
 ];
 
-/** Settings live in harness.toml; this page says where each one is. */
+/** Settings live in asterick.toml; this page says where each one is. */
 export function Settings() {
   return (
     <ScrollPage>
       <h1 className="page-title">Settings</h1>
-      <p className="quiet">Harness reads everything from harness.toml next to the server. Each table below controls one part of the app.</p>
+      <p className="quiet">Asterick reads everything from asterick.toml next to the server. Each table below controls one part of the app.</p>
       <dl className="settings-list">
         {SETTINGS.map((item) => (
           <div key={item.name} id={item.id} className="settings-row">
@@ -25,7 +25,7 @@ export function Settings() {
         ))}
       </dl>
       <p className="quiet">
-        Examples for Groq and local llama.cpp are in the comments of harness.toml.
+        Examples for Groq and local llama.cpp are in the comments of asterick.toml.
       </p>
     </ScrollPage>
   );

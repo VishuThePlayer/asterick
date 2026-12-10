@@ -10,6 +10,7 @@ import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { StatusDot, type Status } from "../ui/Status";
 import { Tooltip } from "../ui/Tooltip";
+import { isToDecide, useEngineHealth, useJobs } from "../jobs/hooks";
 import { useServiceStatus, useWaitingCount } from "../x/hooks";
 import { emit, OPEN_PALETTE_EVENT } from "./events";
 import { useNeedsYouCount } from "./useNeedsYou";
@@ -28,6 +29,7 @@ export function Sidebar({ open, onClose }: Props) {
   const isDark = useIsDark();
   const waiting = useWaitingCount();
   const needsYou = useNeedsYouCount();
+  const jobsToDecide = (useJobs().data ?? []).filter(isToDecide).length;
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions });
   const recents = sessions.data?.filter((session) => (session.kind ?? "chat") === "chat") ?? [];
 
@@ -39,7 +41,7 @@ export function Sidebar({ open, onClose }: Props) {
   return (
     <aside className="sidebar" data-open={open} aria-label="Sidebar" inert={!open}>
       <div className="sidebar-top">
-        <span className="brand">Harness</span>
+        <span className="brand"><span className="brand-mark" aria-hidden="true">*</span>Asterick</span>
         <IconButton icon={PanelLeftClose} label="Collapse sidebar" onClick={onClose} />
       </div>
 
@@ -65,6 +67,7 @@ export function Sidebar({ open, onClose }: Props) {
         </NavLink>
         <NavLink to="/jobs" className="nav-item">
           <Briefcase aria-hidden="true" /> Job Manager
+          {needsYou > 0 ? <Badge count={needsYou} tone="attention" label={`${needsYou} need you`} /> : jobsToDecide > 0 && <Badge count={jobsToDecide} label={`${jobsToDecide} jobs to decide`} />}
         </NavLink>
       </nav>
 
@@ -91,15 +94,16 @@ export function Sidebar({ open, onClose }: Props) {
   );
 }
 
-/** Model and Bridge come from the server; the job engine and the phone have nothing to report yet. */
+/** Model and Bridge come from the server and the job engine from its own health check; the phone has nothing to report yet. */
 function ServiceDots() {
   const status = useServiceStatus();
+  const engine = useEngineHealth();
   const known = (up: boolean | undefined): Status => (up === undefined ? "unknown" : up ? "done" : "failed");
   return (
     <ul className="service-dots" aria-label="Services">
       <ServiceDot label="Model" to="/settings#models" status={known(status.data?.model)} />
       <ServiceDot label="Bridge" to="/settings#bridge" status={known(status.data?.bridge)} />
-      <ServiceDot label="Job engine" to="/settings#jobs" status="unknown" />
+      <ServiceDot label="Job engine" to="/settings#jobs" status={engine.isError ? "failed" : engine.data ? "done" : "unknown"} />
       <ServiceDot label="Phone" to="/settings#phone" status="unknown" />
     </ul>
   );
