@@ -54,7 +54,7 @@ async function inPage<A extends unknown[]>(context: RunContext, func: (...args: 
     return (result?.result as PageResult | undefined) ?? { ok: false, text: 'Page script returned nothing.' };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (/Cannot access|permission/i.test(message)) return { ok: false, text: 'No permission for this site. Ask the user to click "Allow on all sites" in the Applyer side panel.' };
+    if (/Cannot access|permission/i.test(message)) return { ok: false, text: 'No permission for this site. Ask the user to click "Allow on all sites" in the Comma side panel.' };
     return { ok: false, text: `Page script failed: ${message}` };
   }
 }
@@ -333,7 +333,7 @@ async function uploadInsteadOfPicker(context: RunContext, ref: string, replace: 
   if (!/^r\d+$/.test(ref)) return null;
   const found = await inPage(context, pageFileInputFor, [ref]) as PageResult & { selectedName?: string };
   if (!found.ok) return null;
-  if (found.selectedName && !replace) return { ok: true, text: `A resume is already selected ("${found.selectedName}"); keeping it. Click Next. (If it may be outdated, ask_user whether to keep it or replace it with the resume saved in the Applyer profile; replace means calling again with replace: true.)` };
+  if (found.selectedName && !replace) return { ok: true, text: `A resume is already selected ("${found.selectedName}"); keeping it. Click Next. (If it may be outdated, ask_user whether to keep it or replace it with the resume saved in the Job Manager profile; replace means calling again with replace: true.)` };
   return uploadResume(context, found.text);
 }
 
@@ -343,7 +343,7 @@ async function uploadResume(context: RunContext, ref: string, selector = ''): Pr
   const behind = ref ? await inPage(context, pageFileInputFor, [ref]) : { ok: false, text: '' };
   if (behind.ok) ref = behind.text;
   const response = await apiFetch('/v1/profile/resume/file');
-  if (!response.ok) return { ok: false, text: 'No resume uploaded in Applyer. Ask the user to upload one in Profile.' };
+  if (!response.ok) return { ok: false, text: 'No resume uploaded in Job Manager. Ask the user to upload one in Profile.' };
   const bytes = new Uint8Array(await response.arrayBuffer());
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -363,7 +363,7 @@ export async function executeTool(request: BridgeRequest): Promise<BridgeRespons
   const url = (await browser.tabs.get(await ensureTab(context))).url ?? '';
   const refuse = (text: string): BridgeResponse => ({ kind: 'result', id: request.id, ok: false, text });
   if (!await canActOn(url)) {
-    return refuse(`Refused: clicking and typing are not allowed on ${hostOf(url) || url}. The user can allow it: open that page, then in the Applyer side panel use "AI access".`);
+    return refuse(`Refused: clicking and typing are not allowed on ${hostOf(url) || url}. The user can allow it: open that page, then in the Comma side panel use "AI access".`);
   }
   if (request.args.secret) return refuse('Refused: secrets cannot be filled through this bridge.');
   if (request.tool !== 'click') {
@@ -413,7 +413,7 @@ async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
         const url = str('url');
         if (!/^https?:\/\//i.test(url)) { result = { ok: false, text: 'Only http(s) URLs are allowed.' }; break; }
         if (context.runTitle.startsWith('Apply:') && isInternalTestOrUiUrl(url)) {
-          result = { ok: false, text: 'Refused: application runs cannot open local test or Applyer UI pages. Stay on the target job URL.' };
+          result = { ok: false, text: 'Refused: application runs cannot open local test or Asterick UI pages. Stay on the target job URL.' };
           break;
         }
         const entry = await openTab(context.runId, url, str('purpose'), context.runTitle);
@@ -435,7 +435,7 @@ async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
         else {
           if (!/^https?:\/\//i.test(url)) { result = { ok: false, text: 'Only http(s) URLs are allowed.' }; break; }
           if (context.runTitle.startsWith('Apply:') && isInternalTestOrUiUrl(url)) {
-            result = { ok: false, text: 'Refused: application runs cannot navigate to local test or Applyer UI pages. Stay on the target job URL.' };
+            result = { ok: false, text: 'Refused: application runs cannot navigate to local test or Asterick UI pages. Stay on the target job URL.' };
             break;
           }
           const before = (await browser.tabs.get(tabId)).url;

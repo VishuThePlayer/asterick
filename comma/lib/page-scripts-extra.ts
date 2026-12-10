@@ -27,7 +27,7 @@ export function pageShowCursor(x: number, y: number, label: string, clicking: bo
     document.documentElement.appendChild(cursor);
   }
   const tag = cursor.querySelector('span');
-  if (tag) tag.textContent = label ? `Applyer · ${label}` : 'Applyer';
+  if (tag) tag.textContent = label ? `Comma · ${label}` : 'Comma';
   void cursor.offsetWidth; // start the transition from the previous position
   cursor.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   if (clicking) {

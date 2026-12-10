@@ -3,7 +3,7 @@ import { browser } from 'wxt/browser';
 /**
  * Persistent registry of tabs the agent works in (chrome.storage.local), so it survives
  * service-worker restarts and browser restarts. A closed tab can be reopened from its
- * remembered URL. Agent tabs are kept together in an "Applyer" tab group.
+ * remembered URL. Agent tabs are kept together in an "Comma" tab group.
  *
  * Every tab belongs to one run (runId), so several runs can work side by side without
  * touching each other's tabs. Calls that are not part of an agent run (debug, live view,
@@ -24,7 +24,7 @@ const ADOPT_WINDOW_MS = 2 * 60_000;
 /** Which owner a run id belongs to: its own id, or the shared default for non-agent calls. */
 export const ownerOf = (runId: string) => (!runId || SHARED_RUNS.has(runId) ? DEFAULT_OWNER : runId);
 
-/** True for the Applyer web app UI or a local practice page (never adopt or steer job applications here). */
+/** True for the Asterick web UI or a local practice page (never adopt or steer job applications here). */
 export const isInternalTestOrUiUrl = (url: string) =>
   /^https?:\/\/(localhost|127\.0\.0\.1):(3100|8787)(\/test\/|\/?$)/i.test(url);
 
@@ -63,9 +63,9 @@ function exclusive<T>(work: () => Promise<T>): Promise<T> {
 async function addToGroup(tabId: number) {
   try {
     const tab = await browser.tabs.get(tabId);
-    const groups = await chrome.tabGroups.query({ title: 'Applyer', windowId: tab.windowId });
+    const groups = await chrome.tabGroups.query({ title: 'Comma', windowId: tab.windowId });
     const groupId = await chrome.tabs.group({ tabIds: [tabId], ...(groups[0] ? { groupId: groups[0].id } : {}) });
-    if (!groups[0]) await chrome.tabGroups.update(groupId, { title: 'Applyer', color: 'purple', collapsed: false });
+    if (!groups[0]) await chrome.tabGroups.update(groupId, { title: 'Comma', color: 'purple', collapsed: false });
   } catch { /* tab groups unsupported or tab in another window — fine */ }
 }
 

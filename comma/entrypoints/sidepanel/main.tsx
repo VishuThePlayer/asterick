@@ -436,7 +436,7 @@ function SidePanel() {
             setEvents(map => ({ ...map, [run.id]: foldEvent(map[run.id] ?? [], event).slice(-150) }));
           }));
         }
-      } catch { setError('Applyer API is not running. Start it with: pnpm dev (in the applyer folder).'); }
+      } catch { setError('The Asterick job engine is not running. Start it with: pnpm --filter @applyer/api dev (in asterick/jobs).'); }
     };
     void tick();
     const id = setInterval(() => void tick(), 1500);
@@ -445,7 +445,7 @@ function SidePanel() {
   }, []);
 
   useEffect(() => {
-    if (pending.length) void browser.notifications?.create({ type: 'basic', iconUrl: chrome.runtime.getURL('icon-128.png'), title: 'Applyer needs you', message: pending[0]?.prompt.slice(0, 120) ?? '' }).catch(() => undefined);
+    if (pending.length) void browser.notifications?.create({ type: 'basic', iconUrl: chrome.runtime.getURL('icon-128.png'), title: 'Comma needs you', message: pending[0]?.prompt.slice(0, 120) ?? '' }).catch(() => undefined);
   }, [pending.length]);
 
   const grantAll = async () => setAllSites(await browser.permissions.request({ origins: ['<all_urls>'] }));
@@ -468,7 +468,7 @@ function SidePanel() {
 
   return <main>
     <header className="top">
-      <div className="brand"><span className="mark" aria-hidden="true">A</span><span className="name">Applyer</span></div>
+      <div className="brand"><span className="mark" aria-hidden="true">,</span><span className="name">Comma</span></div>
       <span className={`pill ${bridge}`} title={bridge === 'connected' ? 'Agent bridge connected' : bridge === 'connecting' ? 'Connecting to local API…' : 'Offline — start the API'}><i />{statusText}</span>
     </header>
 

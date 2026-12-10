@@ -9,7 +9,7 @@ Chrome** through an extension — asking before it submits.
 |---|---|---|
 | API | `apps/api` | Hono server on `127.0.0.1:8787`: discovery, jobs, chat, agent runs (SSE), vault, settings, extension bridge (WebSocket) |
 | Web | `apps/web` | Next.js workspace on `localhost:3100`: Chat, Jobs, Tracker, Agent runs, Profile, Settings |
-| Extension | `apps/extension` | Chrome side panel: runs browser tools (read_page, click, form_input, upload_resume, screenshot…) for the agent |
+| Extension | `../comma` | **Comma**, the Chrome side panel, now its own folder at the Asterick root. Runs browser tools (read_page, click, form_input, upload_resume, screenshot…) for the agent |
 | Adapters | `packages/adapters` | Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Recruitee, amazon.jobs feeds; ATS detection; free web search |
 | AI | `packages/ai` | Groq/local model router, tool loop, chat + browser agents, memory, skills, resume parsing, scoring, training-data log |
 | Skills | `skills/*.md` | Site playbooks the agents load on demand (Workday, Greenhouse, Ashby, Lever, email-apply, LinkedIn referral) |
@@ -17,8 +17,8 @@ Chrome** through an extension — asking before it submits.
 ## Run it
 1. `cp .env.example .env` and set `GROQ_API_KEY` (or enable a local model in Settings later).
 2. `pnpm install` (pnpm 11).
-3. `pnpm dev` → API on :8787, web on :3100, extension built to `apps/extension/.output/chrome-mv3`.
-4. Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `apps/extension/.output/chrome-mv3`. Click the Applyer icon to open the side panel and press **Allow on all sites**.
+3. `pnpm dev` → API on :8787, web on :3100. Build the extension separately: `cd ../comma && pnpm install && pnpm build`.
+4. Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `../comma/.output/chrome-mv3`. Click the Comma icon to open the side panel and press **Allow on all sites**.
 5. Open http://localhost:3100 → Profile → upload your resume → fill the Application answers.
 
 No `pnpm` on your PATH? Use `npx pnpm install` and `powershell -File scripts\dev.ps1`.

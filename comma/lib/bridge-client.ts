@@ -23,7 +23,7 @@ export function ensureBridge() {
   ws.onopen = () => {
     retry = 1000;
     ws.send(JSON.stringify({ kind: 'hello', client: 'applyer-extension', version: browser.runtime.getManifest().version }));
-    void publish({ state: 'connected', activity: 'connected to Applyer API' });
+    void publish({ state: 'connected', activity: 'connected to Asterick' });
     if (pingTimer) clearInterval(pingTimer);
     pingTimer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'ping' })); }, 20_000);
   };
@@ -41,7 +41,7 @@ export function ensureBridge() {
     if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
     if (socket === ws) socket = null;
     const replaced = event.code === 4001;
-    void publish({ state: 'offline', ...(replaced ? { activity: 'another browser connected to Applyer; standing by' } : {}) });
+    void publish({ state: 'offline', ...(replaced ? { activity: 'another browser connected to Asterick; standing by' } : {}) });
     if (retryTimer) clearTimeout(retryTimer);
     // Replaced by another browser: back off 5 min instead of stealing the connection back.
     retryTimer = setTimeout(ensureBridge, replaced ? 300_000 : retry);
