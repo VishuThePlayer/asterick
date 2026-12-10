@@ -1,32 +1,41 @@
-import { LoaderCircle } from "lucide-react";
+import { Newspaper } from "lucide-react";
 import { useState } from "react";
 
 import { api, type Story } from "../api";
-import { relativeTime } from "../format";
+import { Button } from "../ui/Button";
+import { FeedRow } from "../ui/FeedRow";
 import { useEngineRun } from "./hooks";
 
 /** More than this many stories in a row fold into one line. */
 const SHOWN_IN_A_ROW = 3;
 
-/** One muted line per story: headline, how widely it is covered, and a way to draft it. */
+/** One line per story: headline, how widely it is covered, and a way to draft it. */
 function NewsRow({ story, time }: { story: Story; time: string }) {
   const draft = useEngineRun(() => api.draftStory(story.id));
   const note = draft.data?.skipped ?? story.engine_note;
   return (
-    <div className="news-row">
-      <a className="news-title" href={story.url} target="_blank" rel="noreferrer" title={story.title}>{story.title}</a>
-      <span className="mono news-meta">
-        {story.coverage} {story.coverage === 1 ? "source" : "sources"}
-        {story.top_points !== null && ` · ${story.top_points} pts`}
-      </span>
-      <button type="button" className="chip-btn" disabled={draft.isPending} onClick={() => draft.mutate()}>
-        {draft.isPending ? <LoaderCircle className="spin" aria-hidden="true" /> : null}
-        {draft.isPending ? "Drafting…" : "Draft this"}
-      </button>
-      <time className="mono" dateTime={time}>{relativeTime(time)}</time>
-      {note && <span className="feed-note">{note}</span>}
-      {draft.error && <span className="error">{draft.error.message}</span>}
-    </div>
+    <FeedRow
+      leading={<Newspaper aria-hidden="true" />}
+      title={
+        <a className="link" href={story.url} target="_blank" rel="noreferrer" title={story.title}>
+          {story.title}
+        </a>
+      }
+      meta={
+        <span>
+          {story.coverage} {story.coverage === 1 ? "source" : "sources"}
+          {story.top_points !== null && ` · ${story.top_points} pts`}
+        </span>
+      }
+      time={time}
+      actions={
+        <Button size="sm" loading={draft.isPending} onClick={() => draft.mutate()}>
+          Draft this
+        </Button>
+      }
+    >
+      {note && <p className="quiet">{note}</p>}
+    </FeedRow>
   );
 }
 
@@ -40,9 +49,9 @@ export function NewsRun({ items }: { items: Item[] }) {
   return (
     <div className="news-run">
       {items.length > SHOWN_IN_A_ROW && (
-        <button type="button" className="fold-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Button size="sm" variant="ghost" className="fold" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? "Fold stories" : `${items.length} new stories`}
-        </button>
+        </Button>
       )}
       {shown.map((item) => (
         <NewsRow key={item.story.id} {...item} />

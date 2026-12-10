@@ -2,6 +2,7 @@ import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 
 import { Markdown } from "../components/Markdown";
+import { IconButton } from "../ui/IconButton";
 import { ToolRow } from "./ToolRow";
 import type { Part, Turn } from "./turns";
 
@@ -41,9 +42,7 @@ function CopyAction({ text }: { text: string }) {
   };
   return (
     <div className="reply-actions">
-      <button type="button" className="icon-btn" aria-label={copied ? "Copied" : "Copy reply"} onClick={() => void copy()}>
-        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      </button>
+      <IconButton icon={copied ? Check : Copy} label={copied ? "Copied" : "Copy reply"} onClick={() => void copy()} />
     </div>
   );
 }

@@ -1,12 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Moon, PanelLeftClose, Search, Settings, SquarePen, Sun, Trash2, Zap } from "lucide-react";
+import { AtSign, Briefcase, Inbox, Moon, PanelLeftClose, Search, Settings, SquarePen, Sun, Trash2 } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
 
 import { api } from "../api";
-import { OPEN_PALETTE_EVENT } from "../components/CommandPalette";
-import { useWaitingCount } from "../x/hooks";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
+import { StatusDot, type Status } from "../ui/Status";
+import { Tooltip } from "../ui/Tooltip";
+import { useServiceStatus, useWaitingCount } from "../x/hooks";
+import { emit, OPEN_PALETTE_EVENT } from "./events";
+import { useNeedsYouCount } from "./useNeedsYou";
 
 // The theme is only known in the browser, so the server-less first render assumes dark.
 const subscribeNever = () => () => {};
@@ -21,6 +27,7 @@ export function Sidebar({ open, onClose }: Props) {
   const { setTheme } = useTheme();
   const isDark = useIsDark();
   const waiting = useWaitingCount();
+  const needsYou = useNeedsYouCount();
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions });
   const recents = sessions.data?.filter((session) => (session.kind ?? "chat") === "chat") ?? [];
 
@@ -33,21 +40,31 @@ export function Sidebar({ open, onClose }: Props) {
     <aside className="sidebar" data-open={open} aria-label="Sidebar" inert={!open}>
       <div className="sidebar-top">
         <span className="brand">Harness</span>
-        <button type="button" className="icon-btn" aria-label="Collapse sidebar" onClick={onClose}>
-          <PanelLeftClose aria-hidden="true" />
-        </button>
+        <IconButton icon={PanelLeftClose} label="Collapse sidebar" onClick={onClose} />
       </div>
 
       <nav className="sidebar-nav" aria-label="Main" onClick={closeOnNarrow}>
         <NavLink to="/" end className="nav-item">
           <SquarePen aria-hidden="true" /> New chat
         </NavLink>
-        <button type="button" className="nav-item" aria-keyshortcuts="Control+K Meta+K" onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}>
+        <button type="button" className="nav-item" aria-keyshortcuts="Control+K Meta+K" onClick={() => emit(OPEN_PALETTE_EVENT)}>
           <Search aria-hidden="true" /> Search <kbd>Ctrl K</kbd>
         </button>
-        <NavLink to="/x" className="nav-item pinned">
-          <Zap aria-hidden="true" /> X Manager
-          {waiting > 0 && <span className="badge" aria-label={`${waiting} drafts waiting`}>{waiting}</span>}
+        {needsYou > 0 && (
+          <NavLink to="/inbox" className="nav-item">
+            <Inbox aria-hidden="true" /> Needs you <Badge count={needsYou} tone="attention" label={`${needsYou} need you`} />
+          </NavLink>
+        )}
+      </nav>
+
+      <nav className="sidebar-nav" aria-label="Workspaces" onClick={closeOnNarrow}>
+        <h2 className="section-label">Workspaces</h2>
+        <NavLink to="/x" className="nav-item">
+          <AtSign aria-hidden="true" /> X Manager
+          {waiting > 0 && <Badge count={waiting} label={`${waiting} drafts waiting`} />}
+        </NavLink>
+        <NavLink to="/jobs" className="nav-item">
+          <Briefcase aria-hidden="true" /> Job Manager
         </NavLink>
       </nav>
 
@@ -58,18 +75,49 @@ export function Sidebar({ open, onClose }: Props) {
             <RecentItem key={session.id} id={session.id} title={session.title} />
           ))}
         </ul>
-        {sessions.data && recents.length === 0 && <p className="quiet">No chats yet.</p>}
+        {sessions.data && recents.length === 0 && <p className="quiet recents-empty">No chats yet.</p>}
       </div>
 
-      <div className="sidebar-bottom" onClick={closeOnNarrow}>
-        <NavLink to="/settings" className="nav-item">
-          <Settings aria-hidden="true" /> Settings
-        </NavLink>
-        <button type="button" className="icon-btn" aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"} onClick={() => setTheme(isDark ? "light" : "dark")}>
-          {isDark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-        </button>
+      <div className="sidebar-footer" onClick={closeOnNarrow}>
+        <ServiceDots />
+        <div className="sidebar-bottom">
+          <NavLink to="/settings" className="nav-item">
+            <Settings aria-hidden="true" /> Settings
+          </NavLink>
+          <IconButton icon={isDark ? Sun : Moon} label={isDark ? "Switch to light theme" : "Switch to dark theme"} onClick={() => setTheme(isDark ? "light" : "dark")} />
+        </div>
       </div>
     </aside>
+  );
+}
+
+/** Model and Bridge come from the server; the job engine and the phone have nothing to report yet. */
+function ServiceDots() {
+  const status = useServiceStatus();
+  const known = (up: boolean | undefined): Status => (up === undefined ? "unknown" : up ? "done" : "failed");
+  return (
+    <ul className="service-dots" aria-label="Services">
+      <ServiceDot label="Model" to="/settings#models" status={known(status.data?.model)} />
+      <ServiceDot label="Bridge" to="/settings#bridge" status={known(status.data?.bridge)} />
+      <ServiceDot label="Job engine" to="/settings#jobs" status="unknown" />
+      <ServiceDot label="Phone" to="/settings#phone" status="unknown" />
+    </ul>
+  );
+}
+
+const STATE_WORD: Partial<Record<Status, string>> = { done: "connected", failed: "not connected", unknown: "not reported yet" };
+
+function ServiceDot({ label, to, status }: { label: string; to: string; status: Status }): ReactNode {
+  const state = STATE_WORD[status] ?? status;
+  return (
+    <li>
+      <Tooltip label={`${label}: ${state}`}>
+        <NavLink to={to} className="service-dot" aria-label={`${label}: ${state}`}>
+          <StatusDot status={status} />
+          {label}
+        </NavLink>
+      </Tooltip>
+    </li>
   );
 }
 
@@ -93,23 +141,15 @@ function RecentItem({ id, title }: { id: number; title: string | null }) {
       <NavLink to={`/c/${id}`} className="nav-item" title={name}>
         <span className="truncate">{name}</span>
       </NavLink>
-      {confirming ? (
-        <button
-          type="button"
-          className="icon-btn recent-delete armed"
-          aria-label={`Confirm deleting ${name}`}
-          disabled={remove.isPending}
-          onClick={() => remove.mutate()}
-          onBlur={() => setConfirming(false)}
-          autoFocus
-        >
-          Delete?
-        </button>
-      ) : (
-        <button type="button" className="icon-btn recent-delete" aria-label={`Delete ${name}`} onClick={() => setConfirming(true)}>
-          <Trash2 aria-hidden="true" />
-        </button>
-      )}
+      <span className="recent-delete" data-armed={confirming || undefined}>
+        {confirming ? (
+          <Button size="sm" variant="danger" aria-label={`Confirm deleting ${name}`} loading={remove.isPending} onClick={() => remove.mutate()} onBlur={() => setConfirming(false)} autoFocus>
+            Delete?
+          </Button>
+        ) : (
+          <IconButton icon={Trash2} label={`Delete ${name}`} size="sm" onClick={() => setConfirming(true)} />
+        )}
+      </span>
     </li>
   );
 }

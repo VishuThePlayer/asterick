@@ -1,4 +1,5 @@
 import type { Draft } from "../api";
+import { Button } from "../ui/Button";
 import { StoryHeader } from "./StoryHeader";
 import { groupByStory, newestAt } from "./stories";
 
@@ -17,7 +18,7 @@ export function StaleDrafts({ drafts, onDiscardAll }: Props) {
         {groupByStory(drafts).map((group) => (
           <StoryHeader key={group.key} title={group.title ?? group.drafts[0]?.text.split("\n")[0] ?? null} url={group.url} at={new Date(newestAt(group)).toISOString()} lead={`${group.drafts.length}×`} />
         ))}
-        <button type="button" className="chip-btn" onClick={discardAll}>Discard all</button>
+        <Button size="sm" variant="danger" onClick={discardAll}>Discard all</Button>
       </div>
     </details>
   );

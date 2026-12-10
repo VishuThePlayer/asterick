@@ -1,6 +1,8 @@
 import { ArrowRight, Pencil, Trash2 } from "lucide-react";
 
 import type { PublishMode } from "../api";
+import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
 
 type Props = {
   choosing: boolean;
@@ -22,38 +24,26 @@ export function DraftActions({ choosing, cancellable, busy, overLimit, canQuote,
   if (choosing) {
     return (
       <div className="draft-actions">
-        <button type="button" className="chip-btn strong" disabled={busy} onClick={() => on.onPublish("post")}>
-          {busy ? "Opening…" : "Post"}
-        </button>
+        <Button size="sm" variant="primary" loading={busy} onClick={() => on.onPublish("post")}>Post</Button>
         {canQuote && (
           <>
-            <button type="button" className="chip-btn" disabled={busy} onClick={() => on.onPublish("reply")}>Reply</button>
-            <button type="button" className="chip-btn" disabled={busy} onClick={() => on.onPublish("quote")}>Quote</button>
+            <Button size="sm" disabled={busy} onClick={() => on.onPublish("reply")}>Reply</Button>
+            <Button size="sm" disabled={busy} onClick={() => on.onPublish("quote")}>Quote</Button>
           </>
         )}
         {cancellable && (
-          <button type="button" className="chip-btn" disabled={busy} onClick={on.onCancel}>Cancel</button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={on.onCancel}>Cancel</Button>
         )}
       </div>
     );
   }
   return (
     <div className="draft-actions idle">
-      <button type="button" className="icon-btn" aria-label="Discard draft" title="Discard (←)" onClick={on.onDiscard}>
-        <Trash2 aria-hidden="true" />
-      </button>
-      <button type="button" className="icon-btn" aria-label="Edit draft" title="Edit (E)" onClick={on.onEdit}>
-        <Pencil aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className={prominent ? "chip-btn strong" : "chip-btn"}
-        disabled={overLimit}
-        title={overLimit ? "Over 280 characters" : "Approve (→)"}
-        onClick={on.onApprove}
-      >
+      <IconButton icon={Trash2} label="Discard draft" shortcut="←" size="sm" onClick={on.onDiscard} />
+      <IconButton icon={Pencil} label="Edit draft" shortcut="E" size="sm" onClick={on.onEdit} />
+      <Button size="sm" variant={prominent ? "primary" : "secondary"} disabled={overLimit} title={overLimit ? "Over 280 characters" : "Approve (→)"} onClick={on.onApprove}>
         Approve <ArrowRight aria-hidden="true" />
-      </button>
+      </Button>
     </div>
   );
 }

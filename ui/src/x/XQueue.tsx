@@ -1,16 +1,16 @@
 import { useEffect, useState } from "react";
 
 import { ScrollPage } from "../components/ScrollPage";
+import { isTyping } from "../shell/useShortcuts";
+import { EmptyState } from "../ui/EmptyState";
+import { SkeletonList } from "../ui/Skeleton";
+import { DraftNextButton } from "./DraftNextButton";
 import { DraftList } from "./DraftList";
 import { isOpenDraft, useDrafts } from "./hooks";
-import { EmptyState, SkeletonRows } from "./Placeholders";
 import { StaleDrafts } from "./StaleDrafts";
 import { StoryHeader } from "./StoryHeader";
 import { groupByStory, isStale, newestAt } from "./stories";
 import { useDraftTriage } from "./useDraftTriage";
-
-const isTyping = (target: EventTarget | null) =>
-  target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
 /** Proposed and approved drafts, one story at a time: its versions, best first, ready for the keyboard. */
 export function XQueue() {
@@ -35,19 +35,18 @@ export function XQueue() {
   return (
     <ScrollPage>
       {drafts.error && <p className="error">{drafts.error.message}</p>}
-      {drafts.isLoading && <SkeletonRows />}
+      {drafts.isLoading && <SkeletonList />}
       {story && (
         <section aria-label="Story">
           <StoryHeader title={story.title} url={story.url} at={new Date(newestAt(story)).toISOString()} lead={`Story ${index + 1} of ${stories.length}`} />
           <DraftList key={story.key} drafts={story.drafts} dimRest autoFocus onDiscard={triage.discard} />
           <p className="queue-hint">
-            <kbd>↑</kbd><kbd>↓</kbd> versions · <kbd>→</kbd> approve · <kbd>←</kbd> discard · <kbd>⇧←</kbd> discard all · <kbd>E</kbd> edit · <kbd>N</kbd> next story
+            <kbd>↑</kbd><kbd>↓</kbd> versions · <kbd>→</kbd> approve · <kbd>←</kbd> discard · <kbd>⇧←</kbd> discard all · <kbd>E</kbd> edit · <kbd>N</kbd> next story · <kbd>?</kbd> all shortcuts
           </p>
         </section>
       )}
-      {drafts.data && !story && <EmptyState>No drafts waiting.</EmptyState>}
+      {drafts.data && !story && <EmptyState title="No drafts waiting." action={<DraftNextButton variant="secondary" />} />}
       <StaleDrafts drafts={open.filter(isStale)} onDiscardAll={(stale) => triage.rejectNow(stale, "stale")} />
-      {triage.toast}
     </ScrollPage>
   );
 }

@@ -2,6 +2,9 @@ import { animate, motion, useMotionValue, useReducedMotion, useTransform, type P
 import { useState, type KeyboardEvent } from "react";
 
 import type { Draft } from "../api";
+import { Chip } from "../ui/Chip";
+import { Score } from "../ui/Score";
+import { StatusChip } from "../ui/Status";
 import { DraftActions } from "./DraftActions";
 import { DraftEditor } from "./DraftEditor";
 import { isXStatus, MediaIcon, MediaSuggestion, SourceLine } from "./DraftExtras";
@@ -59,7 +62,7 @@ export function DraftCard({ draft, expanded, dimmed, autoFocus, onActivate, onDi
     if (event.key === "ArrowRight") startApprove();
     else if (event.key === "ArrowLeft" && !event.shiftKey) void discard();
     else if (event.key.toLowerCase() === "e" && !choosing) setEditing(true);
-    else if (event.key === "Escape") setPicking(false);
+    else if (event.key === "Escape" && picking) setPicking(false);
     else return;
     event.preventDefault();
   };
@@ -105,11 +108,11 @@ export function DraftCard({ draft, expanded, dimmed, autoFocus, onActivate, onDi
             {expanded && draft.media_query && <MediaSuggestion kind={draft.media_kind} query={draft.media_query} />}
             <footer className="draft-footer">
               <span className="draft-meta">
-                {draft.hook_type && <span className="format-chip">{draft.hook_type}</span>}
-                {draft.score != null && <span className="mono">{draft.score.toFixed(1)}</span>}
+                {draft.hook_type && <Chip>{draft.hook_type}</Chip>}
+                {draft.score != null && <Score value={draft.score} scale="draft" />}
                 <span className={overLimit ? "mono over" : "mono"}>{length}/{MAX_CHARS}</span>
                 {draft.media_query && <MediaIcon kind={draft.media_kind} />}
-                {draft.status === "approved" && <span className="mono">approved</span>}
+                {draft.status === "approved" && <StatusChip status="done" label="Approved" />}
               </span>
               <DraftActions
                 choosing={choosing}

@@ -1,6 +1,9 @@
 import { useState } from "react";
 
 import type { Rule, RuleStatus } from "../api";
+import { Button } from "../ui/Button";
+import { Textarea } from "../ui/Field";
+import { Switch } from "../ui/Switch";
 
 type Props = {
   rule: Rule;
@@ -28,7 +31,7 @@ export function RuleRow({ rule, candidate = false, onChange }: Props) {
             {rule.text}
           </button>
         ) : (
-          <textarea
+          <Textarea
             className="rule-edit"
             value={draft}
             autoFocus
@@ -52,17 +55,14 @@ export function RuleRow({ rule, candidate = false, onChange }: Props) {
       </div>
       {candidate ? (
         <div className="rule-actions">
-          <button type="button" className="chip-btn strong" onClick={() => onChange({ status: "active" })}>Keep</button>
-          <button type="button" className="chip-btn" onClick={() => onChange({ status: "retired" })}>Dismiss</button>
+          <Button size="sm" variant="primary" onClick={() => onChange({ status: "active" })}>Keep</Button>
+          <Button size="sm" onClick={() => onChange({ status: "retired" })}>Dismiss</Button>
         </div>
       ) : (
-        <button
-          type="button"
-          role="switch"
-          className="switch"
-          aria-checked={rule.status === "active"}
-          aria-label={`${rule.status === "active" ? "Turn off" : "Turn on"}: ${rule.text}`}
-          onClick={() => onChange({ status: rule.status === "active" ? "retired" : "active" })}
+        <Switch
+          checked={rule.status === "active"}
+          label={`${rule.status === "active" ? "Turn off" : "Turn on"}: ${rule.text}`}
+          onChange={(on) => onChange({ status: on ? "active" : "retired" })}
         />
       )}
     </li>
