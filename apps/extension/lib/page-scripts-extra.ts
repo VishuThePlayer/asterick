@@ -490,14 +490,15 @@ export function pageInspectDesign(): PageResult {
 
 /**
  * Read X (Twitter) posts from the current timeline/profile/search page as structured JSON.
- * Read-only: scrolls the page `scrolls` times and accumulates posts by status ID (the timeline is virtualised).
+ * Read-only and synchronous: optionally scrolls one screen, then returns the posts currently rendered. The
+ * extension calls it repeatedly and waits in between, because pages in background tabs have their timers
+ * throttled to about one a minute, which made in-page waiting time out.
  * Relies only on what X keeps for accessibility (article elements, aria-labels, lang attributes) and on
  * permalinks, not on data-testid markers, which X removed in December 2026. Creation time is decoded from
  * the status ID (a Snowflake: milliseconds since the Twitter epoch in the high bits).
  */
-export async function pageXTimeline(scrolls: number): Promise<PageResult> {
+export function pageXTimeline(scrollFirst: boolean): PageResult {
   const TWITTER_EPOCH_MS = 1288834974657n;
-  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   const countFrom = (label: string): number | null => {
     const match = label.replace(/,/g, '').match(/^(\d+(?:\.\d+)?)\s*([KkMm])?/);
     if (!match) return null;
@@ -581,17 +582,8 @@ export async function pageXTimeline(scrolls: number): Promise<PageResult> {
   const loginWall = () => /Sign in to X|Log in to X|Something went wrong. Try reloading|Rate limit exceeded/i.test(document.body?.innerText.slice(0, 3000) ?? '');
   if (!/(^|\.)x\.com$|(^|\.)twitter\.com$/.test(location.hostname)) return { ok: false, text: `Not an X page (${location.href}). Navigate to an x.com profile, search or timeline first.` };
   if (loginWall()) return { ok: false, text: 'X shows a login wall, error or rate-limit notice. Stop and back off.' };
+  if (scrollFirst) window.scrollBy({ top: window.innerHeight * 1.6, behavior: 'instant' as ScrollBehavior });
   collect();
-  const rounds = Math.min(10, Math.max(0, Math.floor(scrolls)));
-  let stale = 0;
-  for (let i = 0; i < rounds && stale < 2; i += 1) {
-    const before = out.size;
-    window.scrollBy({ top: window.innerHeight * 1.6, behavior: 'instant' as ScrollBehavior });
-    await wait(1800 + Math.random() * 1200);
-    collect();
-    if (loginWall()) break;
-    stale = out.size === before ? stale + 1 : 0;
-  }
   const followersText = [...document.querySelectorAll('a[href$="/verified_followers"], a[href$="/followers"]')]
     .map(a => (a.textContent ?? '').trim()).find(t => /Followers/i.test(t)) ?? '';
   const payload = {

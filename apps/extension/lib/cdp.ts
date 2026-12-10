@@ -35,6 +35,16 @@ async function ensureAttached(tabId: number) {
 export const isAttached = (tabId: number) => attached.has(tabId);
 
 /**
+ * Chrome freezes pages in background tabs after a few minutes, and script injection into a frozen
+ * page waits until it thaws. Mark the page active so reads of a background tab return promptly.
+ */
+export async function wakePage(tabId: number) {
+  if (!cdpAvailable()) return;
+  await ensureAttached(tabId);
+  await chrome.debugger.sendCommand({ tabId }, 'Page.setWebLifecycleState', { state: 'active' }).catch(() => undefined);
+}
+
+/**
  * Addresses a tab's page asked to open in a new window or tab, newest last. The browser blocks
  * these requests for background tabs, so the click handler opens the address itself.
  */
