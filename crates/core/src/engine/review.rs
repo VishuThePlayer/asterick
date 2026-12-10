@@ -1,0 +1,210 @@
+//! The reviewer call and how its scores combine.
+
+use std::fmt::Write as _;
+
+use serde::Deserialize;
+
+use super::write::{Version, WriteError, complete_json};
+use crate::model::{self, Message, ModelClient};
+
+const REVIEWER: &str = include_str!("../../prompts/reviewer.md");
+const REVIEWER_TOKENS: u32 = 900;
+/// Below this a draft is dropped whatever its other scores: invented facts are never worth it.
+const GROUNDING_GATE: u8 = 7;
+const SPECIFICITY_GATE: u8 = 5;
+/// A post strangers cannot follow gets no engagement however clever it is.
+const CONTEXT_GATE: u8 = 6;
+/// Media is kept only when the reviewer calls it a banger; otherwise the post goes out as text.
+pub const MEDIA_GATE: u8 = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Scores {
+    pub hook: u8,
+    pub specificity: u8,
+    pub context: u8,
+    pub voice: u8,
+    pub replyability: u8,
+    pub grounding: u8,
+    #[serde(default)]
+    pub media: u8,
+}
+
+impl Scores {
+    /// Weighted 0–10, or `None` when a gate fails. Hook and replyability weigh most because X
+    /// ranks on predicted replies, quotes and shares. A reply or quote shows its source post right
+    /// next to it, so `standalone` posts alone must explain themselves.
+    #[must_use]
+    pub fn total(self, standalone: bool) -> Option<f64> {
+        if self.grounding < GROUNDING_GATE
+            || self.specificity < SPECIFICITY_GATE
+            || (standalone && self.context < CONTEXT_GATE)
+        {
+            return None;
+        }
+        Some(
+            0.25 * f64::from(self.hook)
+                + 0.25 * f64::from(self.replyability)
+                + 0.20 * f64::from(self.context)
+                + 0.15 * f64::from(self.voice)
+                + 0.15 * f64::from(self.specificity),
+        )
+    }
+
+    fn in_range(self) -> bool {
+        [
+            self.hook,
+            self.specificity,
+            self.context,
+            self.voice,
+            self.replyability,
+            self.grounding,
+            self.media,
+        ]
+        .into_iter()
+        .all(|score| score <= 10)
+    }
+}
+
+impl std::fmt::Display for Scores {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "hook {} specificity {} context {} voice {} replyability {} grounding {}",
+            self.hook,
+            self.specificity,
+            self.context,
+            self.voice,
+            self.replyability,
+            self.grounding
+        )
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Review {
+    pub index: usize,
+    #[serde(flatten)]
+    pub scores: Scores,
+    #[serde(default)]
+    pub fix: String,
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    reviews: Vec<Review>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReviewError {
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    #[error("the reviewer did not score every draft exactly once")]
+    WrongDrafts,
+    #[error("the reviewer gave a score outside 0-10")]
+    OutOfRange,
+}
+
+impl From<model::CompleteError> for ReviewError {
+    fn from(error: model::CompleteError) -> Self {
+        Self::Write(WriteError::Model(error))
+    }
+}
+
+/// Scores `versions` in one call: models judge relative quality better than absolute.
+pub async fn review(
+    model: &dyn ModelClient,
+    material: &str,
+    versions: &[Version],
+) -> Result<Vec<Review>, ReviewError> {
+    let mut prompt = format!("SOURCE\n{material}\n");
+    for (index, version) in versions.iter().enumerate() {
+        let media = match version.media.kind {
+            super::write::MediaKind::None => "none".to_owned(),
+            kind => format!(
+                "{kind:?} \"{}\" ({})",
+                version.media.query, version.media.why
+            ),
+        };
+        let _ = write!(
+            prompt,
+            "\nDRAFT {index} [{}]\n{}\nMEDIA: {media}\n",
+            version.format, version.text
+        );
+    }
+    let messages = [
+        Message::System {
+            content: REVIEWER.to_owned(),
+        },
+        Message::User { content: prompt },
+    ];
+    let reply: Reply = complete_json(model, &messages, REVIEWER_TOKENS).await?;
+    validate(reply.reviews, versions.len())
+}
+
+/// Keeps one in-range review per draft. Drafts the reviewer skipped are left unreviewed and
+/// later dropped; the call only fails when nothing usable came back.
+fn validate(reviews: Vec<Review>, expected: usize) -> Result<Vec<Review>, ReviewError> {
+    let mut kept: Vec<Review> = Vec::new();
+    for review in reviews {
+        if review.index < expected
+            && review.scores.in_range()
+            && !kept.iter().any(|other| other.index == review.index)
+        {
+            kept.push(review);
+        }
+    }
+    if kept.is_empty() {
+        return Err(ReviewError::WrongDrafts);
+    }
+    kept.sort_by_key(|review| review.index);
+    Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::write::parse;
+    use super::*;
+
+    fn scores(grounding: u8, specificity: u8) -> Scores {
+        Scores {
+            context: 8,
+            hook: 8,
+            specificity,
+            voice: 8,
+            replyability: 8,
+            grounding,
+            media: 0,
+        }
+    }
+
+    #[test]
+    fn gates_drop_ungrounded_or_generic_drafts() {
+        assert_eq!(scores(6, 9).total(true), None);
+        assert_eq!(scores(9, 4).total(true), None);
+        let total = scores(9, 9).total(true).unwrap();
+        assert!((total - 8.15).abs() < 1e-9);
+        let lost = Scores {
+            context: 5,
+            ..scores(9, 9)
+        };
+        assert_eq!(lost.total(true), None);
+        assert!(lost.total(false).is_some());
+    }
+
+    #[test]
+    fn reviews_must_cover_each_draft_once() {
+        let reply = r#"{"reviews":[
+            {"index":1,"hook":7,"specificity":8,"context":7,"voice":6,"replyability":7,"grounding":9,"fix":""},
+            {"index":0,"hook":5,"specificity":6,"context":7,"voice":6,"replyability":4,"grounding":9,"fix":"x"}]}"#;
+        let parsed: Reply = parse(reply).unwrap();
+        let reviews = validate(parsed.reviews, 2).unwrap();
+        assert_eq!(reviews[0].fix, "x");
+
+        let parsed: Reply = parse(reply).unwrap();
+        assert_eq!(validate(parsed.reviews, 1).unwrap().len(), 1);
+        assert!(matches!(
+            validate(Vec::new(), 2),
+            Err(ReviewError::WrongDrafts)
+        ));
+    }
+}
