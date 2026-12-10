@@ -1,0 +1,187 @@
+mod config;
+mod error;
+mod routes;
+mod scheduler;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use harness_core::agent::Agent;
+use harness_core::bridge::BridgeClient;
+use harness_core::context::Budget;
+use harness_core::model::{GatedModel, ModelClient, OpenAiClient};
+use harness_core::store::Store;
+use harness_core::tools::{
+    DraftStory, Drafts, NewsTop, PostStats, RememberRule, SaveDraft, ToolRegistry, WebSearch,
+    XReadTimeline,
+};
+use harness_core::xlab::X_MANAGER_PROMPT;
+use harness_core::xlab::publish::IntentPublisher;
+use tracing_subscriber::EnvFilter;
+
+use crate::config::Config;
+use crate::routes::AppState;
+
+/// Pause between generations so the laptop GPU recovers; see `GatedModel`.
+const MODEL_PAUSE: Duration = Duration::from_secs(15);
+
+/// How often the learning review checks for enough new decisions to learn from.
+const LEARNING_EVERY: Duration = Duration::from_mins(30);
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let config_path = std::env::args_os()
+        .nth(1)
+        .map_or_else(|| PathBuf::from("harness.toml"), PathBuf::from);
+    let config = Config::load(&config_path)?;
+
+    if let Some(parent) = config.database.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let store = Store::open(&config.database)
+        .with_context(|| format!("opening {}", config.database.display()))?;
+
+    // The X Manager conversation always exists; the UI pins it.
+    store.x_manager_session().await?;
+
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("harness/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .build()?;
+    let model = OpenAiClient::new(
+        http.clone(),
+        &config.model.base_url,
+        &config.model.name,
+        config.model.api_key()?,
+    );
+    let model = if config.model.thinking {
+        model
+    } else {
+        model.without_thinking()
+    };
+    let bridge = BridgeClient::new(http.clone(), &config.bridge.endpoint);
+    if let Some(every) = config.x.refresh_every() {
+        tokio::spawn(scheduler::own_posts_loop(
+            bridge.clone(),
+            store.clone(),
+            config.x.handle.clone(),
+            every,
+        ));
+    }
+    tokio::spawn(scheduler::ingest_loop(
+        store.clone(),
+        http.clone(),
+        bridge.clone(),
+        config.engine.sources(),
+    ));
+
+    // Every caller shares one gate: one generation at a time, with a pause after each.
+    let model: Arc<dyn ModelClient> = Arc::new(GatedModel::new(Arc::new(model), MODEL_PAUSE));
+
+    if let Some(every) = config.engine.draft_every() {
+        tokio::spawn(scheduler::engine_loop(
+            model.clone(),
+            store.clone(),
+            http.clone(),
+            every,
+        ));
+    }
+
+    tokio::spawn(scheduler::learning_loop(
+        model.clone(),
+        store.clone(),
+        config.x.handle.clone(),
+        LEARNING_EVERY,
+    ));
+    let (agent, x_agent) = agents(&config, &model, &store, &bridge, &http);
+    let app = routes::router(
+        AppState {
+            agent: Arc::new(agent),
+            x_agent: Arc::new(x_agent),
+            publisher: Arc::new(IntentPublisher),
+            handle: config.x.handle.as_str().into(),
+            bridge,
+            http,
+            model_url: config.model.base_url.as_str().into(),
+        },
+        &config.web_dir,
+    );
+
+    let listener = tokio::net::TcpListener::bind(config.bind)
+        .await
+        .with_context(|| format!("binding {}", config.bind))?;
+    tracing::info!(address = %config.bind, model = config.model.name, "harness listening");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+/// The general chat agent and the X Manager agent: same model and store, different tools and
+/// prompts.
+fn agents(
+    config: &Config,
+    model: &Arc<dyn ModelClient>,
+    store: &Store,
+    bridge: &BridgeClient,
+    http: &reqwest::Client,
+) -> (Agent, Agent) {
+    let mut tools = ToolRegistry::default();
+    tools.register(Arc::new(WebSearch::new(bridge.clone())));
+    tools.register(Arc::new(XReadTimeline::new(bridge.clone(), store.clone())));
+    tools.register(Arc::new(SaveDraft::new(store.clone())));
+
+    let mut x_tools = ToolRegistry::default();
+    x_tools.register(Arc::new(WebSearch::new(bridge.clone())));
+    x_tools.register(Arc::new(XReadTimeline::new(bridge.clone(), store.clone())));
+    x_tools.register(Arc::new(NewsTop::new(store.clone())));
+    x_tools.register(Arc::new(DraftStory::new(
+        model.clone(),
+        http.clone(),
+        store.clone(),
+    )));
+    x_tools.register(Arc::new(Drafts::new(store.clone())));
+    x_tools.register(Arc::new(PostStats::new(
+        store.clone(),
+        config.x.handle.clone(),
+    )));
+    x_tools.register(Arc::new(RememberRule::new(store.clone())));
+
+    let budget = Budget {
+        window: config.model.window,
+        output: config.model.output,
+    };
+    let agent = Agent {
+        model: model.clone(),
+        tools,
+        store: store.clone(),
+        system_prompt: config.system_prompt.clone(),
+        budget,
+        max_steps: config.model.max_steps,
+    };
+    let x_agent = Agent {
+        model: model.clone(),
+        tools: x_tools,
+        store: store.clone(),
+        system_prompt: X_MANAGER_PROMPT.to_owned(),
+        budget,
+        max_steps: config.model.max_steps,
+    };
+    (agent, x_agent)
+}
+
+async fn shutdown_signal() {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::error!(%error, "cannot listen for shutdown signal; stop the process to exit");
+        std::future::pending::<()>().await;
+    }
+}

@@ -1,0 +1,345 @@
+//! The agent loop: render context, call the model, run requested tools, repeat.
+
+use std::sync::Arc;
+
+use futures_util::StreamExt;
+use serde::Serialize;
+use tokio::sync::mpsc;
+
+use crate::context::{self, Budget};
+use crate::model::{
+    ChatEvent, ChatRequest, FinishReason, Message, ModelClient, ModelError, Source,
+};
+use crate::store::{SessionId, Store, StoreError};
+use crate::tools::{Dispatched, ToolRegistry};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentEvent {
+    TextDelta {
+        text: String,
+    },
+    ToolStarted {
+        id: String,
+        name: String,
+        /// The raw JSON arguments, so the UI can show what the tool was asked.
+        arguments: String,
+    },
+    ToolFinished {
+        id: String,
+        ok: bool,
+        output: String,
+        sources: Vec<Source>,
+    },
+    Finished,
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AgentError {
+    #[error(transparent)]
+    Model(#[from] ModelError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("the model returned an empty response")]
+    EmptyResponse,
+    #[error("the response was cut off at the output limit")]
+    OutputTruncated,
+    #[error("stopped after {0} steps without finishing")]
+    StepLimit(u32),
+    #[error("the client disconnected")]
+    Disconnected,
+}
+
+enum Step {
+    Continue,
+    Finished,
+}
+
+pub struct Agent {
+    pub model: Arc<dyn ModelClient>,
+    pub tools: ToolRegistry,
+    pub store: Store,
+    pub system_prompt: String,
+    pub budget: Budget,
+    pub max_steps: u32,
+}
+
+impl Agent {
+    /// Runs until the model answers without calling tools. Every message is appended to the
+    /// session log as it is produced, so an interrupted run loses nothing already done.
+    /// `note` is appended to the system prompt for this run only, such as a state brief
+    /// computed from the database.
+    pub async fn run(
+        &self,
+        session: SessionId,
+        note: &str,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(), AgentError> {
+        let system = if note.is_empty() {
+            self.system_prompt.clone()
+        } else {
+            [self.system_prompt.as_str(), "\n\n", note].concat()
+        };
+        for _ in 0..self.max_steps {
+            if let Step::Finished = self.step(session, &system, events).await? {
+                return emit(events, AgentEvent::Finished).await;
+            }
+        }
+        Err(AgentError::StepLimit(self.max_steps))
+    }
+
+    async fn step(
+        &self,
+        session: SessionId,
+        system: &str,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<Step, AgentError> {
+        let log = self.store.session_messages(session).await?;
+        let messages = context::render(system, &log, self.budget);
+        let specs = self.tools.specs();
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &specs,
+            max_tokens: self.budget.output,
+            json: false,
+        };
+        let mut stream = self.model.chat(request).await?;
+
+        let mut text = String::new();
+        let mut calls = Vec::new();
+        while let Some(event) = stream.next().await {
+            match event? {
+                ChatEvent::TextDelta(delta) => {
+                    text.push_str(&delta);
+                    emit(events, AgentEvent::TextDelta { text: delta }).await?;
+                }
+                ChatEvent::ToolCall(call) => calls.push(call),
+                ChatEvent::Done { finish, usage } => {
+                    if let Some(usage) = usage {
+                        self.store.record_usage(session, usage).await?;
+                    }
+                    if finish == FinishReason::Length {
+                        return Err(AgentError::OutputTruncated);
+                    }
+                    break;
+                }
+            }
+        }
+        if text.is_empty() && calls.is_empty() {
+            return Err(AgentError::EmptyResponse);
+        }
+
+        let reply = Message::Assistant {
+            content: text,
+            tool_calls: calls.clone(),
+        };
+        self.store.append(session, reply).await?;
+        if calls.is_empty() {
+            return Ok(Step::Finished);
+        }
+
+        for call in calls {
+            emit(
+                events,
+                AgentEvent::ToolStarted {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                },
+            )
+            .await?;
+            let Dispatched { ok, output } = self.tools.dispatch(&call).await;
+            emit(
+                events,
+                AgentEvent::ToolFinished {
+                    id: call.id.clone(),
+                    ok,
+                    output: output.text.clone(),
+                    sources: output.sources.clone(),
+                },
+            )
+            .await?;
+            self.store
+                .append(
+                    session,
+                    Message::Tool {
+                        tool_call_id: call.id,
+                        content: output.text,
+                        sources: output.sources,
+                    },
+                )
+                .await?;
+        }
+        Ok(Step::Continue)
+    }
+}
+
+async fn emit(events: &mpsc::Sender<AgentEvent>, event: AgentEvent) -> Result<(), AgentError> {
+    events
+        .send(event)
+        .await
+        .map_err(|_| AgentError::Disconnected)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use futures_util::stream;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::model::{ChatStream, ToolCall, ToolSpec};
+    use crate::tools::{Tool, ToolError, ToolOutput};
+
+    /// Replays one scripted response per request.
+    struct Scripted(Mutex<Vec<Vec<ChatEvent>>>);
+
+    #[async_trait]
+    impl ModelClient for Scripted {
+        async fn chat(&self, _: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            let mut script = self.0.lock().unwrap();
+            let events = script.remove(0);
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
+    }
+
+    struct Clock;
+
+    #[async_trait]
+    impl Tool for Clock {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "clock",
+                description: "Current time.",
+                parameters: json!({}),
+            }
+        }
+
+        async fn call(&self, _: Value) -> Result<ToolOutput, ToolError> {
+            Ok(String::from("12:00").into())
+        }
+    }
+
+    fn done(finish: FinishReason) -> ChatEvent {
+        ChatEvent::Done {
+            finish,
+            usage: None,
+        }
+    }
+
+    async fn setup(script: Vec<Vec<ChatEvent>>) -> (Agent, SessionId) {
+        let store = Store::open_in_memory().unwrap();
+        let session = store.create_session().await.unwrap();
+        store
+            .append(
+                session,
+                Message::User {
+                    content: "time?".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let mut tools = ToolRegistry::default();
+        tools.register(Arc::new(Clock));
+        let agent = Agent {
+            model: Arc::new(Scripted(Mutex::new(script))),
+            tools,
+            store,
+            system_prompt: "be brief".into(),
+            budget: Budget {
+                window: 4_000,
+                output: 500,
+            },
+            max_steps: 4,
+        };
+        (agent, session)
+    }
+
+    async fn collect(
+        agent: &Agent,
+        session: SessionId,
+    ) -> (Result<(), AgentError>, Vec<AgentEvent>) {
+        let (sender, mut receiver) = mpsc::channel(32);
+        let result = agent.run(session, "", &sender).await;
+        drop(sender);
+        let mut events = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            events.push(event);
+        }
+        (result, events)
+    }
+
+    #[tokio::test]
+    async fn calls_a_tool_then_answers() {
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "clock".into(),
+            arguments: "{}".into(),
+        };
+        let (agent, session) = setup(vec![
+            vec![ChatEvent::ToolCall(call), done(FinishReason::ToolCalls)],
+            vec![
+                ChatEvent::TextDelta("It is 12:00.".into()),
+                done(FinishReason::Stop),
+            ],
+        ])
+        .await;
+
+        let (result, events) = collect(&agent, session).await;
+        result.unwrap();
+        assert_eq!(
+            events,
+            vec![
+                AgentEvent::ToolStarted {
+                    id: "c1".into(),
+                    name: "clock".into(),
+                    arguments: "{}".into(),
+                },
+                AgentEvent::ToolFinished {
+                    id: "c1".into(),
+                    ok: true,
+                    output: "12:00".into(),
+                    sources: Vec::new(),
+                },
+                AgentEvent::TextDelta {
+                    text: "It is 12:00.".into()
+                },
+                AgentEvent::Finished,
+            ]
+        );
+        let log = agent.store.session_messages(session).await.unwrap();
+        assert_eq!(
+            log[2],
+            Message::Tool {
+                tool_call_id: "c1".into(),
+                content: "12:00".into(),
+                sources: Vec::new(),
+            }
+        );
+        assert_eq!(log.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn empty_and_truncated_responses_are_errors() {
+        let (agent, session) = setup(vec![vec![done(FinishReason::Stop)]]).await;
+        assert!(matches!(
+            collect(&agent, session).await.0,
+            Err(AgentError::EmptyResponse)
+        ));
+
+        let (agent, session) = setup(vec![vec![
+            ChatEvent::TextDelta("a".into()),
+            done(FinishReason::Length),
+        ]])
+        .await;
+        assert!(matches!(
+            collect(&agent, session).await.0,
+            Err(AgentError::OutputTruncated)
+        ));
+    }
+}
