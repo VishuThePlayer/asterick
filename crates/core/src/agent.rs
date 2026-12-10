@@ -128,6 +128,9 @@ impl Agent {
                 }
             }
         }
+        // Release the model before running tools: a tool that writes with the model itself
+        // (draft_story) would otherwise wait forever on the one-generation-at-a-time gate.
+        drop(stream);
         if text.is_empty() && calls.is_empty() {
             return Err(AgentError::EmptyResponse);
         }
@@ -322,6 +325,72 @@ mod tests {
             }
         );
         assert_eq!(log.len(), 4);
+    }
+
+    /// A tool that generates with the same model, like `draft_story`.
+    struct Writer(Arc<dyn ModelClient>);
+
+    #[async_trait]
+    impl Tool for Writer {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "writer",
+                description: "Writes with the model.",
+                parameters: json!({}),
+            }
+        }
+
+        async fn call(&self, _: Value) -> Result<ToolOutput, ToolError> {
+            let messages = [Message::User {
+                content: "write".into(),
+            }];
+            let request = ChatRequest {
+                messages: &messages,
+                tools: &[],
+                max_tokens: 10,
+                json: false,
+            };
+            let mut stream = self.0.chat(request).await.unwrap();
+            let mut text = String::new();
+            while let Some(event) = stream.next().await {
+                if let Ok(ChatEvent::TextDelta(delta)) = event {
+                    text.push_str(&delta);
+                }
+            }
+            Ok(text.into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tool_can_use_the_gated_model_the_agent_uses() {
+        let call = ToolCall {
+            id: "w1".into(),
+            name: "writer".into(),
+            arguments: "{}".into(),
+        };
+        let scripted = Scripted(Mutex::new(vec![
+            vec![ChatEvent::ToolCall(call), done(FinishReason::ToolCalls)],
+            vec![
+                ChatEvent::TextDelta("a draft".into()),
+                done(FinishReason::Stop),
+            ],
+            vec![
+                ChatEvent::TextDelta("Done.".into()),
+                done(FinishReason::Stop),
+            ],
+        ]));
+        let gated: Arc<dyn ModelClient> = Arc::new(crate::model::GatedModel::new(
+            Arc::new(scripted),
+            std::time::Duration::from_millis(1),
+        ));
+        let (mut agent, session) = setup(Vec::new()).await;
+        agent.model = Arc::clone(&gated);
+        agent.tools.register(Arc::new(Writer(gated)));
+
+        let finished =
+            tokio::time::timeout(std::time::Duration::from_secs(5), collect(&agent, session)).await;
+        let (result, _) = finished.expect("the agent deadlocked on the model gate");
+        result.unwrap();
     }
 
     #[tokio::test]
