@@ -487,3 +487,126 @@ export function pageInspectDesign(): PageResult {
   out.push('## Stack hints', ...(hints.length ? hints : ['(none)']), '## Stylesheets', ...sheets.slice(0, 15), '## Scripts', ...scripts.slice(0, 25));
   return { ok: true, text: out.join('\n').slice(0, 30000) };
 }
+
+/**
+ * Read X (Twitter) posts from the current timeline/profile/search page as structured JSON.
+ * Read-only: scrolls the page `scrolls` times and accumulates posts by status ID (the timeline is virtualised).
+ * Relies only on what X keeps for accessibility (article elements, aria-labels, lang attributes) and on
+ * permalinks, not on data-testid markers, which X removed in December 2026. Creation time is decoded from
+ * the status ID (a Snowflake: milliseconds since the Twitter epoch in the high bits).
+ */
+export async function pageXTimeline(scrolls: number): Promise<PageResult> {
+  const TWITTER_EPOCH_MS = 1288834974657n;
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const countFrom = (label: string): number | null => {
+    const match = label.replace(/,/g, '').match(/^(\d+(?:\.\d+)?)\s*([KkMm])?/);
+    if (!match) return null;
+    const n = Number(match[1]);
+    const unit = (match[2] ?? '').toLowerCase();
+    return Math.round(unit === 'k' ? n * 1e3 : unit === 'm' ? n * 1e6 : n);
+  };
+  const createdAt = (id: string) => {
+    try { return new Date(Number((BigInt(id) >> 22n) + TWITTER_EPOCH_MS)).toISOString(); } catch { return null; }
+  };
+  type XPost = {
+    id: string; url: string; handle: string; author: string; created_at: string | null; text: string;
+    replies: number | null; reposts: number | null; likes: number | null; bookmarks: number | null; views: number | null;
+    media_type: 'none' | 'image' | 'video' | 'gif' | 'card'; has_link: boolean; is_pinned: boolean; is_repost: boolean;
+    reposted_by: string | null; is_reply: boolean; quoted_id: string | null; is_ad: boolean;
+  };
+  const out = new Map<string, XPost>();
+  /** True when `el` sits inside a quoted post nested within `article` (X may also wrap whole posts in links). */
+  const inQuote = (article: Element, el: Element) => {
+    const quote = el.closest('div[role="link"]');
+    return quote !== null && quote !== article && article.contains(quote);
+  };
+  const textOf = (block: Element | undefined) => {
+    let text = '';
+    const walk = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) text += node.textContent ?? '';
+      else if (node instanceof HTMLImageElement) text += node.alt ?? '';
+      else if (node instanceof HTMLElement && node.tagName === 'BR') text += '\n';
+      else node.childNodes.forEach(walk);
+    };
+    if (block) walk(block);
+    return text.trim();
+  };
+  const collect = () => {
+    for (const article of document.querySelectorAll<HTMLElement>('article')) {
+      const own = <T extends Element>(selector: string) => [...article.querySelectorAll<T>(selector)].filter(el => !inQuote(article, el));
+      const permalink = own<HTMLAnchorElement>('a[href*="/status/"]')
+        .map(a => a.getAttribute('href') ?? '')
+        .map(href => href.match(/^\/([^/]+)\/status\/(\d+)$/))
+        .find(Boolean);
+      if (!permalink) continue;
+      const handle = permalink[1] ?? '';
+      const id = permalink[2] ?? '';
+      const head = (article.innerText ?? '').slice(0, 300);
+      const counts: Record<string, number | null> = {};
+      for (const el of own('[aria-label]')) {
+        const label = el.getAttribute('aria-label') ?? '';
+        const kind = /repl(y|ies)\b/i.test(label) ? 'replies' : /repost/i.test(label) ? 'reposts'
+          : /\blikes?\b/i.test(label) ? 'likes' : /bookmark/i.test(label) ? 'bookmarks' : /\bviews?\b/i.test(label) ? 'views' : null;
+        const value = countFrom(label);
+        if (kind && value !== null && counts[kind] === undefined) counts[kind] = value;
+      }
+      const textBlock = own('[lang]')[0];
+      const author = own<HTMLAnchorElement>(`a[href="/${handle}"]`).map(a => (a.textContent ?? '').trim()).find(t => t && !t.startsWith('@')) ?? '';
+      const images = own<HTMLImageElement>('img').map(img => img.getAttribute('src') ?? '');
+      const videos = own<HTMLVideoElement>('video');
+      const media_type: XPost['media_type'] = videos.some(v => /tweet_video/.test(v.getAttribute('src') ?? v.poster ?? '')) ? 'gif'
+        : videos.length ? 'video' : images.some(src => /pbs\.twimg\.com\/media\//.test(src)) ? 'image'
+        : images.some(src => /card_img/.test(src)) ? 'card' : 'none';
+      const quotedHref = [...article.querySelectorAll('div[role="link"] a[href*="/status/"]')].map(a => a.getAttribute('href') ?? '')[0] ?? '';
+      const repostLine = head.split('\n').find(line => /\breposted$/i.test(line.trim())) ?? null;
+      const post: XPost = {
+        id, url: `https://x.com/${handle}/status/${id}`, handle, author,
+        created_at: createdAt(id),
+        text: textOf(textBlock),
+        replies: counts.replies ?? null, reposts: counts.reposts ?? null, likes: counts.likes ?? null,
+        bookmarks: counts.bookmarks ?? null, views: counts.views ?? null,
+        media_type,
+        has_link: !!textBlock?.querySelector('a[href^="http"]') || media_type === 'card',
+        is_pinned: /(^|\n)Pinned(\n|$)/.test(head),
+        is_repost: repostLine !== null,
+        reposted_by: repostLine ? repostLine.replace(/\s*reposted$/i, '').trim() : null,
+        is_reply: /Replying to/i.test(head),
+        quoted_id: quotedHref.match(/\/status\/(\d+)/)?.[1] ?? null,
+        is_ad: /(^|\n)(Ad|Promoted)(\n|$)/.test(head),
+      };
+      const previous = out.get(id);
+      if (!previous || (post.views ?? -1) >= (previous.views ?? -1)) out.set(id, post);
+    }
+  };
+  const loginWall = () => /Sign in to X|Log in to X|Something went wrong. Try reloading|Rate limit exceeded/i.test(document.body?.innerText.slice(0, 3000) ?? '');
+  if (!/(^|\.)x\.com$|(^|\.)twitter\.com$/.test(location.hostname)) return { ok: false, text: `Not an X page (${location.href}). Navigate to an x.com profile, search or timeline first.` };
+  if (loginWall()) return { ok: false, text: 'X shows a login wall, error or rate-limit notice. Stop and back off.' };
+  collect();
+  const rounds = Math.min(10, Math.max(0, Math.floor(scrolls)));
+  let stale = 0;
+  for (let i = 0; i < rounds && stale < 2; i += 1) {
+    const before = out.size;
+    window.scrollBy({ top: window.innerHeight * 1.6, behavior: 'instant' as ScrollBehavior });
+    await wait(1800 + Math.random() * 1200);
+    collect();
+    if (loginWall()) break;
+    stale = out.size === before ? stale + 1 : 0;
+  }
+  const followersText = [...document.querySelectorAll('a[href$="/verified_followers"], a[href$="/followers"]')]
+    .map(a => (a.textContent ?? '').trim()).find(t => /Followers/i.test(t)) ?? '';
+  const payload = {
+    page: location.href,
+    captured_at: new Date().toISOString(),
+    profile_followers: followersText ? countFrom(followersText) : null,
+    stopped_by_wall: loginWall(),
+    posts: [...out.values()].filter(p => !p.is_ad),
+    // When nothing parses, report what the page contains so markup drift is visible.
+    ...(out.size === 0 ? {
+      diagnostics: {
+        articles: document.querySelectorAll('article').length,
+        status_links: document.querySelectorAll('a[href*="/status/"]').length,
+      },
+    } : {}),
+  };
+  return { ok: true, text: JSON.stringify(payload) };
+}

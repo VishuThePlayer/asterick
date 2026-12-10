@@ -3,7 +3,7 @@ import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { API_BASE, apiFetch } from './api';
 import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
-import { pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
+import { pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
 import { requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType } from './cdp';
 import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits } from './page-scripts';
 
@@ -33,6 +33,8 @@ const lastPageRead = new Map<number, { url: string; filter: string; text: string
 const justActed = new Set<string>();
 /** LinkedIn's rate limit is about the user's account, so it stays global across runs. */
 let lastLinkedIn = 0;
+/** X reads are rate-limited to protect the user's account (read-only, no bursts). */
+let lastXRead = 0;
 browser.tabs.onRemoved.addListener(tabId => { lastShotToCss.delete(tabId); lastPageRead.delete(tabId); });
 
 async function waitForLoad(tabId: number, timeoutMs = 20_000) {
@@ -573,6 +575,22 @@ export async function executeTool(request: BridgeRequest): Promise<BridgeRespons
           const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: pageSearchResults });
           result = (res?.result as PageResult | undefined) ?? { ok: false, text: '[]' };
         } finally { if (tab.id !== undefined) await browser.tabs.remove(tab.id).catch(() => undefined); }
+        break;
+      }
+      case 'x_read_timeline': {
+        // Read-only, in the run's own tab: optionally navigate, then scroll and parse posts. At most one read every 30 s.
+        const since = Date.now() - lastXRead;
+        if (since < 30_000) { result = { ok: false, text: `X reads are limited to one every 30 s (wait ${Math.ceil((30_000 - since) / 1000)} s).` }; break; }
+        lastXRead = Date.now();
+        const url = str('url');
+        if (url) {
+          if (!/^https:\/\/(www\.)?(x|twitter)\.com\//.test(url)) { result = { ok: false, text: 'x_read_timeline only opens x.com URLs.' }; break; }
+          const tabId = await ensureTab(context);
+          await browser.tabs.update(tabId, { url });
+          await waitForLoad(tabId, 20_000);
+          await sleep(3000);
+        }
+        result = await inPage(context, pageXTimeline as unknown as (n: number) => PageResult, [num('scrolls') ?? 4]);
         break;
       }
       case 'linkedin_search': {

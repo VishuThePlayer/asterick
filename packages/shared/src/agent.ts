@@ -17,6 +17,8 @@ export const BrowserToolNameSchema = z.enum([
   'reload_extension',
   /** Read one LinkedIn job-search page in the user's own signed-in browser (rate-limited, read-only). */
   'linkedin_search',
+  /** Read X (Twitter) posts with exact metrics from a profile/search/timeline page (rate-limited, read-only). */
+  'x_read_timeline',
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 
