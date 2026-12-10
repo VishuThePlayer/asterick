@@ -1,0 +1,22 @@
+{
+  "name": "@applyer/ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens.css": "./src/tokens.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "geist": "1.9.2"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vitest": "4.0.14"
+  }
+}

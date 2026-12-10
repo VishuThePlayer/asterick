@@ -1,0 +1,16 @@
+# Keep the build context small and keep secrets and runtime data out of images.
+**/node_modules
+**/.next
+**/.turbo
+**/.wxt
+**/.output
+.history
+.git
+.env
+*.log
+# Runtime data is mounted as a volume, never baked in (contains the vault, sessions, 100 MB cache).
+data
+# Windows-only local SearXNG install; Docker uses the official image instead.
+tools/searxng
+tools/searxng-venv
+docs

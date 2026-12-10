@@ -1,0 +1,16 @@
+# SearXNG settings for the Docker stack (the Windows install keeps using searxng-settings.yml).
+# Reachable only from the other containers; no port is published.
+use_default_settings: true
+general:
+  instance_name: "applyer-search"
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  secret_key: "0782de845f72f7c32399d1c0c30b86dae5a0c46014bd7459b924add994df65ec"
+  limiter: false
+  image_proxy: false
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json

@@ -1,0 +1,684 @@
+import { autocompleteQueries, diffPageRead, loadingNote, pickSuggestion, valueWasRejected, type BridgeRequest, type BridgeResponse } from '@applyer/shared';
+import { browser } from 'wxt/browser';
+import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
+import { API_BASE, apiFetch } from './api';
+import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
+import { pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
+import { canActOn, hostOf, logAction } from './allowed-sites';
+import { requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
+import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits, pageSensitiveField } from './page-scripts';
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Who is calling: every action runs in that run's own tab. */
+type RunContext = { runId: string; runTitle: string };
+
+/** The run's own tab, from the persistent registry (created in the background, or reopened if it was closed). */
+const ensureTab = (context: RunContext) => runTab(context.runId, context.runTitle);
+
+/** After tabs.update the tab can still report "complete" for the OLD page; wait for the switch first. */
+async function waitForChange(tabId: number, previousUrl: string | undefined, timeoutMs = 5_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const tab = await browser.tabs.get(tabId);
+    if (tab.status === 'loading' || (tab.url && tab.url !== previousUrl)) return;
+    await sleep(100);
+  }
+}
+
+/** Screenshot pixels → page (CSS) pixels for the last screenshot of each tab, so x/y clicks land right at 125%/150% zoom. */
+const lastShotToCss = new Map<number, number>();
+/** Previous read_page text per tab, to send only what changed when the same page is read again. */
+const lastPageRead = new Map<number, { url: string; filter: string; text: string }>();
+/** Runs whose last action was a click/navigation: a `wait` straight after one is pointless (they already wait). */
+const justActed = new Set<string>();
+/** LinkedIn's rate limit is about the user's account, so it stays global across runs. */
+let lastLinkedIn = 0;
+/** X reads are rate-limited to protect the user's account (read-only, no bursts). */
+let lastXRead = 0;
+browser.tabs.onRemoved.addListener(tabId => { lastShotToCss.delete(tabId); lastPageRead.delete(tabId); });
+
+async function waitForLoad(tabId: number, timeoutMs = 20_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const tab = await browser.tabs.get(tabId);
+    if (tab.status === 'complete') { await sleep(600); return; } // let SPA frameworks render
+    await sleep(250);
+  }
+}
+
+async function inPage<A extends unknown[]>(context: RunContext, func: (...args: A) => PageResult, args: A): Promise<PageResult> {
+  const tabId = await ensureTab(context);
+  try {
+    const [result] = await browser.scripting.executeScript({ target: { tabId }, func: func as (...args: unknown[]) => PageResult, args: args as unknown[] });
+    return (result?.result as PageResult | undefined) ?? { ok: false, text: 'Page script returned nothing.' };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/Cannot access|permission/i.test(message)) return { ok: false, text: 'No permission for this site. Ask the user to click "Allow on all sites" in the Applyer side panel.' };
+    return { ok: false, text: `Page script failed: ${message}` };
+  }
+}
+
+/** Viewport screenshot, downscaled to ~1100px wide JPEG to keep vision tokens low. */
+async function screenshot(context: RunContext, passive = false, targetRunId = ''): Promise<{ text: string; image?: string; ok: boolean }> {
+  // Live view: inspect the requested run's tab (or the most recent agent tab), never the user's own tabs.
+  const tabId = passive ? await runLiveTab(targetRunId || undefined) : await ensureTab(context);
+  if (tabId === null) return { ok: false, text: 'No agent tab is open.' };
+  const tab = await browser.tabs.get(tabId);
+  let dataUrl: string;
+  if (passive) {
+    // Never steal focus or attach the debugger just for a preview: use CDP only if an action already attached it.
+    if (isAttached(tabId)) dataUrl = await captureScreenshot(tabId, false);
+    else if (tab.active) dataUrl = await browser.tabs.captureVisibleTab(tab.windowId ?? browser.windows.WINDOW_ID_CURRENT, { format: 'jpeg', quality: 60 });
+    else return { ok: false, text: 'The agent tab is in the background right now.' };
+  } else {
+    // CDP captures a background tab too, so the run never has to bring its tab to the front.
+    await prepareTrustedInput(tabId).catch(() => undefined);
+    dataUrl = await captureScreenshot(tabId);
+  }
+  const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
+  // captureVisibleTab is in device pixels; clicks use CSS pixels. Read the page's CSS width.
+  const [viewport] = await browser.scripting.executeScript({ target: { tabId }, func: () => window.innerWidth }).catch(() => [undefined]);
+  const cssWidth = (viewport?.result as number | undefined) ?? bitmap.width;
+  const scale = Math.min(1, 1100 / bitmap.width);
+  const canvas = new OffscreenCanvas(Math.round(bitmap.width * scale), Math.round(bitmap.height * scale));
+  canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.6 });
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  lastShotToCss.set(tabId, cssWidth / canvas.width);
+  return { ok: true, text: `Screenshot ${canvas.width}x${canvas.height}. Give click x/y in THIS image's pixels; they are converted to page coordinates automatically.`, image: `data:image/jpeg;base64,${btoa(binary)}` };
+}
+
+type FormField = { selector?: string; ref?: string; value: string | boolean; kind?: 'text' | 'select' | 'check' | 'file' };
+
+const refSelector = (ref: string) => `[data-applyer-ref="${ref}"]`;
+
+type FieldState = { plainText: boolean; value: string };
+/** Is each selector a plain text input, and what does it show? With `blur`, the field first loses focus (autocompletes react to that). */
+async function fieldStates(context: RunContext, selectors: string[], blur = false): Promise<FieldState[]> {
+  const result = await inPage(context, pageFieldStates, [selectors, blur]);
+  try { return JSON.parse(result.text) as FieldState[]; } catch { return selectors.map(() => ({ plainText: false, value: '' })); }
+}
+
+/** Which text inputs refused the value just set (cleared or changed it) once they lost focus and the page reacted? */
+async function rejectedByField(context: RunContext, items: Array<{ selector: string; value: string }>): Promise<boolean[]> {
+  const selectors = items.map(item => item.selector);
+  await fieldStates(context, selectors, true);
+  await sleep(300);
+  const states = await fieldStates(context, selectors);
+  return items.map((item, index) => states[index]?.plainText === true && valueWasRejected(item.value, states[index]!.value));
+}
+
+/** Poll up to maxMs for the suggestion list an autocomplete shows under its input. */
+async function waitForSuggestions(context: RunContext, ref: string, maxMs = 2_500): Promise<Array<{ ref: string; text: string }>> {
+  const startedAt = Date.now();
+  let previous = '';
+  while (Date.now() - startedAt < maxMs) {
+    const found = await inPage(context, pageSuggestions, [ref]);
+    // The first rows are often a "loading" placeholder: return once the list is non-empty and unchanged for one more look.
+    if (found.ok && found.text === previous) { try { return JSON.parse(found.text) as Array<{ ref: string; text: string }>; } catch { /* keep waiting */ } }
+    previous = found.ok ? found.text : '';
+    await sleep(300);
+  }
+  return [];
+}
+
+/** Where to click for a ref, measured after the page has settled from any scrolling. */
+async function settledPoint(context: RunContext, ref: string): Promise<(PageResult & { x?: number; y?: number })> {
+  await inPage(context, pageLocate, [ref, null]);
+  await sleep(150);
+  return await inPage(context, pageLocate, [ref, null]) as PageResult & { x?: number; y?: number };
+}
+
+/**
+ * Autocomplete inputs only accept a value picked from their own suggestions and throw typed or
+ * programmatically set text away. Type like a person (real keystrokes), wait for the suggestions,
+ * pick the best match, and say truthfully what happened.
+ */
+async function typeAndPick(context: RunContext, ref: string, text: string): Promise<PageResult> {
+  const tabId = await ensureTab(context);
+  await prepareTrustedInput(tabId).catch(() => undefined);
+  let suggestionsSeen: string[] = [];
+  for (const query of autocompleteQueries(text)) {
+    const point = await settledPoint(context, ref);
+    if (!point.ok || point.x === undefined || point.y === undefined) return point;
+    await inPage(context, pageShowCursor, [point.x, point.y, `type ${query}`.slice(0, 30), true]);
+    try { await trustedClick(tabId, point.x, point.y); } catch { /* focusing below still works */ }
+    const focused = await inPage(context, pageFocusAndClear, [ref]);
+    if (!focused.ok) return { ok: false, text: `Could not focus ${ref} to type into it. Click it first.` };
+    try { await trustedType(tabId, query); }
+    catch (error) { return { ok: false, text: `Typing into ${ref} failed: ${error instanceof Error ? error.message : String(error)}` }; }
+    const suggestions = await waitForSuggestions(context, ref);
+    if (suggestions.length) {
+      suggestionsSeen = suggestions.map(suggestion => suggestion.text);
+      const chosen = suggestions[pickSuggestion(query, suggestionsSeen)]!;
+      const target = await settledPoint(context, chosen.ref);
+      if (target.ok && target.x !== undefined && target.y !== undefined) {
+        try { await trustedClick(tabId, target.x, target.y); }
+        catch { await inPage(context, pageClick, [chosen.ref, target.x, target.y]); }
+      }
+      // Let the field lose focus and the page react; the field may show a shorter form of the suggestion, so only "not empty" counts.
+      await fieldStates(context, [refSelector(ref)], true);
+      await sleep(300);
+      const [after] = await fieldStates(context, [refSelector(ref)]);
+      if (after && after.value.trim() !== '') return { ok: true, text: `Typed "${query}" and picked the suggestion "${chosen.text}".` };
+      continue;
+    }
+    const [rejected] = await rejectedByField(context, [{ selector: refSelector(ref), value: query }]);
+    if (!rejected) return { ok: true, text: `Typed "${query}" with real keystrokes; no suggestion list appeared and the field kept the text.` };
+  }
+  if (suggestionsSeen.length) return { ok: false, text: `Typed "${text}" into ${ref}; suggestions appeared (${suggestionsSeen.slice(0, 5).join(' | ')}) but picking one did not stay in the field. Try select_option with one of those exactly, or ask_user.` };
+  return { ok: false, text: `${ref} cleared the text "${text.slice(0, 60)}": it only accepts a value picked from its own suggestions, and none appeared for that text. Try a shorter text (for a location: the city only), or ask_user.` };
+}
+
+/** After text was set programmatically: if the input threw it away, type it for real instead (see typeAndPick). */
+async function retryIfRejected(context: RunContext, ref: string, text: string, firstTry: PageResult): Promise<PageResult> {
+  if (!/^r\d+$/.test(ref) || text.trim() === '') return firstTry;
+  const [rejected] = await rejectedByField(context, [{ selector: refSelector(ref), value: text }]);
+  return rejected ? typeAndPick(context, ref, text) : firstTry;
+}
+
+async function selectOption(context: RunContext, ref: string | null, selector: string | null, value: string): Promise<PageResult> {
+  // A plain text input (not a dropdown widget) with suggestions: type and pick, do not click around.
+  const target = ref ?? (selector ? (await inPage(context, pageRefFor, [selector])).text : '');
+  if (target && (await fieldStates(context, [refSelector(target)]))[0]?.plainText) return typeAndPick(context, target, value);
+  const tabId = await ensureTab(context);
+  await prepareTrustedInput(tabId).catch(() => undefined);
+  // Measure twice: the first call scrolls; the second reads the settled position.
+  await inPage(context, pageLocate, [ref, selector]);
+  await sleep(150);
+  const point = await inPage(context, pageLocate, [ref, selector]) as PageResult & { x?: number; y?: number };
+  if (!point.ok || point.x === undefined || point.y === undefined) return point;
+  await inPage(context, pageShowCursor, [point.x, point.y, `select ${value}`.slice(0, 30), true]);
+  try { await trustedClick(tabId, point.x, point.y); }
+  catch { await inPage(context, pageClick, [ref, point.x, point.y]); }
+  await sleep(250);
+  const id = selector?.startsWith('#') ? selector.slice(1) : (await inPage(context, pageIdOf, [ref ?? ''])).text;
+  const picked = await inPage(context, pagePickOption, [id, value]);
+  if (!picked.ok) { try { await trustedKey(tabId, 'Escape'); } catch { /* ignore */ } }
+  return picked;
+}
+
+/** One round trip for plain fields, then dropdowns/files one by one. */
+async function fillForm(context: RunContext, fields: FormField[]): Promise<PageResult> {
+  const lines: string[] = [];
+  let ok = true;
+  // Fields may come by CSS selector or by read_page ref ("r12"): refs become [data-applyer-ref] selectors.
+  const toSelector = (field: FormField) => field.selector ?? (field.ref ? `[data-applyer-ref="${field.ref}"]` : '');
+  const plain = fields.filter(field => (field.kind ?? 'text') === 'text' || field.kind === 'check').filter(field => toSelector(field));
+  if (plain.length) {
+    const batch = await inPage(context, pageFillMany, [plain.map(field => ({ selector: toSelector(field), value: field.value }))]);
+    const batchLines = batch.text.split('\n');
+    // Text inputs that threw the value away (autocompletes) get it typed for real instead.
+    const texts = plain.map((field, index) => ({ index, field })).filter(item => typeof item.field.value === 'string' && item.field.value.trim() !== '' && batchLines.length === plain.length);
+    const rejected = texts.length ? await rejectedByField(context, texts.map(item => ({ selector: toSelector(item.field), value: item.field.value as string }))) : [];
+    for (const [position, item] of texts.entries()) {
+      if (!rejected[position]) continue;
+      const ref = item.field.ref ?? (await inPage(context, pageRefFor, [toSelector(item.field)])).text;
+      const retried = await typeAndPick(context, ref, item.field.value as string);
+      batchLines[item.index] = `${retried.ok ? '✓' : '✗'} ${item.field.selector ?? item.field.ref}: ${retried.text}`;
+    }
+    lines.push(batchLines.join('\n'));
+    if (batchLines.some(line => line.startsWith('✗'))) ok = false;
+  }
+  for (const field of fields.filter(item => item.kind === 'select')) {
+    const res = await selectOption(context, field.ref ?? null, field.selector ?? null, String(field.value));
+    lines.push(`${res.ok ? '✓' : '✗'} ${field.selector ?? field.ref}: ${res.text}`); if (!res.ok) ok = false;
+  }
+  for (const field of fields.filter(item => item.kind === 'file')) {
+    const res = await uploadResume(context, field.ref ?? '', field.selector ?? '');
+    lines.push(`${res.ok ? '✓' : '✗'} ${field.selector ?? field.ref}: ${res.text}`); if (!res.ok) ok = false;
+  }
+  // Honest summary: one failed field must not make the whole call look failed.
+  const fieldLines = lines.join('\n').split('\n').filter(line => /^[✓✗]/.test(line));
+  const failed = fieldLines.filter(line => line.startsWith('✗'));
+  const summary = failed.length && failed.length < fieldLines.length ? `${fieldLines.length - failed.length} of ${fieldLines.length} fields set. Not set: ${failed.map(line => line.slice(2)).join('; ')}\n` : '';
+  return { ok: fieldLines.length === 0 ? ok : failed.length < fieldLines.length, text: summary + (lines.join('\n') || 'No fields given.') };
+}
+
+/** What is loading on the page, if anything. (A page that cannot be inspected, e.g. mid-navigation, counts as idle.) */
+async function loadingKind(context: RunContext): Promise<'dialog' | 'overlay' | null> {
+  const state = await inPage(context, pageBusy, []);
+  return state.ok && (state.text === 'dialog' || state.text === 'overlay') ? state.text : null;
+}
+const pageIsBusy = async (context: RunContext) => (await loadingKind(context)) !== null;
+
+/** Poll until nothing has been loading for two checks in a row (every 250 ms, at most maxMs). Returns true if still busy. */
+async function waitUntilSettled(context: RunContext, maxMs = 8_000): Promise<boolean> {
+  const startedAt = Date.now();
+  let idleChecks = 0;
+  while (Date.now() - startedAt < maxMs) {
+    idleChecks = (await pageIsBusy(context)) ? 0 : idleChecks + 1;
+    if (idleChecks >= 2) return false;
+    await sleep(250);
+  }
+  return true;
+}
+
+type PageSnapshot = { url: string; dialog: boolean; heading: string };
+async function snapshotPage(context: RunContext): Promise<PageSnapshot | null> {
+  const result = await inPage(context, pageSnapshot, []);
+  try { return result.ok ? JSON.parse(result.text) as PageSnapshot : null; } catch { return null; }
+}
+
+/** One short clause on what a click changed, so the model does not need to re-read to find out. */
+function describeChange(before: PageSnapshot | null, after: PageSnapshot | null): string {
+  if (!before || !after) return '';
+  if (!before.dialog && after.dialog) return `A dialog opened: "${after.heading}".`;
+  if (before.dialog && !after.dialog) return 'The dialog closed.';
+  if (before.url !== after.url) return `Page changed to ${after.url}.`;
+  return '';
+}
+
+type OpenedTab = import('wxt/browser').Browser.tabs.Tab;
+/** A tab created with no opener id still counts as opened by the click when it appears this soon after it. */
+const NEW_TAB_WINDOW_MS = 3_000;
+
+/** Collect tabs the page opens (links with target=_blank, window.open) while an action runs. Call stop() when done. */
+function watchForNewTabs(opener: { id: number; windowId?: number }) {
+  const startedAt = Date.now();
+  const opened: OpenedTab[] = [];
+  const onCreated = (tab: OpenedTab) => {
+    const openedByThisTab = tab.openerTabId === opener.id;
+    const createdRightAfterInSameWindow = tab.openerTabId === undefined && tab.windowId === opener.windowId && Date.now() - startedAt <= NEW_TAB_WINDOW_MS;
+    if (openedByThisTab || createdRightAfterInSameWindow) opened.push(tab);
+  };
+  browser.tabs.onCreated.addListener(onCreated);
+  return { opened, stop: () => browser.tabs.onCreated.removeListener(onCreated) };
+}
+
+/** A fresh tab shows about:blank or nothing until its real page arrives: wait for the real page. */
+async function waitForOpenedPage(tabId: number, timeoutMs = 15_000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const tab = await browser.tabs.get(tabId).catch(() => null);
+    if (!tab) return;
+    if (tab.status === 'complete' && tab.url && tab.url !== 'about:blank') { await sleep(600); return; }
+    await sleep(250);
+  }
+}
+
+/** Open an address in a new background tab that belongs to this run, make it the run's current tab, and say so. */
+async function openForRun(context: RunContext, openerTabId: number, url: string): Promise<string> {
+  const created = await browser.tabs.create({ url, active: false, openerTabId });
+  if (created.id === undefined) return 'A new tab could not be opened.';
+  await rememberTab(created.id, 'opened by click', context.runId, context.runTitle);
+  await waitForOpenedPage(created.id);
+  await touchTab(created.id);
+  const tab = await browser.tabs.get(created.id);
+  return `A new tab opened and is now your current tab: ${tab.url} — "${(tab.title ?? '').slice(0, 80)}". Call read_page. (The previous tab is still in tabs_list.)`;
+}
+
+/** If the action opened a tab, make it this run's current tab (the old one stays remembered) and say so. Empty text if none opened. */
+async function adoptOpenedTab(context: RunContext, watch: { opened: OpenedTab[] }, waitMs = 0): Promise<string> {
+  for (const startedAt = Date.now(); watch.opened.length === 0 && Date.now() - startedAt < waitMs;) await sleep(100);
+  // Another run's own tabs are created in the same window too: never take those.
+  const ownedByOthers = new Set((await listTabs()).filter(tab => tab.runId !== ownerOf(context.runId)).map(tab => tab.tabId));
+  const opened = watch.opened.find(tab => tab.id !== undefined && !ownedByOthers.has(tab.id) && !/^(chrome|edge|chrome-extension|moz-extension):/i.test(tab.pendingUrl ?? tab.url ?? ''));
+  if (opened?.id === undefined) return '';
+  await rememberTab(opened.id, 'opened by click', context.runId, context.runTitle);
+  await waitForOpenedPage(opened.id);
+  await touchTab(opened.id);
+  const tab = await browser.tabs.get(opened.id);
+  return `A new tab opened and is now your current tab: ${tab.url} — "${tab.title}". Call read_page.`;
+}
+
+/**
+ * If the ref stands for a file input (or an upload/attach button for one), attach the saved resume to it
+ * instead of letting a click open the OS file picker. Returns null when the ref is not a file control.
+ */
+async function uploadInsteadOfPicker(context: RunContext, ref: string, replace: boolean): Promise<PageResult | null> {
+  if (!/^r\d+$/.test(ref)) return null;
+  const found = await inPage(context, pageFileInputFor, [ref]) as PageResult & { selectedName?: string };
+  if (!found.ok) return null;
+  if (found.selectedName && !replace) return { ok: true, text: `A resume is already selected ("${found.selectedName}"); keeping it. Click Next. (If it may be outdated, ask_user whether to keep it or replace it with the resume saved in the Applyer profile; replace means calling again with replace: true.)` };
+  return uploadResume(context, found.text);
+}
+
+async function uploadResume(context: RunContext, ref: string, selector = ''): Promise<PageResult> {
+  if (selector) ref = (await inPage(context, pageRefFor, [selector])).text || ref;
+  // The ref may be an "Upload resume" button or label: attach to the file input behind it.
+  const behind = ref ? await inPage(context, pageFileInputFor, [ref]) : { ok: false, text: '' };
+  if (behind.ok) ref = behind.text;
+  const response = await apiFetch('/v1/profile/resume/file');
+  if (!response.ok) return { ok: false, text: 'No resume uploaded in Applyer. Ask the user to upload one in Profile.' };
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const fileName = response.headers.get('x-file-name') ?? 'resume.pdf';
+  return inPage(context, pageUpload, [ref, btoa(binary), fileName, response.headers.get('content-type') ?? 'application/pdf']);
+}
+
+/** Execute one bridge request from the server-side agent. */
+const ACTING_TOOLS = new Set(['click', 'type', 'key', 'form_input']);
+
+/** Gate for outside AIs using the debug bridge: only sites you allowed, and never password or card fields. */
+export async function executeTool(request: BridgeRequest): Promise<BridgeResponse> {
+  // "debug" is the shared bridge session; "debug:<name>" is one caller's own tab. Both are gated.
+  const fromBridge = request.runId === 'debug' || request.runId.startsWith('debug:');
+  if (!fromBridge || !ACTING_TOOLS.has(request.tool)) return runTool(request);
+  const context: RunContext = { runId: request.runId, runTitle: request.runTitle ?? '' };
+  const url = (await browser.tabs.get(await ensureTab(context))).url ?? '';
+  const refuse = (text: string): BridgeResponse => ({ kind: 'result', id: request.id, ok: false, text });
+  if (!await canActOn(url)) {
+    return refuse(`Refused: clicking and typing are not allowed on ${hostOf(url) || url}. The user can allow it: open that page, then in the Applyer side panel use "AI access".`);
+  }
+  if (request.args.secret) return refuse('Refused: secrets cannot be filled through this bridge.');
+  if (request.tool !== 'click') {
+    const ref = typeof request.args.ref === 'string' ? request.args.ref : null;
+    const field = await inPage(context, pageSensitiveField, [ref]);
+    if (!field.ok) return refuse('Refused: this is a password or card field, or the field could not be checked. Ask the user to fill it.');
+  }
+  const response = await runTool(request);
+  if (response.kind === 'result') await logAction({ at: Date.now(), tool: request.tool, host: hostOf(url) || url, ok: response.ok, text: response.text.slice(0, 120) });
+  return response;
+}
+
+async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
+  const a = request.args;
+  const context: RunContext = { runId: request.runId, runTitle: request.runTitle ?? '' };
+  const str = (key: string) => (typeof a[key] === 'string' ? a[key] as string : '');
+  const num = (key: string) => (typeof a[key] === 'number' ? a[key] as number : null);
+  let result: { ok: boolean; text: string; image?: string };
+  try {
+    // Models sometimes pass an element id/selector ("#question_123", "question_123-label") as ref.
+    if (typeof a.ref === 'string' && a.ref && !/^r\d+$/.test(a.ref)) {
+      const raw = a.ref.replace(/-label$/, '');
+      const sel = /^[#.\[]/.test(raw) || /[\s>\[]/.test(raw) ? raw : `#${CSS.escape(raw)}`;
+      const found = await inPage(context, pageRefFor, [sel]).catch(() => ({ ok: false, text: '' }));
+      if (found.ok && found.text) a.ref = found.text;
+    }
+    // Pages re-render between a read and the next action: bring a vanished rN ref back if one element still fits.
+    if (typeof a.ref === 'string' && /^r\d+$/.test(a.ref)) {
+      const revived = await inPage(context, pageReviveRef, [a.ref]);
+      if (!revived.ok && revived.text === 'stale') {
+        return { kind: 'result', id: request.id, ok: false, text: `${a.ref} no longer exists (the page re-rendered). read_page again and use the new refs.` };
+      }
+    }
+    switch (request.tool) {
+      case 'reload_extension': setTimeout(() => browser.runtime.reload(), 300); result = { ok: true, text: `Reloading extension ${browser.runtime.getManifest().version}.` }; break;
+      case 'tabs_list': {
+        // Only this run's own tabs: other runs' tabs are none of its business.
+        const remembered = await listTabs(context.runId);
+        // Oldest first, each with a short id, how it was opened and how long ago, so the model can tell them apart.
+        const ago = (iso?: string) => { if (!iso) return ''; const seconds = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); return seconds < 90 ? `${seconds}s ago` : `${Math.round(seconds / 60)}m ago`; };
+        const ordered = [...remembered].sort((a, b) => (a.openedAt ?? a.lastUsed).localeCompare(b.openedAt ?? b.lastUsed));
+        const lines = ordered.map(tab => `${tab.current ? '*' : ' '} ${tab.key} ${tab.open ? 'open  ' : 'closed'} ${tab.title.slice(0, 50)} — ${tab.url.slice(0, 90)} [${[tab.purpose, tab.openedAt ? `opened ${ago(tab.openedAt)}` : ''].filter(Boolean).join(', ')}]`);
+        result = { ok: true, text: lines.length ? `Agent tabs (* = current; closed ones can be reopened with switch_tab):\n${lines.join('\n')}` : 'No agent tabs yet. Use open_tab or navigate.' };
+        break;
+      }
+      case 'open_tab': {
+        const url = str('url');
+        if (!/^https?:\/\//i.test(url)) { result = { ok: false, text: 'Only http(s) URLs are allowed.' }; break; }
+        if (context.runTitle.startsWith('Apply:') && isInternalTestOrUiUrl(url)) {
+          result = { ok: false, text: 'Refused: application runs cannot open local test or Applyer UI pages. Stay on the target job URL.' };
+          break;
+        }
+        const entry = await openTab(context.runId, url, str('purpose'), context.runTitle);
+        if (entry.tabId !== null) { await waitForLoad(entry.tabId); await touchTab(entry.tabId); }
+        result = { ok: true, text: `Opened ${url} as agent tab ${entry.key}. Call read_page.` };
+        break;
+      }
+      case 'switch_tab': {
+        const entry = await reopen(str('tab'), { runId: context.runId });
+        if (entry.tabId !== null) await waitForLoad(entry.tabId);
+        result = { ok: true, text: `Now working in tab ${entry.key}: ${entry.title} — ${entry.url}. Call read_page.` };
+        break;
+      }
+      case 'navigate': {
+        const tabId = await ensureTab(context);
+        const url = str('url');
+        if (url === 'back') await browser.tabs.goBack(tabId);
+        else if (url === 'forward') await browser.tabs.goForward(tabId);
+        else {
+          if (!/^https?:\/\//i.test(url)) { result = { ok: false, text: 'Only http(s) URLs are allowed.' }; break; }
+          if (context.runTitle.startsWith('Apply:') && isInternalTestOrUiUrl(url)) {
+            result = { ok: false, text: 'Refused: application runs cannot navigate to local test or Applyer UI pages. Stay on the target job URL.' };
+            break;
+          }
+          const before = (await browser.tabs.get(tabId)).url;
+          await browser.tabs.update(tabId, { url });
+          await waitForChange(tabId, before);
+        }
+        await waitForLoad(tabId);
+        await touchTab(tabId);
+        const tab = await browser.tabs.get(tabId);
+        justActed.add(context.runId);
+        result = { ok: true, text: `Now at ${tab.url} — "${tab.title}". Call read_page.` };
+        break;
+      }
+      case 'read_page': {
+        // SPAs (Workday, SuccessFactors…) paint the shell first and the job/form a few seconds later.
+        // Re-read until the element count stops growing (max ~8 s), so the agent never sees a half page.
+        // auto = the page script picks "form" for pages with 5+ form controls, else "interactive".
+        const requested = str('filter');
+        const filter = requested === 'all' || requested === 'form' || requested === 'auto' ? requested : 'interactive';
+        const count = (text: string) => text.split('\n').filter(line => /^\s*r\d+ /.test(line)).length;
+        result = await inPage(context, pageReadPage, [filter]);
+        // Also keep waiting (up to ~8 s) while the page or its dialog is loading (only strong evidence counts, see pageBusy).
+        let loadingNow = await loadingKind(context);
+        let busy = loadingNow !== null;
+        for (let i = 0, startedAt = Date.now(); Date.now() - startedAt < 8_000; i++) {
+          const loading = busy || /^Title:\s*$/m.test(result.text) || /aria-busy="true"|Loading/i.test(result.text) || count(result.text) < 12;
+          if (!loading) break;
+          await sleep(busy ? 400 : 1000);
+          loadingNow = await loadingKind(context);
+          busy = loadingNow !== null;
+          const next = await inPage(context, pageReadPage, [filter]);
+          const grew = count(next.text) > count(result.text) || next.text.length > result.text.length + 40;
+          result = next;
+          if (!grew && !busy && i >= 2) break;
+        }
+        // Same URL read again: send only what changed. `peek` (server-internal reads) and `full: true` skip
+        // the diff; a peek also leaves the baseline alone, because the model never saw that text.
+        if (result.ok && a.peek !== true) {
+          const tabId = await ensureTab(context);
+          const url = result.text.match(/^URL: (\S+)/m)?.[1] ?? '';
+          const before = lastPageRead.get(tabId);
+          const comparable = before && before.url === url && before.filter === filter ? before.text : null;
+          lastPageRead.set(tabId, { url, filter, text: result.text });
+          result = { ...result, text: diffPageRead(comparable, result.text, { full: a.full === true }).text };
+        }
+        if (loadingNow) result = { ...result, text: `${loadingNote(loadingNow)}\n${result.text}` };
+        break;
+      }
+      case 'find': result = await inPage(context, pageFind, [str('query')]); break;
+      case 'inspect_design': result = await inPage(context, pageInspectDesign, []); break;
+      case 'get_page_text': result = await inPage(context, (a.chat === true ? pageChat : a.chatList === true ? pageChatList : pageText) as () => PageResult, []); break;   // an async page script is awaited by executeScript
+      case 'screenshot': result = await screenshot(context, a.passive === true, str('runId')); break;
+      case 'click': {
+        const x = num('x'); const y = num('y');
+        // An upload/attach button would open the OS file picker, which the agent cannot operate: attach directly.
+        if (x === null && y === null && str('ref')) {
+          const attached = await uploadInsteadOfPicker(context, str('ref'), a.replace === true);
+          if (attached) {
+            result = attached.ok && !/already selected/.test(attached.text) ? { ...attached, text: `Used upload_resume instead of opening the file picker: ${attached.text}` } : attached;
+            break;
+          }
+        }
+        const tabId = await ensureTab(context);
+        const snapshotBefore = await snapshotPage(context);
+        const shotScale = lastShotToCss.get(tabId) ?? 1;
+        // Locate → show the cursor gliding there → real (trusted) click; DOM click as fallback.
+        await prepareTrustedInput(tabId).catch(() => undefined);
+        const point = x !== null && y !== null
+          ? { ok: true, text: '', x: Math.round(x * shotScale), y: Math.round(y * shotScale) }
+          : await inPage(context, pageLocate, [str('ref') || null, null]) as PageResult & { x?: number; y?: number };
+        // Safety: the model's "intent" is not trusted. If the real target is a submit-type control,
+        // only intent "submit" (which the server gates behind user approval) may click it.
+        const guard = await inPage(context, pageSubmitLike, [str('ref') || null, point.x ?? null, point.y ?? null]);
+        if (guard.ok && str('intent') !== 'submit') { result = { ok: false, text: `Refused: "${guard.text}" submits/sends something. Call click again with intent "submit" so the user can approve it.` }; break; }
+        // A link meant for a new tab: open its address ourselves. The browser does not let a page in a
+        // background tab open tabs, so clicking it there silently does nothing.
+        const newTabLink = str('ref') ? await inPage(context, pageNewTabLink, [str('ref')]) : { ok: false, text: '' };
+        if (newTabLink.ok) {
+          result = { ok: true, text: `Clicked "${point.text}". ${await openForRun(context, tabId, newTabLink.text)}` };
+          justActed.add(context.runId);
+          break;
+        }
+        const clickedAt = Date.now();
+        const watch = watchForNewTabs({ id: tabId, windowId: (await browser.tabs.get(tabId)).windowId });
+        try {
+          if (point.ok && point.x !== undefined && point.y !== undefined) {
+            await inPage(context, pageShowCursor, [point.x, point.y, 'click', false]); await sleep(380);
+            await inPage(context, pageShowCursor, [point.x, point.y, 'click', true]);
+            try { await trustedClick(tabId, point.x, point.y); result = { ok: true, text: `Clicked "${point.text}".` }; }
+            catch { result = await inPage(context, pageClick, [str('ref') || null, point.x, point.y]); }
+          } else result = await inPage(context, pageClick, [str('ref') || null, x, y]);
+          // Let the click start its work, then wait for navigation and for spinners to go away.
+          await sleep(400); await waitForLoad(tabId, 8000); await waitUntilSettled(context); await touchTab(tabId);
+          justActed.add(context.runId);
+          if (result.ok) {
+            const change = describeChange(snapshotBefore, await snapshotPage(context));
+            // A click that visibly changed nothing may have opened a tab a moment later (LinkedIn's "Apply on company website").
+            let newTab = await adoptOpenedTab(context, watch, change ? 0 : 1_500);
+            // The page asked for a new window (a button calling window.open) but the browser blocked it: open it for the run.
+            const requested = newTab ? null : requestedWindowSince(tabId, clickedAt);
+            if (requested) newTab = await openForRun(context, tabId, requested);
+            const notes = [change, newTab].filter(Boolean).join(' ');
+            if (notes) result = { ...result, text: `${result.text} ${notes}` };
+          }
+        } finally { watch.stop(); }
+        break;
+      }
+      case 'select_option': {
+        // Custom dropdowns (React-Select): open with a trusted click on the control, then pick.
+        result = await selectOption(context, str('ref') || null, str('selector') || null, str('value'));
+        break;
+      }
+      case 'fill_form': {
+        result = await fillForm(context, Array.isArray(a.fields) ? a.fields as FormField[] : []);
+        break;
+      }
+      case 'type': {
+        result = await inPage(context, pageSetValue, [str('ref'), str('text'), 'type', false, a.clear !== false, '', '']);
+        // Appending (clear: false) cannot be compared with one value; only a replaced text can be checked.
+        if (a.clear !== false) result = await retryIfRejected(context, str('ref'), str('text'), result);
+        break;
+      }
+      case 'form_input': {
+        // Typing into a React-Select/combobox only searches; it never selects. Route to select_option.
+        const role = (await inPage(context, pageRoleOf, [str('ref')])).text;
+        if (role === 'combobox' && typeof a.value === 'string') { result = await selectOption(context, str('ref'), null, a.value); break; }
+        result = await inPage(context, pageSetValue, [str('ref'), typeof a.value === 'boolean' ? a.value : String(a.value ?? ''), 'form', a.secret === true, true, str('expectHost'), str('secretKind')]);
+        if (typeof a.value === 'string' && a.secret !== true) result = await retryIfRejected(context, str('ref'), a.value, result);
+        break;
+      }
+      case 'key': {
+        // Enter inside a form field submits the form: same approval rule as a submit click.
+        if (/enter|return/i.test(str('keys')) && (await inPage(context, pageEnterSubmits, [])).ok) { result = { ok: false, text: 'Refused: Enter here would submit the form. Click the submit button with intent "submit" instead.' }; break; }
+        const tabId = await ensureTab(context);
+        const watch = watchForNewTabs({ id: tabId, windowId: (await browser.tabs.get(tabId)).windowId });
+        try {
+          result = await inPage(context, pageKey, [str('keys')]);
+          // Enter on a link or button can open a tab like a click does.
+          if (result.ok && /enter|return/i.test(str('keys'))) {
+            const newTab = await adoptOpenedTab(context, watch, 1_000);
+            if (newTab) result = { ...result, text: `${result.text} ${newTab}` };
+          }
+        } finally { watch.stop(); }
+        break;
+      }
+      case 'scroll': result = await inPage(context, pageScroll, [str('direction') === 'up' ? 'up' : 'down', num('amount') ?? 1]); break;
+      case 'upload_resume': {
+        const attached = await uploadInsteadOfPicker(context, str('ref'), a.replace === true);
+        result = attached ?? await uploadResume(context, str('ref'));
+        break;
+      }
+      case 'web_search': {
+        // Background tab so the user's current page is untouched; closed right after.
+        const freshness = str('freshness');
+        const params = new URLSearchParams({ q: str('query'), kl: 'in-en' });
+        if (freshness === 'day' || freshness === 'week' || freshness === 'month') params.set('df', freshness[0]!);
+        const url = `https://html.duckduckgo.com/html/?${params}`;
+        const tab = await browser.tabs.create({ url, active: false });
+        try {
+          if (tab.id === undefined) throw new Error('no tab');
+          await waitForLoad(tab.id, 15_000);
+          const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: pageSearchResults });
+          result = (res?.result as PageResult | undefined) ?? { ok: false, text: '[]' };
+        } finally { if (tab.id !== undefined) await browser.tabs.remove(tab.id).catch(() => undefined); }
+        break;
+      }
+      case 'x_read_timeline': {
+        // Read-only, in the run's own tab: optionally navigate, then scroll and parse posts. At most one read every 30 s.
+        const since = Date.now() - lastXRead;
+        if (since < 30_000) { result = { ok: false, text: `X reads are limited to one every 30 s (wait ${Math.ceil((30_000 - since) / 1000)} s).` }; break; }
+        lastXRead = Date.now();
+        const url = str('url');
+        if (url) {
+          if (!/^https:\/\/(www\.)?(x|twitter)\.com\//.test(url)) { result = { ok: false, text: 'x_read_timeline only opens x.com URLs.' }; break; }
+          const tabId = await ensureTab(context);
+          await browser.tabs.update(tabId, { url });
+          await waitForLoad(tabId, 20_000);
+          await sleep(3000);
+        }
+        await wakePage(await ensureTab(context)).catch(() => undefined);
+        // Scroll, wait and collect from here: timers inside a background tab's page are throttled.
+        const rounds = Math.min(10, Math.max(0, Math.floor(num('scrolls') ?? 4)));
+        type XRead = { page: string; captured_at: string; profile_followers: number | null; stopped_by_wall: boolean };
+        type XPostRef = { id: string; views: number | null };
+        const posts = new Map<string, XPostRef>();
+        let last: XRead | null = null;
+        let stale = 0;
+        let failure: PageResult | null = null;
+        for (let round = 0; round <= rounds && stale < 2; round += 1) {
+          const read = await inPage(context, pageXTimeline, [round > 0]);
+          if (!read.ok) { failure = read; break; }
+          const payload = JSON.parse(read.text) as XRead & { posts: XPostRef[] };
+          last = payload;
+          const before = posts.size;
+          for (const post of payload.posts) {
+            const previous = posts.get(post.id);
+            if (!previous || (post.views ?? -1) >= (previous.views ?? -1)) posts.set(post.id, post);
+          }
+          if (payload.stopped_by_wall) break;
+          stale = posts.size === before ? stale + 1 : 0;
+          if (round < rounds) await sleep(1800 + Math.random() * 1200);
+        }
+        result = failure ?? (last
+          ? { ok: true, text: JSON.stringify({ ...last, posts: [...posts.values()] }) }
+          : { ok: false, text: 'Nothing could be read from this page.' });
+        break;
+      }
+      case 'linkedin_search': {
+        // One results page, in a background tab of the user's own browser, at most once every 45 s.
+        const since = Date.now() - lastLinkedIn;
+        if (since < 45_000) { result = { ok: false, text: `LinkedIn search is limited to one every 45 s (wait ${Math.ceil((45_000 - since) / 1000)} s).` }; break; }
+        lastLinkedIn = Date.now();
+        const hours = Math.min(720, Math.max(0.1, num('hours') ?? 24));
+        const url = `https://www.linkedin.com/jobs/search/?${new URLSearchParams({ keywords: str('keywords'), location: str('location') || 'India', f_TPR: `r${Math.round(hours * 3600)}`, sortBy: 'DD' })}`;
+        const tab = await browser.tabs.create({ url, active: false });
+        try {
+          if (tab.id === undefined) throw new Error('no tab');
+          await waitForLoad(tab.id, 20_000);
+          await sleep(2500);
+          const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: pageLinkedInJobs });
+          result = (res?.result as PageResult | undefined) ?? { ok: false, text: 'Could not read the LinkedIn page (site access for linkedin.com may not be granted to the extension).' };
+        } finally { if (tab.id !== undefined) await browser.tabs.remove(tab.id).catch(() => undefined); }
+        break;
+      }
+      case 'focus_tab': {
+        // Only when a human is needed (CAPTCHA, approval, login): bring this run's tab to the front.
+        result = (await focusRunTab(context.runId)) ? { ok: true, text: 'Tab is in front.' } : { ok: false, text: 'No tab to show.' };
+        break;
+      }
+      case 'wait': {
+        const seconds = Math.min(10, Math.max(0, num('seconds') ?? 1));
+        // Right after a click/navigation with nothing loading, waiting achieves nothing: say so, and cap the sleep.
+        const pointless = justActed.delete(context.runId) && !(await pageIsBusy(context));
+        await sleep((pointless ? Math.min(1, seconds) : seconds) * 1000);
+        result = { ok: true, text: pointless ? 'Not needed: clicks and read_page already wait for loading.' : 'Waited.' };
+        break;
+      }
+      default: result = { ok: false, text: `Tool ${request.tool} is not supported by this extension version.` };
+    }
+  } catch (error) {
+    result = { ok: false, text: `Extension error: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  return { kind: 'result', id: request.id, ok: result.ok, text: result.text, ...(result.image ? { image: result.image } : {}) };
+}
+
+export { API_BASE, rememberTab };
