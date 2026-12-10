@@ -25,8 +25,9 @@ refresh_every_minutes = 360
 # The job engine (jobs/apps/api), reached by the UI through /api/jobs/*.
 endpoint = "http://127.0.0.1:8787/v1"
 
-[bridge]
-endpoint = "http://127.0.0.1:8787/v1/debug/bridge"
+# Comma, the browser extension, through the job engine.
+[comma]
+endpoint = "http://127.0.0.1:8787/v1/comma/call"
 
 [engine]
 # One story per run keeps the GPU cool; drafts wait in Studio for approval.

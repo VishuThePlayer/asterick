@@ -16,7 +16,7 @@ pub struct Config {
     pub web_dir: PathBuf,
     pub system_prompt: String,
     pub model: ModelConfig,
-    pub bridge: BridgeConfig,
+    pub comma: CommaConfig,
     pub engine: EngineConfig,
     pub x: XConfig,
     pub jobs: JobsConfig,
@@ -53,7 +53,8 @@ pub struct ModelConfig {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BridgeConfig {
+pub struct CommaConfig {
+    /// Where the job engine relays calls to Comma, the browser extension.
     pub endpoint: String,
 }
 

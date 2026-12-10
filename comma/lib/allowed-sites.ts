@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 import { isInternalTestOrUiUrl } from './agent-tabs';
 
-// Sites where an outside AI (the debug bridge) may click and type. Only the side panel writes this list,
+// Sites where an outside caller (Asterick or another AI, through /v1/comma/call) may click and type. Only the side panel writes this list,
 // and it is kept in extension storage, so nothing that talks to the API can grant itself access.
 
 /** host -> expiry time in ms, or null for no expiry. */

@@ -602,3 +602,37 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
   };
   return { ok: true, text: JSON.stringify(payload) };
 }
+
+/**
+ * The readable part of an article page: title, byline, date and body text, without menus,
+ * ads, sidebars or comments. Finds the block holding the most paragraph text, like a reader view.
+ */
+export function pageArticle(maxChars: number): PageResult {
+  const clean = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim();
+  const meta = (...names: string[]) => names.map(name => document.querySelector<HTMLMetaElement>(`meta[property="${name}"], meta[name="${name}"]`)?.content).find(Boolean) ?? '';
+  const noise = 'nav, header, footer, aside, form, dialog, [role=navigation], [role=complementary], [role=banner], [role=contentinfo], [aria-hidden=true], [hidden], .comments, #comments, .related, .newsletter, .share, .social';
+  // Score each ancestor (up to 3 levels) of a real paragraph by the text below it.
+  const scores = new Map<Element, number>();
+  for (const p of document.querySelectorAll('p')) {
+    const length = clean(p.textContent).length;
+    if (length < 40 || p.closest(noise)) continue;
+    let node = p.parentElement;
+    for (let depth = 0; node && depth < 3; depth += 1, node = node.parentElement) scores.set(node, (scores.get(node) ?? 0) + length / (depth + 1));
+  }
+  const root = [...scores].sort((a, b) => b[1] - a[1])[0]?.[0] ?? document.querySelector('article, main, [role=main]') ?? document.body;
+  const lines: string[] = [];
+  for (const el of root.querySelectorAll('p, h2, h3, h4, li, blockquote, pre')) {
+    if (el.closest(noise) || (el.parentElement?.closest('p, li, blockquote, pre') && el.tagName !== 'PRE')) continue;
+    const text = el.tagName === 'PRE' ? (el.textContent ?? '').trim() : clean(el.textContent);
+    const tag = el.tagName;
+    if (text.length < (tag === 'P' ? 25 : 3) || lines[lines.length - 1]?.endsWith(text)) continue;
+    lines.push(tag.startsWith('H') ? `## ${text}` : tag === 'LI' ? `- ${text}` : tag === 'BLOCKQUOTE' ? `> ${text}` : text);
+  }
+  const title = clean(meta('og:title', 'twitter:title') || document.querySelector('h1')?.textContent || document.title);
+  const byline = [meta('author', 'article:author'), meta('article:published_time', 'date', 'pubdate').slice(0, 10), meta('og:site_name') || location.hostname].filter(Boolean).join(' · ');
+  const header = [`Title: ${title}`, `URL: ${location.href}`, byline ? `By: ${byline}` : ''].filter(Boolean).join('\n');
+  let body = lines.join('\n');
+  if (!body) return { ok: false, text: `${header}\nNo article text found on this page. Try get_page_text.` };
+  if (body.length > maxChars) body = `${body.slice(0, maxChars).replace(/\s+\S*$/, '')}\n…(cut: ${body.length - maxChars} more characters; ask with a larger max_chars)`;
+  return { ok: true, text: `${header}\n\n${body}` };
+}

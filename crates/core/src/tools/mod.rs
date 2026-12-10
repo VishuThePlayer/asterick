@@ -1,5 +1,6 @@
 //! Tools the model can call, and the registry that dispatches them.
 
+mod read_web_page;
 mod save_draft;
 mod web_search;
 mod x_manager;
@@ -15,6 +16,7 @@ use crate::bridge::BridgeError;
 use crate::model::{Source, ToolCall, ToolSpec};
 use crate::store::StoreError;
 
+pub use read_web_page::ReadWebPage;
 pub use save_draft::SaveDraft;
 pub use web_search::WebSearch;
 pub use x_manager::{DraftStory, Drafts, NewsTop, PostStats, RememberRule};

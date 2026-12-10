@@ -15,8 +15,8 @@ use asterick_core::context::Budget;
 use asterick_core::model::{GatedModel, ModelClient, OpenAiClient};
 use asterick_core::store::Store;
 use asterick_core::tools::{
-    DraftStory, Drafts, NewsTop, PostStats, RememberRule, SaveDraft, ToolRegistry, WebSearch,
-    XReadTimeline,
+    DraftStory, Drafts, NewsTop, PostStats, ReadWebPage, RememberRule, SaveDraft, ToolRegistry,
+    WebSearch, XReadTimeline,
 };
 use asterick_core::xlab::X_MANAGER_PROMPT;
 use asterick_core::xlab::publish::IntentPublisher;
@@ -69,10 +69,13 @@ async fn main() -> anyhow::Result<()> {
     } else {
         model.without_thinking()
     };
-    let bridge = BridgeClient::new(http.clone(), &config.bridge.endpoint);
+    // Background reads and interactive work use separate browser tabs, so a scheduled X read
+    // never moves the page a chat is reading.
+    let bridge = BridgeClient::new(http.clone(), config.comma.endpoint.as_str());
+    let background = bridge.named("asterick-auto");
     if let Some(every) = config.x.refresh_every() {
         tokio::spawn(scheduler::own_posts_loop(
-            bridge.clone(),
+            background.clone(),
             store.clone(),
             config.x.handle.clone(),
             every,
@@ -81,7 +84,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(scheduler::ingest_loop(
         store.clone(),
         http.clone(),
-        bridge.clone(),
+        background,
         config.engine.sources(),
     ));
 
@@ -139,11 +142,13 @@ fn agents(
 ) -> (Agent, Agent) {
     let mut tools = ToolRegistry::default();
     tools.register(Arc::new(WebSearch::new(bridge.clone())));
+    tools.register(Arc::new(ReadWebPage::new(bridge.clone())));
     tools.register(Arc::new(XReadTimeline::new(bridge.clone(), store.clone())));
     tools.register(Arc::new(SaveDraft::new(store.clone())));
 
     let mut x_tools = ToolRegistry::default();
     x_tools.register(Arc::new(WebSearch::new(bridge.clone())));
+    x_tools.register(Arc::new(ReadWebPage::new(bridge.clone())));
     x_tools.register(Arc::new(XReadTimeline::new(bridge.clone(), store.clone())));
     x_tools.register(Arc::new(NewsTop::new(store.clone())));
     x_tools.register(Arc::new(DraftStory::new(

@@ -6,8 +6,8 @@ import { browser } from 'wxt/browser';
  * remembered URL. Agent tabs are kept together in an "Comma" tab group.
  *
  * Every tab belongs to one run (runId), so several runs can work side by side without
- * touching each other's tabs. Calls that are not part of an agent run (debug, live view,
- * search, system) share one default owner, like before.
+ * touching each other's tabs. Outside callers ("caller:<name>") are owners too. Internal calls
+ * that are not part of a run (live view, search, system) share one default owner.
  */
 export type AgentTab = { key: string; tabId: number | null; url: string; title: string; purpose: string; lastUsed: string; runId: string; runTitle: string; /** When this tab joined the run (ISO time). */ openedAt?: string };
 /** `current` maps an owner (a run id, or "default") to the key of the tab it is working in. */
@@ -16,7 +16,8 @@ type Registry = { tabs: AgentTab[]; current: Record<string, string> };
 const STORE_KEY = 'applyerAgentTabs';
 const MAX_TABS = 25;
 const DEFAULT_OWNER = 'default';
-const SHARED_RUNS = new Set(['debug', 'view', 'search', 'system']);
+/** Outside callers arrive as "caller:<name>" and get their own tab; only internal calls share. */
+const SHARED_RUNS = new Set(['view', 'search', 'system']);
 /** Purpose given to the tab the user picked in the side panel; the next run may adopt it. */
 export const USER_CHOSEN_PURPOSE = 'chosen by you';
 const ADOPT_WINDOW_MS = 2 * 60_000;
