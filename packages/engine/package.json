@@ -1,0 +1,10 @@
+{
+  "name": "@applyer/engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "build": "tsc --noEmit", "typecheck": "tsc --noEmit", "test": "vitest run" },
+  "dependencies": { "@applyer/shared": "workspace:*", "zod": "4.3.6" },
+  "devDependencies": { "typescript": "5.9.3", "vitest": "4.0.14" }
+}

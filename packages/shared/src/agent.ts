@@ -1,0 +1,69 @@
+import { z } from 'zod';
+
+/**
+ * Browser tools the agent can call. They are executed by the Chrome extension in
+ * the user's real browser (like Claude in Chrome), never by the server.
+ */
+export const BrowserToolNameSchema = z.enum([
+  'tabs_list', 'open_tab', 'switch_tab', 'navigate', 'read_page', 'find', 'get_page_text', 'screenshot',
+  /** Read-only design audit: fonts, typography, CSS variables, palette, stack hints. */
+  'inspect_design',
+  'click', 'select_option', 'fill_form', 'type', 'key', 'scroll', 'form_input', 'upload_resume', 'wait', 'read_console',
+  /** Free web search in a background tab of the user's own browser (not exposed to the browser agent). */
+  'web_search',
+  /** Bring the run's own tab to the front; used only when a human is needed (CAPTCHA, approval, login). */
+  'focus_tab',
+  /** Server-triggered self-reload after a rebuild (dev convenience). */
+  'reload_extension',
+  /** Read one LinkedIn job-search page in the user's own signed-in browser (rate-limited, read-only). */
+  'linkedin_search',
+]);
+export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
+
+/** Server -> extension. */
+export const BridgeRequestSchema = z.object({
+  kind: z.literal('tool'),
+  id: z.string(),
+  runId: z.string(),
+  /** Human-readable title of the run, so the extension can label its tab. Optional: older servers omit it. */
+  runTitle: z.string().optional(),
+  tool: BrowserToolNameSchema,
+  args: z.record(z.string(), z.unknown()).default({}),
+});
+export type BridgeRequest = z.infer<typeof BridgeRequestSchema>;
+
+/** Extension -> server. `image` is a base64 JPEG data URL when the tool produced a screenshot. */
+export const BridgeResponseSchema = z.object({
+  kind: z.literal('result'),
+  id: z.string(),
+  ok: z.boolean(),
+  text: z.string().default(''),
+  image: z.string().optional(),
+});
+export type BridgeResponse = z.infer<typeof BridgeResponseSchema>;
+
+export const BridgeHelloSchema = z.object({ kind: z.literal('hello'), client: z.string(), version: z.string() });
+
+export const AgentRunStatusSchema = z.enum(['running', 'awaiting_approval', 'done', 'failed', 'stopped']);
+export type AgentRunStatus = z.infer<typeof AgentRunStatusSchema>;
+
+export const AgentEventSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('status'), status: AgentRunStatusSchema, at: z.string() }),
+  z.object({ type: z.literal('text'), text: z.string(), at: z.string() }),
+  z.object({ type: z.literal('tool_call'), id: z.string(), name: z.string(), args: z.unknown(), at: z.string() }),
+  z.object({ type: z.literal('tool_result'), id: z.string(), ok: z.boolean(), text: z.string(), hasImage: z.boolean(), at: z.string() }),
+  z.object({ type: z.literal('approval_request'), id: z.string(), action: z.string(), detail: z.string(), at: z.string() }),
+  z.object({ type: z.literal('usage'), promptTokens: z.number(), completionTokens: z.number(), at: z.string() }),
+  z.object({ type: z.literal('error'), message: z.string(), at: z.string() }),
+]);
+export type AgentEvent = z.infer<typeof AgentEventSchema>;
+
+export const AgentModeSchema = z.enum(['ASSISTED', 'SUPERVISED', 'AUTONOMOUS']);
+
+export const StartRunSchema = z.object({
+  goal: z.string().min(3),
+  jobId: z.string().optional(),
+  mode: AgentModeSchema.default('SUPERVISED'),
+  maxSteps: z.number().int().min(1).max(80).default(40),
+});
+export type StartRun = z.infer<typeof StartRunSchema>;

@@ -1,0 +1,489 @@
+/**
+ * More self-contained page functions (injected with chrome.scripting.executeScript).
+ * No imports and no outer variables inside these functions.
+ */
+import type { PageResult } from './page-scripts';
+
+/** Visible animated cursor (like Claude in Chrome) so the user can see where the agent acts. */
+export function pageShowCursor(x: number, y: number, label: string, clicking: boolean): PageResult {
+  let cursor = document.getElementById('__applyer_cursor') as HTMLDivElement | null;
+  if (!cursor) {
+    cursor = document.createElement('div');
+    cursor.id = '__applyer_cursor';
+    cursor.setAttribute('aria-hidden', 'true');
+    cursor.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;transition:transform 380ms cubic-bezier(.2,.8,.2,1);will-change:transform;';
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNs, 'svg');
+    svg.setAttribute('width', '22'); svg.setAttribute('height', '22'); svg.setAttribute('viewBox', '0 0 24 24');
+    svg.style.filter = 'drop-shadow(0 2px 4px rgba(0,0,0,.45))';
+    const path = document.createElementNS(svgNs, 'path');
+    path.setAttribute('d', 'M4 2l16 9.5-7.2 1.6L9.6 21z');
+    path.setAttribute('fill', '#7e64fb'); path.setAttribute('stroke', '#fff'); path.setAttribute('stroke-width', '1.6'); path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+    const tag = document.createElement('span');
+    tag.style.cssText = 'position:absolute;left:20px;top:16px;white-space:nowrap;font:600 11px/1.4 system-ui,sans-serif;color:#fff;background:#6c35f5;border-radius:6px;padding:2px 7px;box-shadow:0 2px 8px rgba(0,0,0,.3);';
+    cursor.append(svg, tag);
+    cursor.style.transform = `translate(${Math.round(window.innerWidth / 2)}px, ${Math.round(window.innerHeight / 2)}px)`;
+    document.documentElement.appendChild(cursor);
+  }
+  const tag = cursor.querySelector('span');
+  if (tag) tag.textContent = label ? `Applyer · ${label}` : 'Applyer';
+  void cursor.offsetWidth; // start the transition from the previous position
+  cursor.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  if (clicking) {
+    const ring = document.createElement('div');
+    ring.style.cssText = `position:fixed;left:${x - 14}px;top:${y - 14}px;width:28px;height:28px;border-radius:50%;border:2px solid #7e64fb;z-index:2147483646;pointer-events:none;opacity:.9;transform:scale(.4);transition:transform 420ms ease-out,opacity 420ms ease-out;`;
+    document.documentElement.appendChild(ring);
+    requestAnimationFrame(() => { ring.style.transform = 'scale(1.6)'; ring.style.opacity = '0'; });
+    setTimeout(() => ring.remove(), 500);
+  }
+  return { ok: true, text: '' };
+}
+
+/** Scroll an element into view and return its centre in CSS viewport pixels. */
+export function pageLocate(ref: string | null, selector: string | null): PageResult & { x?: number; y?: number } {
+  const el = ref ? document.querySelector(`[data-applyer-ref="${ref}"]`) : selector ? document.querySelector(selector) : null;
+  if (!el) return { ok: false, text: `No element for ${ref ?? selector}. Call read_page again.` };
+  // React-Select and similar: the clickable part is the control around the input.
+  const target = (el.closest('.select__control, [class*="-control"]') as Element | null) ?? el;
+  // Scroll only when the element is not already fully on screen. Scrolling something that is
+  // visible can drag a fixed layout (a pinned composer or footer) out of place for a moment, and
+  // the click would then land where the element briefly was.
+  const before = target.getBoundingClientRect();
+  const onScreen = before.width > 0 && before.height > 0 && before.top >= 0 && before.left >= 0 && before.bottom <= window.innerHeight && before.right <= window.innerWidth;
+  // Instant (not smooth) scroll, so the rect we measure is where the element really ends up.
+  if (!onScreen) (target as HTMLElement).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+  const rect = target.getBoundingClientRect();
+  const label = ((el as HTMLElement).innerText || el.getAttribute('aria-label') || el.getAttribute('name') || el.id || el.tagName).replace(/\s+/g, ' ').trim().slice(0, 40);
+  return { ok: rect.width > 0 && rect.height > 0, text: label, x: rect.left + Math.min(rect.width / 2, 120), y: rect.top + rect.height / 2 };
+}
+
+/** Pick an option in an already-open custom dropdown (React-Select and similar). */
+export function pagePickOption(inputId: string, wanted: string): PageResult {
+  const input = document.getElementById(inputId);
+  // ONLY this dropdown's own list — never "any open list" (that once picked a phone-country
+  // option for an "employed by" question).
+  const control = input?.closest('.select__control, [class*="-control"]');
+  const container = control?.parentElement ?? null;
+  const listbox = document.getElementById(`react-select-${inputId}-listbox`)
+    ?? document.getElementById(input?.getAttribute('aria-controls') ?? '')
+    ?? (container?.querySelector('.select__menu, [role=listbox]') as HTMLElement | null);
+  if (!listbox) return { ok: false, text: 'The dropdown did not open (no list owned by this field). Try select_option again.' };
+  const options = [...listbox.querySelectorAll('[role=option], .select__option')] as HTMLElement[];
+  const want = wanted.trim().toLowerCase();
+  const hit = options.find(option => option.textContent?.trim().toLowerCase() === want)
+    ?? options.find(option => option.textContent?.trim().toLowerCase().startsWith(want))
+    ?? options.find(option => option.textContent?.toLowerCase().includes(want));
+  if (!hit) return { ok: false, text: `No option "${wanted}". Options: ${options.map(option => option.textContent?.trim()).slice(0, 12).join(' | ')}` };
+  const label = hit.textContent?.trim() ?? wanted;
+  hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+  hit.click();
+  // Verify the chosen value now shows inside THIS field (React updates synchronously on click).
+  const shown = (control?.querySelector('.select__single-value, [class*="singleValue"], [class*="single-value"]') as HTMLElement | null)?.textContent?.trim();
+  if (shown !== undefined && shown !== '' && !shown.toLowerCase().includes(want) && !label.toLowerCase().includes(shown.toLowerCase())) {
+    return { ok: false, text: `Picked "${label}" but the field shows "${shown}". Check it with read_page.` };
+  }
+  return { ok: true, text: `Selected "${label}"${shown ? ` (field now shows "${shown.slice(0, 40)}")` : ''}.` };
+}
+
+/** Batch-fill inputs/textareas/native selects/checkboxes by CSS selector (one round trip). */
+export function pageFillMany(fields: Array<{ selector: string; value: string | boolean }>): PageResult {
+  const out: string[] = [];
+  let ok = true;
+  for (const field of fields) {
+    const el = document.querySelector(field.selector);
+    if (!el) { ok = false; out.push(`✗ ${field.selector}: not found`); continue; }
+    if (el instanceof HTMLInputElement && el.type === 'password') { ok = false; out.push(`✗ ${field.selector}: password fields only via fill_credential`); continue; }
+    const fire = () => { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('blur', { bubbles: true })); };
+    if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+      // Same meaning as form_input: naming an option ("No" sent to the option labelled "No") chooses it;
+      // a radio can only be chosen; only a boolean or plain false/off unticks a checkbox.
+      const ownLabel = ((el.labels?.[0] as HTMLElement | undefined)?.innerText ?? el.getAttribute('aria-label') ?? '').replace(/s+/g, ' ').trim();
+      const given = String(field.value).trim();
+      const namesThisOption = typeof field.value !== 'boolean' && given !== '' && [ownLabel, el.value].some(text => text.toLowerCase() === given.toLowerCase());
+      const meansUntick = !namesThisOption && (field.value === false || /^(false|no|0|off|unchecked|untick)$/i.test(given));
+      // "false" for a radio means "not this one": leave it alone (a radio cannot be unticked).
+      if (el.type === 'radio' && meansUntick) { out.push(`✓ ${field.selector}: "${ownLabel || el.value}" left ${el.checked ? 'chosen (choose another option to change the answer)' : 'not chosen'}`); continue; }
+      const want = el.type === 'radio' ? true
+        : typeof field.value === 'boolean' ? field.value
+          : namesThisOption ? true : !meansUntick;
+      if (el.checked !== want) el.click();
+      out.push(`${el.checked === want ? '✓' : '✗'} ${field.selector}: "${ownLabel || el.value}" is ${el.checked ? 'chosen' : 'not chosen'}`);
+      continue;
+    }
+    if (typeof field.value === 'boolean') { ok = false; out.push(`✗ ${field.selector}: needs text, got a boolean`); continue; }
+    if (el instanceof HTMLSelectElement) {
+      const want = field.value.toLowerCase();
+      const option = [...el.options].find(item => item.text.trim().toLowerCase() === want || item.value.toLowerCase() === want)
+        ?? [...el.options].find(item => item.text.toLowerCase().includes(want));
+      if (!option) { ok = false; out.push(`✗ ${field.selector}: no option "${field.value}"`); continue; }
+      el.value = option.value; fire(); out.push(`✓ ${field.selector} = "${option.text.trim()}"`);
+      continue;
+    }
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, field.value);
+      fire();
+      // Phone widgets reformat ("+91 82098 63500"): compare digits for tel inputs.
+      const digits = (value: string) => value.replace(/\D/g, '');
+      const good = el.value === field.value || (el instanceof HTMLInputElement && el.type === 'tel' && digits(el.value).endsWith(digits(String(field.value)).slice(-10)));
+      if (!good) ok = false;
+      out.push(`${good ? '✓' : '✗'} ${field.selector} = "${el.value.slice(0, 50)}"`);
+      continue;
+    }
+    ok = false; out.push(`✗ ${field.selector}: unsupported element`);
+  }
+  return { ok, text: out.join('\n') };
+}
+
+/** Read the job cards (plus top descriptions & applicant counts) on a LinkedIn job-search page. Read-only. */
+export async function pageLinkedInJobs(): Promise<PageResult> {
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const clean = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const visibleText = (el: Element | null | undefined): string => {
+    if (!el) return '';
+    const clone = el.cloneNode(true) as Element;
+    for (const hidden of clone.querySelectorAll('.visually-hidden, .sr-only')) hidden.remove();
+    return clean(clone.textContent);
+  };
+  const jobIdFrom = (card: Element | null, link: HTMLAnchorElement | null): string => {
+    const attrId = card?.getAttribute('data-occludable-job-id')
+      || card?.getAttribute('data-job-id')
+      || card?.querySelector('[data-job-id]')?.getAttribute('data-job-id')
+      || link?.closest('[data-job-id]')?.getAttribute('data-job-id')
+      || '';
+    if (/^\d{6,}$/.test(attrId.trim())) return attrId.trim();
+    const href = link?.getAttribute('href') ?? link?.href ?? '';
+    const viewMatch = href.match(/\/jobs\/view\/(?:[^/?#]*-)?(\d{6,})/)?.[1];
+    if (viewMatch) return viewMatch;
+    try {
+      const current = new URL(href, location.origin).searchParams.get('currentJobId') ?? '';
+      if (/^\d{6,}$/.test(current)) return current;
+    } catch { /* ignore malformed href */ }
+    return '';
+  };
+  type CardOut = {
+    id: string;
+    title: string;
+    company: string;
+    location: string;
+    postedAt: string;
+    url: string;
+    description?: string;
+    applicantCount?: string;
+    applicationNumber?: string;
+    workMode?: string;
+    employmentType?: string;
+    experienceLevel?: string;
+    easyApply?: boolean;
+    applyUrl?: string;
+  };
+  const outMap = new Map<string, CardOut>();
+  const linksById = new Map<string, HTMLAnchorElement>();
+  const collect = () => {
+    const candidates: Array<{ card: Element; link: HTMLAnchorElement | null }> = [];
+    for (const card of document.querySelectorAll('li[data-occludable-job-id], li.jobs-search-results__list-item, [data-job-id], .job-card-container, .base-card')) {
+      const link = card.querySelector<HTMLAnchorElement>('a.job-card-container__link, a.job-card-list__title--link, a[href*="/jobs/view/"], a[href*="currentJobId="], a.base-card__full-link');
+      candidates.push({ card, link });
+    }
+    for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href*="/jobs/view/"], a[href*="currentJobId="]')) {
+      const card = link.closest('li, .job-card-container, .base-card') ?? link.parentElement;
+      if (card) candidates.push({ card, link });
+    }
+    for (const { card, link } of candidates) {
+      const id = jobIdFrom(card, link);
+      if (!id) continue;
+      if (link && !linksById.has(id)) linksById.set(id, link);
+      if (outMap.has(id)) continue;
+      const pick = (selector: string) => visibleText(card.querySelector(selector));
+      // The title comes from the card's title element, never from a button's aria-label ("Share negative feedback", "Dismiss … job").
+      const buttonLabel = /\b(feedback|dismiss|save|share|hide|report|undo|easy apply|promoted)\b/i;
+      const realTitle = (text: string) => (text && !buttonLabel.test(text) ? text : '');
+      const titleFromElement = realTitle(visibleText(card.querySelector('.job-card-list__title, .job-card-container__link, .base-search-card__title, a.job-card-list__title--link strong, [class*="job-card"][class*="title"]')));
+      const longestJobLinkText = [...card.querySelectorAll('a[href*="/jobs/view/"]')]
+        .map(anchor => realTitle(visibleText(anchor)))
+        .sort((a, b) => b.length - a.length)[0] ?? '';
+      const title = titleFromElement || longestJobLinkText;
+      if (!title) continue;
+      const company = pick('.artdeco-entity-lockup__subtitle, .job-card-container__primary-description, .base-search-card__subtitle');
+      const locationItems = [...card.querySelectorAll('.job-card-container__metadata-wrapper li, .artdeco-entity-lockup__caption li')]
+        .map(item => visibleText(item))
+        .filter(Boolean);
+      const location = locationItems[0]
+        || pick('.job-search-card__location, .artdeco-entity-lockup__caption, .job-card-container__metadata-wrapper');
+      const footerItems = [...card.querySelectorAll('.job-card-container__footer-item, .job-card-list__insight, .job-card-container__job-insight-text')]
+        .map(item => visibleText(item))
+        .filter(Boolean);
+      const cardBlob = `${location} ${footerItems.join(' ')}`;
+      const applicantCount = footerItems.find(text => /applicant|early applicant|clicked apply/i.test(text))
+        || cardBlob.match(/\b(Be an early applicant|Be among the first \d+ applicants?|Over \d+\+? applicants?|\d[\d,]*\+?\s+applicants?)\b/i)?.[1]
+        || '';
+      const timeEl = card.querySelector('time');
+      const postedAt = timeEl?.getAttribute('datetime')
+        || visibleText(timeEl)
+        || footerItems.find(text => /\b(ago|just now|today|yesterday)\b/i.test(text))
+        || '';
+      const workModeMatch = cardBlob.match(/\b(Remote|Hybrid|On-site)\b/i)?.[1] ?? '';
+      const easyApply = /\bEasy Apply\b/i.test(footerItems.join(' '));
+      outMap.set(id, {
+        id,
+        title,
+        company,
+        location,
+        postedAt,
+        url: `https://www.linkedin.com/jobs/view/${id}/`,
+        applicationNumber: id,
+        ...(applicantCount ? { applicantCount } : {}),
+        ...(workModeMatch ? { workMode: workModeMatch } : {}),
+        ...(easyApply ? { easyApply: true } : {}),
+      });
+    }
+  };
+  // LinkedIn virtualizes job cards: scroll incrementally down the list so middle cards mount too.
+  collect();
+  for (let i = 0; i < 14 && outMap.size < 30; i++) {
+    const moreBtn = document.querySelector<HTMLButtonElement>('.infinite-scroller__show-more-button, button[aria-label*="See more"]');
+    if (moreBtn && moreBtn.offsetParent !== null) moreBtn.click();
+    const list = document.querySelector('.scaffold-layout__list > div, .jobs-search-results-list, .jobs-search__results-list') as HTMLElement | null;
+    if (list) {
+      const step = Math.max(450, Math.round((list.clientHeight || 600) * 0.75));
+      const before = list.scrollTop;
+      list.scrollTop = Math.min(list.scrollHeight, before + step);
+      if (list.scrollTop === before && i > 0 && !moreBtn) break;
+    } else {
+      window.scrollBy(0, 600);
+    }
+    await wait(450);
+    collect();
+  }
+
+  const jobs = [...outMap.values()];
+  // Enrich top cards with full description, applicant count, work mode, employment type & req ID.
+  const detailPane = document.querySelector('.jobs-search__job-details--container, .jobs-details__main-content, .scaffold-layout__detail');
+  if (detailPane && jobs.length) {
+    for (const job of jobs.slice(0, 10)) {
+      const link = linksById.get(job.id);
+      if (!link) continue;
+      link.scrollIntoView({ block: 'nearest' });
+      link.click();
+      // Wait for LinkedIn's right pane to render this job's description.
+      let descText = '';
+      for (let probe = 0; probe < 5; probe++) {
+        await wait(260);
+        const descEl = document.querySelector<HTMLElement>('.jobs-description__content .jobs-box__html-content, .jobs-description-content__text, #job-details');
+        const text = (descEl?.innerText || visibleText(descEl)).trim();
+        const headingText = visibleText(document.querySelector('.job-details-jobs-unified-top-card__job-title, .jobs-unified-top-card__job-title'));
+        if (text.length > 60 && (!headingText || headingText.toLowerCase().includes(job.title.slice(0, 16).toLowerCase()))) {
+          descText = text.slice(0, 10_000);
+          break;
+        }
+      }
+      if (descText) job.description = descText;
+      const topMeta = clean((document.querySelector<HTMLElement>('.job-details-jobs-unified-top-card__primary-description-container, .jobs-unified-top-card__primary-description') as HTMLElement | null)?.innerText);
+      const appHit = topMeta.match(/\b(Be among the first \d+ applicants?|Be an early applicant|Over \d+\+? applicants?|\d[\d,]*\+?\s+(?:people clicked apply|applicants?))\b/i)?.[1];
+      if (appHit) job.applicantCount = appHit;
+      if (!job.postedAt) {
+        const agoHit = topMeta.match(/\b(\d+\s+(?:second|minute|min|hour|hr|day|week|month)s?\s+ago|just now)\b/i)?.[1];
+        if (agoHit) job.postedAt = agoHit;
+      }
+      const pills = [...document.querySelectorAll('.job-details-jobs-unified-top-card__job-insight, .job-details-preferences-and-skills__pill')].map(el => visibleText(el)).join(' | ');
+      const wm = pills.match(/\b(Remote|Hybrid|On-site)\b/i)?.[1];
+      if (wm && !job.workMode) job.workMode = wm;
+      const emp = pills.match(/\b(Full-time|Part-time|Contract|Internship|Temporary)\b/i)?.[1];
+      if (emp) job.employmentType = emp;
+      const lvl = pills.match(/\b(Entry level|Associate|Mid-Senior level|Director|Executive)\b/i)?.[1];
+      if (lvl) job.experienceLevel = lvl;
+      const applyBtn = document.querySelector<HTMLElement>('.jobs-apply-button, a.jobs-apply-button');
+      if (applyBtn) {
+        if (/Easy Apply/i.test(visibleText(applyBtn))) job.easyApply = true;
+        else if (applyBtn instanceof HTMLAnchorElement && applyBtn.href) job.applyUrl = applyBtn.href;
+      }
+      await wait(180);
+    }
+  } else if (jobs.length) {
+    // Guest layout fallback: fetch public jobPosting fragment sequentially with short pacing, stopping on rate-limit.
+    for (const job of jobs.slice(0, 8)) {
+      try {
+        const res = await fetch(`/jobs-guest/jobs/api/jobPosting/${job.id}`);
+        if (!res.ok) break;
+        const html = await res.text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const desc = clean((doc.querySelector('.show-more-less-html__markup, .description__text') as HTMLElement | null)?.textContent);
+        if (desc.length > 40) job.description = desc.slice(0, 10_000);
+        const app = visibleText(doc.querySelector('.num-applicants__caption'));
+        if (app) job.applicantCount = app;
+        const ago = visibleText(doc.querySelector('.posted-time-ago__text'));
+        if (!job.postedAt && ago) job.postedAt = ago;
+        const criteria = [...doc.querySelectorAll('.description__job-criteria-item')].map(item => ({
+          k: visibleText(item.querySelector('.description__job-criteria-subheader')).toLowerCase(),
+          v: visibleText(item.querySelector('.description__job-criteria-text')),
+        }));
+        for (const row of criteria) {
+          if (row.k.includes('employment') && row.v) job.employmentType = row.v;
+          if (row.k.includes('seniority') && row.v) job.experienceLevel = row.v;
+        }
+        await wait(280);
+      } catch { break; }
+    }
+  }
+
+  const authBlocked = /authwall|\/login|\/checkpoint|\/uas\//.test(location.href)
+    || Boolean(document.querySelector('.authwall-join-form, form[action*="login"]'));
+  if (!jobs.length && authBlocked) return { ok: false, text: 'LinkedIn asked to sign in. Open linkedin.com in this browser, sign in, and try again.' };
+  return { ok: jobs.length > 0, text: jobs.length ? JSON.stringify(jobs) : 'No job cards found on the LinkedIn page.' };
+}
+
+/**
+ * For each selector: is it a plain text input (not a React-Select control), and what does it show now?
+ * With `blur`, the field loses focus first, which is when autocompletes throw away text that was not picked.
+ */
+export function pageFieldStates(selectors: string[], blur: boolean): PageResult {
+  const textTypes = ['text', 'search', 'url', 'email', 'tel', ''];
+  const states = selectors.map(selector => {
+    const el = document.querySelector(selector);
+    if (!(el instanceof HTMLInputElement)) return { plainText: false, value: '' };
+    if (blur) el.blur();
+    return { plainText: textTypes.includes(el.type) && !el.closest('.select__control, [class*="-control"]'), value: el.value };
+  });
+  return { ok: true, text: JSON.stringify(states) };
+}
+
+/** Focus a text input and empty it, ready for real (trusted) typing. */
+export function pageFocusAndClear(ref: string): PageResult {
+  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  if (!(el instanceof HTMLInputElement)) return { ok: false, text: `${ref} is not a text input.` };
+  el.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+  el.focus();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(el, '');
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  return { ok: document.activeElement === el, text: '' };
+}
+
+/**
+ * The suggestions an autocomplete currently shows for this input: visible options of known list
+ * widgets below the input, else the nearest floating list positioned just below it. Each gets a ref.
+ * text is a JSON array of { ref, text }.
+ */
+export function pageSuggestions(ref: string): PageResult {
+  const input = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  if (!input) return { ok: false, text: '[]' };
+  const visible = (el: Element) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0.05;
+  };
+  const box = input.getBoundingClientRect();
+  const belowInput = (el: Element, slack: number) => {
+    const rect = el.getBoundingClientRect();
+    return rect.top >= box.bottom - 4 && rect.top <= box.bottom + slack && rect.left < box.right && rect.right > box.left;
+  };
+  const known = '[role=listbox] [role=option], [role=option], .dropdown-results > *, .dropdown-location, ul.autocomplete li, .pac-item';
+  let options = [...document.querySelectorAll(known)].filter(el => visible(el) && belowInput(el, 600));
+  // Keep the innermost match when a list item and its wrapper both matched.
+  options = options.filter(el => !options.some(other => other !== el && el.contains(other)));
+  if (options.length === 0) {
+    // Unknown widget: a positioned list that appeared right under the input, not containing it.
+    const lists = [...document.querySelectorAll('ul, ol, div')].filter(el => {
+      if (el.contains(input) || el.querySelector('input, select, textarea') || !visible(el) || !belowInput(el, 40)) return false;
+      const position = getComputedStyle(el).position;
+      return position === 'absolute' || position === 'fixed';
+    });
+    const list = lists.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+    if (list) options = [...list.children].filter(child => visible(child) && (child.textContent ?? '').trim() !== '');
+  }
+  const w = window as unknown as { __applyerRef?: number };
+  w.__applyerRef = w.__applyerRef ?? 0;
+  const found = options.slice(0, 15).map(el => {
+    let optionRef = el.getAttribute('data-applyer-ref');
+    if (!optionRef) { optionRef = `r${++w.__applyerRef!}`; el.setAttribute('data-applyer-ref', optionRef); }
+    return { ref: optionRef, text: ((el as HTMLElement).innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100) };
+  }).filter(option => !/no (results|location|matches) found|loading|searching/i.test(option.text));
+  return { ok: found.length > 0, text: JSON.stringify(found) };
+}
+
+/**
+ * If the element is (or sits inside) a link that opens in a new tab, return its address.
+ * A page in a background tab is not allowed to open tabs, so the extension opens such links itself.
+ */
+export function pageNewTabLink(ref: string): PageResult {
+  const element = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  const link = element?.closest('a[href]') as HTMLAnchorElement | null;
+  if (!link) return { ok: false, text: '' };
+  const target = (link.target || document.querySelector('base')?.target || '').toLowerCase();
+  const opensNewTab = target !== '' && !['_self', '_top', '_parent'].includes(target);
+  return { ok: opensNewTab && /^https?:/i.test(link.href), text: link.href };
+}
+
+/**
+ * Read-only design audit: loaded fonts, typography of key elements, CSS variables, palette,
+ * stylesheets/scripts and framework hints. Used to study how a site is built (never acts).
+ */
+export function pageInspectDesign(): PageResult {
+  const out: string[] = [`URL: ${location.href}`, `Title: ${document.title}`];
+  const metas = Array.from(document.querySelectorAll('meta[name],meta[property]'))
+    .map(m => `${m.getAttribute('name') ?? m.getAttribute('property')}=${(m.getAttribute('content') ?? '').slice(0, 140)}`)
+    .filter(line => /generator|description|og:|twitter:|theme-color|viewport/i.test(line));
+  if (metas.length) out.push('## Meta', ...metas.slice(0, 20));
+
+  const fonts = new Set<string>();
+  try { (document as Document & { fonts: FontFaceSet }).fonts.forEach(f => fonts.add(`${f.family.replace(/"/g, '')} ${f.weight} ${f.style} [${f.status}]`)); } catch { /* ignore */ }
+  out.push('## Loaded font faces', ...(fonts.size ? Array.from(fonts).slice(0, 40) : ['(none reported)']));
+
+  const faceSrcs = new Set<string>(); const vars = new Map<string, string>(); const sheets: string[] = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    if (sheet.href) sheets.push(sheet.href);
+    let rules: CSSRuleList | null = null;
+    try { rules = sheet.cssRules; } catch { continue; }
+    const walk = (list: CSSRuleList) => {
+      for (const rule of Array.from(list)) {
+        if (rule instanceof CSSFontFaceRule) {
+          const fam = rule.style.getPropertyValue('font-family'); const src = rule.style.getPropertyValue('src').match(/url\(([^)]+)\)/)?.[1] ?? '';
+          faceSrcs.add(`${fam} ${rule.style.getPropertyValue('font-weight')} -> ${src.replace(/["']/g, '').slice(0, 120)}`);
+        } else if (rule instanceof CSSStyleRule && /^(:root|html|\.dark|\[data-theme|html\.dark|:root\.dark)/.test(rule.selectorText)) {
+          for (const prop of Array.from(rule.style)) if (prop.startsWith('--')) vars.set(`${rule.selectorText.slice(0, 20)} ${prop}`, rule.style.getPropertyValue(prop).trim());
+        } else if ('cssRules' in rule && (rule as CSSGroupingRule).cssRules) walk((rule as CSSGroupingRule).cssRules);
+      }
+    };
+    walk(rules);
+  }
+  if (faceSrcs.size) out.push('## @font-face', ...Array.from(faceSrcs).slice(0, 30));
+
+  const pick = (selector: string) => document.querySelector(selector);
+  const typo = (label: string, el: Element | null) => {
+    if (!el) return;
+    const s = getComputedStyle(el);
+    out.push(`${label}: font=${s.fontFamily.slice(0, 90)} | ${s.fontSize}/${s.lineHeight} w${s.fontWeight} ls=${s.letterSpacing} | color=${s.color} bg=${s.backgroundColor}`);
+  };
+  out.push('## Typography (computed)');
+  typo('body', document.body); typo('h1', pick('h1')); typo('h2', pick('h2')); typo('h3', pick('h3'));
+  typo('p', pick('main p, p')); typo('a', pick('main a, a')); typo('button', pick('button')); typo('nav', pick('nav'));
+  typo('code/mono', pick('code, pre, kbd, [class*="mono"]')); typo('small', pick('small, [class*="text-xs"], [class*="text-sm"]'));
+
+  const colors = new Map<string, number>(); const families = new Map<string, number>();
+  const radii = new Map<string, number>(); const shadows = new Map<string, number>();
+  const bump = (m: Map<string, number>, k: string) => { if (k) m.set(k, (m.get(k) ?? 0) + 1); };
+  for (const el of Array.from(document.querySelectorAll('body *')).slice(0, 4000)) {
+    const s = getComputedStyle(el);
+    bump(colors, s.color); if (s.backgroundColor !== 'rgba(0, 0, 0, 0)') bump(colors, `bg ${s.backgroundColor}`);
+    if (s.borderTopWidth !== '0px') bump(colors, `border ${s.borderTopColor}`);
+    bump(families, (s.fontFamily.split(',')[0] ?? '').replace(/"/g, '').trim());
+    if (s.borderRadius !== '0px') bump(radii, s.borderRadius);
+    if (s.boxShadow !== 'none') bump(shadows, s.boxShadow.slice(0, 100));
+  }
+  const top = (m: Map<string, number>, n: number) => Array.from(m).sort((x, y) => y[1] - x[1]).slice(0, n).map(([k, c]) => `${k} (${c})`);
+  out.push('## Font families in use', ...top(families, 10), '## Palette (most used)', ...top(colors, 24), '## Radii', ...top(radii, 8), '## Shadows', ...top(shadows, 6));
+  if (vars.size) out.push('## CSS variables', ...Array.from(vars).slice(0, 80).map(([k, v]) => `${k}: ${v}`));
+
+  const scripts = Array.from(document.scripts).map(s => s.src).filter(Boolean);
+  const html = document.documentElement;
+  const hints = [
+    (window as unknown as Record<string, unknown>).__NEXT_DATA__ || scripts.some(s => s.includes('/_next/')) ? 'Next.js' : '',
+    scripts.some(s => /framer/.test(s)) ? 'Framer' : '', document.querySelector('[data-astro-cid], astro-island') ? 'Astro' : '',
+    document.querySelector('[class*="motion-"], [style*="transform"]') ? 'animated transforms (Motion/GSAP likely)' : '',
+    /\b(flex|grid|px-\d|text-(xs|sm|lg))\b/.test(document.body.innerHTML.slice(0, 200000)) ? 'Tailwind-style classes' : '',
+    scripts.some(s => /gsap/i.test(s)) ? 'GSAP' : '', scripts.some(s => /lenis/i.test(s)) || html.classList.contains('lenis') ? 'Lenis smooth scroll' : '',
+    html.className ? `html class="${html.className.slice(0, 80)}"` : '',
+  ].filter(Boolean);
+  out.push('## Stack hints', ...(hints.length ? hints : ['(none)']), '## Stylesheets', ...sheets.slice(0, 15), '## Scripts', ...scripts.slice(0, 25));
+  return { ok: true, text: out.join('\n').slice(0, 30000) };
+}

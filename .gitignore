@@ -1,0 +1,15 @@
+node_modules/
+.env
+data/
+*.log
+
+# build output and tool caches
+dist/
+.next/
+.turbo/
+.wxt/
+.output/
+.history/
+
+# Third-party clone (SearXNG), managed in its own repository
+tools/searxng/
