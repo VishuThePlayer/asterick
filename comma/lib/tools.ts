@@ -3,7 +3,7 @@ import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { API_BASE, apiFetch } from './api';
 import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
-import { pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
+import { pageArticle, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
 import { canActOn, hostOf, logAction } from './allowed-sites';
 import { requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
 import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits, pageSensitiveField } from './page-scripts';
@@ -35,7 +35,25 @@ const justActed = new Set<string>();
 /** LinkedIn's rate limit is about the user's account, so it stays global across runs. */
 let lastLinkedIn = 0;
 /** X reads are rate-limited to protect the user's account (read-only, no bursts). */
+const X_READ_SPACING_MS = 30_000;
+/** Beyond this many waiting reads, a new one is refused instead of queued (its caller would time out anyway). */
+const X_READ_MAX_WAITING = 3;
 let lastXRead = 0;
+let xReadsWaiting = 0;
+let xReadQueue: Promise<void> = Promise.resolve();
+/** Wait until this X read may start (one every 30 s). False when too many are already waiting. */
+function xReadTurn(): Promise<boolean> {
+  if (xReadsWaiting >= X_READ_MAX_WAITING) return Promise.resolve(false);
+  xReadsWaiting += 1;
+  const turn = xReadQueue.then(async () => {
+    const wait = lastXRead + X_READ_SPACING_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastXRead = Date.now();
+    xReadsWaiting -= 1;
+  });
+  xReadQueue = turn;
+  return turn.then(() => true);
+}
 browser.tabs.onRemoved.addListener(tabId => { lastShotToCss.delete(tabId); lastPageRead.delete(tabId); });
 
 async function waitForLoad(tabId: number, timeoutMs = 20_000) {
@@ -351,14 +369,33 @@ async function uploadResume(context: RunContext, ref: string, selector = ''): Pr
   return inPage(context, pageUpload, [ref, btoa(binary), fileName, response.headers.get('content-type') ?? 'application/pdf']);
 }
 
-/** Execute one bridge request from the server-side agent. */
 const ACTING_TOOLS = new Set(['click', 'type', 'key', 'form_input']);
+/** Tools that never touch the owner's tab (own temporary tab, passive look, extension itself): no need to queue. */
+const UNQUEUED_TOOLS = new Set(['web_search', 'linkedin_search', 'reload_extension', 'tabs_list']);
 
-/** Gate for outside AIs using the debug bridge: only sites you allowed, and never password or card fields. */
-export async function executeTool(request: BridgeRequest): Promise<BridgeResponse> {
-  // "debug" is the shared bridge session; "debug:<name>" is one caller's own tab. Both are gated.
-  const fromBridge = request.runId === 'debug' || request.runId.startsWith('debug:');
-  if (!fromBridge || !ACTING_TOOLS.has(request.tool)) return runTool(request);
+/**
+ * One call at a time per owner. Two calls in one tab trip over each other (a navigate while a
+ * read is scrolling), so they wait their turn; different owners keep running side by side.
+ */
+const ownerQueues = new Map<string, Promise<unknown>>();
+function oneAtATime<T>(owner: string, work: () => Promise<T>): Promise<T> {
+  const result = (ownerQueues.get(owner) ?? Promise.resolve()).then(work, work);
+  const tail = result.catch(() => undefined);
+  ownerQueues.set(owner, tail);
+  void tail.then(() => { if (ownerQueues.get(owner) === tail) ownerQueues.delete(owner); });
+  return result;
+}
+
+/** Execute one bridge request: an agent run's, or an outside caller's ("caller:<name>"). */
+export function executeTool(request: BridgeRequest): Promise<BridgeResponse> {
+  if (UNQUEUED_TOOLS.has(request.tool) || (request.tool === 'screenshot' && request.args.passive === true)) return gateAndRun(request);
+  return oneAtATime(ownerOf(request.runId), () => gateAndRun(request));
+}
+
+/** Outside callers may click and type only on sites you allowed, and never in password or card fields. */
+async function gateAndRun(request: BridgeRequest): Promise<BridgeResponse> {
+  const fromCaller = request.runId.startsWith('caller:');
+  if (!fromCaller || !ACTING_TOOLS.has(request.tool)) return runTool(request);
   const context: RunContext = { runId: request.runId, runTitle: request.runTitle ?? '' };
   const url = (await browser.tabs.get(await ensureTab(context))).url ?? '';
   const refuse = (text: string): BridgeResponse => ({ kind: 'result', id: request.id, ok: false, text });
@@ -487,6 +524,21 @@ async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
       case 'find': result = await inPage(context, pageFind, [str('query')]); break;
       case 'inspect_design': result = await inPage(context, pageInspectDesign, []); break;
       case 'get_page_text': result = await inPage(context, (a.chat === true ? pageChat : a.chatList === true ? pageChatList : pageText) as () => PageResult, []); break;   // an async page script is awaited by executeScript
+      case 'read_article': {
+        // Just the readable body (title, byline, paragraphs), capped: far fewer tokens than get_page_text on a news page.
+        const url = str('url');
+        if (url) {
+          if (!/^https?:\/\//i.test(url)) { result = { ok: false, text: 'Only http(s) URLs are allowed.' }; break; }
+          const tabId = await ensureTab(context);
+          const before = (await browser.tabs.get(tabId)).url;
+          await browser.tabs.update(tabId, { url });
+          await waitForChange(tabId, before);
+          await waitForLoad(tabId);
+          await touchTab(tabId);
+        }
+        result = await inPage(context, pageArticle, [Math.min(20_000, Math.max(1_000, num('max_chars') ?? 6_000))]);
+        break;
+      }
       case 'screenshot': result = await screenshot(context, a.passive === true, str('runId')); break;
       case 'click': {
         const x = num('x'); const y = num('y');
@@ -603,10 +655,9 @@ async function runTool(request: BridgeRequest): Promise<BridgeResponse> {
         break;
       }
       case 'x_read_timeline': {
-        // Read-only, in the run's own tab: optionally navigate, then scroll and parse posts. At most one read every 30 s.
-        const since = Date.now() - lastXRead;
-        if (since < 30_000) { result = { ok: false, text: `X reads are limited to one every 30 s (wait ${Math.ceil((30_000 - since) / 1000)} s).` }; break; }
-        lastXRead = Date.now();
+        // Read-only, in the run's own tab: optionally navigate, then scroll and parse posts.
+        // At most one read starts every 30 s, across all callers: a read that comes early waits its turn.
+        if (!await xReadTurn()) { result = { ok: false, text: 'Too many X reads are waiting; try again in a minute.' }; break; }
         const url = str('url');
         if (url) {
           if (!/^https:\/\/(www\.)?(x|twitter)\.com\//.test(url)) { result = { ok: false, text: 'x_read_timeline only opens x.com URLs.' }; break; }

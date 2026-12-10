@@ -228,19 +228,20 @@ export function createApp(services: Services) {
       await services.bridge.call("system", "reload_extension", {}, 5_000),
     ),
   );
-  // Debug: drive the extension directly. Laptop only (blocked for phones in remote.ts).
+  // Comma for outside callers (Asterick, other AIs). Laptop only (blocked for phones in remote.ts).
   // Reading works on any page. Where clicking and typing are allowed is decided by the extension, from a
   // list only its side panel can change, so no API caller can widen it.
-  app.post("/v1/debug/bridge", async (context) => {
+  app.post("/v1/comma/call", async (context) => {
     const body = (await context.req.json().catch(() => ({}))) as {
       tool?: string;
       args?: Record<string, unknown>;
-      /** Optional caller name. Each name gets its own tab, so two AIs don't move each other's page. */
+      /** Caller name. Each name gets its own tab and its calls run one at a time, so two callers never move each other's page. */
       client?: string;
     };
-    const client = /^[a-z0-9-]{1,40}$/.test(body.client ?? "") ? `:${body.client}` : "";
+    const client = /^[a-z0-9-]{1,40}$/.test(body.client ?? "") ? body.client : "guest";
     const readOnly = [
       "read_page",
+      "read_article",
       "find",
       "get_page_text",
       "inspect_design",
@@ -259,10 +260,11 @@ export function createApp(services: Services) {
       return context.json({ error: "That tool is not available here." }, 400);
     return context.json(
       await services.bridge.call(
-        `debug${client}`,
+        `caller:${client}`,
         body.tool as never,
         body.args ?? {},
-        body.tool === "x_read_timeline" ? 90_000 : 30_000,
+        // An X read may wait for its turn (one every 30 s) before it scrolls.
+        body.tool === "x_read_timeline" ? 150_000 : 45_000,
       ),
     );
   });

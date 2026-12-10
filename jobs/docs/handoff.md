@@ -45,7 +45,7 @@
   - Tests: `npx --no-install pnpm test` — current passing counts (`120` total): `shared` 14, `ai` 33, `adapters` 25, `api` 33, `web` 7, `engine` 4, `db` 2, `worker` 2.
   - Builds: `next build` (`apps/web`) and `wxt build` / `wxt build -b edge` (`apps/extension`) both passing cleanly.
 - **UI testing through the extension bridge:**
-  - `POST /v1/debug/bridge` with `{"tool": "...", "args": {...}}` (`navigate`, `read_page`, `get_page_text`, `screenshot`, `click`, `type`, `key`).
+  - `POST /v1/comma/call` with `{"tool": "...", "args": {...}, "client": "<name>"}` (each client name gets its own tab; its calls run one at a time) (`navigate`, `read_page`, `get_page_text`, `screenshot`, `click`, `type`, `key`).
   - `click` and `type` only work when the tab is on `localhost:3100`.
   - The chat Send button requires `"intent": "submit"`.
 

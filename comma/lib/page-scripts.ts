@@ -639,7 +639,7 @@ export function pageRoleOf(ref: string): PageResult {
   return { ok: Boolean(el), text: el?.getAttribute('role') ?? '' };
 }
 
-/** May the debug bridge type here? ok=false for password and card fields, frames, and refs that no longer exist. */
+/** May an outside caller type here? ok=false for password and card fields, frames, and refs that no longer exist. */
 export function pageSensitiveField(ref: string | null): PageResult {
   const el = ref ? document.querySelector(`[data-applyer-ref="${ref}"]`) : document.activeElement;
   if (!el || el instanceof HTMLIFrameElement) return { ok: false, text: '' };

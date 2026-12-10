@@ -46,7 +46,7 @@ export function isRemote(context: Context): boolean {
 }
 
 /** Never reachable from a phone, even when signed in: secrets, machine control, debugging. */
-export const REMOTE_DENIED = /^\/v1\/(vault|debug|local|extension|bridge|system|remote\/(start|stop|status|revoke))(\/|$)|^\/test\//;
+export const REMOTE_DENIED = /^\/v1\/(vault|comma|local|extension|bridge|system|remote\/(start|stop|status|revoke))(\/|$)|^\/test\//;
 
 function findCloudflared(): string | null {
   const candidates = [
