@@ -1,5 +1,5 @@
-import { Check, Copy, Pause, Play } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Check, ChevronRight, Copy, Pause, Play } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { browser } from 'wxt/browser';
 import { pauseAll } from '../../lib/control';
 import type { BridgeStatus } from '../../lib/bridge-state';
@@ -12,11 +12,12 @@ const CONNECTION: Record<BridgeStatus['state'], { status: Status; label: string;
   replaced: { status: 'needs-you', label: 'Standing by', dot: 'status-needs-you' },
 };
 
-export function Header({ bridge, pausedAll, needsCount }: { bridge: BridgeStatus | undefined; pausedAll: boolean; needsCount: number }) {
+export function Header({ bridge, pausedAll, needsCount, children }: { bridge: BridgeStatus | undefined; pausedAll: boolean; needsCount: number; /** The Run button: first in the cluster, so it can come and go without moving the rest. */ children?: ReactNode }) {
   const connection = CONNECTION[bridge?.state ?? 'connecting'];
   return <header className="top">
     <div className="brand"><span className="mark" aria-hidden="true">,</span>Comma</div>
     <div className="top-actions">
+      {children}
       {needsCount > 0 && <button type="button" className="badge badge-attention" aria-label={`${needsCount} waiting for you`} title="Jump to what needs you" onClick={() => document.getElementById('needs-you')?.scrollIntoView({ behavior: 'smooth' })}>{needsCount}</button>}
       <span title="127.0.0.1:8787"><StatusChip status={connection.status} label={connection.label} dot={connection.dot} /></span>
       <IconButton label={pausedAll ? 'Resume agents' : 'Pause all agents'} {...(pausedAll ? { tone: 'attention' as const } : {})} onClick={() => void pauseAll(!pausedAll)}>
@@ -54,11 +55,11 @@ function CopyCommand() {
 export function SystemStrip({ bridge, pausedAll, siteAccess }: { bridge: BridgeStatus | undefined; pausedAll: boolean; siteAccess: boolean }) {
   const [reconnecting, reconnect] = useReconnect(bridge?.state);
   if (bridge?.state === 'replaced') return <div className="strip" role="status">
-    <div className="strip-row"><p>Another browser is connected. Agents are using that one; this browser is standing by.</p><Button loading={reconnecting} onClick={reconnect}>Use this browser</Button></div>
+    <div className="strip-row"><p>Another browser is connected. Agents are using that one.</p><Button loading={reconnecting} onClick={reconnect}>Use this browser</Button></div>
   </div>;
   if (bridge?.state === 'offline') return <div className="strip" data-tone="danger" role="status">
     <div className="strip-row"><p>Offline. The Asterick engine isn't running, so no agent can reach this browser.</p><Button loading={reconnecting} onClick={reconnect}>Retry</Button></div>
-    <details><summary>How to start it</summary><CopyCommand /></details>
+    <details className="disclosure"><summary><ChevronRight aria-hidden="true" />How to start it</summary><CopyCommand /></details>
   </div>;
   if (pausedAll) return <div className="strip" role="status">
     <div className="strip-row"><p>Paused. No agent can use this browser.</p><Button onClick={() => void pauseAll(false)}>Resume</Button></div>

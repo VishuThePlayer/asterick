@@ -1,25 +1,49 @@
-import { Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff, Send } from 'lucide-react';
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { acknowledgeCaller, lookOf, type CallerRecord } from '../../lib/callers';
+import { acknowledgeCaller, lookOf, type CallerRecord, type OwnerLook } from '../../lib/callers';
 import { pauseOwner } from '../../lib/control';
 import { allowSite } from '../../lib/allowed-sites';
 import { apiJson } from '../../lib/api';
 import { clearSeen } from '../../lib/activity';
 import type { Interaction } from '../../lib/engine';
-import { allowOnce, closeRequest, describeRequest, snoozeRequest, type CommaRequest } from '../../lib/requests';
-import { ago } from './format';
+import { allowOnce, closeRequest, describeRequest, snoozeRequest, SUBMIT_WAIT_MS, type CommaRequest } from '../../lib/requests';
+import type { RunLabel } from '../../lib/run-start';
+import { ago, firstLine } from './format';
 import { OwnerIcon } from './icons';
 import { Markdown } from './Markdown';
-import type { Need } from './model';
+import { describeNeed, type Need } from './model';
 import { showTab, tabOf, type TabView } from './tabs';
 import { Button, IconButton } from './ui';
 
-type Shared = { callers: Record<string, CallerRecord>; tabs: TabView[]; now: number; /** The page the owner last worked on, for "On {host}". */ hostOf: (owner: string) => string; onAnswered: (id: string) => void };
+type Shared = { callers: Record<string, CallerRecord>; labels: Record<string, RunLabel>; tabs: TabView[]; now: number; /** The page the owner last worked on, for "On {host}". */ hostOf: (owner: string) => string; onAnswered: (id: string) => void };
 
-function Card({ owner, name, callers, at, now, prompt, context, busy, failed, children, ...rest }: { owner: string; name?: string; callers: Shared['callers']; at: number; now: number; prompt: ReactNode; context?: string; busy?: boolean; failed?: boolean; children: ReactNode; onKeyDown?: (event: KeyboardEvent) => void }) {
-  const look = lookOf(owner, callers[owner]);
+const KIND_WORD = { approval: 'Approval', question: 'Question', secret: 'Sign-in', human: 'Your turn', site: 'Site access', submit: 'Submit', protected: 'Protected field', 'new-caller': 'New caller' } as const;
+
+/** An approval for something that sends, posts or pays asks for a second press. */
+const SENDS_SOMETHING = /\b(submit|send|apply|post|pay)/i;
+
+type Identity = { look: OwnerLook; name: string; kind: string; sends: boolean; /** Seconds left, for a request that times out; else the age. */ clock: { text: string; urgent: boolean } };
+
+function identify(need: Need, { callers, labels, now }: Shared): Identity {
+  const record = callers[need.owner];
+  const look = lookOf(need.owner, record, labels[need.owner]);
+  // An engine run the extension has not seen yet only has the engine's title.
+  const title = need.source === 'engine' && !record && !labels[need.owner] ? need.item.runTitle.replace(/^Apply:\s*/, '').trim() : '';
+  const kind = need.source === 'engine' ? need.item.kind : need.request.kind;
+  const sends = need.source === 'engine' ? kind === 'approval' && SENDS_SOMETHING.test(need.item.prompt) : kind === 'submit';
+  const left = Math.ceil((SUBMIT_WAIT_MS - (now - need.at)) / 1000);
+  const clock = need.source === 'request' && kind === 'submit' ? { text: `${Math.max(0, left)}s left`, urgent: true } : { text: ago(now - need.at), urgent: false };
+  return { look, name: title || look.name, kind: KIND_WORD[kind], sends, clock };
+}
+
+function Card({ identity, prompt, context, busy, failed, children, ...rest }: { identity: Identity; prompt: ReactNode; context?: string; busy?: boolean; failed?: boolean; children: ReactNode; onKeyDown?: (event: KeyboardEvent) => void }) {
+  const { look, name, kind, sends, clock } = identity;
   return <article className="card" tabIndex={-1} {...(busy ? { 'data-busy': '' } : {})} {...rest}>
-    <div className="card-head"><OwnerIcon icon={look.icon} /><span className="truncate">{name ?? look.name}</span><span className="age mono">{ago(now - at)}</span></div>
+    <div className="card-head">
+      {sends ? <Send size={16} data-sends="" aria-hidden="true" /> : <OwnerIcon icon={look.icon} />}
+      <span className="truncate">{name}<span className="kind" {...(sends ? { 'data-sends': '' } : {})}> · {kind}</span></span>
+      <span className="age mono" {...(clock.urgent ? { 'data-urgent': '' } : {})}>{clock.text}</span>
+    </div>
     <div className="card-prompt">{prompt}</div>
     {context && <p className="card-context">{context}</p>}
     {failed && <p className="card-error" role="alert">Couldn't send. Try again.</p>}
@@ -52,12 +76,10 @@ function parseChoices(prompt: string): { lead: string; choices: Array<{ n: strin
   return { lead, choices };
 }
 
-/** An approval for something that sends, posts or pays asks for a second press. */
-const SENDS_SOMETHING = /\b(submit|send|apply|post|pay)/i;
 const CONFIRM_MS = 8_000;
 
-function EngineCard({ item, at, shared }: { item: Interaction; at: number; shared: Shared }) {
-  const { callers, tabs, now, hostOf, onAnswered } = shared;
+function EngineCard({ item, identity, shared }: { item: Interaction; identity: Identity; shared: Shared }) {
+  const { tabs, hostOf, onAnswered } = shared;
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -91,7 +113,7 @@ function EngineCard({ item, at, shared }: { item: Interaction; at: number; share
     if (choice) void answer(true, choice.n);
   };
 
-  return <Card owner={item.runId} {...(callers[item.runId] ? {} : { name: item.runTitle.replace(/^Apply:\s*/, '') || 'Job run' })} callers={callers} at={at} now={now} prompt={prompt} {...(context ? { context } : {})} busy={busy} failed={failed} onKeyDown={answerWithKey}>
+  return <Card identity={identity} prompt={prompt} {...(context ? { context } : {})} busy={busy} failed={failed} onKeyDown={answerWithKey}>
     {parsed && <div className="choices">{parsed.choices.map(choice =>
       <button key={choice.n} type="button" className="choice" disabled={busy} onClick={() => void answer(true, choice.n)}>
         <span className="choice-n">{choice.n}</span>
@@ -126,13 +148,12 @@ function EngineCard({ item, at, shared }: { item: Interaction; at: number; share
   </Card>;
 }
 
-function RequestCard({ request, shared }: { request: CommaRequest; shared: Shared }) {
-  const { callers, tabs, now } = shared;
-  const look = lookOf(request.owner, callers[request.owner]);
-  const { prompt, context } = describeRequest(request, look.name);
+function RequestCard({ request, identity, shared }: { request: CommaRequest; identity: Identity; shared: Shared }) {
+  const { tabs } = shared;
+  const { prompt, context } = describeRequest(request, identity.look.name);
   const tab = tabOf(tabs, request.owner);
   const dismiss = () => void closeRequest(request.id);
-  return <Card owner={request.owner} callers={callers} at={request.at} now={now} prompt={prompt} context={context}>
+  return <Card identity={identity} prompt={prompt} context={context}>
     <div className="card-actions">
       {request.kind === 'site' && <>
         <Button size="md" onClick={() => void snoozeRequest(request.id)}>Not now</Button>
@@ -156,13 +177,33 @@ function RequestCard({ request, shared }: { request: CommaRequest; shared: Share
   </Card>;
 }
 
+const ROWS_SHOWN = 3;
+
+/** One request open as a card, the others folded into rows; the user's pick holds until it is answered. */
 export function NeedsYou({ needs, ...shared }: Shared & { needs: Need[] }) {
+  const [picked, setPicked] = useState<string>();
+  const [showAll, setShowAll] = useState(false);
+  const openKey = needs.some(need => need.key === picked) ? picked : needs[0]?.key;
+  const rows = needs.filter(need => need.key !== openKey);
+  const shownRows = new Set((showAll ? rows : rows.slice(0, ROWS_SHOWN)).map(need => need.key));
+
   return <section className="section">
     <div className="section-head"><h2 className="section-label">Needs you</h2><span className="mono faint">{needs.length}</span></div>
     <div className="cards">
-      {needs.map(need => need.source === 'engine'
-        ? <EngineCard key={need.key} item={need.item} at={need.at} shared={shared} />
-        : <RequestCard key={need.key} request={need.request} shared={shared} />)}
+      {needs.map(need => {
+        const identity = identify(need, shared);
+        if (need.key === openKey) return need.source === 'engine'
+          ? <EngineCard key={need.key} item={need.item} identity={identity} shared={shared} />
+          : <RequestCard key={need.key} request={need.request} identity={identity} shared={shared} />;
+        if (!shownRows.has(need.key)) return null;
+        return <button key={need.key} type="button" className="need-row" onClick={() => setPicked(need.key)}>
+          {identity.sends ? <Send data-sends="" aria-hidden="true" /> : <OwnerIcon icon={identity.look.icon} size={14} />}
+          <b>{identity.name}</b>
+          <span className="truncate">{firstLine(describeNeed(need, identity.name).replace(/[*`]/g, ''), 120)}</span>
+          <span className="age mono" {...(identity.clock.urgent ? { 'data-urgent': '' } : {})}>{identity.clock.text}</span>
+        </button>;
+      })}
+      {rows.length > ROWS_SHOWN && !showAll && <Button variant="ghost" onClick={() => setShowAll(true)}>Show {rows.length - ROWS_SHOWN} more</Button>}
     </div>
   </section>;
 }

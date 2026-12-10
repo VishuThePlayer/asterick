@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { allowSite, hostOf, removeSite, type AllowedSites } from '../../lib/allowed-sites';
+import { noWww } from '../../lib/run-start';
 import { Button } from './ui';
 import { ChevronRight } from 'lucide-react';
 
@@ -17,15 +18,16 @@ export function ThisSite({ url, sites, now }: { url: string; sites: AllowedSites
   const timed = typeof until === 'number';
   const allowed = Object.entries(sites).filter(([, expiry]) => expiry === null || expiry > now);
 
+  const explained = 'Applies to Asterick and other outside agents. Job runs you start work on the sites they are sent to and ask before submitting.';
   const chip = !host ? <span className="chip chip-outline">Click and type: not available</span>
-    : until === undefined ? <span className="chip chip-outline">Click and type: off</span>
-      : until === null ? <span className="chip chip-accent-soft">Click and type: always</span>
-        : <span className={`chip ${until - now < SOON_MS ? 'chip-attention' : 'chip-accent-soft'}`}>Click and type: {minutesLeft(until, now)} min left</span>;
+    : until === undefined ? <span className="chip chip-outline" title={explained}>Click and type: off</span>
+      : until === null ? <span className="chip chip-accent-soft" title={explained}>Click and type: always</span>
+        : <span className={`chip ${until - now < SOON_MS ? 'chip-attention' : 'chip-accent-soft'}`} title={explained}>Click and type: {minutesLeft(until, now)} min left</span>;
 
   return <section className="section">
     <div className="section-head"><h2 className="section-label">This site</h2></div>
     <div className="site">
-      <p className="site-host">{host || 'This page'}</p>
+      <p className="site-host">{host ? noWww(host) : 'This page'}</p>
       <div className="chips"><span className="chip chip-neutral">Read: any agent</span>{chip}</div>
       {host && (asking
         ? <div className="confirm"><span>Let agents click and type on {host} until you remove it?</span>
@@ -39,7 +41,7 @@ export function ThisSite({ url, sites, now }: { url: string; sites: AllowedSites
           {until !== undefined && <Button variant="ghost" onClick={() => void removeSite(host)}>Remove</Button>}
         </div>)}
       <p className="dim faint">{host
-        ? 'Applies to Asterick and other outside agents. Password and card fields stay off limits. Job runs you start work on the sites they are sent to and ask before submitting.'
+        ? 'Password and card fields always stay off limits.'
         : 'Only https pages can be allowed.'}</p>
     </div>
     <details className="disclosure">

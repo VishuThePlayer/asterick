@@ -21,7 +21,7 @@ const LIFETIME_MS = 30 * 60_000;
 /** An approval that came after the caller gave up is kept this long for its retry. */
 const LATE_APPROVAL_MS = 2 * 60_000;
 /** The engine's own bridge timeout is 45 s. */
-const SUBMIT_WAIT_MS = 40_000;
+export const SUBMIT_WAIT_MS = 40_000;
 const SNOOZE_MS = 60 * 60_000;
 
 const exclusive = serial();
