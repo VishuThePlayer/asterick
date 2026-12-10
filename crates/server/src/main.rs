@@ -1,5 +1,6 @@
 mod config;
 mod error;
+mod jobs_proxy;
 mod routes;
 mod scheduler;
 
@@ -112,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
             bridge,
             http,
             model_url: config.model.base_url.as_str().into(),
+            jobs_url: config.jobs.endpoint.as_str().into(),
         },
         &config.web_dir,
     );

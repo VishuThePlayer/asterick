@@ -21,6 +21,10 @@ handle = "vishubissa1"
 # Reading your profile every 6 hours gives each post views at roughly 1h/6h/24h/72h ages.
 refresh_every_minutes = 360
 
+[jobs]
+# The job engine (jobs/apps/api), reached by the UI through /api/jobs/*.
+endpoint = "http://127.0.0.1:8787/v1"
+
 [bridge]
 endpoint = "http://127.0.0.1:8787/v1/debug/bridge"
 

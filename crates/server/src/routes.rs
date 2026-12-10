@@ -4,7 +4,7 @@ use axum::extract::Query;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt};
@@ -39,6 +39,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// The model server's API root, probed by the status route.
     pub model_url: Arc<str>,
+    /// The job engine sidecar's API root.
+    pub jobs_url: Arc<str>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -49,6 +51,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/sessions/{id}", delete(delete_session))
         .route("/api/x/session", get(x_session))
         .route("/api/status", get(status))
+        .route("/api/jobs/{*path}", any(crate::jobs_proxy::forward))
         .route("/api/x/feed", get(x_feed))
         .route("/api/events", get(events))
         .route("/api/learning/rules", get(list_rules).post(add_rule))

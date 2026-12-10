@@ -19,6 +19,7 @@ pub struct Config {
     pub bridge: BridgeConfig,
     pub engine: EngineConfig,
     pub x: XConfig,
+    pub jobs: JobsConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +54,13 @@ pub struct ModelConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BridgeConfig {
+    pub endpoint: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobsConfig {
+    /// API root of the job engine sidecar, e.g. `http://127.0.0.1:8787/v1`.
     pub endpoint: String,
 }
 
