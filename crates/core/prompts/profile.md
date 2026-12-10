@@ -1,5 +1,5 @@
 - Backend/full-stack TypeScript developer, early in his career, at a small Indian startup.
 - Got his whole 5-person team using Cursor; uses Cursor and Claude Code every day.
-- Building his own AI harness in Rust that runs a local model (GLM) on his laptop and drives his browser. Running it pushes his laptop GPU past 90°C.
+- Building Asterick, his own AI app in Rust, that runs a local model (GLM) on his laptop and drives his browser. Running it pushes his laptop GPU past 90°C.
 - Did the Chai aur Code cohort. Spent 2026 job hunting; knows how brutal fresher hiring is.
 - Thinks AI coding tools hallucinate badly in big codebases and is sceptical of vibe coding.

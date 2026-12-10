@@ -1,21 +1,23 @@
-# Harness
+# Asterick
 
-A local AI workbench, starting with one job: growing an X account with posts and replies that are
-worth reading. Rust does the work; a React UI in your portfolio's style sits on top.
+A local AI workbench with two workspaces: **X Manager** grows an X account with posts and replies
+worth reading, and **Job Manager** finds jobs and fills applications in your own browser, asking
+before it submits. Rust does the work; a React UI sits on top.
 
 ## Run it
 
-Requirements: Rust (stable), Node 22+, a model server, and Applyer's API on `:8787` with the
-browser extension connected (it is how the harness reads X and searches the web).
+Requirements: Rust (stable), Node 22+ with pnpm, a model server, and the job engine on `:8787`
+(`cd jobs && pnpm install && pnpm --filter @applyer/api dev`) with the browser extension connected.
+The extension is how Asterick reads X, searches the web and fills job forms.
 
 ```sh
 cd ui && npm install && npm run build   # builds the UI into web/dist
 cd .. && cargo run --release            # serves http://127.0.0.1:8790
 ```
 
-Start the local model from Applyer (Settings, or `POST /v1/local/start {"preset":"glm"}`). To use
+Start the local model through the job engine (Settings, or `POST /v1/local/start {"preset":"glm"}`). To use
 Groq instead, set `base_url = "https://api.groq.com/openai/v1"`, `api_key_env = "GROQ_API_KEY"` and
-`thinking = true` in `harness.toml`, and export the key.
+`thinking = true` in `asterick.toml`, and export the key.
 
 Checks, as CI would run them:
 
@@ -68,5 +70,6 @@ exclusion of automated posts, are why this line is in the types and not in a set
 crates/core     model client, agent loop, context rendering, tools, engine, SQLite store
 crates/server   config, HTTP routes (axum), background loops
 ui              React 19 + Vite, built into web/dist
-harness.toml    configuration; secrets only by environment variable name
+jobs            the job engine (TypeScript): API, browser extension, ATS adapters, browser agent
+asterick.toml    configuration; secrets only by environment variable name
 ```

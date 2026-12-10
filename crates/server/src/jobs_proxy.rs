@@ -1,4 +1,4 @@
-//! Job Manager talks to the TypeScript job engine (the sidecar under jobs/) through the harness,
+//! Job Manager talks to the TypeScript job engine (the sidecar under jobs/) through Asterick,
 //! so the UI has one origin and one place to add auth. Responses stream through unchanged, which
 //! keeps run event streams live.
 

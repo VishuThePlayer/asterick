@@ -1,11 +1,11 @@
-//! `harness.toml`. Secrets never live in the file: it names the environment variable instead.
+//! `asterick.toml`. Secrets never live in the file: it names the environment variable instead.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
-use harness_core::engine::news::{Source, SourceKind};
+use asterick_core::engine::news::{Source, SourceKind};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
