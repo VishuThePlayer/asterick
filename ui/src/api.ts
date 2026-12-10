@@ -114,7 +114,7 @@ export type FeedItem = {
 
 export class ApiError extends Error {}
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...init,
     headers: { "content-type": "application/json", ...init.headers },
@@ -132,7 +132,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 function errorMessage(body: string): string | undefined {
   try {
-    return (JSON.parse(body) as { error?: string }).error;
+    // Asterick reports `error`; the job engine reports `message`.
+    const parsed = JSON.parse(body) as { error?: string; message?: string };
+    return parsed.error ?? parsed.message;
   } catch {
     return undefined;
   }

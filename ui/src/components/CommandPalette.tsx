@@ -1,25 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
-import { BarChart3, BookOpen, Inbox, MessageSquare, MessageSquarePlus, Moon, RefreshCw, Reply, Search, Settings, Zap, type LucideIcon } from "lucide-react";
+import { Keyboard, MessageSquare, MessageSquarePlus, Moon, RefreshCw, Search, Sparkles, Sun, type LucideIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { api } from "../api";
 import { useRuns } from "../chat/runs";
-import { useRefreshMyPosts } from "../screens/Analytics";
-
-/** Anything can open the command palette by dispatching this event. */
-export const OPEN_PALETTE_EVENT = "command-palette:open";
-
-const PLACES: { path: string; label: string; icon: LucideIcon }[] = [
-  { path: "/x", label: "X Manager", icon: Zap },
-  { path: "/x/queue", label: "Draft queue", icon: Inbox },
-  { path: "/x/replies", label: "Replies", icon: Reply },
-  { path: "/x/performance", label: "Performance", icon: BarChart3 },
-  { path: "/x/learned", label: "What it learned", icon: BookOpen },
-  { path: "/settings", label: "Settings", icon: Settings },
-];
+import { emit, OPEN_PALETTE_EVENT, OPEN_SHORTCUTS_EVENT } from "../shell/events";
+import { PLACES } from "../shell/places";
+import { useNeedsYouCount } from "../shell/useNeedsYou";
+import { useRefreshMyPosts } from "../x/Performance";
+import { useDraftNext } from "../x/hooks";
 
 /** Search chats, jump between screens, run quick actions or start a chat. Opens with Ctrl+K. */
 export function CommandPalette() {
@@ -30,8 +22,11 @@ export function CommandPalette() {
   const { resolvedTheme, setTheme } = useTheme();
   const { ask } = useRuns();
   const refresh = useRefreshMyPosts();
+  const draftNext = useDraftNext();
+  const needsYou = useNeedsYouCount();
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions });
   const chats = sessions.data?.filter((session) => (session.kind ?? "chat") === "chat") ?? [];
+  const light = resolvedTheme === "light";
 
   const startChat = useMutation({
     mutationFn: async (text: string) => {
@@ -89,42 +84,52 @@ export function CommandPalette() {
           </Command.Group>
         )}
 
+        {needsYou > 0 && (
+          <Command.Group heading="Needs you">
+            <Item icon={MessageSquare} label={`${needsYou} waiting in your inbox`} onSelect={() => run(() => void navigate("/inbox"))} />
+          </Command.Group>
+        )}
+
         <Command.Group heading="Go to">
-          <Item icon={MessageSquarePlus} label="New chat" onSelect={() => run(() => void navigate("/"))} />
-          {PLACES.map(({ path, label, icon }) => (
-            <Item key={path} icon={icon} label={label} onSelect={() => run(() => void navigate(path))} />
+          {PLACES.map(({ path, label, icon, keys }) => (
+            <Item key={path} icon={icon} label={label} keys={keys} onSelect={() => run(() => void navigate(path))} />
           ))}
         </Command.Group>
 
+        <Command.Group heading="Actions">
+          <Item icon={Sparkles} label="Draft next story" onSelect={() => run(() => draftNext.mutate())} />
+          <Item icon={RefreshCw} label="Refresh from X" onSelect={() => run(() => refresh.mutate())} />
+          <Item icon={light ? Moon : Sun} label={light ? "Switch to dark theme" : "Switch to light theme"} onSelect={() => run(() => setTheme(light ? "dark" : "light"))} />
+          <Item icon={Keyboard} label="Keyboard shortcuts" keys="?" onSelect={() => run(() => emit(OPEN_SHORTCUTS_EVENT))} />
+        </Command.Group>
+
         {chats.length > 0 && (
-          <Command.Group heading="Chats">
+          <Command.Group heading="Recent chats">
             {chats.map((chat) => {
               const label = chat.title?.trim() || `Chat ${chat.id}`;
               return <Item key={chat.id} icon={MessageSquare} label={label.slice(0, 80)} value={`chat ${chat.id} ${label}`} onSelect={() => run(() => void navigate(`/c/${chat.id}`))} />;
             })}
           </Command.Group>
         )}
-
-        <Command.Group heading="Actions">
-          <Item icon={RefreshCw} label="Refresh from X" onSelect={() => run(() => refresh.mutate())} />
-          <Item
-            icon={Moon}
-            label={resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-            onSelect={() => run(() => setTheme(resolvedTheme === "light" ? "dark" : "light"))}
-          />
-        </Command.Group>
       </Command.List>
     </Command.Dialog>
   );
 }
 
-type ItemProps = { icon: LucideIcon; label: string; value?: string; forceMount?: boolean; onSelect: () => void };
+type ItemProps = { icon: LucideIcon; label: string; value?: string; keys?: string; forceMount?: boolean; onSelect: () => void };
 
-function Item({ icon: Icon, label, value = label, forceMount, onSelect }: ItemProps) {
+function Item({ icon: Icon, label, value = label, keys, forceMount, onSelect }: ItemProps) {
   return (
     <Command.Item value={value} forceMount={forceMount} onSelect={onSelect}>
       <Icon aria-hidden="true" />
       <span className="truncate">{label}</span>
+      {keys && (
+        <span className="palette-keys">
+          {keys.split(" ").map((key) => (
+            <kbd key={key}>{key}</kbd>
+          ))}
+        </span>
+      )}
     </Command.Item>
   );
 }

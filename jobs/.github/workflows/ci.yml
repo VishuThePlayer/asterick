@@ -1,0 +1,20 @@
+# Runs on every push and pull request once this folder is a GitHub repository.
+name: CI
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --global pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @applyer/web build
+      - run: pnpm --filter @applyer/extension build
+      - name: Package the extension
+        run: cd apps/extension/.output/chrome-mv3 && zip -r ../../../../applyer-extension.zip .
+      - uses: actions/upload-artifact@v4
+        with: { name: applyer-extension, path: applyer-extension.zip }

@@ -1,8 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 
 import { api, type Rule, type RuleFile, type RuleStatus } from "../api";
 import { ScrollPage } from "../components/ScrollPage";
+import { Button } from "../ui/Button";
+import { Input, Select } from "../ui/Field";
+import { SkeletonList } from "../ui/Skeleton";
+import { useRules } from "./hooks";
 import { RuleRow } from "./RuleRow";
 
 const FILES: { file: RuleFile; title: string; intro: string }[] = [
@@ -13,7 +17,7 @@ const FILES: { file: RuleFile; title: string; intro: string }[] = [
 /** What the manager has learned about your voice and results. Edit, switch off or add rules. */
 export function Learned() {
   const queryClient = useQueryClient();
-  const rules = useQuery({ queryKey: ["rules"], queryFn: api.rules });
+  const rules = useRules();
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["rules"] });
   const update = useMutation({
     mutationFn: ({ id, ...change }: { id: number; text?: string; status?: RuleStatus }) => api.updateRule(id, change),
@@ -28,9 +32,10 @@ export function Learned() {
   return (
     <ScrollPage>
       {update.error && <p className="error">{update.error.message}</p>}
-      {FILES.map(({ file, title, intro }) => (
+      {rules.isLoading && <SkeletonList />}
+      {!rules.isLoading && FILES.map(({ file, title, intro }) => (
         <section key={file} className="learned-section">
-          <h2>{title}</h2>
+          <h2 className="section-title">{title}</h2>
           <p className="quiet">{intro}</p>
           <ul className="rule-list">
             {listFor(file).map((rule) => (
@@ -43,7 +48,7 @@ export function Learned() {
 
       {noticed.length > 0 && (
         <section className="learned-section">
-          <h2>Noticed</h2>
+          <h2 className="section-title">Noticed</h2>
           <p className="quiet">Patterns it saw but has not acted on. Keep the ones that are true.</p>
           <ul className="rule-list">
             {noticed.map((rule) => (
@@ -76,16 +81,16 @@ function AddRule({ onAdded }: { onAdded: () => void }) {
 
   return (
     <form className="add-rule" onSubmit={submit}>
-      <h2>Add a rule</h2>
+      <h2 className="section-title">Add a rule</h2>
       <div className="add-rule-row">
-        <select aria-label="Rule list" value={file} onChange={(event) => setFile(event.target.value as RuleFile)}>
+        <Select aria-label="Rule list" value={file} onChange={(event) => setFile(event.target.value as RuleFile)}>
           <option value="style">Style</option>
           <option value="lessons">Lessons</option>
-        </select>
-        <input type="text" aria-label="Rule" value={text} placeholder="Never open with a question" onChange={(event) => setText(event.target.value)} />
-        <button type="submit" className="primary-btn" disabled={add.isPending || !text.trim()}>
+        </Select>
+        <Input aria-label="Rule" value={text} placeholder="Never open with a question" onChange={(event) => setText(event.target.value)} />
+        <Button type="submit" variant="primary" loading={add.isPending} disabled={!text.trim()}>
           Add
-        </button>
+        </Button>
       </div>
       {add.error && <p className="error">{add.error.message}</p>}
     </form>

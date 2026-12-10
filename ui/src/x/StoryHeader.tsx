@@ -19,7 +19,7 @@ export function StoryHeader({ title, url, at, lead }: Props) {
     <div className="story-header">
       {lead && <span className="mono story-lead">{lead}</span>}
       {url ? (
-        <a className="story-title" href={url} target="_blank" rel="noreferrer" title={headline}>{headline}</a>
+        <a className="link story-title" href={url} target="_blank" rel="noreferrer" title={headline}>{headline}</a>
       ) : (
         <span className="story-title">{headline}</span>
       )}

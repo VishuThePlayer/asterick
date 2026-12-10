@@ -3,16 +3,16 @@
 
 use std::time::Duration;
 
-use harness_core::bridge::BridgeClient;
-use harness_core::engine::learn;
-use harness_core::engine::news::FetchError;
-use harness_core::engine::news::{self, Source};
-use harness_core::engine::pipeline::{self, PipelineError};
-use harness_core::engine::write::WriteError;
-use harness_core::model::CompleteError;
-use harness_core::model::ModelClient;
-use harness_core::store::{Store, StoreError};
-use harness_core::xlab;
+use asterick_core::bridge::BridgeClient;
+use asterick_core::engine::learn;
+use asterick_core::engine::news::FetchError;
+use asterick_core::engine::news::{self, Source};
+use asterick_core::engine::pipeline::{self, PipelineError};
+use asterick_core::engine::write::WriteError;
+use asterick_core::model::CompleteError;
+use asterick_core::model::ModelClient;
+use asterick_core::store::{Store, StoreError};
+use asterick_core::xlab;
 use tokio::time::{Instant, MissedTickBehavior};
 
 const TICK: Duration = Duration::from_secs(60);

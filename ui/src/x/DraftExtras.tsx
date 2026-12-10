@@ -2,6 +2,7 @@ import { Copy, Film, Image, Search } from "lucide-react";
 import { useState } from "react";
 
 import type { Draft } from "../api";
+import { Button, buttonClass } from "../ui/Button";
 
 /** Reply and quote target the draft's source post, so they need an X status link. */
 export function isXStatus(url: string | null | undefined): boolean {
@@ -28,9 +29,9 @@ export function SourceLine({ draft }: { draft: Draft }) {
       <a href={draft.story_url} target="_blank" rel="noreferrer" title={draft.story_title ?? draft.story_url}>
         {draft.story_title ?? draft.story_url}
       </a>
-      <button type="button" className="chip-btn" onClick={copy} title="Paste it as your first reply">
-        <Copy aria-hidden="true" /> {copied ? "Copied" : "Link for first reply"}
-      </button>
+      <Button size="sm" icon={Copy} onClick={copy} title="Paste it as your first reply">
+        {copied ? "Copied" : "Link for first reply"}
+      </Button>
     </p>
   );
 }
@@ -52,12 +53,12 @@ export function MediaSuggestion({ kind, query }: { kind: string | null | undefin
       <span className="mono">Suggested {kind ?? "media"}</span>
       <p>{query}</p>
       <div className="media-actions">
-        <a className="chip-btn" href={searchUrl} target="_blank" rel="noreferrer">
+        <a className={buttonClass({ size: "sm" })} href={searchUrl} target="_blank" rel="noreferrer">
           <Search aria-hidden="true" /> {isGif ? "Search GIF" : "Search images"}
         </a>
-        <button type="button" className="chip-btn" onClick={copy}>
-          <Copy aria-hidden="true" /> {copied ? "Copied" : "Copy"}
-        </button>
+        <Button size="sm" icon={Copy} onClick={copy}>
+          {copied ? "Copied" : "Copy"}
+        </Button>
       </div>
     </div>
   );

@@ -1,6 +1,9 @@
 import { Check } from "lucide-react";
 import { useState } from "react";
 
+import { Button } from "../ui/Button";
+import { Textarea } from "../ui/Field";
+
 type Props = { initial: string; onSave: (text: string) => void; onCancel: () => void };
 
 /** The edit box for one draft; nothing changes until Done. */
@@ -8,7 +11,7 @@ export function DraftEditor({ initial, onSave, onCancel }: Props) {
   const [value, setValue] = useState(initial);
   return (
     <>
-      <textarea
+      <Textarea
         className="draft-edit"
         value={value}
         autoFocus
@@ -21,10 +24,8 @@ export function DraftEditor({ initial, onSave, onCancel }: Props) {
         }}
       />
       <div className="draft-actions">
-        <button type="button" className="chip-btn" onClick={onCancel}>Cancel</button>
-        <button type="button" className="chip-btn strong" onClick={() => onSave(value)}>
-          <Check aria-hidden="true" /> Done
-        </button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button size="sm" variant="primary" icon={Check} onClick={() => onSave(value)}>Done</Button>
       </div>
     </>
   );

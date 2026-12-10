@@ -448,7 +448,7 @@ mod tests {
 
     #[test]
     fn profile_facts_may_carry_numbers_but_not_replace_the_story() {
-        let profile = "- Running his harness pushes his laptop GPU past 90°C.";
+        let profile = "- Running Asterick pushes his laptop GPU past 90°C.";
         let post =
             "macos 26.2 fixed the TCP bug\n\nmeanwhile my gpu sits at 90c running a local model";
         assert_eq!(

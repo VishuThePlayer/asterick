@@ -3,6 +3,7 @@ import "@fontsource-variable/geist-mono";
 import "@fontsource-variable/source-serif-4/wght.css";
 import "@fontsource-variable/source-serif-4/wght-italic.css";
 import "./styles.css";
+import "./ui/ui.css";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
@@ -11,6 +12,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 
 import { RunsProvider } from "./chat/runs";
+import { ToastProvider } from "./ui/Toast";
 import { App } from "./App";
 
 const queryClient = new QueryClient({
@@ -25,9 +27,11 @@ createRoot(root).render(
     <QueryClientProvider client={queryClient}>
       <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false} disableTransitionOnChange>
         <BrowserRouter>
-          <RunsProvider>
-            <App />
-          </RunsProvider>
+          <ToastProvider>
+            <RunsProvider>
+              <App />
+            </RunsProvider>
+          </ToastProvider>
         </BrowserRouter>
       </ThemeProvider>
     </QueryClientProvider>

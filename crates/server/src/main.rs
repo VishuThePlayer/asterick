@@ -1,5 +1,6 @@
 mod config;
 mod error;
+mod jobs_proxy;
 mod routes;
 mod scheduler;
 
@@ -8,17 +9,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use harness_core::agent::Agent;
-use harness_core::bridge::BridgeClient;
-use harness_core::context::Budget;
-use harness_core::model::{GatedModel, ModelClient, OpenAiClient};
-use harness_core::store::Store;
-use harness_core::tools::{
+use asterick_core::agent::Agent;
+use asterick_core::bridge::BridgeClient;
+use asterick_core::context::Budget;
+use asterick_core::model::{GatedModel, ModelClient, OpenAiClient};
+use asterick_core::store::Store;
+use asterick_core::tools::{
     DraftStory, Drafts, NewsTop, PostStats, RememberRule, SaveDraft, ToolRegistry, WebSearch,
     XReadTimeline,
 };
-use harness_core::xlab::X_MANAGER_PROMPT;
-use harness_core::xlab::publish::IntentPublisher;
+use asterick_core::xlab::X_MANAGER_PROMPT;
+use asterick_core::xlab::publish::IntentPublisher;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
@@ -40,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
 
     let config_path = std::env::args_os()
         .nth(1)
-        .map_or_else(|| PathBuf::from("harness.toml"), PathBuf::from);
+        .map_or_else(|| PathBuf::from("asterick.toml"), PathBuf::from);
     let config = Config::load(&config_path)?;
 
     if let Some(parent) = config.database.parent() {
@@ -54,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
     store.x_manager_session().await?;
 
     let http = reqwest::Client::builder()
-        .user_agent(concat!("harness/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("asterick/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .build()?;
     let model = OpenAiClient::new(
@@ -112,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
             bridge,
             http,
             model_url: config.model.base_url.as_str().into(),
+            jobs_url: config.jobs.endpoint.as_str().into(),
         },
         &config.web_dir,
     );
@@ -119,7 +121,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;
-    tracing::info!(address = %config.bind, model = config.model.name, "harness listening");
+    tracing::info!(address = %config.bind, model = config.model.name, "asterick listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;

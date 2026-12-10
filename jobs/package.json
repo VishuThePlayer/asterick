@@ -1,0 +1,30 @@
+{
+  "name": "applyer",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev --parallel",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "api": "pnpm --filter @applyer/api dev",
+    "web": "pnpm --filter @applyer/web dev",
+    "extension": "pnpm --filter @applyer/extension build",
+    "boards:crawl": "tsx scripts/crawl-boards.mts",
+    "boards:import": "tsx scripts/import-boards.mts",
+    "docker:up": "docker compose up --build -d",
+    "docker:down": "docker compose down",
+    "docker:tunnel": "docker compose --profile tunnel up -d"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.3.10",
+    "@types/node": "22.19.1",
+    "tsx": "4.23.15",
+    "turbo": "2.6.3",
+    "typescript": "5.9.3",
+    "vitest": "4.0.14"
+  }
+}

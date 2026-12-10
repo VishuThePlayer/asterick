@@ -1,15 +1,22 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { LoaderCircle } from "lucide-react";
+import { useState } from "react";
 
 import { api, type Draft, type FeedItem } from "../api";
 import { Composer } from "../chat/Composer";
 import type { Turn } from "../chat/turns";
 import { AssistantReply, TurnView, UserBubble } from "../chat/TurnView";
 import { useSessionChat } from "../chat/useSessionChat";
-import { FeedRow } from "./FeedRow";
+import { Button } from "../ui/Button";
+import { ContextPanel } from "../ui/ContextPanel";
+import { DayLabel, FeedRow } from "../ui/FeedRow";
+import { SkeletonList } from "../ui/Skeleton";
+import { EmptyState } from "../ui/EmptyState";
+import { StatusDot } from "../ui/Status";
+import { FeedItemRow } from "./FeedItemRow";
 import { useDrafts, useEngineRunning, useXSession } from "./hooks";
 import { NewsRun } from "./NewsRow";
-import { EmptyState, SkeletonRows } from "./Placeholders";
+import { DraftNextButton } from "./DraftNextButton";
+import { StoryDrafts } from "./StoryDrafts";
 import { StoryGroupRow } from "./StoryGroupRow";
 import { groupByStory } from "./stories";
 import { toBlocks, turnKeys, type Block, type Entry } from "./streamBlocks";
@@ -28,6 +35,7 @@ export function XStream() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => (last.length >= PAGE_SIZE ? last.at(-1)?.created_at : undefined),
   });
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const drafts = useDrafts();
   const triage = useDraftTriage();
   const engineRunning = useEngineRunning();
@@ -35,6 +43,7 @@ export function XStream() {
   const chat = useSessionChat(session, items.length);
 
   const blocks = toBlocks([...feedEntries(items), ...chatEntries(chat.turns)]);
+  const selected = blocks.flatMap((block) => (block.kind === "entry" && block.entry.kind === "group" ? [block.entry.group] : [])).find((group) => group.key === selectedKey);
   const empty = blocks.length === 0 && !chat.run && !feed.isLoading && !chat.loading;
 
   /** Drafts of one story become one row; the live copy from the drafts list wins over the feed's snapshot. */
@@ -70,12 +79,12 @@ export function XStream() {
   }
 
   function renderBlock(block: Block) {
-    if (block.kind === "day") return <h2 className="day-label">{block.label}</h2>;
+    if (block.kind === "day") return <DayLabel>{block.label}</DayLabel>;
     if (block.kind === "news") return <NewsRun items={block.items} />;
     const { entry } = block;
-    if (entry.kind === "group") return <StoryGroupRow group={entry.group} onDiscard={triage.discard} />;
+    if (entry.kind === "group") return <StoryGroupRow group={entry.group} selected={entry.group.key === selectedKey} onSelect={() => setSelectedKey(entry.group.key === selectedKey ? null : entry.group.key)} />;
     if (entry.kind === "turn") return <TurnView turn={entry.turn} />;
-    if (entry.kind === "item") return <FeedRow item={entry.item} />;
+    if (entry.kind === "item") return <FeedItemRow item={entry.item} />;
     return null;
   }
 
@@ -84,17 +93,17 @@ export function XStream() {
       <div className="scroll" ref={chat.scroller} onScroll={chat.onScroll}>
         <div className="column stream">
           {engineRunning && (
-            <p className="live-row" role="status">
-              <LoaderCircle className="spin" aria-hidden="true" /> Drafting… reviewing
-            </p>
+            <div className="stream-live" role="status">
+              <FeedRow tone="info" leading={<StatusDot status="running" />} title="Drafting… reviewing" />
+            </div>
           )}
           {feed.hasNextPage && (
-            <button type="button" className="chip-btn center" disabled={feed.isFetchingNextPage} onClick={() => void feed.fetchNextPage()}>
-              {feed.isFetchingNextPage ? "Loading…" : "Earlier"}
-            </button>
+            <Button size="sm" variant="secondary" className="center" loading={feed.isFetchingNextPage} onClick={() => void feed.fetchNextPage()}>
+              Earlier
+            </Button>
           )}
-          {(feed.isLoading || drafts.isLoading) && <SkeletonRows />}
-          {empty && <EmptyState>Nothing in the stream yet.</EmptyState>}
+          {(feed.isLoading || drafts.isLoading) && <SkeletonList />}
+          {empty && <EmptyState title="Nothing in the stream yet." action={<DraftNextButton variant="secondary" />} />}
           {blocks.map((block) => (
             <div key={block.key} className="stream-item">{renderBlock(block)}</div>
           ))}
@@ -115,7 +124,9 @@ export function XStream() {
           onStop={chat.stop}
         />
       </div>
-      {triage.toast}
+      <ContextPanel open={Boolean(selected)} title={selected?.title ?? "Drafts"} subtitle={selected ? `${selected.drafts.length} ${selected.drafts.length === 1 ? "version" : "versions"}` : undefined} onClose={() => setSelectedKey(null)}>
+        {selected && <StoryDrafts group={selected} onDiscard={triage.discard} />}
+      </ContextPanel>
     </div>
   );
 }

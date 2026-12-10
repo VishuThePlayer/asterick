@@ -8,7 +8,7 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
-harness-core = { path = "crates/core" }
+asterick-core = { path = "crates/core" }
 anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"

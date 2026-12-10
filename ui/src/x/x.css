@@ -1,0 +1,82 @@
+/* X Manager: layout and the draft card. Everything else comes from ui/. */
+.x-layout { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* stream */
+.stream { gap: var(--s-2); }
+.stream > .stream-item { display: contents; }
+.stream-live { position: sticky; top: 0; z-index: 2; }
+.stream .center { align-self: center; }
+.news-run { display: grid; gap: 2px; }
+.news-run .fold { justify-self: start; }
+.group-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--text-2); font: var(--t-ui); overflow-wrap: anywhere; }
+.story-drafts { display: grid; gap: var(--s-3); }
+.story-header { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.story-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.story-lead, .story-meta { flex: none; }
+
+/* drafts */
+.draft-list { display: grid; gap: var(--s-2); }
+.draft-wrap { position: relative; width: 100%; }
+.draft-card { position: relative; z-index: 1; display: grid; gap: var(--s-2); padding: 14px var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); touch-action: pan-y; transition: opacity var(--dur-fast), border-color var(--dur-fast); }
+.draft-card.dimmed { opacity: 0.6; }
+.draft-card:hover { opacity: 1; }
+.draft-card:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.swipe-hint { position: absolute; top: 50%; z-index: 0; translate: 0 -50%; font: var(--t-meta); font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; pointer-events: none; }
+.swipe-hint.approve { left: var(--s-5); color: var(--accent); }
+.swipe-hint.discard { right: var(--s-5); color: var(--danger); }
+.draft-source { display: flex; align-items: center; gap: var(--s-2); min-width: 0; font: var(--t-caption); color: var(--text-3); }
+.draft-source > * { flex: none; }
+.draft-source a { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.draft-source a:hover { color: var(--text); }
+.draft-text { font: var(--t-body); white-space: pre-wrap; overflow-wrap: anywhere; }
+.draft-card:not(.expanded) .draft-text { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.draft-edit { min-height: 7rem; background: var(--bg); field-sizing: content; }
+.review-note { border-left: 2px solid var(--accent); padding-left: var(--s-3); color: var(--text-2); font: var(--t-caption); }
+.media { display: grid; gap: 6px; padding: 10px var(--s-3); border: 1px dashed var(--line); border-radius: var(--r-md); font: var(--t-ui); }
+.media-actions { display: flex; gap: var(--s-2); }
+.draft-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); min-height: 28px; }
+.draft-meta { display: flex; align-items: center; gap: 10px; }
+.media-icon { width: 14px; height: 14px; color: var(--text-3); }
+.draft-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.draft-card:not(.expanded) .draft-actions.idle { opacity: 0; transition: opacity var(--dur-fast); }
+.draft-card:not(.expanded):hover .draft-actions.idle, .draft-card:not(.expanded):focus-within .draft-actions.idle { opacity: 1; }
+@media (hover: none) { .draft-card:not(.expanded) .draft-actions.idle { opacity: 1; } }
+.queue-hint { margin-top: var(--s-5); color: var(--text-3); font: var(--t-caption); }
+.queue-hint kbd { margin-right: var(--s-1); }
+section[aria-label="Story"] { display: grid; gap: var(--s-3); }
+.stale { border-top: 1px solid var(--line); padding-top: var(--s-3); color: var(--text-2); font: var(--t-ui); }
+.stale summary { cursor: pointer; }
+.stale-body { display: grid; justify-items: start; gap: var(--s-2); margin-top: var(--s-3); }
+.stale-body .story-header { width: 100%; }
+
+/* learned */
+.learned-section { display: grid; gap: var(--s-1); }
+.rule-list { display: grid; margin-top: var(--s-2); }
+.rule { display: flex; align-items: center; gap: var(--s-4); padding: 10px 0; border-top: 1px solid var(--line); }
+.rule-main { flex: 1; min-width: 0; display: grid; gap: var(--s-1); }
+.rule-text { padding: 0; border: 0; background: none; text-align: left; font: var(--t-ui); border-radius: var(--r-sm); }
+.rule-text:hover { background: var(--hover); }
+.rule.off .rule-text { color: var(--text-3); text-decoration: line-through; }
+.rule-edit { background: var(--bg); }
+.rule-actions { display: flex; gap: 6px; }
+.add-rule { display: grid; gap: var(--s-2); margin-top: var(--s-4); padding-top: var(--s-5); border-top: 1px solid var(--line); }
+.add-rule-row { display: flex; gap: var(--s-2); }
+.add-rule-row .field:not(select) { flex: 1; min-width: 0; }
+
+/* replies and performance */
+.reply-form { display: flex; gap: var(--s-2); }
+.reply-form .field { flex: 1; min-width: 0; }
+.source-post { display: grid; gap: var(--s-1); padding: 14px var(--s-4); border-left: 2px solid var(--line); }
+.reply-list { display: grid; gap: var(--s-3); }
+.reply-option { display: grid; gap: var(--s-2); justify-items: start; padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.reply-option .field { background: var(--bg); }
+.stat-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+@media (min-width: 720px) { .stat-row { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.posts-section { display: grid; gap: var(--s-3); }
+.posts-section h2 { display: flex; justify-content: space-between; align-items: baseline; }
+.muted { color: var(--text-3); }
+.post-details { display: grid; gap: var(--s-4); justify-items: start; }
+.post-details .stat-row { width: 100%; }
+.post-text { font: var(--t-body); white-space: pre-wrap; overflow-wrap: anywhere; }
+.post-chips { display: flex; gap: var(--s-2); }

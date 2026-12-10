@@ -1,5 +1,5 @@
 [package]
-name = "harness-core"
+name = "asterick-core"
 edition.workspace = true
 version.workspace = true
 publish.workspace = true

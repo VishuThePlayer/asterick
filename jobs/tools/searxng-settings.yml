@@ -1,0 +1,15 @@
+# Local SearXNG for Applyer: free meta-search (Google, Bing, DuckDuckGo, Brave, Startpage...).
+use_default_settings: true
+general:
+  instance_name: "applyer-search"
+server:
+  bind_address: "127.0.0.1"
+  port: 8888
+  secret_key: "e6810961795427121671c2e12514d08b5a12851ca518bc66e0217316eea1f9e0"
+  limiter: false
+  image_proxy: false
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json

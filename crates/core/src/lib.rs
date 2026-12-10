@@ -1,4 +1,4 @@
-//! Core of the harness: model access, the agent loop, tools and storage.
+//! Core of Asterick: model access, the agent loop, tools and storage.
 //!
 //! This crate has no HTTP server and reads no configuration or environment, so the same logic
 //! can be hosted by the web server today and by a desktop shell later.

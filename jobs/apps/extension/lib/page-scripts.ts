@@ -1,0 +1,833 @@
+/**
+ * Functions injected into web pages with chrome.scripting.executeScript.
+ * They must be fully self-contained (no imports, no outer variables).
+ */
+
+export type PageResult = { ok: boolean; text: string };
+
+/**
+ * Build a compact element list with stable refs (data-applyer-ref).
+ * Filters: interactive (default), all (adds link targets), form (controls only, for long forms),
+ * auto (form when the page has 5+ visible form controls, else interactive).
+ */
+export function pageReadPage(requested: 'interactive' | 'all' | 'form' | 'auto'): PageResult {
+  const w = window as unknown as { __applyerRef?: number };
+  w.__applyerRef = w.__applyerRef ?? 0;
+  const clean = (value: string | null | undefined, max = 60) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  // Text a person can see: skips hidden nodes (hidden helper text like "No location found…" used to leak into labels)
+  // and puts a space between text blocks. `until` stops at that element; `skip` leaves out those subtrees (option labels).
+  const textOf = (root: Element, max = 200, until: Element | null = null, skip: Set<Element> | null = null): string => {
+    const parts: string[] = [];
+    let length = 0;
+    let reachedUntil = false;
+    const walk = (node: Node) => {
+      if (reachedUntil || length > max) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (text) { parts.push(text); length += text.length + 1; }
+        return;
+      }
+      if (!(node instanceof Element)) return;
+      if (node !== root) {
+        if (node.matches('script, style, noscript, template, [hidden], [aria-hidden=true]')) return;
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden') return;
+        const rect = node.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0 && style.display !== 'contents') return;
+      }
+      if (until && node === until) { reachedUntil = true; return; }
+      if (skip?.has(node)) { if (until && node.contains(until)) reachedUntil = true; return; }
+      for (const child of node.childNodes) walk(child);
+    };
+    walk(root);
+    return clean(parts.join(' '), max);
+  };
+  const visible = (el: Element) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0.05;
+  };
+  const labelOf = (el: Element): string => {
+    const aria = el.getAttribute('aria-label');
+    if (aria) return clean(aria);
+    const labelledby = el.getAttribute('aria-labelledby');
+    if (labelledby) { const text = labelledby.split(' ').map(id => document.getElementById(id)?.textContent ?? '').join(' '); if (clean(text)) return clean(text); }
+    if (el.id) { const label = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); const text = label ? textOf(label) : ''; if (text) return clean(text); }
+    const wrapping = el.closest('label');
+    const wrappingText = wrapping ? textOf(wrapping) : '';
+    if (wrappingText) return clean(wrappingText);
+    const placeholder = el.getAttribute('placeholder');
+    // "Start typing..." and the like say nothing about the field: fall through to the text next to it.
+    if (placeholder && !/^(start typing|type here|type to|search\b|select\b|choose\b)/i.test(placeholder)) return clean(placeholder);
+    // Custom controls (a div with role="button", like a pre-selected resume card) are named by their own text too.
+    const text = el.matches('button, a, [role=button], [role=link], [role=tab], [role=menuitem], [role=option]') ? textOf(el) : '';
+    if (text) return clean(text);
+    // Nearest preceding text in the same field container (common in custom forms).
+    let node: Element | null = el.parentElement;
+    for (let depth = 0; node && depth < 3; depth++, node = node.parentElement) {
+      const candidate = textOf(node, 81);
+      if (candidate && candidate.length < 80) return candidate;
+    }
+    return clean(el.getAttribute('name') ?? el.getAttribute('data-automation-id') ?? el.getAttribute('title'));
+  };
+  // Radio buttons and checkboxes only make sense with their question: find it (fieldset legend, labelled group,
+  // else the text before the options inside the container shared by all inputs with the same name).
+  const choiceSelector = 'input[type=radio], input[type=checkbox], [role=radio], [role=checkbox]';
+  type ChoiceGroup = { question: string; members: Element[]; multiple: boolean; required: boolean };
+  const groupByMember = new Map<Element, ChoiceGroup>();
+  const lowestCommonAncestor = (nodes: Element[]): Element | null => {
+    let ancestor: Element | null = nodes[0] ?? null;
+    while (ancestor && !nodes.every(node => ancestor!.contains(node))) ancestor = ancestor.parentElement;
+    return ancestor;
+  };
+  const questionNear = (members: Element[]): string => {
+    const first = members[0]!;
+    const optionLabels = new Set<Element>();
+    for (const member of members) {
+      const wrapping = member.closest('label');
+      if (wrapping) optionLabels.add(wrapping);
+      if (member.id) for (const label of document.querySelectorAll(`label[for="${CSS.escape(member.id)}"]`)) optionLabels.add(label);
+    }
+    let container: Element | null = members.length > 1 ? lowestCommonAncestor(members) : first.parentElement;
+    for (let depth = 0; container && container !== document.body && depth < 5; depth++, container = container.parentElement) {
+      // A container that also holds other fields covers several questions: stop.
+      if ([...container.querySelectorAll('input:not([type=hidden]), select, textarea')].some(control => !members.includes(control))) return '';
+      const text = textOf(container, 200, first, optionLabels);
+      // A lone checkbox under a long block of text (a review summary) is not answering that text.
+      if (members.length === 1 && first.matches('[type=checkbox], [role=checkbox]') && text.length > 140) return '';
+      if (text) return clean(text, 140);
+    }
+    return '';
+  };
+  const groupOf = (el: Element): ChoiceGroup => {
+    const known = groupByMember.get(el);
+    if (known) return known;
+    const radio = el.matches('input[type=radio], [role=radio]');
+    const kind = radio ? 'input[type=radio], [role=radio]' : 'input[type=checkbox], [role=checkbox]';
+    let members: Element[] = [el];
+    let question = '';
+    let labelledRoot: Element | null = null;
+    for (let root = el.closest('fieldset, [role=radiogroup], [role=group]'); root && !question; root = root.parentElement?.closest('fieldset, [role=radiogroup], [role=group]') ?? null) {
+      const legend = root.tagName === 'FIELDSET' ? root.querySelector('legend') : null;
+      const labelledby = root.getAttribute('aria-labelledby');
+      const fromAria = clean((labelledby ? labelledby.split(/\s+/).map(id => document.getElementById(id)?.textContent ?? '').join(' ') : '') || root.getAttribute('aria-label'), 140);
+      const candidate = legend ? textOf(legend, 140) : fromAria;
+      const inside = [...root.querySelectorAll(kind)];
+      // The container must hold only choices (and at most one radio name), or its title is not this question.
+      const onlyChoices = !root.querySelector('input:not([type=radio]):not([type=checkbox]):not([type=hidden]), select, textarea');
+      const radioNames = new Set(inside.map(item => item.getAttribute('name') ?? ''));
+      if (candidate && onlyChoices && (!radio || radioNames.size <= 1)) { question = candidate; members = inside; labelledRoot = root; }
+    }
+    if (!question) {
+      const name = el.getAttribute('name');
+      if (name && el instanceof HTMLInputElement) members = [...(el.form ?? document).querySelectorAll(`input[type=${el.type}][name="${CSS.escape(name)}"]`)];
+      question = questionNear(members);
+    }
+    const required = members.some(member => member.matches(':required, [aria-required=true]')) || labelledRoot?.getAttribute('aria-required') === 'true' || /[✱*]\s*$/.test(question);
+    const group: ChoiceGroup = { question, members, multiple: !radio, required };
+    for (const member of members) groupByMember.set(member, group);
+    return group;
+  };
+  const groupHeader = (group: ChoiceGroup) => {
+    const question = group.question.replace(/\s*[✱*]+\s*$/, '').trim();
+    const chosen = group.members.filter(member => (member as HTMLInputElement).checked || member.getAttribute('aria-checked') === 'true').map(member => labelOf(member));
+    return `Question: "${question.length > 140 ? `${question.slice(0, 139).trimEnd()}…` : question}" (${group.required ? 'required' : 'optional'}, ${group.multiple ? (group.required ? 'pick one or more' : 'pick any') : 'pick one'}, ${chosen.length ? `answered: ${chosen.join(', ')}` : 'not answered'})`;
+  };
+  const selector = 'a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=checkbox], [role=radio], [role=combobox], [role=option], [role=tab], [role=menuitem], [contenteditable=true], [data-automation-id]';
+  const lines: string[] = [];
+  // A modal dialog (LinkedIn Easy Apply, cookie walls, confirm boxes) covers the page: only what
+  // is inside it can be used, so only that is listed. The topmost visible dialog wins.
+  const dialogs = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog]')]
+    .filter(visible).filter(el => el.querySelector('input, select, textarea, button'));
+  const dialog = dialogs.length ? dialogs[dialogs.length - 1]! : null;
+  const scope: ParentNode = dialog ?? document;
+  const headings = [...scope.querySelectorAll('h1, h2, h3')].filter(visible).slice(0, 8).map(h => `# ${clean(h.textContent, 100)}`);
+  lines.push(`URL: ${location.href}`, `Title: ${clean(document.title, 120)}`, ...headings);
+  const alerts = [...document.querySelectorAll('[role=alert], .error, .error-message, [aria-invalid=true]')].filter(visible).slice(0, 6);
+  for (const alert of alerts) { const text = clean((alert as HTMLElement).innerText || alert.getAttribute('aria-label'), 140); if (text) lines.push(`! ${text}`); }
+  const captcha = document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha, .cf-turnstile, #challenge-form');
+  // Invisible reCAPTCHA (Greenhouse, Lever) is always on the page; only a real, sizeable challenge counts.
+  const captchaBox = captcha?.getBoundingClientRect();
+  if (captcha && visible(captcha) && captchaBox && captchaBox.width > 120 && captchaBox.height > 60 && !captcha.closest('.grecaptcha-badge') && !/size=invisible/.test((captcha as HTMLIFrameElement).src ?? '')) lines.push('! CAPTCHA/bot check visible — call wait_for_human.');
+  const frames = [...document.querySelectorAll('iframe[src]')].filter(frame => visible(frame) && frame.getBoundingClientRect().height > 200).map(frame => (frame as HTMLIFrameElement).src)
+    .filter(src => { try { const url = new URL(src); return url.host !== location.host && /greenhouse|lever|ashby|workday|smartrecruiters|icims|jobvite|apply/i.test(url.host + url.pathname); } catch { return false; } });
+  for (const src of frames.slice(0, 3)) lines.push(`! Application form is in an iframe — navigate to: ${src}`);
+
+  const controlSelector = 'input:not([type=hidden]), select, textarea, [role=combobox], [role=checkbox], [role=radio], [role=textbox], [contenteditable=true]';
+  let filter: 'interactive' | 'all' | 'form' = requested === 'auto' ? 'interactive' : requested;
+  if (requested === 'auto' && [...document.querySelectorAll(controlSelector)].filter(visible).length >= 5) filter = 'form';
+  // A button belongs to the form view when it sits in/right after a form or looks like a step button.
+  const stepWords = /\b(next|continue|submit|upload|attach|apply|save|review|send|finish|back|previous)\b/i;
+  const isFormButton = (el: Element) => {
+    if (el.matches('a') && /(attach|upload).{0,12}(resume|cv)/i.test((el as HTMLElement).innerText ?? '')) return true;
+    if (!el.matches('button, [role=button], input[type=submit], input[type=button]')) return false;
+    const label = (el as HTMLInputElement).value || (el as HTMLElement).innerText || el.getAttribute('aria-label') || '';
+    return Boolean(el.closest('form')) || Boolean(el.previousElementSibling?.matches('form') || el.parentElement?.previousElementSibling?.matches('form')) || stepWords.test(label);
+  };
+
+  // Remember what each ref stood for, so pageReviveRef can find the element again after a re-render.
+  const refWindow = window as unknown as { __applyerRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> };
+  const meta = (refWindow.__applyerRefMeta = refWindow.__applyerRefMeta ?? {});
+  let count = 0;
+  let openGroup: ChoiceGroup | null = null;
+  if (dialog) lines.push('! A dialog is open: only its contents are listed. Close it to reach the page behind.');
+  for (const el of scope.querySelectorAll(selector)) {
+    if (count >= 180) { lines.push('… (more elements; scroll and read_page again)'); break; }
+    if (!visible(el)) continue;
+    if (filter !== 'all' && el.matches('[data-automation-id]') && !el.matches('a, button, input, select, textarea, [role], [contenteditable]')) continue;
+    if (filter === 'form' && !el.matches(controlSelector) && !isFormButton(el)) continue;
+    let ref = el.getAttribute('data-applyer-ref');
+    if (!ref) { ref = `r${++w.__applyerRef}`; el.setAttribute('data-applyer-ref', ref); }
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute('role');
+    const type = el instanceof HTMLInputElement ? el.type : '';
+    // Plain text inputs are the common case: no "[text]" suffix. An empty value is shown as nothing.
+    let kind = role ? `${tag}[${role}]` : type && type !== 'text' ? `${tag}[${type}]` : tag;
+    const auto = el.getAttribute('data-automation-id');
+    if (auto) kind += `{${auto}}`;
+    let value = '';
+    if (el instanceof HTMLInputElement) {
+      if (type === 'password') value = el.value ? ' = "••••"' : '';
+      else if (type === 'checkbox' || type === 'radio') value = el.checked ? ' [checked]' : ' [ ]';
+      else if (type === 'file') value = el.files?.length ? ` = "${el.files[0]?.name}"` : '';
+      else {
+        // React-Select & co: the typed text is empty; the chosen value lives in a sibling element.
+        const control = el.closest('.select__control, [class*="-control"]');
+        const chosen = !el.value && control ? [...control.querySelectorAll('.select__single-value, [class*="singleValue"], [class*="single-value"], .select__multi-value__label, [class*="multiValue"] [class*="label"]')].map(node => clean(node.textContent, 40)).filter(Boolean).join(', ') : '';
+        value = chosen ? ` = "${chosen}" (selected)` : el.value ? ` = "${clean(el.value, 60)}"` : '';
+      }
+    } else if (el instanceof HTMLTextAreaElement) value = el.value ? ` = "${clean(el.value, 60)}"` : '';
+    else if (el instanceof HTMLSelectElement) value = `${el.selectedOptions[0]?.text ? ` = "${clean(el.selectedOptions[0].text, 40)}"` : ''} options: ${[...el.options].slice(0, 10).map(option => clean(option.text, 25)).join(' | ')}`;
+    else if (el.getAttribute('aria-checked')) value = el.getAttribute('aria-checked') === 'true' ? ' [checked]' : ' [ ]';
+    // Autocompletes reject text that was not picked from their list: tell the model up front.
+    const autocompletes = el instanceof HTMLInputElement && !el.list && !el.closest('.select__control, [class*="-control"]')
+      && ['text', 'search', ''].includes(type) && (role === 'combobox' || el.hasAttribute('aria-autocomplete') || ['listbox', 'true'].includes(el.getAttribute('aria-haspopup') ?? '') || Boolean(el.getAttribute('aria-controls') ?? el.getAttribute('aria-owns')));
+    const flags = [autocompletes ? '(autocomplete: type, then pick a suggestion)' : '', el.matches(':required, [aria-required=true]') ? 'required' : '', (el as HTMLInputElement).disabled || el.getAttribute('aria-disabled') === 'true' ? 'disabled' : '', el === document.activeElement ? 'focused' : ''].filter(Boolean).join(' ');
+    const href = el instanceof HTMLAnchorElement && filter === 'all' ? ` -> ${el.href.slice(0, 100)}` : '';
+    const label = labelOf(el);
+    meta[ref] = { label, tag, type, ...(type === 'radio' || type === 'checkbox' ? { name: el.getAttribute('name') ?? '', value: el.getAttribute('value') ?? '' } : {}) };
+    // The options of one question are listed under ONE "Question:" line, indented.
+    const group = el.matches(choiceSelector) ? groupOf(el) : null;
+    const grouped = group !== null && group.question !== '' && (group.members.length > 1 || !label.toLowerCase().includes(group.question.toLowerCase().slice(0, 30)));
+    if (grouped && group !== openGroup) lines.push(groupHeader(group));
+    openGroup = grouped ? group : null;
+    if (grouped) {
+      const optionFlags = flags.replace(/\brequired\b ?/, '').trim();
+      lines.push(`  ${ref} ${type === 'radio' || type === 'checkbox' ? type : role} "${label}"${value}${optionFlags ? ` ${optionFlags}` : ''}`);
+    } else lines.push(`${ref} ${kind} "${label}"${value}${flags ? ` ${flags}` : ''}${href}`);
+    count++;
+  }
+  if (filter === 'form') lines.push('(form view: links/menus hidden; filter "interactive" shows them. No "=" means empty.)');
+  return { ok: true, text: lines.join('\n') };
+}
+
+/** Loose search: words in any order, case-insensitive, against label/aria-label/placeholder/name/text. */
+export function pageFind(query: string): PageResult {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const results: Array<{ score: number; line: string }> = [];
+  const w = window as unknown as { __applyerRef?: number; __applyerRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> };
+  w.__applyerRef = w.__applyerRef ?? 0;
+  const meta = (w.__applyerRefMeta = w.__applyerRefMeta ?? {});
+  // Same label and question rules as read_page (self-contained copy: injected functions cannot share code).
+  const clean = (value: string | null | undefined, max = 60) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  // Text a person can see: skips hidden nodes (hidden helper text like "No location found…" used to leak into labels)
+  // and puts a space between text blocks. `until` stops at that element; `skip` leaves out those subtrees (option labels).
+  const textOf = (root: Element, max = 200, until: Element | null = null, skip: Set<Element> | null = null): string => {
+    const parts: string[] = [];
+    let length = 0;
+    let reachedUntil = false;
+    const walk = (node: Node) => {
+      if (reachedUntil || length > max) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (text) { parts.push(text); length += text.length + 1; }
+        return;
+      }
+      if (!(node instanceof Element)) return;
+      if (node !== root) {
+        if (node.matches('script, style, noscript, template, [hidden], [aria-hidden=true]')) return;
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden') return;
+        const rect = node.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0 && style.display !== 'contents') return;
+      }
+      if (until && node === until) { reachedUntil = true; return; }
+      if (skip?.has(node)) { if (until && node.contains(until)) reachedUntil = true; return; }
+      for (const child of node.childNodes) walk(child);
+    };
+    walk(root);
+    return clean(parts.join(' '), max);
+  };
+  const labelOf = (el: Element): string => {
+    const aria = el.getAttribute('aria-label');
+    if (aria) return clean(aria);
+    const labelledby = el.getAttribute('aria-labelledby');
+    if (labelledby) { const text = labelledby.split(' ').map(id => document.getElementById(id)?.textContent ?? '').join(' '); if (clean(text)) return clean(text); }
+    if (el.id) { const label = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); const text = label ? textOf(label) : ''; if (text) return clean(text); }
+    const wrapping = el.closest('label');
+    const wrappingText = wrapping ? textOf(wrapping) : '';
+    if (wrappingText) return clean(wrappingText);
+    const placeholder = el.getAttribute('placeholder');
+    // "Start typing..." and the like say nothing about the field: fall through to the text next to it.
+    if (placeholder && !/^(start typing|type here|type to|search\b|select\b|choose\b)/i.test(placeholder)) return clean(placeholder);
+    // Custom controls (a div with role="button", like a pre-selected resume card) are named by their own text too.
+    const text = el.matches('button, a, [role=button], [role=link], [role=tab], [role=menuitem], [role=option]') ? textOf(el) : '';
+    if (text) return clean(text);
+    // Nearest preceding text in the same field container (common in custom forms).
+    let node: Element | null = el.parentElement;
+    for (let depth = 0; node && depth < 3; depth++, node = node.parentElement) {
+      const candidate = textOf(node, 81);
+      if (candidate && candidate.length < 80) return candidate;
+    }
+    return clean(el.getAttribute('name') ?? el.getAttribute('data-automation-id') ?? el.getAttribute('title'));
+  };
+  // Radio buttons and checkboxes only make sense with their question: find it (fieldset legend, labelled group,
+  // else the text before the options inside the container shared by all inputs with the same name).
+  const choiceSelector = 'input[type=radio], input[type=checkbox], [role=radio], [role=checkbox]';
+  type ChoiceGroup = { question: string; members: Element[]; multiple: boolean; required: boolean };
+  const groupByMember = new Map<Element, ChoiceGroup>();
+  const lowestCommonAncestor = (nodes: Element[]): Element | null => {
+    let ancestor: Element | null = nodes[0] ?? null;
+    while (ancestor && !nodes.every(node => ancestor!.contains(node))) ancestor = ancestor.parentElement;
+    return ancestor;
+  };
+  const questionNear = (members: Element[]): string => {
+    const first = members[0]!;
+    const optionLabels = new Set<Element>();
+    for (const member of members) {
+      const wrapping = member.closest('label');
+      if (wrapping) optionLabels.add(wrapping);
+      if (member.id) for (const label of document.querySelectorAll(`label[for="${CSS.escape(member.id)}"]`)) optionLabels.add(label);
+    }
+    let container: Element | null = members.length > 1 ? lowestCommonAncestor(members) : first.parentElement;
+    for (let depth = 0; container && container !== document.body && depth < 5; depth++, container = container.parentElement) {
+      // A container that also holds other fields covers several questions: stop.
+      if ([...container.querySelectorAll('input:not([type=hidden]), select, textarea')].some(control => !members.includes(control))) return '';
+      const text = textOf(container, 200, first, optionLabels);
+      // A lone checkbox under a long block of text (a review summary) is not answering that text.
+      if (members.length === 1 && first.matches('[type=checkbox], [role=checkbox]') && text.length > 140) return '';
+      if (text) return clean(text, 140);
+    }
+    return '';
+  };
+  const groupOf = (el: Element): ChoiceGroup => {
+    const known = groupByMember.get(el);
+    if (known) return known;
+    const radio = el.matches('input[type=radio], [role=radio]');
+    const kind = radio ? 'input[type=radio], [role=radio]' : 'input[type=checkbox], [role=checkbox]';
+    let members: Element[] = [el];
+    let question = '';
+    let labelledRoot: Element | null = null;
+    for (let root = el.closest('fieldset, [role=radiogroup], [role=group]'); root && !question; root = root.parentElement?.closest('fieldset, [role=radiogroup], [role=group]') ?? null) {
+      const legend = root.tagName === 'FIELDSET' ? root.querySelector('legend') : null;
+      const labelledby = root.getAttribute('aria-labelledby');
+      const fromAria = clean((labelledby ? labelledby.split(/\s+/).map(id => document.getElementById(id)?.textContent ?? '').join(' ') : '') || root.getAttribute('aria-label'), 140);
+      const candidate = legend ? textOf(legend, 140) : fromAria;
+      const inside = [...root.querySelectorAll(kind)];
+      // The container must hold only choices (and at most one radio name), or its title is not this question.
+      const onlyChoices = !root.querySelector('input:not([type=radio]):not([type=checkbox]):not([type=hidden]), select, textarea');
+      const radioNames = new Set(inside.map(item => item.getAttribute('name') ?? ''));
+      if (candidate && onlyChoices && (!radio || radioNames.size <= 1)) { question = candidate; members = inside; labelledRoot = root; }
+    }
+    if (!question) {
+      const name = el.getAttribute('name');
+      if (name && el instanceof HTMLInputElement) members = [...(el.form ?? document).querySelectorAll(`input[type=${el.type}][name="${CSS.escape(name)}"]`)];
+      question = questionNear(members);
+    }
+    const required = members.some(member => member.matches(':required, [aria-required=true]')) || labelledRoot?.getAttribute('aria-required') === 'true' || /[✱*]\s*$/.test(question);
+    const group: ChoiceGroup = { question, members, multiple: !radio, required };
+    for (const member of members) groupByMember.set(member, group);
+    return group;
+  };
+  for (const el of document.querySelectorAll('a, button, input:not([type=hidden]), select, textarea, label, [role], [contenteditable=true], [data-automation-id]')) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    const text = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('name'), el.getAttribute('data-automation-id'), (el as HTMLElement).innerText?.slice(0, 200), el.id].join(' ').toLowerCase();
+    const score = words.filter(word => text.includes(word)).length;
+    if (!score) continue;
+    let target: Element = el;
+    if (el.tagName === 'LABEL') { const forId = el.getAttribute('for'); const control = forId ? document.getElementById(forId) : el.querySelector('input, select, textarea'); if (control) target = control; }
+    let ref = target.getAttribute('data-applyer-ref');
+    if (!ref) { ref = `r${++w.__applyerRef}`; target.setAttribute('data-applyer-ref', ref); }
+    const tag = target.tagName.toLowerCase();
+    const targetType = target instanceof HTMLInputElement ? target.type : '';
+    meta[ref] = { label: labelOf(target), tag, type: targetType, ...(targetType === 'radio' || targetType === 'checkbox' ? { name: target.getAttribute('name') ?? '', value: target.getAttribute('value') ?? '' } : {}) };
+    const question = target.matches(choiceSelector) ? groupOf(target).question : '';
+    results.push({ score, line: `${ref} ${tag}${target.getAttribute('type') ? `[${target.getAttribute('type')}]` : ''} "${text.replace(/\s+/g, ' ').trim().slice(0, 90)}"${question ? ` — question: "${question}"` : ''}` });
+  }
+  // Prefer elements matching every word; show partial matches only when nothing matches fully.
+  const best = Math.max(0, ...results.map(item => item.score));
+  const pool = results.filter(item => item.score === best).sort((a, b) => a.line.length - b.line.length);
+  const unique = [...new Map(pool.map(item => [item.line.split(' ')[0], item])).values()].slice(0, 12);
+  return { ok: unique.length > 0, text: unique.length ? unique.map(item => item.line).join('\n') : `Nothing matches "${query}". Try read_page or scroll.` };
+}
+
+export function pageText(): PageResult {
+  // An open dialog covers the page, so its text is what matters (same rule as pageReadPage).
+  const dialog = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog]')]
+    .filter(el => el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility !== 'hidden' && el.querySelector('input, select, textarea, button')).pop();
+  const root = dialog ?? document.querySelector('main, [role=main], article, #content, .content') ?? document.body;
+  return { ok: true, text: ((root as HTMLElement).innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 9000) };
+}
+
+/**
+ * Read a whole ChatGPT conversation as Markdown (read-only: it only scrolls). Long chats load as you
+ * scroll, so this works in slices: call again while the reply is "MORE ...".
+ */
+export async function pageChat(): Promise<PageResult> {
+  type State = { url: string; phase: 'up' | 'down'; still: number; seen: string; messages: Map<string, string> };
+  const w = window as unknown as { __applyerChat?: State };
+  if (!w.__applyerChat || w.__applyerChat.url !== location.pathname) w.__applyerChat = { url: location.pathname, phase: 'up', still: 0, seen: '', messages: new Map() };
+  const state = w.__applyerChat;
+  const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
+  // Each message follows a screen-reader heading: "You said:" or "ChatGPT said:".
+  const said = () => [...document.querySelectorAll<HTMLElement>('main h4')].filter(h => /said:/.test(h.textContent ?? ''));
+  const nodes = () => said().map(h => {
+    const parent = h.parentElement!;
+    const turn = h.closest('[data-turn-key]');
+    const inTurn = turn ? [...turn.querySelectorAll<HTMLElement>('h4')].indexOf(h) : 0;
+    return { key: turn ? `${turn.getAttribute('data-turn-key')}:${inTurn}` : parent.textContent!.slice(0, 200), role: /^\s*You said/.test(h.textContent ?? '') ? 'You' : 'ChatGPT', body: parent.querySelectorAll(':scope > h4').length > 1 ? (h.nextElementSibling as HTMLElement) : parent };
+  }).filter(item => item.body);
+  const markdown = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+    if (!(node instanceof HTMLElement) || node.matches('button, svg, style, script, [aria-hidden=true], .sr-only, [data-markdown-copy=exclude]')) return '';
+    if (node.tagName === 'PRE') return `\n\n\`\`\`\n${(node.querySelector('code, .cm-content') as HTMLElement | null)?.innerText ?? node.innerText}\n\`\`\`\n\n`;
+    if (node.tagName === 'TABLE') return `\n\n${[...node.querySelectorAll('tr')].map((row, i) => { const cells = [...row.children].map(cell => (cell.textContent ?? '').trim()); return `| ${cells.join(' | ')} |${i === 0 ? `\n|${cells.map(() => '---').join('|')}|` : ''}`; }).join('\n')}\n\n`;
+    const inner = [...node.childNodes].map(markdown).join('');
+    const heading = /^H([1-6])$/.exec(node.tagName)?.[1];
+    if (heading) return `\n\n${'#'.repeat(Math.min(6, Number(heading) + 2))} ${inner.trim()}\n\n`;
+    if (node.tagName === 'LI') return `\n- ${inner.trim()}`;
+    if (node.tagName === 'BR') return '\n';
+    if (node.tagName === 'CODE') return `\`${inner}\``;
+    if (node.tagName === 'STRONG' || node.tagName === 'B') return `**${inner}**`;
+    return ['P', 'DIV', 'UL', 'OL', 'BLOCKQUOTE'].includes(node.tagName) ? `\n${inner}\n` : inner;
+  };
+  const scroller = () => {
+    for (let el: HTMLElement | null = nodes()[0]?.body ?? null; el; el = el.parentElement) if (el.scrollHeight > el.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
+    return document.scrollingElement as HTMLElement;
+  };
+  const collect = () => {
+    for (const { key, role, body } of nodes()) {
+      const text = markdown(body).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      // A long reply can be only partly rendered when first seen: keep the most complete version.
+      if (text && text.length + role.length + 5 >= (state.messages.get(key)?.length ?? 0)) state.messages.set(key, `## ${role}\n\n${text}`);
+    }
+  };
+  for (let i = 0; i < 20 && !nodes().length; i++) await sleep(500);
+  if (!nodes().length) return { ok: false, text: 'No chat messages found on this page.' };
+  const end = Date.now() + 18_000;
+  while (Date.now() < end) {
+    const box = scroller();
+    if (state.phase === 'up') {
+      box.scrollTop = 0;
+      await sleep(900);
+      const top = `${nodes()[0]?.body.textContent?.slice(0, 80)}:${box.scrollHeight}`;
+      state.still = top === state.seen && !/Loading older messages/.test(document.body.innerText) ? state.still + 1 : 0;
+      state.seen = top;
+      if (state.still >= 7) state.phase = 'down';
+    } else {
+      await sleep(450);
+      collect();
+      if (box.scrollTop + box.clientHeight >= box.scrollHeight - 5) {
+        const text = [...state.messages.values()].join('\n\n');
+        const count = state.messages.size;
+        delete w.__applyerChat;
+        return { ok: true, text: `DONE ${count}\n${text}` };
+      }
+      box.scrollTop += Math.max(200, box.clientHeight * 0.7);
+    }
+  }
+  return { ok: true, text: `MORE ${state.phase} ${state.messages.size}` };
+}
+
+/** List the chats in ChatGPT's sidebar as "url<tab>title" lines (read-only: it only scrolls). Call again while "MORE". */
+export async function pageChatList(): Promise<PageResult> {
+  const w = window as unknown as { __applyerList?: { chats: Map<string, string>; still: number } };
+  const state = (w.__applyerList = w.__applyerList ?? { chats: new Map(), still: 0 });
+  const links = () => [...document.querySelectorAll<HTMLAnchorElement>('a[href*="/c/"]')];
+  for (let i = 0; i < 20 && !links().length; i++) await new Promise(done => setTimeout(done, 500));
+  const end = Date.now() + 18_000;
+  while (Date.now() < end) {
+    const before = state.chats.size;
+    for (const link of links()) state.chats.set(link.href.split('?')[0]!, (link.textContent ?? '').trim());
+    for (let el: HTMLElement | null = links().at(-1) ?? null; el; el = el.parentElement) if (el.scrollHeight > el.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(el).overflowY)) { el.scrollTop = el.scrollHeight; break; }
+    await new Promise(done => setTimeout(done, 1200));
+    state.still = state.chats.size === before ? state.still + 1 : 0;
+    if (state.still >= 6) {
+      const lines = [...state.chats].map(([url, title]) => `${url}\t${title}`);
+      delete w.__applyerList;
+      return { ok: true, text: [`DONE ${lines.length}`, ...lines].join('\n') };
+    }
+  }
+  return { ok: true, text: `MORE ${state.chats.size}` };
+}
+
+/** Click via a full pointer/mouse sequence (React apps listen to pointerdown/mousedown). */
+export function pageClick(ref: string | null, x: number | null, y: number | null): PageResult {
+  const el = ref ? document.querySelector(`[data-applyer-ref="${ref}"]`) : x !== null && y !== null ? document.elementFromPoint(x, y) : null;
+  if (!el) return { ok: false, text: `No element for ${ref ?? `${x},${y}`}. Call read_page again (refs change after navigation).` };
+  (el as HTMLElement).scrollIntoView({ block: 'center', inline: 'center' });
+  const rect = el.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2; const cy = rect.top + rect.height / 2;
+  const opts = { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, view: window, button: 0 };
+  el.dispatchEvent(new PointerEvent('pointerover', opts)); el.dispatchEvent(new PointerEvent('pointerdown', opts));
+  el.dispatchEvent(new MouseEvent('mousedown', opts));
+  if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+  el.dispatchEvent(new PointerEvent('pointerup', opts)); el.dispatchEvent(new MouseEvent('mouseup', opts));
+  if (el instanceof HTMLElement) el.click(); else el.dispatchEvent(new MouseEvent('click', opts));
+  const label = ((el as HTMLElement).innerText || el.getAttribute('aria-label') || el.tagName).replace(/\s+/g, ' ').trim().slice(0, 60);
+  return { ok: true, text: `Clicked ${ref ?? `(${x},${y})`} "${label}".` };
+}
+
+/** Set a value React/Vue will notice (native setter + input/change events). */
+export function pageSetValue(ref: string, value: string | boolean, mode: 'type' | 'form', secret: boolean, clear: boolean, expectHost = '', secretKind = ''): PageResult {
+  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  if (!el) return { ok: false, text: `No element ${ref}. Call read_page again.` };
+  if (el instanceof HTMLInputElement && el.type === 'password' && !secret) return { ok: false, text: 'Refused: password fields can only be filled with fill_credential.' };
+  if (secret) {
+    // Checked inside the page, at fill time: no gap between "which site is this" and the fill.
+    const host = location.hostname.toLowerCase();
+    const want = expectHost.toLowerCase();
+    if (!want || (host !== want && !host.endsWith(`.${want}`))) return { ok: false, text: 'Refused: this page is not the site the saved login belongs to.' };
+    if (!(el instanceof HTMLInputElement) || ['checkbox', 'radio', 'file', 'hidden'].includes(el.type)) return { ok: false, text: 'Refused: secrets can only go into a text/email/password input.' };
+    if (secretKind === 'password' && el.type !== 'password') return { ok: false, text: 'Refused: a password can only be filled into a password field.' };
+  }
+  (el as HTMLElement).scrollIntoView({ block: 'center' });
+  if (el instanceof HTMLElement) el.focus();
+  if (mode === 'type' && document.activeElement !== el && !(el as HTMLElement).contains(document.activeElement)) return { ok: false, text: `Focus check failed: ${ref} did not take focus. Click it first.` };
+  const fire = (target: Element) => { target.dispatchEvent(new Event('input', { bubbles: true })); target.dispatchEvent(new Event('change', { bubbles: true })); target.dispatchEvent(new Event('blur', { bubbles: true })); };
+  const shown = secret ? '(hidden)' : `"${String(value).slice(0, 60)}"`;
+  if (el instanceof HTMLSelectElement) {
+    const wanted = String(value).toLowerCase();
+    const option = [...el.options].find(item => item.text.trim().toLowerCase() === wanted || item.value.toLowerCase() === wanted) ?? [...el.options].find(item => item.text.toLowerCase().includes(wanted));
+    if (!option) return { ok: false, text: `No option matching ${shown}. This is a dropdown: it can only take one of its options (${[...el.options].map(item => item.text.trim()).filter(Boolean).slice(0, 15).join(' | ')}). Pick the closest option, or ask_user if none fits. Typing other text will not work.` };
+    el.value = option.value; fire(el);
+    return { ok: true, text: `Selected "${option.text.trim()}" in ${ref}.` };
+  }
+  if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+    // What does the caller mean? Naming an option means "choose it": to answer a Yes/No question
+    // with No, a model sends value "No" to the option labelled "No". Reading that as "untick"
+    // (the old behaviour) unticked the very option it wanted. So:
+    //  - a radio can only be chosen, never unticked, whatever the value;
+    //  - a value equal to this option's own label or value attribute means "choose it";
+    //  - only a boolean, or plain false/off/unchecked/0 on a checkbox, unticks.
+    const ownLabel = ((el.labels?.[0] as HTMLElement | undefined)?.innerText ?? el.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
+    const given = String(value).trim();
+    const namesThisOption = typeof value !== 'boolean' && given !== '' && [ownLabel, el.value].some(text => text.toLowerCase() === given.toLowerCase());
+    const optionName = ownLabel || el.value || ref;
+    const meansUntick = !namesThisOption && (value === false || /^(false|no|0|off|unchecked|untick)$/i.test(given));
+    if (el.type === 'radio' && meansUntick) {
+      // "false" sent to a radio means "not this one". A radio cannot be unticked, and choosing it
+      // (as an earlier version did) silently reversed the model's answer. Do nothing and explain.
+      const others = el.name ? [...document.querySelectorAll<HTMLInputElement>(`input[type=radio][name="${CSS.escape(el.name)}"]`)].filter(option => option !== el)
+        .map(option => `${option.getAttribute('data-applyer-ref') ?? '?'} "${((option.labels?.[0] as HTMLElement | undefined)?.innerText ?? option.value).replace(/\s+/g, ' ').trim()}"${option.checked ? ' (chosen now)' : ''}`) : [];
+      return { ok: true, text: `Nothing changed: "${optionName}" (${ref}) is ${el.checked ? 'still chosen; to change the answer choose another option' : 'not chosen'}. A radio option cannot be unticked.${others.length ? ` Other options: ${others.join(', ')}.` : ''}` };
+    }
+    const want = el.type === 'radio' ? true
+      : typeof value === 'boolean' ? value
+        : namesThisOption ? true : !meansUntick;
+    if (el.checked !== want) el.click();
+    if (el.type === 'radio') return { ok: el.checked, text: el.checked ? `Chose "${optionName}" (${ref}).` : `Could not choose "${optionName}" (${ref}); click it instead.` };
+    return { ok: true, text: `"${optionName}" (${ref}) is now ${el.checked ? 'ticked' : 'not ticked'}.` };
+  }
+  // A boolean into a text field is a model mistake (it wrote "true" into First Name once).
+  if (typeof value === 'boolean' && (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)) {
+    return { ok: false, text: `Refused: ${ref} is a text field; pass the actual text, not ${String(value)}.` };
+  }
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    const next = clear || mode === 'form' ? String(value) : el.value + String(value);
+    setter ? setter.call(el, next) : (el.value = next);
+    fire(el);
+    // Read back: catches the "stray character" bug some ATS autofills cause.
+    const ok = el.value === next;
+    return { ok, text: ok ? `Set ${ref} to ${shown}.` : `Value mismatch on ${ref}: field shows "${secret ? '(hidden)' : el.value.slice(0, 60)}". Fix it.` };
+  }
+  if ((el as HTMLElement).isContentEditable) {
+    if (clear) document.execCommand('selectAll', false);
+    document.execCommand('insertText', false, String(value));
+    return { ok: true, text: `Typed ${shown} into ${ref}.` };
+  }
+  // Say what the element IS. The old text ("not a text field… click it") once sent a model that had
+  // aimed at the wrong ref straight into clicking the Submit button.
+  const what = (el as HTMLElement).innerText?.replace(/\s+/g, ' ').trim().slice(0, 50) || el.getAttribute('aria-label') || el.tagName.toLowerCase();
+  const isButton = el.matches('button, [role=button], input[type=submit], input[type=button], a');
+  return { ok: false, text: isButton
+    ? `${ref} is the ${el.tagName === 'A' ? 'link' : 'button'} "${what}", not a field: nothing was typed. Put the text into the field you meant (check the refs in the last read_page).`
+    : `${ref} ("${what}") cannot take typed text. If it is a custom dropdown, use select_option; otherwise check the refs in the last read_page.` };
+}
+
+export function pageKey(keys: string): PageResult {
+  const target = (document.activeElement ?? document.body) as HTMLElement;
+  for (const key of keys.split(/\s+/).filter(Boolean)) {
+    const init = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, bubbles: true, cancelable: true, composed: true };
+    const notCancelled = target.dispatchEvent(new KeyboardEvent('keydown', init));
+    target.dispatchEvent(new KeyboardEvent('keyup', init));
+    // Synthetic events don't trigger default actions; emulate the important ones.
+    if (notCancelled && key === 'Enter' && target instanceof HTMLInputElement && target.form) target.form.requestSubmit();
+    if (key === 'Tab') {
+      const focusable = [...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(item => !item.hasAttribute('disabled'));
+      const index = focusable.indexOf(target);
+      focusable[index + 1]?.focus();
+    }
+  }
+  return { ok: true, text: `Pressed ${keys} on ${target.tagName.toLowerCase()}.` };
+}
+
+export function pageScroll(direction: 'up' | 'down', amount: number): PageResult {
+  window.scrollBy({ top: (direction === 'down' ? 1 : -1) * amount * window.innerHeight * 0.8, behavior: 'instant' as ScrollBehavior });
+  return { ok: true, text: `Scrolled ${direction}. Now at ${Math.round(window.scrollY)}/${document.documentElement.scrollHeight}px.` };
+}
+
+/** Attach a file to <input type=file> via DataTransfer (works on Greenhouse/Lever/Ashby/Workday). */
+export function pageUpload(ref: string, base64: string, fileName: string, mime: string): PageResult {
+  let el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  if (el && !(el instanceof HTMLInputElement && el.type === 'file')) el = el.querySelector('input[type=file]') ?? el.closest('form, div')?.querySelector('input[type=file]') ?? null;
+  if (!(el instanceof HTMLInputElement) || el.type !== 'file') {
+    const any = document.querySelector('input[type=file]');
+    if (!(any instanceof HTMLInputElement)) return { ok: false, text: 'No file input found near that ref.' };
+    el = any;
+  }
+  const input = el as HTMLInputElement;
+  const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], fileName, { type: mime }));
+  input.files = transfer.files;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  // Some dropzones only listen for drop events.
+  const zone = input.closest('[class*="drop"], [data-automation-id*="file"]') ?? input.parentElement;
+  zone?.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  const attached = input.files?.[0]?.name;
+  return { ok: (input.files?.length ?? 0) > 0, text: attached ? `Attached ${fileName} (${Math.round(bytes.length / 1024)} KB); the field now holds "${attached}".` : '✗ The file input did not keep the file.' };
+}
+
+/** Parse DuckDuckGo HTML results (html.duckduckgo.com) in the user's own browser. */
+export function pageSearchResults(): PageResult {
+  const rows = [...document.querySelectorAll('.result')].slice(0, 12).map(result => {
+    const link = result.querySelector('a.result__a') as HTMLAnchorElement | null;
+    if (!link) return null;
+    let url = link.href;
+    try { const parsed = new URL(url); url = parsed.searchParams.get('uddg') ?? url; } catch { /* keep */ }
+    if (url.includes('duckduckgo.com/y.js')) return null;
+    const snippet = (result.querySelector('.result__snippet') as HTMLElement | null)?.innerText ?? '';
+    return JSON.stringify({ title: link.innerText.trim(), url, snippet: snippet.replace(/\s+/g, ' ').trim().slice(0, 240) });
+  }).filter(Boolean);
+  return { ok: rows.length > 0, text: rows.length ? `[${rows.join(',')}]` : '[]' };
+}
+
+/** id of the element behind a ref (for dropdown listbox lookup). */
+export function pageIdOf(ref: string): PageResult {
+  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  return { ok: Boolean(el), text: el?.id ?? '' };
+}
+
+/** Give an element found by CSS selector a ref (so ref-based tools can target it). */
+export function pageRefFor(selector: string): PageResult {
+  const el = document.querySelector(selector);
+  if (!el) return { ok: false, text: '' };
+  const w = window as unknown as { __applyerRef?: number };
+  w.__applyerRef = w.__applyerRef ?? 0;
+  let ref = el.getAttribute('data-applyer-ref');
+  if (!ref) { ref = `r${++w.__applyerRef}`; el.setAttribute('data-applyer-ref', ref); }
+  return { ok: true, text: ref };
+}
+
+export function pageRoleOf(ref: string): PageResult {
+  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  return { ok: Boolean(el), text: el?.getAttribute('role') ?? '' };
+}
+
+/** May the debug bridge type here? ok=false for password and card fields, frames, and refs that no longer exist. */
+export function pageSensitiveField(ref: string | null): PageResult {
+  const el = ref ? document.querySelector(`[data-applyer-ref="${ref}"]`) : document.activeElement;
+  if (!el || el instanceof HTMLIFrameElement) return { ok: false, text: '' };
+  const hints = ['type', 'autocomplete', 'name', 'id', 'aria-label', 'placeholder'].map(name => el.getAttribute(name) ?? '').join(' ');
+  return { ok: !/password|\bcc-|card.?(number|holder)|cvv|cvc|one-time-code|\botp\b/i.test(hints), text: '' };
+}
+
+/** Is the click target a control that submits/sends/pays? (ok=true means yes; text = its label) */
+export function pageSubmitLike(ref: string | null, x: number | null, y: number | null): PageResult {
+  const hit = ref ? document.querySelector(`[data-applyer-ref="${ref}"]`) : x !== null && y !== null ? document.elementFromPoint(x, y) : null;
+  const el = hit?.closest('button, input[type=submit], input[type=button], a, [role=button]') ?? hit;
+  if (!el) return { ok: false, text: '' };
+  const label = ((el as HTMLElement).innerText || (el as HTMLInputElement).value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const isSubmitType = (el instanceof HTMLButtonElement && el.type === 'submit' && Boolean(el.form)) || (el instanceof HTMLInputElement && el.type === 'submit');
+  const words = /\b(submit|send( application)?|confirm|finish|complete (my )?application|place order|pay|purchase|apply now|submit application)\b/i.test(label);
+  return { ok: isSubmitType || words, text: label };
+}
+
+/** Would pressing Enter on the focused element submit a form? */
+export function pageEnterSubmits(): PageResult {
+  const el = document.activeElement;
+  const submits = el instanceof HTMLInputElement && Boolean(el.form) && !['button', 'checkbox', 'radio', 'file'].includes(el.type) && el.getAttribute('role') !== 'combobox';
+  return { ok: submits, text: '' };
+}
+
+/**
+ * What is loading right now? text is "idle", "dialog" or "overlay". Only strong evidence counts
+ * (same rules as loadingEvidence in @applyer/shared, copied because injected code is self-contained):
+ * a loading indicator inside an open dialog, one covering a large part of the viewport, or an open
+ * dialog that has no usable controls yet. A small spinner elsewhere (a field's own "searching" icon) is ignored.
+ */
+export function pageBusy(): PageResult {
+  const visible = (el: Element) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0.05;
+  };
+  const dialogs = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog]')].filter(visible);
+  const dialog = dialogs.length ? dialogs[dialogs.length - 1]! : null;
+  const shown = (selector: string) => dialog ? [...dialog.querySelectorAll(selector)].filter(visible) : [];
+  // A dialog with no fields and at most one button (just "Dismiss") is still being filled in.
+  const dialogStillLoading = dialog !== null && shown('input:not([type=hidden]), select, textarea').length === 0 && shown('button, [role=button]').length <= 1;
+  if (dialogStillLoading) return { ok: true, text: 'dialog' };
+  const sized = (el: Element) => { const rect = el.getBoundingClientRect(); return { width: rect.width, height: rect.height, insideDialog: dialog !== null && dialog.contains(el) }; };
+  const indicators = [...document.querySelectorAll('[aria-busy=true], [role=progressbar], .artdeco-loader')].filter(visible).map(sized);
+  // Class-name guesses: ignore wrappers that hold form fields (a "loading-container" around a real form).
+  const guesses = [...document.querySelectorAll('[class*="spinner" i], [class*="loader" i], [class*="loading" i], [class*="skeleton" i]')]
+    .filter(el => visible(el) && !el.querySelector('input, select, textarea')).map(sized);
+  const viewportArea = window.innerWidth * window.innerHeight;
+  let overlay = false;
+  for (const candidate of [...indicators, ...guesses]) {
+    if (candidate.insideDialog) return { ok: true, text: 'dialog' };
+    const bigEnough = candidate.width >= 80 && candidate.height >= 80;
+    const coversLargePart = candidate.width * candidate.height >= viewportArea * 0.25;
+    const fullWidth = candidate.width >= window.innerWidth * 0.95;
+    if (bigEnough && (coversLargePart || fullWidth)) overlay = true;
+  }
+  return { ok: true, text: overlay ? 'overlay' : 'idle' };
+}
+
+/** What a click can change: the page URL and whether/what dialog is open (JSON in text). */
+export function pageSnapshot(): PageResult {
+  const visible = (el: Element) => { const rect = el.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  const dialogs = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog]')].filter(visible);
+  const dialog = dialogs.length ? dialogs[dialogs.length - 1]! : null;
+  const heading = dialog ? (dialog.querySelector('h1, h2, h3')?.textContent ?? dialog.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+  return { ok: true, text: JSON.stringify({ url: location.href, dialog: dialog !== null, heading }) };
+}
+
+/**
+ * If the element stands for a file input (the input itself, a label for it, or an upload/attach button
+ * next to exactly one), return that input's ref so the caller can attach the file directly instead of
+ * opening the OS file picker. selectedName is a file already shown as selected near it, if any.
+ */
+export function pageFileInputFor(ref: string): PageResult & { selectedName?: string } {
+  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  if (!el) return { ok: false, text: '' };
+  let input: HTMLInputElement | null = null;
+  let container: Element | null = null;
+  if (el instanceof HTMLInputElement && el.type === 'file') input = el;
+  const label = el.closest('label');
+  if (!input && label) {
+    const forId = label.getAttribute('for');
+    const target = forId ? document.getElementById(forId) : label.querySelector('input[type=file]');
+    if (target instanceof HTMLInputElement && target.type === 'file') input = target;
+  }
+  // Lever's upload control is a link ("ATTACH RESUME/CV"). Ordinary links that merely mention a CV do not count.
+  const uploadLink = el.matches('a') && /(attach|upload).{0,12}(resume|cv)/i.test((el as HTMLElement).innerText ?? '');
+  if (!input && (uploadLink || el.matches('button, [role=button], label'))) {
+    const text = `${(el as HTMLElement).innerText ?? ''} ${el.getAttribute('aria-label') ?? ''}`;
+    if (/upload|attach|resume|cv|browse|choose file|add file/i.test(text)) {
+      // The nearest ancestor that holds any file input must hold exactly one, or the button is ambiguous.
+      let node: Element | null = el.parentElement;
+      for (let depth = 0; node && depth < 4; depth++, node = node.parentElement) {
+        const inputs = node.querySelectorAll('input[type=file]');
+        if (inputs.length === 0) continue;
+        if (inputs.length === 1) { input = inputs[0] as HTMLInputElement; container = node; }
+        break;
+      }
+    }
+  }
+  if (!input) return { ok: false, text: '' };
+  const w = window as unknown as { __applyerRef?: number };
+  w.__applyerRef = w.__applyerRef ?? 0;
+  let inputRef = input.getAttribute('data-applyer-ref');
+  if (!inputRef) { inputRef = `r${++w.__applyerRef}`; input.setAttribute('data-applyer-ref', inputRef); }
+  // A file already chosen: the input holds it, or a nearby row shows its name (e.g. "PDF resume.pdf 11/30/2026").
+  let selectedName = input.files?.[0]?.name ?? '';
+  let node: Element | null = container ?? input.parentElement;
+  for (let depth = 0; !selectedName && node && depth < 4; depth++, node = node.parentElement) {
+    const match = ((node as HTMLElement).innerText ?? '').match(/([\w][\w .()\-]*?\.(?:pdf|docx?))\b/i);
+    if (match?.[1]) selectedName = match[1].replace(/^(pdf|docx?)\s+/i, '').trim();
+  }
+  return { ok: true, text: inputRef, ...(selectedName ? { selectedName } : {}) };
+}
+
+/**
+ * If [data-applyer-ref=ref] vanished in a re-render, find the one visible element with the same
+ * tag, type and label (inside the open dialog first) and give it the ref again.
+ * ok=true means the ref is usable; text "stale" means it could not be recovered.
+ */
+export function pageReviveRef(ref: string): PageResult {
+  if (document.querySelector(`[data-applyer-ref="${ref}"]`)) return { ok: true, text: 'present' };
+  const wanted = (window as unknown as { __applyerRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> }).__applyerRefMeta?.[ref];
+  if (!wanted) return { ok: false, text: 'stale' };
+  const clean = (value: string | null | undefined, max = 60) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  // Text a person can see: skips hidden nodes (hidden helper text like "No location found…" used to leak into labels)
+  // and puts a space between text blocks. `until` stops at that element; `skip` leaves out those subtrees (option labels).
+  const textOf = (root: Element, max = 200, until: Element | null = null, skip: Set<Element> | null = null): string => {
+    const parts: string[] = [];
+    let length = 0;
+    let reachedUntil = false;
+    const walk = (node: Node) => {
+      if (reachedUntil || length > max) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (text) { parts.push(text); length += text.length + 1; }
+        return;
+      }
+      if (!(node instanceof Element)) return;
+      if (node !== root) {
+        if (node.matches('script, style, noscript, template, [hidden], [aria-hidden=true]')) return;
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden') return;
+        const rect = node.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0 && style.display !== 'contents') return;
+      }
+      if (until && node === until) { reachedUntil = true; return; }
+      if (skip?.has(node)) { if (until && node.contains(until)) reachedUntil = true; return; }
+      for (const child of node.childNodes) walk(child);
+    };
+    walk(root);
+    return clean(parts.join(' '), max);
+  };
+  const visible = (el: Element) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0.05;
+  };
+  const labelOf = (el: Element): string => {
+    const aria = el.getAttribute('aria-label');
+    if (aria) return clean(aria);
+    const labelledby = el.getAttribute('aria-labelledby');
+    if (labelledby) { const text = labelledby.split(' ').map(id => document.getElementById(id)?.textContent ?? '').join(' '); if (clean(text)) return clean(text); }
+    if (el.id) { const label = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); const text = label ? textOf(label) : ''; if (text) return clean(text); }
+    const wrapping = el.closest('label');
+    const wrappingText = wrapping ? textOf(wrapping) : '';
+    if (wrappingText) return clean(wrappingText);
+    const placeholder = el.getAttribute('placeholder');
+    // "Start typing..." and the like say nothing about the field: fall through to the text next to it.
+    if (placeholder && !/^(start typing|type here|type to|search\b|select\b|choose\b)/i.test(placeholder)) return clean(placeholder);
+    // Custom controls (a div with role="button", like a pre-selected resume card) are named by their own text too.
+    const text = el.matches('button, a, [role=button], [role=link], [role=tab], [role=menuitem], [role=option]') ? textOf(el) : '';
+    if (text) return clean(text);
+    // Nearest preceding text in the same field container (common in custom forms).
+    let node: Element | null = el.parentElement;
+    for (let depth = 0; node && depth < 3; depth++, node = node.parentElement) {
+      const candidate = textOf(node, 81);
+      if (candidate && candidate.length < 80) return candidate;
+    }
+    return clean(el.getAttribute('name') ?? el.getAttribute('data-automation-id') ?? el.getAttribute('title'));
+  };
+  const dialogs = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog]')].filter(visible);
+  const scopes: ParentNode[] = dialogs.length ? [dialogs[dialogs.length - 1]!, document] : [document];
+  for (const scope of scopes) {
+    const matches = [...scope.querySelectorAll(wanted.tag)].filter(el => visible(el) && (el instanceof HTMLInputElement ? el.type : '') === wanted.type && labelOf(el) === wanted.label && (wanted.name === undefined || el.getAttribute('name') === wanted.name) && (wanted.value === undefined || el.getAttribute('value') === wanted.value));
+    if (matches.length === 1) { matches[0]!.setAttribute('data-applyer-ref', ref); return { ok: true, text: 'revived' }; }
+    if (matches.length > 1) break; // ambiguous: do not guess
+  }
+  return { ok: false, text: 'stale' };
+}
