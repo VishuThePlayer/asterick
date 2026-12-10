@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { closeRequest, raise, readRequests } from './requests';
+import type { RunLabel } from './run-start';
 import { serial } from './serial';
 
 export type CallerKind = 'caller' | 'run' | 'internal';
@@ -74,14 +75,21 @@ export const resetTotals = (owner?: string) => changeCallers(callers => {
   }
 });
 
-export type OwnerLook = { name: string; chip?: 'Background' | 'Job run' | 'New'; icon: 'asterisk' | 'bot' | 'briefcase' | 'server' };
+export type OwnerLook = {
+  name: string;
+  chip?: 'Background' | 'New';
+  /** Said to screen readers and in a tooltip: the icon already tells everyone else. */
+  noun?: 'Job run' | 'Task';
+  icon: 'asterisk' | 'bot' | 'briefcase' | 'server' | 'zap';
+};
 
 const spaced = (slug: string) => { const text = slug.replace(/-/g, ' ').trim(); return text ? text[0]!.toUpperCase() + text.slice(1) : 'Unnamed caller'; };
 
 /** Display name, chip and icon, derived from the owner id. Nothing here is sent to agents. */
-export function lookOf(owner: string, record?: CallerRecord): OwnerLook {
+export function lookOf(owner: string, record?: CallerRecord, label?: RunLabel): OwnerLook {
   if (owner === 'default') return { name: 'Job engine', icon: 'server' };
-  if (!owner.startsWith('caller:')) return { name: record?.title.replace(/^Apply:\s*/, '').trim() || 'Job run', chip: 'Job run', icon: 'briefcase' };
+  if (label) return label.kind === 'task' ? { name: label.label, noun: 'Task', icon: 'zap' } : { name: label.label, noun: 'Job run', icon: 'briefcase' };
+  if (!owner.startsWith('caller:')) return { name: record?.title.replace(/^Apply:\s*/, '').trim() || 'Job run', noun: 'Job run', icon: 'briefcase' };
   const slug = owner.slice('caller:'.length);
   if (slug === 'asterick') return { name: 'Asterick', icon: 'asterisk' };
   if (slug === 'asterick-auto') return { name: 'Asterick', chip: 'Background', icon: 'asterisk' };

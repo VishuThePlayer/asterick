@@ -6,7 +6,7 @@ import { forgetTab } from '../../lib/agent-tabs';
 import { apiJson } from '../../lib/api';
 import { pauseOwner, resumeOwner } from '../../lib/control';
 import { ACTIVE_RUN_STATUSES } from '../../lib/engine';
-import { ago, duration, plural, since } from './format';
+import { ago, compact, duration, plural, since } from './format';
 import { OwnerIcon, ToolIcon } from './icons';
 import { Markdown } from './Markdown';
 import type { OwnerView } from './model';
@@ -94,14 +94,16 @@ export function CallerRow({ view, now, open, onToggle, seen, tabs, mode }: { vie
   const [menu, setMenu] = useState(false);
   const tab = tabOf(tabs, owner);
   const runActive = run !== undefined && ACTIVE_RUN_STATUSES.includes(run.status);
-  const hidden = Math.max(0, view.steps.length - shown);
+  // The running step is already line 2 of the head.
+  const listed = view.steps.filter(entry => entry.startedAt === undefined || entry.endedAt !== undefined);
+  const hidden = Math.max(0, listed.length - shown);
   const ownTabs = tabs.filter(item => item.runId === owner);
   const close = (action: () => unknown) => () => { setMenu(false); void action(); };
 
-  return <div className="caller" {...(open ? { 'data-open': '' } : {})} {...(view.paused ? { 'data-paused': '' } : {})} onKeyDown={event => { if (event.key === 'Escape' && open) onToggle(); }}>
+  return <div className="caller" data-owner={owner} {...(open ? { 'data-open': '' } : {})} {...(view.paused ? { 'data-paused': '' } : {})} onKeyDown={event => { if (event.key === 'Escape' && open) onToggle(); }}>
     <button type="button" className="caller-head" aria-expanded={open} onClick={onToggle}>
       <span className="caller-line">
-        <OwnerIcon icon={look.icon} />
+        <OwnerIcon icon={look.icon} {...(look.noun ? { noun: look.noun } : {})} />
         <span className="caller-name truncate">{look.name}</span>
         {look.chip && <span className={`chip ${look.chip === 'New' ? 'chip-accent-soft' : 'chip-neutral'}`}>{look.chip}</span>}
         {view.status && <StatusChip status={view.status} />}
@@ -125,11 +127,11 @@ export function CallerRow({ view, now, open, onToggle, seen, tabs, mode }: { vie
           </div>}
         </div>
         {mode === 'active' && <Preview view={view} now={now} tab={tab} />}
-        {view.steps.length > 0 && <ul className="steps">
+        {listed.length > 0 && <ul className="steps">
           {hidden > 0 && <li><Button variant="ghost" onClick={() => setShown(shown + MORE_STEPS)}>Show {hidden} earlier</Button></li>}
-          {view.steps.slice(-shown).map(entry => <StepRow key={entry.id} entry={entry} seen={seen} now={now} />)}
+          {listed.slice(-shown).map(entry => <StepRow key={entry.id} entry={entry} seen={seen} now={now} />)}
         </ul>}
-        <p className="totals">{plural(record.calls, 'call')} · {record.chars.toLocaleString()} characters returned (about {Math.round(record.chars / 4).toLocaleString()} tokens) · since {since(record.firstSeen)}</p>
+        {record.calls > 0 && <p className="totals" title={`${plural(record.chars, 'character')} returned`}>{plural(record.calls, 'call')} · about {compact(Math.round(record.chars / 4))} tokens · since {since(record.firstSeen)}</p>}
         {run && !runActive && run.result.trim() && <div className="result"><Markdown text={run.result} /></div>}
       </>}
     </div></div>

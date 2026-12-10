@@ -8,6 +8,7 @@ import { CALLERS_KEY, readCallers } from '../../lib/callers';
 import { CONTROL_KEY, readControl } from '../../lib/control';
 import { fetchInteractions, fetchRuns, type Interaction, type RunSummary } from '../../lib/engine';
 import { readRequests, REQUESTS_KEY } from '../../lib/requests';
+import { readRunLabels, readRunMode, RUN_LABELS_KEY, RUN_MODE_KEY } from '../../lib/run-start';
 import { watchStorage } from '../../lib/watch';
 
 /** A value kept in extension storage: undefined until the first read, then re-read whenever those keys change. */
@@ -25,6 +26,8 @@ export const useBridge = () => useStored(readBridge, [BRIDGE_KEY]);
 export const useControl = () => useStored(readControl, [CONTROL_KEY]);
 export const useCallers = () => useStored(readCallers, [CALLERS_KEY]);
 export const useRequests = () => useStored(readRequests, [REQUESTS_KEY]);
+export const useRunLabels = () => useStored(readRunLabels, [RUN_LABELS_KEY]);
+export const useRunMode = () => useStored(readRunMode, [RUN_MODE_KEY]);
 export const useAllowedSites = () => useStored(listAllowedSites, [SITES_KEY]);
 export const useActivity = () => useStored(async () => ({ live: await readLive(), history: await readHistory(), seen: await readSeen() }), [NOW_KEY, HISTORY_KEY, SEEN_KEY]);
 
@@ -63,21 +66,28 @@ export function useEngine(connected: boolean) {
     const stops = [poll(fetchInteractions, setInteractions, 1500), poll(fetchRuns, setRuns, 5000)];
     return () => stops.forEach(stop => stop());
   }, [connected]);
-  return { interactions, runs, answered: (id: string) => setInteractions(list => list.filter(item => item.id !== id)) };
+  return {
+    interactions, runs,
+    answered: (id: string) => setInteractions(list => list.filter(item => item.id !== id)),
+    /** Show a run the user just started without waiting for the next poll. */
+    started: (run: RunSummary) => setRuns(list => [run, ...list.filter(item => item.id !== run.id)]),
+  };
 }
 
-/** The address of the active tab of the focused window, kept current by tab events. */
-export function useActiveUrl() {
-  const [url, setUrl] = useState('');
+export type ActiveTab = { id?: number; url: string };
+
+/** The active tab of the focused window, kept current by tab events. */
+export function useActiveTab(): ActiveTab {
+  const [tab, setTab] = useState<ActiveTab>({ url: '' });
   useEffect(() => {
-    const refresh = () => void browser.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => setUrl(tab?.url ?? ''));
+    const refresh = () => void browser.tabs.query({ active: true, lastFocusedWindow: true }).then(([active]) => setTab({ ...(active?.id === undefined ? {} : { id: active.id }), url: active?.url ?? '' }));
     refresh();
     browser.tabs.onActivated.addListener(refresh);
     browser.tabs.onUpdated.addListener(refresh);
     browser.windows.onFocusChanged.addListener(refresh);
     return () => { browser.tabs.onActivated.removeListener(refresh); browser.tabs.onUpdated.removeListener(refresh); browser.windows.onFocusChanged.removeListener(refresh); };
   }, []);
-  return url;
+  return tab;
 }
 
 /** Has the user granted Comma access to every site? Needed to read pages. */

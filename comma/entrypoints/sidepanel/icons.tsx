@@ -1,11 +1,12 @@
-import { ArrowDownUp, AtSign, Asterisk, Bot, Briefcase, Camera, ChevronsUpDown, Clock, Eye, Globe, Keyboard, MousePointerClick, PanelTop, Paperclip, Pencil, Search, Server, Wrench, type LucideIcon } from 'lucide-react';
+import { ArrowDownUp, AtSign, Asterisk, Bot, Briefcase, Camera, ChevronsUpDown, Clock, Eye, Globe, Keyboard, MousePointerClick, PanelTop, Paperclip, Pencil, Search, Server, Wrench, Zap, type LucideIcon } from 'lucide-react';
 import type { OwnerLook } from '../../lib/callers';
 
-const OWNER_ICONS: Record<OwnerLook['icon'], LucideIcon> = { asterisk: Asterisk, bot: Bot, briefcase: Briefcase, server: Server };
+const OWNER_ICONS: Record<OwnerLook['icon'], LucideIcon> = { asterisk: Asterisk, bot: Bot, briefcase: Briefcase, server: Server, zap: Zap };
 
-export function OwnerIcon({ icon, size = 16 }: { icon: OwnerLook['icon']; size?: number }) {
+export function OwnerIcon({ icon, size = 16, noun }: { icon: OwnerLook['icon']; size?: number; noun?: OwnerLook['noun'] }) {
   const Icon = OWNER_ICONS[icon];
-  return <Icon size={size} aria-hidden="true" />;
+  const glyph = <Icon size={size} aria-hidden="true" />;
+  return noun ? <span className="owner-icon" title={noun}>{glyph}<span className="sr-only">{noun}</span></span> : glyph;
 }
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
