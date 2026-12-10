@@ -5,3 +5,6 @@
 /ui/node_modules
 /ui/.shots
 /web/dist
+/comma/node_modules
+/comma/.output
+/comma/.wxt

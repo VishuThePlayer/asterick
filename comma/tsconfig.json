@@ -1,5 +1,5 @@
 {
-  "extends": "../../tsconfig.base.json",
+  "extends": "../jobs/tsconfig.base.json",
   "compilerOptions": { "jsx": "react-jsx", "types": ["chrome"], "noEmit": true },
   "include": ["entrypoints", "lib", "wxt.config.ts"]
 }

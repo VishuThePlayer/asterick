@@ -7,8 +7,8 @@ before it submits. Rust does the work; a React UI sits on top.
 ## Run it
 
 Requirements: Rust (stable), Node 22+ with pnpm, a model server, and the job engine on `:8787`
-(`cd jobs && pnpm install && pnpm --filter @applyer/api dev`) with the browser extension connected.
-The extension is how Asterick reads X, searches the web and fills job forms.
+(`cd jobs && pnpm install && pnpm --filter @applyer/api dev`) with the Comma browser extension connected.
+Comma (the extension) is how Asterick reads X, searches the web and fills job forms.
 
 ```sh
 cd ui && npm install && npm run build   # builds the UI into web/dist
@@ -70,6 +70,7 @@ exclusion of automated posts, are why this line is in the types and not in a set
 crates/core     model client, agent loop, context rendering, tools, engine, SQLite store
 crates/server   config, HTTP routes (axum), background loops
 ui              React 19 + Vite, built into web/dist
-jobs            the job engine (TypeScript): API, browser extension, ATS adapters, browser agent
+jobs            the job engine (TypeScript): API, ATS adapters, browser agent
+comma           Comma, the Chrome extension: Asterick's hands in your browser (build: cd comma && pnpm install && pnpm build)
 asterick.toml    configuration; secrets only by environment variable name
 ```

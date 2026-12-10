@@ -13,8 +13,3 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm --filter @applyer/web build
-      - run: pnpm --filter @applyer/extension build
-      - name: Package the extension
-        run: cd apps/extension/.output/chrome-mv3 && zip -r ../../../../applyer-extension.zip .
-      - uses: actions/upload-artifact@v4
-        with: { name: applyer-extension, path: applyer-extension.zip }

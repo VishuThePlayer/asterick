@@ -1,5 +1,5 @@
 {
-  "name": "@applyer/extension",
+  "name": "comma",
   "private": true,
   "version": "0.2.22",
   "type": "module",
@@ -11,8 +11,7 @@
     "dev:browser": "wxt"
   },
   "dependencies": {
-    "@applyer/shared": "workspace:*",
-    "@applyer/ui": "workspace:*",
+    "@applyer/shared": "link:../jobs/packages/shared",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
