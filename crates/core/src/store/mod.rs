@@ -3,21 +3,27 @@
 
 mod attempts;
 mod authors;
+mod autopilot;
 mod drafts;
 mod engine;
+mod eval;
 mod feed;
 mod learning;
+mod ledger;
 mod migrations;
 mod news;
 mod own;
+mod own_features;
 mod projects;
 mod providers;
 mod reads;
+mod reflect;
 mod report;
 mod sessions;
 mod stats;
 mod sync;
 mod tasks;
+mod voice;
 mod xlab;
 
 use std::path::Path;
@@ -32,24 +38,32 @@ pub use authors::{
     ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshPost,
     MIN_FOLLOWERS, Pruned, ReplyResults, SuggestedAuthor,
 };
+pub use autopilot::{ChannelState, LogRow, NewEntryOwned, PostCandidate, Settled};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
+pub use eval::{EvalCase, EvalRunRow, Finished, Frozen, Input, SET_VERSION};
 pub use feed::{FeedItem, FeedKind};
-pub use learning::{DraftEvent, MAX_RULE_CHARS, ReviewApplied, Rule, RuleChange};
+pub use learning::{DraftEvent, Learned, MAX_RULE_CHARS, ReviewApplied, Rule, RuleChange};
+pub use ledger::LedgerRow;
 pub use news::StorySummary;
 pub use own::OwnHandle;
+#[cfg(test)]
+pub(crate) use own_features::seed_replies;
+pub use own_features::{Calibration, Exemplar, Exemplars, Refreshed};
 pub use projects::{
     Commit, EPISODE_URL_PREFIX, EpisodeProgress, MAX_NOTE_CHARS, NeverTerm, NewProject, Project,
     ProjectPatch,
 };
 pub use providers::{ModelTotals, NewCall, Outcome, TaskTotals, Window};
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
+pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, Verdict};
 pub use report::{DraftOutcome, KindReport, Report};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};
 pub use tasks::{
     NewTask, Pool, RestartPolicy, STOPPED, Task, TaskEvent, TaskFilter, TaskState, Write,
 };
+pub use voice::Voice;
 pub use xlab::PostSummary;
 
 /// Feed notifications a slow listener can fall behind by before it misses some.

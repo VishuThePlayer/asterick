@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composeUrl, composerHolds, isComposerUrl, isSendControl, parseComposeArgs } from './x-compose-rules';
+import { chipSays, composeUrl, composerHolds, grantFor, isComposerUrl, isScheduleControl, isSendControl, monthIndexOf, parseComposeArgs, schedulerLabels, type ComposeArgs } from './x-compose-rules';
 
 describe('send controls', () => {
   it.each(['Post', 'post', ' Post all ', 'Reply', 'Send', 'Tweet'])('%s is refused', name => expect(isSendControl(name)).toBe(true));
@@ -49,10 +49,81 @@ describe('the composer text', () => {
 
 describe('arguments', () => {
   it('defaults to a post and trims the optional fields', () => {
-    expect(parseComposeArgs({ text: 'hi', gif_query: ' cat ' })).toEqual({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: 'cat', url: 'https://x.com/intent/post?text=hi' });
+    expect(parseComposeArgs({ text: 'hi', gif_query: ' cat ' })).toEqual({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: 'cat', autopilot: '', scheduleAt: null, url: 'https://x.com/intent/post?text=hi' });
   });
   it('explains what is missing', () => {
     expect(parseComposeArgs({})).toMatch(/needs the text/);
     expect(parseComposeArgs({ text: 'hi', mode: 'reply' })).toMatch(/in_reply_to/);
+  });
+});
+
+describe('schedule controls', () => {
+  it.each(['Schedule', 'schedule post', ' Confirm ', 'Update'])('%s needs a grant', name => expect(isScheduleControl(name)).toBe(true));
+  it.each(['View Scheduled Posts', 'Scheduled', 'Next month', 'Post'])('%s is not a schedule control', name => expect(isScheduleControl(name)).toBe(false));
+});
+
+describe('the autopilot grant', () => {
+  const NOW = Date.UTC(2026, 11, 12, 10, 0, 0);
+  const HOUR = 3_600_000;
+  const base = (over: Partial<ComposeArgs> = {}): ComposeArgs => ({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: '', autopilot: '', scheduleAt: null, ...over });
+  const ASTERICK = 'caller:asterick-auto';
+
+  it('gives a plain call nothing, so Post, Reply and Send stay refused', () => {
+    expect(grantFor(base(), 'caller:probe', NOW)).toBeNull();
+    expect(grantFor(base({ mode: 'reply', inReplyTo: '42' }), ASTERICK, NOW)).toBeNull();
+  });
+  it('schedules only 60 minutes or more ahead', () => {
+    const grant = grantFor(base({ autopilot: 'posts', scheduleAt: NOW + HOUR }), ASTERICK, NOW);
+    expect(grant).toMatchObject({ kind: 'schedule', at: NOW + HOUR });
+    expect(grantFor(base({ autopilot: 'posts', scheduleAt: NOW + HOUR - 15 * 60_000 }), ASTERICK, NOW)).toMatch(/60 minutes/);
+    expect(grantFor(base({ autopilot: 'posts', scheduleAt: NOW - HOUR }), ASTERICK, NOW)).toMatch(/60 minutes/);
+  });
+  it('wants the autopilot token and a 15-minute mark', () => {
+    expect(grantFor(base({ scheduleAt: NOW + 2 * HOUR }), ASTERICK, NOW)).toMatch(/autopilot "posts"/);
+    expect(grantFor(base({ autopilot: 'posts' }), ASTERICK, NOW)).toMatch(/schedule_at/);
+    expect(grantFor(base({ autopilot: 'posts', scheduleAt: NOW + 2 * HOUR + 60_000 }), ASTERICK, NOW)).toMatch(/15-minute/);
+  });
+  it('is for Asterick alone', () => {
+    expect(grantFor(base({ autopilot: 'posts', scheduleAt: NOW + 2 * HOUR }), 'caller:probe', NOW)).toMatch(/only Asterick/);
+    expect(grantFor(base({ autopilot: 'posts', scheduleAt: NOW + 2 * HOUR }), 'caller:guest', NOW)).toMatch(/only Asterick/);
+    expect(grantFor(base({ autopilot: 'replies', mode: 'reply', inReplyTo: '42' }), 'default', NOW)).toMatch(/only Asterick/);
+  });
+  it('lets a reply press Reply, and only for a known post', () => {
+    const grant = grantFor(base({ autopilot: 'replies', mode: 'reply', inReplyTo: '42' }), ASTERICK, NOW);
+    expect(grant).toMatchObject({ kind: 'reply' });
+    expect(grant && typeof grant !== 'string' && grant.allows.test('Reply')).toBe(true);
+    expect(grant && typeof grant !== 'string' && grant.allows.test('Post')).toBe(false);
+    expect(grantFor(base({ autopilot: 'replies', mode: 'post' }), ASTERICK, NOW)).toMatch(/known post/);
+    expect(grantFor(base({ autopilot: 'replies', mode: 'reply', inReplyTo: '' }), ASTERICK, NOW)).toMatch(/known post/);
+  });
+  it('never lets a reply be scheduled or a post be sent', () => {
+    expect(grantFor(base({ autopilot: 'replies', mode: 'reply', inReplyTo: '42', scheduleAt: NOW + 2 * HOUR }), ASTERICK, NOW)).toMatch(/cannot be scheduled/);
+    expect(grantFor(base({ autopilot: 'posts', mode: 'reply', inReplyTo: '42', scheduleAt: NOW + 2 * HOUR }), ASTERICK, NOW)).toMatch(/never replies/);
+    const grant = grantFor(base({ autopilot: 'posts', scheduleAt: NOW + 2 * HOUR }), ASTERICK, NOW);
+    expect(grant && typeof grant !== 'string' && ['Post', 'Reply', 'Send', 'Tweet', 'Post all'].some(name => grant.allows.test(name))).toBe(false);
+  });
+  it('reads schedule_at and the autopilot token from the call', () => {
+    const parsed = parseComposeArgs({ text: 'hi', autopilot: 'posts', schedule_at: '2027-01-03T04:45:00Z' });
+    expect(parsed).toMatchObject({ autopilot: 'posts', scheduleAt: Date.UTC(2027, 0, 3, 4, 45) });
+    expect(parseComposeArgs({ text: 'hi', schedule_at: 'soon' })).toMatch(/ISO/);
+    expect(parseComposeArgs({ text: 'hi', autopilot: 'yes' })).toMatchObject({ autopilot: '' });
+  });
+});
+
+describe("X's scheduler wording", () => {
+  const at = new Date(2027, 0, 3, 10, 15).getTime();
+  it('names the day, month and time the way X shows them', () => {
+    expect(schedulerLabels(at)).toMatchObject({ day: 'Sunday, January 3, 2027', month: 'January 2027', time: '10:15 AM', chip: 'Will send on Sun, Jan 3, 2027 at 10:15 AM' });
+    expect(schedulerLabels(new Date(2027, 0, 3, 0, 0).getTime()).time).toBe('12:00 AM');
+    expect(schedulerLabels(new Date(2027, 0, 3, 12, 30).getTime()).time).toBe('12:30 PM');
+    expect(schedulerLabels(new Date(2027, 0, 3, 21, 45).getTime()).time).toBe('9:45 PM');
+  });
+  it('reads the calendar heading', () => {
+    expect(monthIndexOf('January 2027')).toBe(schedulerLabels(at).monthIndex);
+    expect(monthIndexOf('Today')).toBeNull();
+  });
+  it('checks the composer line', () => {
+    expect(chipSays('Will send on Sun, Jan 3, 2027 at 10:15\u202fAM', at)).toBe(true);
+    expect(chipSays('Will send on Sun, Jan 3, 2027 at 10:30 AM', at)).toBe(false);
   });
 });

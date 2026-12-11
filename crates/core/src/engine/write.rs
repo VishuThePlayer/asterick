@@ -2,10 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::guidance::Guidance;
 use crate::model::{self, CompleteError, Message, ModelClient};
 use crate::providers::guard;
 
 const WRITER: &str = include_str!("../../prompts/writer.md");
+/// The prompts as they were before his own posts were studied: the baseline of the offline test,
+/// and what runs until the studied ones have won it.
+const BASELINE_WRITER: &str = include_str!("../../prompts/baseline/writer.md");
+const BASELINE_REVISER: &str = include_str!("../../prompts/baseline/revise.md");
 /// Reaction GIFs the writer may pick, one `name<TAB>meaning` per line. The same list is the
 /// allow-list in [`known_gif`], so the prompt and the check cannot drift apart.
 const GIFS: &str = include_str!("../../prompts/gifs.tsv");
@@ -89,15 +94,16 @@ pub enum WriteError {
 
 /// `feedback` is empty on the first round and explains the previous round's failures after.
 /// `playbook` is the skills the writer follows, and `learned` what the user's decisions taught
-/// (rules and examples); either may be empty.
+/// (rules and examples); either may be empty. `guidance` is his voice and his best posts.
 pub async fn write(
     model: &dyn ModelClient,
     material: &str,
     playbook: &str,
     learned: &str,
     feedback: &str,
+    guidance: &Guidance,
 ) -> Result<Written, WriteError> {
-    write_for(model, material, playbook, learned, feedback, true).await
+    write_for(model, material, playbook, learned, feedback, guidance, true).await
 }
 
 /// The writer as a cloud provider sees it: no profile and nothing he has taught it. For comparing
@@ -107,7 +113,16 @@ pub async fn write_public(
     material: &str,
     playbook: &str,
 ) -> Result<Written, WriteError> {
-    write_for(model, material, playbook, "", "", false).await
+    write_for(
+        model,
+        material,
+        playbook,
+        "",
+        "",
+        &Guidance::baseline(),
+        false,
+    )
+    .await
 }
 
 async fn write_for(
@@ -116,9 +131,10 @@ async fn write_for(
     playbook: &str,
     learned: &str,
     feedback: &str,
+    guidance: &Guidance,
     with_profile: bool,
 ) -> Result<Written, WriteError> {
-    let mut system = writer_prompt();
+    let mut system = writer_prompt(guidance);
     if !with_profile {
         system = guard::without_private(&system);
     }
@@ -155,11 +171,17 @@ pub async fn revise(
     material: &str,
     version: &Version,
     fix: &str,
+    guidance: &Guidance,
 ) -> Result<Version, WriteError> {
     let draft = serde_json::to_string(version)?;
+    let instructions = if guidance.studied {
+        REVISER
+    } else {
+        BASELINE_REVISER
+    };
     let messages = [
         Message::System {
-            content: REVISER.to_owned(),
+            content: guidance.fill(instructions),
         },
         Message::User {
             content: format!("SOURCE\n{material}\n\nPOST\n{draft}\n\nEDITOR'S FIX\n{fix}"),
@@ -175,9 +197,15 @@ fn gifs() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// The profile is marked private: the local model reads it, and a cloud provider asked to write
-/// a quote in its place does not.
-fn writer_prompt() -> String {
-    with_gif_list(WRITER).replace("{{PROFILE}}", &guard::private(PROFILE.trim_end()))
+/// a quote in its place does not. His voice and his best posts are public, so they are not.
+#[must_use]
+pub fn writer_prompt(guidance: &Guidance) -> String {
+    let base = if guidance.studied {
+        WRITER
+    } else {
+        BASELINE_WRITER
+    };
+    guidance.fill(&with_gif_list(base).replace("{{PROFILE}}", &guard::private(PROFILE.trim_end())))
 }
 
 /// Fills the `{{GIFS}}` placeholder of a prompt with the curated list.
@@ -237,7 +265,7 @@ mod tests {
 
     #[test]
     fn the_gif_list_reaches_the_prompt_and_the_check() {
-        let prompt = writer_prompt();
+        let prompt = writer_prompt(&Guidance::baseline());
         assert!(!prompt.contains("{{GIFS}}"));
         assert!(prompt.contains("\"surprised pikachu\": a consequence everyone saw coming"));
         assert!(known_gif("Surprised Pikachu"));
@@ -246,7 +274,7 @@ mod tests {
 
     #[test]
     fn the_profile_is_for_the_local_model_only() {
-        let prompt = writer_prompt();
+        let prompt = writer_prompt(&Guidance::baseline());
         assert!(prompt.contains("Backend/full-stack TypeScript developer"));
         let cloud = guard::without_private(&prompt);
         assert!(!cloud.contains("Backend/full-stack TypeScript developer"));

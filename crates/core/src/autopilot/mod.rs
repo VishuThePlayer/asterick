@@ -1,0 +1,1042 @@
+//! Autopilot: Asterick schedules original posts through X's own "Schedule post" and sends replies
+//! by itself, so the user no longer approves each one. Decided by the user on 2026-12-12: switched
+//! on at once for both channels, with every quality check, the pacing, a 60-minute lead and an off
+//! switch per channel kept (`docs/design/todo-autopilot.md`, `learner-v2.md` section 5).
+//!
+//! This file holds what is pure: the settings, the pacing and the checks. `posts` and `replies`
+//! run one tick of each channel; the server calls them on a timer. Every decision is stored in
+//! `autopilot_log` with the checks that allowed it, so "why did this go out" always has an answer.
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Timelike, Utc};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::bridge::{BridgeClient, BridgeError};
+use crate::engine::review::Scores;
+
+pub mod posts;
+mod reader;
+pub mod replies;
+
+/// A post is never scheduled closer than this, whatever the settings say: it is the user's time
+/// to see it in X's scheduled list and delete it.
+pub const MIN_LEAD: TimeDelta = TimeDelta::minutes(60);
+/// X lists times in 15-minute steps.
+pub const SLOT: TimeDelta = TimeDelta::minutes(15);
+/// How far ahead a slot is looked for.
+const HORIZON: TimeDelta = TimeDelta::hours(36);
+/// How long a press that never reported back stays "in flight" before it is called lost.
+pub const LOST_AFTER: TimeDelta = TimeDelta::minutes(15);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    Posts,
+    Replies,
+}
+
+impl Channel {
+    pub const ALL: [Self; 2] = [Self::Posts, Self::Replies];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Posts => "posts",
+            Self::Replies => "replies",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|channel| channel.as_str() == value)
+    }
+
+    /// The setting that holds the user's switch: "true" when it is off.
+    pub(crate) fn off_key(self) -> &'static str {
+        match self {
+            Self::Posts => "autopilot.posts.off",
+            Self::Replies => "autopilot.replies.off",
+        }
+    }
+
+    /// The setting that holds why the channel paused itself; empty when it runs.
+    pub(crate) fn pause_key(self) -> &'static str {
+        match self {
+            Self::Posts => "autopilot.posts.paused",
+            Self::Replies => "autopilot.replies.paused",
+        }
+    }
+}
+
+/// `[autopilot.posts]` in `asterick.toml`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PostSettings {
+    pub enabled: bool,
+    /// The reviewer's total a draft needs.
+    pub min_score: f64,
+    pub min_voice: u8,
+    pub min_grounding: u8,
+    /// Would a stranger mute it; higher is worse.
+    pub max_risk: u8,
+    pub per_day: u32,
+    pub min_gap_hours: i64,
+    pub window_start: String,
+    pub window_end: String,
+    /// Never less than 60: see [`MIN_LEAD`].
+    pub lead_minutes: i64,
+    pub utc_offset_minutes: i32,
+    /// A news story must be younger than this at the minute it goes out.
+    pub news_max_age_hours: i64,
+    /// A post that reacts to a post on X must be younger than this at the minute it goes out.
+    pub x_max_age_hours: i64,
+}
+
+impl Default for PostSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_score: 8.0,
+            min_voice: 8,
+            min_grounding: 10,
+            max_risk: 2,
+            per_day: 3,
+            min_gap_hours: 3,
+            window_start: "09:00".to_owned(),
+            window_end: "23:00".to_owned(),
+            lead_minutes: 60,
+            utc_offset_minutes: 330,
+            news_max_age_hours: 24,
+            x_max_age_hours: 12,
+        }
+    }
+}
+
+/// `[autopilot.replies]` in `asterick.toml`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReplySettings {
+    pub enabled: bool,
+    /// At most this many auto-replies in any hour. Spammy patterns get muted.
+    pub per_hour: u32,
+    pub min_gap_minutes: i64,
+    pub window_start: String,
+    pub window_end: String,
+    /// The post being answered must be younger than this when the reply is sent.
+    pub max_age_minutes: i64,
+    pub utc_offset_minutes: i32,
+}
+
+impl Default for ReplySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            per_hour: 3,
+            min_gap_minutes: 12,
+            window_start: "08:00".to_owned(),
+            window_end: "24:00".to_owned(),
+            max_age_minutes: 60,
+            utc_offset_minutes: 330,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub posts: PostSettings,
+    pub replies: ReplySettings,
+}
+
+impl Settings {
+    /// What is wrong with the settings, if anything: a window that cannot be read stops start-up
+    /// rather than quietly never running.
+    ///
+    /// # Errors
+    /// The first setting that cannot work.
+    pub fn validate(&self) -> Result<(), String> {
+        let posts = &self.posts;
+        let replies = &self.replies;
+        for (name, text) in [
+            ("posts.window_start", &posts.window_start),
+            ("posts.window_end", &posts.window_end),
+            ("replies.window_start", &replies.window_start),
+            ("replies.window_end", &replies.window_end),
+        ] {
+            if minutes_of_day(text).is_none() {
+                return Err(format!("[autopilot] {name} = {text:?} is not HH:MM"));
+            }
+        }
+        if !posts.min_score.is_finite() || !(0.0..=10.0).contains(&posts.min_score) {
+            return Err("[autopilot.posts] min_score must be between 0 and 10".to_owned());
+        }
+        if posts.per_day == 0 || replies.per_hour == 0 {
+            return Err(
+                "[autopilot] per_day and per_hour must be at least 1; set enabled = false to stop a channel"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+}
+
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
+
+/// Remembers the settings the server started with, for the routes that report them.
+pub fn publish_settings(settings: Settings) {
+    let _ = SETTINGS.set(settings);
+}
+
+/// The settings the server started with; the defaults before it has said.
+#[must_use]
+pub fn published_settings() -> Settings {
+    SETTINGS.get().cloned().unwrap_or_default()
+}
+
+/// "HH:MM" as minutes since midnight; "24:00" is the end of the day.
+#[must_use]
+pub fn minutes_of_day(text: &str) -> Option<i64> {
+    let (hours, minutes) = text.trim().split_once(':')?;
+    let (hours, minutes): (i64, i64) = (hours.parse().ok()?, minutes.parse().ok()?);
+    ((0..=59).contains(&minutes) && (0..=24).contains(&hours) && (hours < 24 || minutes == 0))
+        .then_some(hours * 60 + minutes)
+}
+
+/// A moment in the user's own clock: the date, and the minutes since midnight.
+fn local(at: DateTime<Utc>, offset_minutes: i32) -> (NaiveDate, i64) {
+    let shifted = at + TimeDelta::minutes(i64::from(offset_minutes));
+    (
+        shifted.date_naive(),
+        i64::from(shifted.hour()) * 60 + i64::from(shifted.minute()),
+    )
+}
+
+fn in_window(at: DateTime<Utc>, offset_minutes: i32, start: &str, end: &str) -> bool {
+    let (Some(start), Some(end)) = (minutes_of_day(start), minutes_of_day(end)) else {
+        return false;
+    };
+    let (_, minute) = local(at, offset_minutes);
+    minute >= start && minute <= end
+}
+
+fn round_up(at: DateTime<Utc>, step: TimeDelta) -> DateTime<Utc> {
+    let seconds = step.num_seconds();
+    let stamp = at.timestamp();
+    let remainder = stamp.rem_euclid(seconds);
+    let rounded = if remainder == 0 && at.timestamp_subsec_nanos() == 0 {
+        stamp
+    } else {
+        stamp - remainder + seconds
+    };
+    DateTime::from_timestamp(rounded, 0).unwrap_or(at)
+}
+
+/// The first minute a post may go out: at least the lead from `now`, on a 15-minute mark, inside
+/// the window, at least the gap from every post already out or scheduled (`busy`), and not the
+/// day's fourth. `None` when nothing fits in the next day and a half.
+#[must_use]
+pub fn plan_slot(
+    now: DateTime<Utc>,
+    busy: &[DateTime<Utc>],
+    settings: &PostSettings,
+) -> Option<DateTime<Utc>> {
+    let lead = TimeDelta::minutes(settings.lead_minutes).max(MIN_LEAD);
+    let gap = TimeDelta::hours(settings.min_gap_hours);
+    let mut at = round_up(now + lead, SLOT);
+    let end = now + lead + HORIZON;
+    while at <= end {
+        let (day, _) = local(at, settings.utc_offset_minutes);
+        let taken = busy
+            .iter()
+            .filter(|other| local(**other, settings.utc_offset_minutes).0 == day)
+            .count();
+        if in_window(
+            at,
+            settings.utc_offset_minutes,
+            &settings.window_start,
+            &settings.window_end,
+        ) && busy.iter().all(|other| (at - *other).abs() >= gap)
+            && taken < settings.per_day as usize
+        {
+            return Some(at);
+        }
+        at += SLOT;
+    }
+    None
+}
+
+/// Why a reply may not go out now, or `None` when pacing allows one. `recent` are the times of
+/// replies already sent.
+#[must_use]
+pub fn reply_pacing(
+    now: DateTime<Utc>,
+    recent: &[DateTime<Utc>],
+    settings: &ReplySettings,
+) -> Option<&'static str> {
+    if !in_window(
+        now,
+        settings.utc_offset_minutes,
+        &settings.window_start,
+        &settings.window_end,
+    ) {
+        return Some("outside the reply hours");
+    }
+    let last_hour = recent
+        .iter()
+        .filter(|at| now - **at < TimeDelta::hours(1))
+        .count();
+    if last_hour >= settings.per_hour as usize {
+        return Some("the hour's replies are used");
+    }
+    let gap = TimeDelta::minutes(settings.min_gap_minutes);
+    if recent.iter().any(|at| now - *at < gap) {
+        return Some("too soon after the last reply");
+    }
+    None
+}
+
+/// One question the autopilot asked about an item, and the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub name: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+impl Check {
+    #[must_use]
+    pub fn new(name: &str, passed: bool, detail: impl Into<String>) -> Self {
+        Self {
+            name: name.to_owned(),
+            passed,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// The first check that failed.
+#[must_use]
+pub fn first_failed(checks: &[Check]) -> Option<&Check> {
+    checks.iter().find(|check| !check.passed)
+}
+
+/// Where a post's story comes from, which decides how long it stays fresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// A build-in-public episode: always fresh.
+    Episode,
+    /// A feed or Hacker News story.
+    News,
+    /// A post on X the draft reacts to; it goes out as a quote.
+    XPost,
+}
+
+/// What the quality checks of a post need, gathered by the caller.
+pub struct PostInput<'a> {
+    pub total: Option<f64>,
+    pub scores: Option<Scores>,
+    pub kind: SourceKind,
+    /// How old the story is at the minute the post would go out.
+    pub age_at_slot: Option<TimeDelta>,
+    /// Another draft of the story is already out, scheduled or sent.
+    pub story_taken: bool,
+    /// The stored post whose wording this draft copies, if any.
+    pub copied_from: Option<&'a str>,
+    /// Why the house rules or the privacy rule reject the text, if they do.
+    pub house_rules: Option<String>,
+}
+
+/// The checks every draft passes before it is scheduled (the bar of `learner-v2.md` 5.3, as far
+/// as the draft itself shows). Claim verification and the second reader are asked separately.
+#[must_use]
+pub fn post_checks(input: &PostInput<'_>, settings: &PostSettings) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let scores = input.scores;
+    let total = input.total.unwrap_or(0.0);
+    checks.push(Check::new(
+        "score",
+        total >= settings.min_score,
+        format!("reviewer total {total:.1}, needs {:.1}", settings.min_score),
+    ));
+    match scores {
+        Some(scores) => {
+            checks.push(Check::new(
+                "voice",
+                scores.voice >= settings.min_voice,
+                format!("voice {}, needs {}", scores.voice, settings.min_voice),
+            ));
+            checks.push(Check::new(
+                "grounding",
+                scores.grounding >= settings.min_grounding,
+                format!(
+                    "grounding {}, needs {}",
+                    scores.grounding, settings.min_grounding
+                ),
+            ));
+            checks.push(Check::new(
+                "risk",
+                scores.risk <= settings.max_risk,
+                format!("risk {}, at most {}", scores.risk, settings.max_risk),
+            ));
+        }
+        None => checks.push(Check::new(
+            "reviewer",
+            false,
+            "the reviewer's scores were not kept for this draft",
+        )),
+    }
+    checks.push(Check::new(
+        "house_rules",
+        input.house_rules.is_none(),
+        input
+            .house_rules
+            .clone()
+            .unwrap_or_else(|| "no bait, link, hashtag or never-mention term".to_owned()),
+    ));
+    checks.push(Check::new(
+        "duplicate",
+        input.copied_from.is_none(),
+        input.copied_from.map_or_else(
+            || "no six words in a row match a post of the last 30 days".to_owned(),
+            |post| format!("copies post {post}"),
+        ),
+    ));
+    checks.push(Check::new(
+        "one_per_story",
+        !input.story_taken,
+        if input.story_taken {
+            "another post from this story is already out or scheduled"
+        } else {
+            "first post from this story"
+        },
+    ));
+    checks.push(fresh_check(input, settings));
+    checks
+}
+
+fn fresh_check(input: &PostInput<'_>, settings: &PostSettings) -> Check {
+    let limit = match input.kind {
+        SourceKind::Episode => {
+            return Check::new("fresh", true, "build-in-public episodes do not go stale");
+        }
+        SourceKind::News => TimeDelta::hours(settings.news_max_age_hours),
+        SourceKind::XPost => TimeDelta::hours(settings.x_max_age_hours),
+    };
+    match input.age_at_slot {
+        Some(age) => Check::new(
+            "fresh",
+            age <= limit,
+            format!(
+                "{} min old when it goes out, limit {} h",
+                age.num_minutes(),
+                limit.num_hours()
+            ),
+        ),
+        None => Check::new("fresh", false, "the story's age is unknown"),
+    }
+}
+
+/// Replies that say nothing. A reply is only worth sending when it adds something specific.
+const EMPTY_REPLIES: [&str; 14] = [
+    "real",
+    "same",
+    "interested",
+    "so true",
+    "great post",
+    "nice post",
+    "this",
+    "facts",
+    "agreed",
+    "true",
+    "wow",
+    "lol",
+    "love this",
+    "thanks for sharing",
+];
+
+/// Posts the autopilot never replies to, however good the reply: grief, disaster, illness, politics,
+/// religion, a legal fight, harassment, a giveaway or an ad.
+const SENSITIVE: &str = r"\b(died|dies|dead|death|rip|passed away|funeral|killed|murder|shooting|tragedy|earthquake|flood|cancer|illness|hospital|suicide|election|vote|voting|politic\w*|trump|biden|modi|bjp|congress|religion|religious|god|allah|islam|hindu|christian|church|lawsuit|sued|court|trial|harass\w*|abuse|giveaway|airdrop|sponsored|promo code|discount code|ad)\b";
+
+fn sensitive_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| Regex::new(SENSITIVE).unwrap_or_else(|_| unreachable!("a fixed pattern")))
+}
+
+/// The sensitive word the post has, if any.
+#[must_use]
+pub fn sensitive_word(text: &str) -> Option<String> {
+    sensitive_pattern()
+        .find(&text.to_lowercase())
+        .map(|found| found.as_str().to_owned())
+}
+
+/// What the checks of a reply need beyond the text itself.
+pub struct ReplyInput<'a> {
+    pub reply: &'a str,
+    /// The kind the writer gave it: `add`, `experience` or `question`.
+    pub kind: &'a str,
+    pub post_text: &'a str,
+    /// The image and quote notes: what the writer could not see.
+    pub notes: &'a [String],
+    pub age: TimeDelta,
+    pub author_replied_recently: bool,
+    pub thread_replied: bool,
+    pub copied_from: Option<&'a str>,
+    pub house_rules: Option<String>,
+    /// The texts of the last 20 replies the autopilot sent, so no opener repeats.
+    pub recent_replies: &'a [String],
+}
+
+/// How a reply begins: its first two words, lowercase, without punctuation.
+#[must_use]
+pub fn opener(text: &str) -> String {
+    text.split_whitespace()
+        .take(2)
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The checks of `learner-v2.md` 5.4 that code can make; the second reader makes the rest.
+#[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one flat list of checks reads best top to bottom"
+)]
+pub fn reply_checks(input: &ReplyInput<'_>, settings: &ReplySettings) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let max_age = TimeDelta::minutes(settings.max_age_minutes);
+    checks.push(Check::new(
+        "in_time",
+        input.age <= max_age,
+        format!(
+            "post is {} min old, limit {}",
+            input.age.num_minutes(),
+            max_age.num_minutes()
+        ),
+    ));
+    checks.push(Check::new(
+        "understood",
+        input.notes.is_empty(),
+        if input.notes.is_empty() {
+            "every picture and quoted post was read".to_owned()
+        } else {
+            format!("the writer could not see: {}", input.notes.join("; "))
+        },
+    ));
+    let sensitive = sensitive_word(input.post_text);
+    checks.push(Check::new(
+        "not_sensitive",
+        sensitive.is_none(),
+        sensitive.map_or_else(
+            || "no grief, politics, religion, legal fight or ad".to_owned(),
+            |word| format!("the post mentions \"{word}\""),
+        ),
+    ));
+    let plain = input
+        .reply
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    let words = input.reply.split_whitespace().count();
+    let empty = EMPTY_REPLIES.contains(&plain.as_str());
+    let kinds = ["add", "experience", "question"];
+    checks.push(Check::new(
+        "adds_something",
+        !empty && words >= 5 && kinds.contains(&input.kind),
+        if empty {
+            "it is on the empty-reply list".to_owned()
+        } else if words < 5 {
+            format!("{words} words is too thin to add anything specific")
+        } else if kinds.contains(&input.kind) {
+            format!("the writer called it: {}", input.kind)
+        } else {
+            format!(
+                "the writer called it \"{}\", not a fact, experience or question",
+                input.kind
+            )
+        },
+    ));
+    checks.push(Check::new(
+        "clean",
+        input.house_rules.is_none() && !input.reply.contains('@'),
+        input.house_rules.clone().unwrap_or_else(|| {
+            if input.reply.contains('@') {
+                "it mentions someone".to_owned()
+            } else {
+                "no bait, link, hashtag, mention or never-mention term".to_owned()
+            }
+        }),
+    ));
+    let begins = opener(input.reply);
+    let repeated = input
+        .recent_replies
+        .iter()
+        .any(|earlier| opener(earlier) == begins);
+    checks.push(Check::new(
+        "varied_opener",
+        !repeated,
+        if repeated {
+            format!("an earlier reply of the last 20 also began \"{begins}\"")
+        } else {
+            "it does not begin like any of the last 20 replies".to_owned()
+        },
+    ));
+    checks.push(Check::new(
+        "not_a_copy",
+        input.copied_from.is_none(),
+        input.copied_from.map_or_else(
+            || "its wording is its own".to_owned(),
+            |post| format!("copies post {post}"),
+        ),
+    ));
+    checks.push(Check::new(
+        "one_per_thread",
+        !input.thread_replied,
+        if input.thread_replied {
+            "there is already a reply under this post"
+        } else {
+            "first reply under this post"
+        },
+    ));
+    checks.push(Check::new(
+        "one_per_author",
+        !input.author_replied_recently,
+        if input.author_replied_recently {
+            "a reply to this author went out in the last 24 hours"
+        } else {
+            "no reply to this author in 24 hours"
+        },
+    ));
+    checks
+}
+
+/// Handles on X: Comma's composer, which the autopilot alone may ask to schedule or send.
+#[async_trait]
+pub trait Hands: Send + Sync {
+    /// Runs `x_compose` with `request` and reports what Comma did.
+    async fn compose(&self, request: Value) -> Result<Composed, HandsError>;
+}
+
+/// What Comma answered to a scheduling or sending request.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Composed {
+    pub ok: bool,
+    pub note: String,
+    #[serde(default)]
+    pub scheduled: bool,
+    #[serde(default)]
+    pub sent: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HandsError {
+    /// X showed the login wall.
+    #[error("X is showing its login page")]
+    Wall,
+    #[error("{0}")]
+    Other(String),
+}
+
+#[async_trait]
+impl Hands for BridgeClient {
+    async fn compose(&self, request: Value) -> Result<Composed, HandsError> {
+        self.call("x_compose", request)
+            .await
+            .map_err(|error: BridgeError| {
+                if error.is_wall() {
+                    HandsError::Wall
+                } else {
+                    HandsError::Other(error.to_string())
+                }
+            })
+    }
+}
+
+/// The request that has Comma schedule `text` at `at`. The `autopilot` token is what lets Comma
+/// press Schedule, and only for a time 60 minutes or more ahead.
+#[must_use]
+pub fn schedule_request(
+    text: &str,
+    quote_url: Option<&str>,
+    gif_query: Option<&str>,
+    at: DateTime<Utc>,
+) -> Value {
+    let mut request = serde_json::json!({
+        "text": text,
+        "mode": if quote_url.is_some() { "quote" } else { "post" },
+        "autopilot": "posts",
+        "schedule_at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    });
+    if let Some(url) = quote_url {
+        request["quote_url"] = url.into();
+    }
+    if let Some(query) = gif_query {
+        request["gif_query"] = query.into();
+    }
+    request
+}
+
+/// The request that has Comma send `text` as a reply to `post_id`. The `autopilot` token is what
+/// lets Comma press Reply; no other request ever carries it.
+#[must_use]
+pub fn reply_request(post_id: &str, text: &str) -> Value {
+    serde_json::json!({
+        "text": text,
+        "mode": "reply",
+        "in_reply_to": post_id,
+        "autopilot": "replies",
+    })
+}
+
+/// Unique handles of the authors a reply went to, lowercase, for the once-a-day rule.
+#[must_use]
+pub fn lowercase_set<'a>(handles: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
+    handles.into_iter().map(str::to_lowercase).collect()
+}
+
+/// The user's local day of `at`, as a number that grows by one a day.
+#[must_use]
+pub fn local_day(at: DateTime<Utc>, offset_minutes: i32) -> i32 {
+    local(at, offset_minutes).0.num_days_from_ce()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    fn ist(day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
+        // IST is UTC+5:30.
+        Utc.with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+            .unwrap()
+            - TimeDelta::minutes(330)
+    }
+
+    #[test]
+    fn a_slot_is_an_hour_out_on_a_quarter_mark() {
+        let settings = PostSettings::default();
+        let now = ist(12, 10, 7);
+        let slot = plan_slot(now, &[], &settings).unwrap();
+        assert_eq!(slot, ist(12, 11, 15));
+        assert!(slot - now >= MIN_LEAD);
+    }
+
+    #[test]
+    fn the_lead_cannot_be_set_under_an_hour() {
+        let settings = PostSettings {
+            lead_minutes: 5,
+            ..PostSettings::default()
+        };
+        let now = ist(12, 10, 0);
+        assert!(plan_slot(now, &[], &settings).unwrap() - now >= MIN_LEAD);
+    }
+
+    #[test]
+    fn slots_stay_inside_nine_to_eleven_at_night() {
+        let settings = PostSettings::default();
+        // 22:30 plus an hour is 23:30, outside the window: the next slot is tomorrow at 09:00.
+        assert_eq!(
+            plan_slot(ist(12, 22, 30), &[], &settings).unwrap(),
+            ist(13, 9, 0)
+        );
+        // Small hours too.
+        assert_eq!(
+            plan_slot(ist(12, 3, 0), &[], &settings).unwrap(),
+            ist(12, 9, 0)
+        );
+        // 22:00 plus an hour is 23:00, which is still inside.
+        assert_eq!(
+            plan_slot(ist(12, 22, 0), &[], &settings).unwrap(),
+            ist(12, 23, 0)
+        );
+    }
+
+    #[test]
+    fn posts_are_three_hours_apart() {
+        let settings = PostSettings::default();
+        let busy = [ist(12, 12, 0)];
+        let slot = plan_slot(ist(12, 10, 0), &busy, &settings).unwrap();
+        assert_eq!(slot, ist(12, 15, 0));
+        // Both sides of an existing post.
+        let before = plan_slot(ist(12, 6, 0), &[ist(12, 12, 0)], &settings).unwrap();
+        assert_eq!(before, ist(12, 9, 0));
+    }
+
+    #[test]
+    fn at_most_three_a_day() {
+        let settings = PostSettings::default();
+        let busy = [ist(12, 9, 0), ist(12, 12, 0), ist(12, 15, 0)];
+        // The day is full: the next slot is the next morning.
+        assert_eq!(
+            plan_slot(ist(12, 8, 0), &busy, &settings).unwrap(),
+            ist(13, 9, 0)
+        );
+    }
+
+    #[test]
+    fn replies_are_paced() {
+        let settings = ReplySettings::default();
+        let now = ist(12, 12, 0);
+        assert_eq!(reply_pacing(now, &[], &settings), None);
+        assert_eq!(
+            reply_pacing(now, &[now - TimeDelta::minutes(5)], &settings),
+            Some("too soon after the last reply")
+        );
+        let three = [
+            now - TimeDelta::minutes(50),
+            now - TimeDelta::minutes(35),
+            now - TimeDelta::minutes(15),
+        ];
+        assert_eq!(
+            reply_pacing(now, &three, &settings),
+            Some("the hour's replies are used")
+        );
+        assert_eq!(reply_pacing(now, &three[..2], &settings), None);
+        assert_eq!(
+            reply_pacing(ist(12, 3, 0), &[], &settings),
+            Some("outside the reply hours")
+        );
+        assert_eq!(reply_pacing(ist(12, 23, 59), &[], &settings), None);
+    }
+
+    #[test]
+    fn windows_are_checked_at_start_up() {
+        assert!(Settings::default().validate().is_ok());
+        let mut settings = Settings::default();
+        settings.posts.window_start = "9am".to_owned();
+        assert!(settings.validate().is_err());
+        assert_eq!(minutes_of_day("24:00"), Some(1440));
+        assert_eq!(minutes_of_day("24:30"), None);
+    }
+
+    fn scores(hook: u8, voice: u8, grounding: u8, risk: u8) -> Scores {
+        Scores {
+            hook,
+            specificity: 8,
+            context: 8,
+            voice,
+            shareability: 8,
+            replyability: 8,
+            risk,
+            grounding,
+            media: 0,
+        }
+    }
+
+    fn input(total: f64, scores: Scores) -> PostInput<'static> {
+        PostInput {
+            total: Some(total),
+            scores: Some(scores),
+            kind: SourceKind::News,
+            age_at_slot: Some(TimeDelta::hours(3)),
+            story_taken: false,
+            copied_from: None,
+            house_rules: None,
+        }
+    }
+
+    fn failed_names(checks: &[Check]) -> Vec<&str> {
+        checks
+            .iter()
+            .filter(|check| !check.passed)
+            .map(|check| check.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_strong_grounded_draft_passes_every_check() {
+        let checks = post_checks(&input(8.4, scores(9, 9, 10, 1)), &PostSettings::default());
+        assert!(failed_names(&checks).is_empty(), "{checks:?}");
+        assert_eq!(checks.len(), 8);
+    }
+
+    #[test]
+    fn each_quality_bar_stops_a_draft() {
+        let settings = PostSettings::default();
+        let fails = |input: &PostInput<'_>| failed_names(&post_checks(input, &settings)).join(",");
+        assert_eq!(fails(&input(7.9, scores(9, 9, 10, 1))), "score");
+        assert_eq!(fails(&input(8.4, scores(9, 7, 10, 1))), "voice");
+        assert_eq!(fails(&input(8.4, scores(9, 9, 9, 1))), "grounding");
+        assert_eq!(fails(&input(8.4, scores(9, 9, 10, 3))), "risk");
+        let mut copied = input(8.4, scores(9, 9, 10, 1));
+        copied.copied_from = Some("123");
+        assert_eq!(fails(&copied), "duplicate");
+        let mut taken = input(8.4, scores(9, 9, 10, 1));
+        taken.story_taken = true;
+        assert_eq!(fails(&taken), "one_per_story");
+        let mut rude = input(8.4, scores(9, 9, 10, 1));
+        rude.house_rules = Some("begs for engagement".to_owned());
+        assert_eq!(fails(&rude), "house_rules");
+        let mut unscored = input(8.4, scores(9, 9, 10, 1));
+        unscored.scores = None;
+        assert!(fails(&unscored).contains("reviewer"));
+    }
+
+    #[test]
+    fn the_score_bar_is_configurable() {
+        let settings = PostSettings {
+            min_score: 9.0,
+            ..PostSettings::default()
+        };
+        let checks = post_checks(&input(8.4, scores(9, 9, 10, 1)), &settings);
+        assert_eq!(failed_names(&checks), ["score"]);
+    }
+
+    #[test]
+    fn news_goes_stale_but_episodes_do_not() {
+        let settings = PostSettings::default();
+        let mut news = input(8.4, scores(9, 9, 10, 1));
+        news.age_at_slot = Some(TimeDelta::hours(25));
+        assert_eq!(failed_names(&post_checks(&news, &settings)), ["fresh"]);
+        let mut reaction = input(8.4, scores(9, 9, 10, 1));
+        reaction.kind = SourceKind::XPost;
+        reaction.age_at_slot = Some(TimeDelta::hours(13));
+        assert_eq!(failed_names(&post_checks(&reaction, &settings)), ["fresh"]);
+        let mut episode = input(8.4, scores(9, 9, 10, 1));
+        episode.kind = SourceKind::Episode;
+        episode.age_at_slot = Some(TimeDelta::days(60));
+        assert_eq!(
+            failed_names(&post_checks(&episode, &settings)),
+            [] as [&str; 0]
+        );
+        let mut unknown = input(8.4, scores(9, 9, 10, 1));
+        unknown.age_at_slot = None;
+        assert_eq!(failed_names(&post_checks(&unknown, &settings)), ["fresh"]);
+    }
+
+    fn reply<'a>(text: &'a str, post: &'a str) -> ReplyInput<'a> {
+        ReplyInput {
+            reply: text,
+            kind: "add",
+            post_text: post,
+            notes: &[],
+            age: TimeDelta::minutes(20),
+            author_replied_recently: false,
+            thread_replied: false,
+            copied_from: None,
+            house_rules: None,
+            recent_replies: &[],
+        }
+    }
+
+    #[test]
+    fn an_opener_is_not_reused_within_twenty_replies() {
+        let earlier = ["the 7B size matters for laptops".to_owned()];
+        let mut again = reply(
+            "The 7B size is what makes it usable on a laptop GPU",
+            "Qwen released a 7B model",
+        );
+        again.recent_replies = &earlier;
+        let checks = reply_checks(&again, &ReplySettings::default());
+        assert_eq!(failed_names(&checks), ["varied_opener"]);
+    }
+
+    #[test]
+    fn a_specific_reply_to_an_ordinary_post_passes() {
+        let checks = reply_checks(
+            &reply(
+                "the 7B size is what makes it usable on a laptop GPU",
+                "Qwen released a new 7B model today",
+            ),
+            &ReplySettings::default(),
+        );
+        assert!(failed_names(&checks).is_empty(), "{checks:?}");
+    }
+
+    #[test]
+    fn replies_that_say_nothing_do_not_go_out() {
+        let settings = ReplySettings::default();
+        for empty in ["Real", "same.", "Interested!", "so true", "Great post"] {
+            let checks = reply_checks(&reply(empty, "Qwen released a model"), &settings);
+            assert_eq!(failed_names(&checks), ["adds_something"], "{empty}");
+        }
+    }
+
+    #[test]
+    fn replies_stop_at_each_risk() {
+        let settings = ReplySettings::default();
+        let text = "the 7B size is what makes it usable on a laptop GPU";
+        let post = "Qwen released a new 7B model today";
+        let fails =
+            |input: &ReplyInput<'_>| failed_names(&reply_checks(input, &settings)).join(",");
+        let mut late = reply(text, post);
+        late.age = TimeDelta::minutes(61);
+        assert_eq!(fails(&late), "in_time");
+        let notes = ["has an image I can't see".to_owned()];
+        let mut blind = reply(text, post);
+        blind.notes = &notes;
+        assert_eq!(fails(&blind), "understood");
+        assert_eq!(
+            fails(&reply(text, "RIP to a legend, died today")),
+            "not_sensitive"
+        );
+        assert_eq!(
+            fails(&reply(text, "Giveaway: win a laptop")),
+            "not_sensitive"
+        );
+        let mut mention = reply("@someone the 7B size is what makes it usable", post);
+        mention.kind = "add";
+        assert_eq!(fails(&mention), "clean");
+        let mut thread = reply(text, post);
+        thread.thread_replied = true;
+        assert_eq!(fails(&thread), "one_per_thread");
+        let mut author = reply(text, post);
+        author.author_replied_recently = true;
+        assert_eq!(fails(&author), "one_per_author");
+        let mut joke = reply(text, post);
+        joke.kind = "reaction";
+        assert_eq!(fails(&joke), "adds_something");
+    }
+
+    #[test]
+    fn sensitive_words_are_whole_words() {
+        assert_eq!(
+            sensitive_word("He was sued last week").as_deref(),
+            Some("sued")
+        );
+        assert_eq!(sensitive_word("This model shows great breadth"), None);
+        assert_eq!(
+            sensitive_word("Congress is back"),
+            Some("congress".to_owned())
+        );
+        assert_eq!(sensitive_word("A new ad campaign").as_deref(), Some("ad"));
+        assert_eq!(sensitive_word("loading the adapter"), None);
+    }
+
+    #[test]
+    fn only_the_two_autopilot_requests_carry_the_token() {
+        let at = Utc.with_ymd_and_hms(2027, 1, 3, 4, 45, 0).unwrap();
+        let schedule = schedule_request("hello", None, Some("cat"), at);
+        assert_eq!(schedule["autopilot"], "posts");
+        assert_eq!(schedule["schedule_at"], "2027-01-03T04:45:00Z");
+        assert_eq!(schedule["mode"], "post");
+        assert_eq!(schedule["gif_query"], "cat");
+        let quote = schedule_request("hello", Some("https://x.com/a/status/1"), None, at);
+        assert_eq!(quote["mode"], "quote");
+        let reply = reply_request("42", "hi there");
+        assert_eq!(reply["autopilot"], "replies");
+        assert_eq!(reply["mode"], "reply");
+        // The user's own compose paths never carry it: they only fill the composer.
+        let plain = serde_json::json!({ "text": "hi", "mode": "reply", "in_reply_to": "42" });
+        assert!(plain.get("autopilot").is_none());
+        assert!(
+            !include_str!("../xlab/publish.rs").contains("autopilot"),
+            "the user's publish path must never ask Comma to press a control"
+        );
+    }
+}

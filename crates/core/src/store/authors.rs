@@ -1442,7 +1442,7 @@ mod tests {
         let report = store.report(me()).await.unwrap();
         assert_eq!(report.followers_now, None);
         assert!(report.kinds.iter().all(|kind| kind.posts == 0));
-        assert_eq!(store.reply_examples(me()).await.unwrap(), "");
+        assert_eq!(store.legacy_reply_examples(me(), &[]).await.unwrap(), "");
         let claims = store
             .own_candidates(me(), Utc::now() - TimeDelta::days(30), true)
             .await

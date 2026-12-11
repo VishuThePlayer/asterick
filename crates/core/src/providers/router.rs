@@ -78,7 +78,7 @@ fn falls_back(error: &ModelError) -> bool {
         // 429 and 5xx are the cases that matter. A key or model the provider refuses is just as
         // unusable today, so the next one gets the request too.
         ModelError::Status { status, .. } => {
-            matches!(status, 401 | 403 | 404 | 408 | 429) || *status >= 500
+            matches!(status, 401 | 402 | 403 | 404 | 408 | 429) || *status >= 500
         }
         ModelError::Decode(_) | ModelError::Unavailable(_) => false,
     }

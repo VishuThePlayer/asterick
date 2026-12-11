@@ -4,10 +4,13 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
+use super::guidance::Guidance;
 use super::write::{Version, WriteError, complete_json};
 use crate::model::{self, Message, ModelClient};
 
 const REVIEWER: &str = include_str!("../../prompts/reviewer.md");
+/// The reviewer as it was before it was calibrated on his own posts.
+const BASELINE_REVIEWER: &str = include_str!("../../prompts/baseline/reviewer.md");
 const REVIEWER_TOKENS: u32 = 1_000;
 /// Below this a draft is dropped whatever its other scores: invented facts are never worth it.
 const GROUNDING_GATE: u8 = 7;
@@ -130,8 +133,9 @@ pub async fn review(
     model: &dyn ModelClient,
     material: &str,
     versions: &[Version],
+    guidance: &Guidance,
 ) -> Result<Vec<Review>, ReviewError> {
-    review_with(model, material, versions, REVIEWER_TOKENS).await
+    review_with(model, material, versions, REVIEWER_TOKENS, guidance).await
 }
 
 /// The same, with room for more drafts than the engine ever sends at once.
@@ -140,6 +144,7 @@ pub async fn review_with(
     material: &str,
     versions: &[Version],
     max_tokens: u32,
+    guidance: &Guidance,
 ) -> Result<Vec<Review>, ReviewError> {
     let mut prompt = format!("SOURCE\n{material}\n");
     for (index, version) in versions.iter().enumerate() {
@@ -158,7 +163,11 @@ pub async fn review_with(
     }
     let messages = [
         Message::System {
-            content: REVIEWER.to_owned(),
+            content: guidance.fill(if guidance.studied {
+                REVIEWER
+            } else {
+                BASELINE_REVIEWER
+            }),
         },
         Message::User { content: prompt },
     ];

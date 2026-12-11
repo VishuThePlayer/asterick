@@ -24,6 +24,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0019_reply_attempts.sql"),
     include_str!("../../migrations/0020_drop_write_only.sql"),
     include_str!("../../migrations/0021_providers.sql"),
+    include_str!("../../migrations/0022_learner_v2.sql"),
+    include_str!("../../migrations/0023_autopilot.sql"),
 ];
 
 pub(super) fn apply(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -268,5 +270,65 @@ mod tests {
         assert_eq!((images.as_str(), quoted), ("[]", None));
         assert_eq!(columns(&conn, "provider_calls").len(), 7 + 2);
         assert_eq!(columns(&conn, "image_notes").len(), 4);
+    }
+
+    #[test]
+    fn the_learner_rebuild_keeps_every_rule_decision_and_piece_of_evidence() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (index, sql) in MIGRATIONS[..21].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", index + 1).unwrap();
+        }
+        let at = "'2026-12-01T10:00:00Z'";
+        for sql in [
+            format!(
+                "INSERT INTO drafts (id, text, status, created_at) VALUES (1, 'a', 'rejected', {at})"
+            ),
+            format!(
+                "INSERT INTO draft_events (id, draft_id, kind, original_text, reason, created_at)
+                 VALUES (5, 1, 'rejected', 'a', 'boring', {at})"
+            ),
+            format!(
+                "INSERT INTO rules (id, file, text, status, origin, updated_at) VALUES
+                 (1, 'style', 'never starts with just', 'active', 'review', {at}),
+                 (2, 'lessons', 'old lesson', 'retired', 'stats', {at})"
+            ),
+            "INSERT INTO rule_evidence (rule_id, event_id) VALUES (1, 5)".to_owned(),
+        ] {
+            conn.execute(&sql, []).unwrap();
+        }
+
+        apply(&mut conn).unwrap();
+
+        let one = |sql: &str| {
+            conn.query_row(sql, [], |row| row.get::<_, String>(0))
+                .unwrap()
+        };
+        assert_eq!(
+            one("SELECT status || origin FROM rules WHERE id = 1"),
+            "activeedit"
+        );
+        assert_eq!(one("SELECT status FROM rules WHERE id = 2"), "archived");
+        assert_eq!(
+            one(
+                "SELECT CAST(COUNT(*) AS TEXT) FROM rule_evidence WHERE rule_id = 1 AND event_id = 5"
+            ),
+            "1"
+        );
+        // Old decisions are marked as read, so the micro-reflection starts with new ones only.
+        assert_eq!(
+            one("SELECT reflected_at FROM draft_events WHERE id = 5"),
+            "2026-12-01T10:00:00Z"
+        );
+        // The tables still point at each other under their final names.
+        conn.execute("DELETE FROM rules WHERE id = 1", []).unwrap();
+        assert_eq!(one("SELECT CAST(COUNT(*) AS TEXT) FROM rule_evidence"), "0");
+        // A decision may now be about a suggestion rather than a draft, but about something.
+        let orphan = conn.execute(
+            "INSERT INTO draft_events (kind, original_text, created_at) VALUES ('wrote_own', 'x', '2026-12-01T10:00:00Z')",
+            [],
+        );
+        assert!(orphan.is_err());
     }
 }

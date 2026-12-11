@@ -78,6 +78,9 @@ pub enum Purpose {
     Post,
     /// Reviewing his decisions to learn his style.
     Learn,
+    /// Studying public X posts only: his posted posts, the posts he answered, and draft text that
+    /// is about to be public. Builds the voice profile and judges the offline test.
+    Study,
     /// Reply options for someone else's public post.
     Reply,
     /// Quote drafts of someone else's public post.
@@ -97,10 +100,11 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Chat,
         Self::Post,
         Self::Learn,
+        Self::Study,
         Self::Reply,
         Self::Quote,
         Self::Vision,
@@ -117,7 +121,13 @@ impl Purpose {
     pub fn is_public(self) -> bool {
         matches!(
             self,
-            Self::Reply | Self::Quote | Self::Vision | Self::Embed | Self::Scene | Self::JobRead
+            Self::Study
+                | Self::Reply
+                | Self::Quote
+                | Self::Vision
+                | Self::Embed
+                | Self::Scene
+                | Self::JobRead
         )
     }
 
@@ -134,6 +144,7 @@ impl Purpose {
             Self::Chat => "chat",
             Self::Post => "post",
             Self::Learn => "learn",
+            Self::Study => "study",
             Self::Reply => "reply",
             Self::Quote => "quote",
             Self::Vision => "vision",

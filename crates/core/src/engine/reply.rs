@@ -5,19 +5,24 @@ use chrono::TimeDelta;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::checks;
+use super::checks::{self, Style};
 use super::dedupe::Corpus;
+use super::guidance::{Guidance, Which};
 use super::seen;
 use super::verify;
+use super::voice;
 use super::write::{WriteError, complete_json};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::model::{Message, ModelClient};
 use crate::privacy;
+use crate::providers::guard;
 use crate::skills::SkillLibrary;
 use crate::store::{OwnHandle, ReadPurpose, Store, StoreError};
 use crate::xlab::{Post, Timeline};
 
 const REPLY: &str = include_str!("../../prompts/reply.md");
+/// The reply writer as it was before his own posts were studied.
+const BASELINE_REPLY: &str = include_str!("../../prompts/baseline/reply.md");
 /// The skill the reply writer follows.
 const REPLY_SKILL: &str = "reply-on-big-accounts";
 const REPLY_TOKENS: u32 = 700;
@@ -167,6 +172,90 @@ fn thread_replies(page: &Timeline, id: &str) -> Vec<(String, String)> {
 pub struct Written {
     pub prompt: String,
     pub options: Vec<Suggestion>,
+    /// The style defaults in force for a reply, for the check that follows.
+    pub style: Style,
+}
+
+/// The post, the replies already under it and what a search found: what the writer is asked
+/// about. `extra` is what the post shows beyond its text.
+#[must_use]
+pub fn user_prompt(
+    handle: &str,
+    text: &str,
+    extra: &str,
+    others: &[(String, String)],
+    context: &[SearchResult],
+) -> String {
+    let mut prompt = format!("POST by @{handle}\n{text}{extra}\n\nEXISTING REPLIES\n");
+    for (other, text) in others {
+        prompt.push_str(&["- @", other, ": ", text, "\n"].concat());
+    }
+    prompt.push_str("\nCONTEXT FROM WEB SEARCH\n");
+    for result in context.iter().take(SEARCH_RESULTS) {
+        prompt.push_str(&["- ", &result.title, ": ", &result.snippet, "\n"].concat());
+    }
+    prompt
+}
+
+/// What he has taught the reply writer: his own best replies in the baseline, and the rules
+/// scoped to replies once his posts have been studied. `exclude` keeps a post from being its own
+/// example.
+pub async fn learned_block(
+    store: &Store,
+    handle: &OwnHandle,
+    guidance: &Guidance,
+    topic: &str,
+    exclude: &[String],
+) -> Result<String, StoreError> {
+    if guidance.studied {
+        let learned = store.learned_prompt("reply", topic).await?;
+        if learned.text.is_empty() {
+            return Ok(String::new());
+        }
+        // What he taught it comes from his own decisions: it stays on his machine.
+        return Ok(format!(
+            "\n\n## What he has taught you\n{}",
+            guard::private(&learned.text)
+        ));
+    }
+    let learned = store.legacy_reply_examples(handle.clone(), exclude).await?;
+    Ok(if learned.is_empty() {
+        learned
+    } else {
+        format!("\n\n## What has worked for him\n{learned}")
+    })
+}
+
+/// The reply writer's instructions under `guidance`.
+#[must_use]
+pub fn system_prompt(skills: &SkillLibrary, guidance: &Guidance, learned: &str) -> String {
+    let base = if guidance.studied {
+        REPLY
+    } else {
+        BASELINE_REPLY
+    };
+    [
+        &guidance.fill(base),
+        &skills.playbooks(&[REPLY_SKILL]),
+        learned,
+    ]
+    .concat()
+}
+
+/// Asks the writer for options, under the instructions and about the post it is given.
+pub async fn ask(
+    model: &dyn ModelClient,
+    system: String,
+    prompt: &str,
+) -> Result<Vec<Suggestion>, WriteError> {
+    let messages = [
+        Message::System { content: system },
+        Message::User {
+            content: prompt.to_owned(),
+        },
+    ];
+    let reply: Reply = complete_json(model, &messages, REPLY_TOKENS).await?;
+    Ok(reply.replies)
 }
 
 /// Asks the writer for reply options to `post`. Nothing is checked here: the caller decides what
@@ -185,33 +274,16 @@ pub async fn write_options(
     context: &[SearchResult],
     seen: &seen::Seen,
 ) -> Result<Written, ReplyError> {
-    let mut prompt = format!(
-        "POST by @{}\n{}{}\n\nEXISTING REPLIES\n",
-        post.handle, post.text, seen.text
-    );
-    for (other, text) in others {
-        prompt.push_str(&["- @", other, ": ", text, "\n"].concat());
-    }
-    prompt.push_str("\nCONTEXT FROM WEB SEARCH\n");
-    for result in context.iter().take(SEARCH_RESULTS) {
-        prompt.push_str(&["- ", &result.title, ": ", &result.snippet, "\n"].concat());
-    }
-    let learned = store.reply_examples(handle.clone()).await?;
-    let mut system = [REPLY, &skills.playbooks(&[REPLY_SKILL])].concat();
-    if !learned.is_empty() {
-        system.push_str("\n\n## What has worked for him\n");
-        system.push_str(&learned);
-    }
-    let messages = [
-        Message::System { content: system },
-        Message::User {
-            content: prompt.clone(),
-        },
-    ];
-    let reply: Reply = complete_json(model, &messages, REPLY_TOKENS).await?;
+    let prompt = user_prompt(&post.handle, &post.text, &seen.text, others, context);
+    let topic = voice::topic_of(&post.text);
+    let guidance = Guidance::load(store, Which::Live, "reply", topic, &[]).await?;
+    let learned = learned_block(store, handle, &guidance, topic, &[]).await?;
+    let system = system_prompt(skills, &guidance, &learned);
+    let options = ask(model, system, &prompt).await?;
     Ok(Written {
         prompt,
-        options: reply.replies,
+        options,
+        style: guidance.style,
     })
 }
 
@@ -249,7 +321,7 @@ async fn generate(
     let seen = seen::look(model, http, store, post).await;
     let written =
         write_options(model, store, skills, handle, post, others, &context, &seen).await?;
-    let (prompt, options) = (written.prompt, written.options);
+    let (prompt, options, style) = (written.prompt, written.options, written.style);
 
     let mut known = store.recent_post_texts(COPY_WINDOW).await?;
     known.push((post.id.clone(), post.text.clone()));
@@ -266,7 +338,7 @@ async fn generate(
             });
             continue;
         }
-        let verdict = checks::check_style(&suggestion.text)
+        let verdict = checks::check_style(&suggestion.text, &style)
             .map_err(|reason| reason.to_string())
             .and_then(|()| privacy::violation(&suggestion.text, &never).map_or(Ok(()), Err));
         match verdict {

@@ -5,17 +5,19 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use asterick_core::engine::learn;
 use asterick_core::engine::write::WriteError;
+use asterick_core::engine::{learn, profile};
 use asterick_core::model::{CompleteError, GateSnapshot, Labelled, Lane, ModelClient, Purpose};
 use asterick_core::store::{
     NewTask, OwnHandle, Pool, Store, StoreError, SyncFinish, SyncOutcome, SyncRun, SyncTrigger,
 };
 use asterick_core::tasks::{Done, Handler, Spec, TaskCtx, TaskError};
 use async_trait::async_trait;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Local, TimeDelta, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+
+use crate::learning_eval;
 
 /// Intervals the user may choose, in minutes.
 /// A queue that cannot be reached is tried again after this.
@@ -300,6 +302,7 @@ impl LearningSync {
     async fn learn(&self, trigger: SyncTrigger, finish: &mut SyncFinish) -> Result<(), LearnError> {
         let store = &self.0.store;
         finish.stats_active = store.refresh_stat_lessons(self.0.handle.clone()).await?;
+        self.study_his_posts(trigger).await;
         finish.pending = store.count_unreviewed_events().await?;
         let events = store.unreviewed_events().await?;
         let Some(last) = events.last().map(|event| event.id) else {
@@ -344,6 +347,48 @@ impl LearningSync {
             SyncOutcome::NoChanges
         };
         Ok(())
+    }
+}
+
+impl LearningSync {
+    /// Measures his posts, files the style defaults they support and builds a voice profile
+    /// when one is due, then queues the offline test for whatever waits for it. A failure here
+    /// is logged and leaves the rest of the run alone.
+    async fn study_his_posts(&self, trigger: SyncTrigger) {
+        let (store, lane) = (&self.0.store, lane_of(trigger));
+        let study = Labelled::new(&*self.0.model, lane, "Studying his posts").task(Purpose::Study);
+        let prepared = match store.never_mention().await {
+            Ok(never) => profile::prepare(&study, store, &self.0.handle, &never)
+                .await
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        match prepared {
+            Ok(prepared) => {
+                if let Some(voice) = prepared.voice {
+                    tracing::info!(voice, "built a candidate voice profile");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "could not study his posts"),
+        }
+        // Automatic runs test at night, when the GPU is free; a manual run tests at once.
+        let night = (1..6).contains(&Local::now().hour());
+        match store.eval_waiting().await {
+            Ok(true) if trigger == SyncTrigger::Manual || night => {
+                if let Err(error) = store.enqueue(learning_eval::task(lane)).await {
+                    tracing::warn!(%error, "could not queue the offline test");
+                }
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "could not look for a candidate to test"),
+        }
+    }
+}
+
+fn lane_of(trigger: SyncTrigger) -> Lane {
+    match trigger {
+        SyncTrigger::Manual => Lane::User,
+        SyncTrigger::Auto => Lane::Background,
     }
 }
 

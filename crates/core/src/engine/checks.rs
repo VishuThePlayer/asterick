@@ -2,6 +2,54 @@
 
 /// X's limit for accounts without Premium.
 pub const MAX_CHARS: usize = 280;
+/// Most emoji a post may carry when emoji are allowed at all.
+pub const MAX_EMOJI: usize = 2;
+
+/// What a style default does to a draft that breaks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The default is not enforced.
+    Off,
+    /// Noted, never a reason to drop a draft.
+    Warn,
+    /// The draft is rejected.
+    Block,
+}
+
+impl Mode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Warn => "warn",
+            Self::Block => "block",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(mode: &str) -> Option<Self> {
+        [Self::Off, Self::Warn, Self::Block]
+            .into_iter()
+            .find(|candidate| candidate.as_str() == mode)
+    }
+}
+
+/// The style defaults that are his to set, read from the `house` rules. The fixed safety rules
+/// are not here: data never changes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Style {
+    pub emoji: Mode,
+    /// How the first letter must look, when the default is enforced: `Some(true)` is a capital.
+    pub capital: Option<(Mode, bool)>,
+}
+
+impl Style {
+    /// What the house rules were before they came from his data: no emoji at all.
+    pub const LEGACY: Self = Self {
+        emoji: Mode::Block,
+        capital: None,
+    };
+}
 
 /// Phrases that mark generic, motivational or machine-written posts. Matched case-insensitively.
 const BANNED: &[&str] = &[
@@ -124,6 +172,8 @@ pub enum Rejection {
     Bait(&'static str),
     Hashtag,
     Emoji,
+    TooManyEmoji(usize),
+    Case,
     Link,
     Advice,
     NoSpecifics,
@@ -142,6 +192,8 @@ impl std::fmt::Display for Rejection {
             Self::Bait(phrase) => write!(f, "begs for engagement with \"{phrase}\""),
             Self::Hashtag => f.write_str("has a hashtag"),
             Self::Emoji => f.write_str("has an emoji"),
+            Self::TooManyEmoji(count) => write!(f, "has {count} emoji, at most {MAX_EMOJI}"),
+            Self::Case => f.write_str("does not start the way his posts do"),
             Self::Link => f.write_str("has a link (links go in a reply)"),
             Self::Advice => f.write_str("reads as a generic advice post"),
             Self::NoSpecifics => f.write_str("uses no concrete detail from the source"),
@@ -169,8 +221,9 @@ pub fn check(
     specifics: &[String],
     source: &str,
     profile: &str,
+    style: &Style,
 ) -> Result<(), Rejection> {
-    check_style(text)?;
+    check_style(text, style)?;
     let trimmed = text.trim();
     let source = normalise(source);
     let known = [source.as_str(), &normalise(profile)].join(" ");
@@ -202,8 +255,34 @@ pub fn check(
     Ok(())
 }
 
-/// The house rules that apply to every post and reply, without the source-grounding checks.
-pub fn check_style(text: &str) -> Result<(), Rejection> {
+/// The house rules that apply to every post and reply, without the source-grounding checks: the
+/// fixed ones, then his style defaults.
+pub fn check_style(text: &str, style: &Style) -> Result<(), Rejection> {
+    check_fixed(text)?;
+    let trimmed = text.trim();
+    let emoji = trimmed.chars().filter(|c| is_emoji(*c)).count();
+    match style.emoji {
+        Mode::Block if emoji > 0 => return Err(Rejection::Emoji),
+        Mode::Off | Mode::Warn if emoji > MAX_EMOJI => {
+            return Err(Rejection::TooManyEmoji(emoji));
+        }
+        _ => {}
+    }
+    if let Some((Mode::Block, capital)) = style.capital
+        && let Some(first) = trimmed
+            .split_whitespace()
+            .find(|word| !word.starts_with('@'))
+            .and_then(|word| word.chars().find(|c| c.is_alphabetic()))
+        && first.is_uppercase() != capital
+    {
+        return Err(Rejection::Case);
+    }
+    Ok(())
+}
+
+/// The rules that protect the account and the reader. Data never changes them: no bait, no
+/// cliché, no link or hashtag in the body, 280 characters, no advice lecture.
+pub fn check_fixed(text: &str) -> Result<(), Rejection> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(Rejection::Empty);
@@ -221,9 +300,6 @@ pub fn check_style(text: &str) -> Result<(), Rejection> {
     }
     if has_hashtag(trimmed) {
         return Err(Rejection::Hashtag);
-    }
-    if trimmed.chars().any(is_emoji) {
-        return Err(Rejection::Emoji);
     }
     if lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
         return Err(Rejection::Link);
@@ -373,7 +449,8 @@ fn has_hashtag(text: &str) -> bool {
     })
 }
 
-fn is_emoji(c: char) -> bool {
+#[must_use]
+pub fn is_emoji(c: char) -> bool {
     matches!(u32::from(c), 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0x1F000..=0x1F2FF)
 }
 
@@ -424,7 +501,7 @@ mod tests {
         let slop = "Everyone thinks they need a \"personal brand.\" Here's the truth: nobody cares about \
                     your personal brand. Stop focusing on \"building a brand\" and start focusing on \
                     \"building a community.\" The brand comes from the community. 🚀";
-        assert!(check(slop, &[], SOURCE, "").is_err());
+        assert!(check(slop, &[], SOURCE, "", &Style::LEGACY).is_err());
     }
 
     #[test]
@@ -436,12 +513,12 @@ mod tests {
             "RT if your mac died after 49.7 days",
         ] {
             assert!(
-                matches!(check_style(post), Err(Rejection::Bait(_))),
+                matches!(check_style(post, &Style::LEGACY), Err(Rejection::Bait(_))),
                 "{post}"
             );
         }
         assert_eq!(
-            check_style("the tcp bug needs 49.7 days to show up"),
+            check_style("the tcp bug needs 49.7 days to show up", &Style::LEGACY),
             Ok(())
         );
     }
@@ -451,7 +528,13 @@ mod tests {
         let post = "apple shipped a bug that kills your mac after 49.7 days of uptime\n\nwho is \
                     testing that, the intern who never sleeps";
         assert_eq!(
-            check(post, &specifics(&["49.7 days of uptime"]), SOURCE, ""),
+            check(
+                post,
+                &specifics(&["49.7 days of uptime"]),
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
             Ok(())
         );
     }
@@ -460,25 +543,61 @@ mod tests {
     fn invented_quotes_from_famous_people_are_rejected() {
         let post = "sam altman: we need more compute\n\napple: macos 26.2 fixes the TCP bug";
         assert_eq!(
-            check(post, &specifics(&["macos 26.2"]), SOURCE, ""),
+            check(
+                post,
+                &specifics(&["macos 26.2"]),
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
             Err(Rejection::UnsourcedSpeaker("sam altman".into()))
         );
         let post = "me after macos 26.2 :\n\napple: we fixed the TCP bug";
-        assert_eq!(check(post, &specifics(&["macos 26.2"]), SOURCE, ""), Ok(()));
+        assert_eq!(
+            check(
+                post,
+                &specifics(&["macos 26.2"]),
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
+            Ok(())
+        );
         let post = "apple: macos 26.2 fixes the TCP bug\n\nmacs after 49.7 days:";
-        assert_eq!(check(post, &specifics(&["macos 26.2"]), SOURCE, ""), Ok(()));
+        assert_eq!(
+            check(
+                post,
+                &specifics(&["macos 26.2"]),
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
+            Ok(())
+        );
     }
 
     #[test]
     fn invented_superlatives_and_restated_punchlines_are_rejected() {
         let post = "apple shipped the biggest TCP bug ever in macos 26.2";
         assert_eq!(
-            check(post, &specifics(&["macos 26.2"]), SOURCE, ""),
+            check(
+                post,
+                &specifics(&["macos 26.2"]),
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
             Err(Rejection::UnsourcedSuperlative("biggest"))
         );
         let post = "macos 26.2 fixes the uptime bug\n\nuptime bug fixes landed";
         assert_eq!(
-            check(post, &specifics(&["macos 26.2"]), SOURCE, ""),
+            check(
+                post,
+                &specifics(&["macos 26.2"]),
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
             Err(Rejection::RestatedPunchline)
         );
     }
@@ -489,12 +608,18 @@ mod tests {
         let post =
             "macos 26.2 fixed the TCP bug\n\nmeanwhile my gpu sits at 90c running a local model";
         assert_eq!(
-            check(post, &specifics(&["macos 26.2"]), SOURCE, profile),
+            check(
+                post,
+                &specifics(&["macos 26.2"]),
+                SOURCE,
+                profile,
+                &Style::LEGACY
+            ),
             Ok(())
         );
         let post = "my gpu sits at 90c running a local model";
         assert_eq!(
-            check(post, &[], SOURCE, profile),
+            check(post, &[], SOURCE, profile, &Style::LEGACY),
             Err(Rejection::NoSpecifics)
         );
     }
@@ -504,11 +629,23 @@ mod tests {
         let source = "HEADLINE: Rust 2027 ships\nURL: https://a.com\n\
                       HEADLINE: Google is working on a Live Tutor for Gemini Notebook\nURL: https://b.com";
         assert_eq!(
-            check("gemini reading my pdfs for free :", &[], source, ""),
+            check(
+                "gemini reading my pdfs for free :",
+                &[],
+                source,
+                "",
+                &Style::LEGACY
+            ),
             Ok(())
         );
         assert_eq!(
-            check("me reading my pdfs for free :", &[], source, ""),
+            check(
+                "me reading my pdfs for free :",
+                &[],
+                source,
+                "",
+                &Style::LEGACY
+            ),
             Err(Rejection::NoSpecifics)
         );
     }
@@ -516,14 +653,29 @@ mod tests {
     #[test]
     fn status_codes_are_jokes_not_claims() {
         let post = "macos 26.2 is out and the update page is a 404";
-        assert_eq!(check(post, &specifics(&["macos 26.2"]), SOURCE, ""), Ok(()));
+        assert_eq!(
+            check(
+                post,
+                &specifics(&["macos 26.2"]),
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
+            Ok(())
+        );
     }
 
     #[test]
     fn a_misquoted_specific_still_counts_when_the_post_shares_source_words() {
         let post = "macs lose network after 49.7 days and apple calls it a TCP bug";
         assert_eq!(
-            check(post, &specifics(&["49.7-day bug"]), SOURCE, ""),
+            check(
+                post,
+                &specifics(&["49.7-day bug"]),
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
             Ok(())
         );
     }
@@ -532,37 +684,86 @@ mod tests {
     fn invented_numbers_and_missing_specifics_are_caught() {
         let post = "apple bug kills macs after 30 days lmao";
         assert_eq!(
-            check(post, &specifics(&["TCP bug"]), SOURCE, ""),
+            check(post, &specifics(&["TCP bug"]), SOURCE, "", &Style::LEGACY),
             Err(Rejection::NoSpecifics)
         );
         let post = "macos 26.2 fixes the TCP bug for 90% of macs";
         assert_eq!(
-            check(post, &specifics(&["macos 26.2"]), SOURCE, ""),
+            check(
+                post,
+                &specifics(&["macos 26.2"]),
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
             Err(Rejection::UnsupportedNumber("90".into()))
         );
+    }
+
+    #[test]
+    fn his_posts_pass_the_style_his_data_sets() {
+        // His best original: a capital, and an emoji that the old rules banned.
+        let post = "Google dropped a banger \u{1F525} and then just forgot about it.";
+        assert_eq!(check_style(post, &Style::LEGACY), Err(Rejection::Emoji));
+        let his = Style {
+            emoji: Mode::Off,
+            capital: Some((Mode::Warn, true)),
+        };
+        assert_eq!(check_style(post, &his), Ok(()));
+        assert_eq!(
+            check_style("so \u{1F525}\u{1F525}\u{1F525} good", &his),
+            Err(Rejection::TooManyEmoji(3))
+        );
+        // The fixed rules stay fixed whatever the style says.
+        assert_eq!(
+            check_style("agree? \u{1F525}", &his),
+            Err(Rejection::Bait("agree?"))
+        );
+        assert_eq!(check_fixed("see https://a.com"), Err(Rejection::Link));
+        let strict = Style {
+            emoji: Mode::Warn,
+            capital: Some((Mode::Block, true)),
+        };
+        assert_eq!(
+            check_style("lowercase start", &strict),
+            Err(Rejection::Case)
+        );
+        assert_eq!(check_style("@sama Capital start", &strict), Ok(()));
     }
 
     #[test]
     fn house_rules() {
         let ok = specifics(&["macos 26.2"]);
         assert_eq!(
-            check("macos 26.2 is out #apple", &ok, SOURCE, ""),
+            check("macos 26.2 is out #apple", &ok, SOURCE, "", &Style::LEGACY),
             Err(Rejection::Hashtag)
         );
         assert_eq!(
-            check("macos 26.2 is out 🔥", &ok, SOURCE, ""),
+            check("macos 26.2 is out 🔥", &ok, SOURCE, "", &Style::LEGACY),
             Err(Rejection::Emoji)
         );
         assert_eq!(
-            check("macos 26.2 https://apple.com", &ok, SOURCE, ""),
+            check(
+                "macos 26.2 https://apple.com",
+                &ok,
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
             Err(Rejection::Link)
         );
         assert_eq!(
-            check("Stop ignoring macos 26.2 updates", &ok, SOURCE, ""),
+            check(
+                "Stop ignoring macos 26.2 updates",
+                &ok,
+                SOURCE,
+                "",
+                &Style::LEGACY
+            ),
             Err(Rejection::Advice)
         );
         assert_eq!(
-            check(&"a".repeat(281), &ok, SOURCE, ""),
+            check(&"a".repeat(281), &ok, SOURCE, "", &Style::LEGACY),
             Err(Rejection::TooLong(281))
         );
     }

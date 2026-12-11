@@ -7,7 +7,7 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 
 use super::drafts::{DRAFT_SELECT, Draft, draft_from_row};
-use super::learning::{Rule, rule_from_row};
+use super::learning::{RULE_SELECT, Rule, rule_from_row};
 use super::news::{StorySummary, story_from_row, story_query};
 use super::xlab::{POST_SELECT, PostSummary, post_from_row};
 use super::{Store, StoreError};
@@ -153,9 +153,7 @@ fn resolve(
             }),
         "learned" => conn
             .query_row(
-                "SELECT r.id, r.file, r.text, r.status, r.origin,
-                            (SELECT COUNT(*) FROM rule_evidence WHERE rule_id = r.id), r.updated_at
-                        FROM rules r WHERE r.id = ?1",
+                &format!("{RULE_SELECT} WHERE r.id = ?1"),
                 [ref_id],
                 rule_from_row,
             )

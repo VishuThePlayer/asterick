@@ -58,7 +58,7 @@ fn render(events: &[DraftEvent], rules: &[Rule]) -> String {
             .collect::<String>()
     };
     let mut input = String::from("RULES\n");
-    for rule in rules.iter().filter(|rule| rule.status != "retired") {
+    for rule in rules.iter().filter(|rule| rule.status != "archived") {
         let _ = writeln!(input, "- rule {} ({}): {}", rule.id, rule.status, rule.text);
     }
     input.push_str("\nDECISIONS\n");
@@ -90,7 +90,7 @@ fn validate(operations: Vec<Operation>, events: &[DraftEvent], rules: &[Rule]) -
     let shown: HashSet<i64> = events.iter().map(|event| event.id).collect();
     let live: HashSet<i64> = rules
         .iter()
-        .filter(|rule| rule.status != "retired")
+        .filter(|rule| rule.status != "archived")
         .map(|rule| rule.id)
         .collect();
     operations
@@ -151,9 +151,19 @@ mod tests {
             file: "style".into(),
             text: "x".into(),
             status: status.into(),
-            origin: "review".into(),
+            origin: "edit".into(),
             evidence: 1,
             updated_at: Utc::now(),
+            about: None,
+            scope_kind: None,
+            scope_format: None,
+            scope_topic: None,
+            check_key: None,
+            mode: None,
+            pinned: false,
+            helpful: 0,
+            harmful: 0,
+            because: None,
         }
     }
 
@@ -169,7 +179,7 @@ mod tests {
     #[test]
     fn proposals_must_cite_shown_decisions_and_live_rules() {
         let events = [event(1), event(2), event(3)];
-        let rules = [rule(7, "candidate"), rule(8, "retired")];
+        let rules = [rule(7, "candidate"), rule(8, "archived")];
         let changes = validate(
             vec![
                 operation("add", None, &[1, 2]),

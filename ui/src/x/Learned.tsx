@@ -8,6 +8,7 @@ import { Button } from "../ui/Button";
 import { Input, Select } from "../ui/Field";
 import { SkeletonList } from "../ui/Skeleton";
 import { useRules } from "./hooks";
+import { LearnerPanel } from "./LearnerPanel";
 import { RuleRow } from "./RuleRow";
 
 /** How long a changed rule keeps its highlight; the fade itself takes 240 ms. */
@@ -63,6 +64,8 @@ export function Learned() {
           </ul>
         </section>
       )}
+
+      <LearnerPanel />
 
       <AddRule onAdded={refresh} />
     </ScrollPage>

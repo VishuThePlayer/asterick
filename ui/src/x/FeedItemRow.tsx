@@ -41,7 +41,7 @@ function PerformanceRow({ post, time }: { post: Post; time: string }) {
 function LearnedRow({ rule, time }: { rule: Rule; time: string }) {
   const queryClient = useQueryClient();
   const undo = useMutation({
-    mutationFn: () => api.updateRule(rule.id, { status: "retired" }),
+    mutationFn: () => api.updateRule(rule.id, { status: "archived" }),
     onSuccess: () => Promise.all(["rules", "x-feed"].map((queryKey) => queryClient.invalidateQueries({ queryKey: [queryKey] }))),
   });
   return (
@@ -51,7 +51,7 @@ function LearnedRow({ rule, time }: { rule: Rule; time: string }) {
       time={time}
       meta={`Learned from ${rule.evidence} ${rule.evidence === 1 ? "decision" : "decisions"}`}
       actions={
-        rule.status !== "retired" && (
+        rule.status !== "archived" && (
           <Button size="sm" variant="ghost" loading={undo.isPending} onClick={() => undo.mutate()}>
             Undo
           </Button>

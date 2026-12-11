@@ -54,6 +54,11 @@ export function useFreshPosts() {
   return useQuery({ queryKey: ["fresh-posts"], queryFn: api.freshPosts, refetchInterval: 60_000 });
 }
 
+/** What the autopilot scheduled and replied to, and its switches; fetched again every 30 seconds. */
+export function useAutopilot() {
+  return useQuery({ queryKey: ["autopilot"], queryFn: api.autopilot, refetchInterval: 30_000 });
+}
+
 export function useAuthors() {
   return useQuery({ queryKey: ["authors"], queryFn: api.authors, refetchInterval: 60_000 });
 }

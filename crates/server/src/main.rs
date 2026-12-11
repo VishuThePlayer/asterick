@@ -1,11 +1,13 @@
 mod abilities;
 #[cfg(test)]
 mod app_tests;
+mod autopilot;
 mod bench;
 mod config;
 mod error;
 mod jobs_proxy;
 mod knowledge;
+mod learning_eval;
 mod learning_sync;
 mod remote;
 mod replies;
@@ -46,6 +48,9 @@ async fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|arg| arg == "bench") {
         return bench::run(&args[1..]).await;
     }
+    if args.first().is_some_and(|arg| arg == "eval") {
+        return learning_eval::cli(&args[1..]).await;
+    }
     let config_path = args
         .first()
         .map_or_else(|| PathBuf::from("asterick.toml"), PathBuf::from);
@@ -71,6 +76,14 @@ async fn main() -> anyhow::Result<()> {
     let bridge =
         BridgeClient::new(http.clone(), config.comma.endpoint.as_str()).with_ledger(store.clone());
     let own_handle = OwnHandle::from(config.x.handle.as_str());
+    // His posts are measured after each read of his profile; this catches up on the ones stored
+    // before that existed and on any read made while Asterick was off.
+    let measured = store.refresh_own_features(own_handle.clone()).await?;
+    tracing::info!(
+        posts = measured.posts,
+        decisions = measured.decisions,
+        "measured his own posts"
+    );
     let schedule = config.reply_first.schedule()?;
     if authors::seed(&store, &own_handle).await? {
         tracing::info!("listed the first accounts to watch");
@@ -134,7 +147,13 @@ async fn main() -> anyhow::Result<()> {
         gated.watch(),
     )
     .await?;
-    let runner = start_tasks(&abilities, &sync, &store).await?;
+    let eval = Arc::new(learning_eval::EvalTask {
+        store: store.clone(),
+        router: router.clone(),
+        skills: skills.clone(),
+        handle: own_handle.clone(),
+    });
+    let runner = start_tasks(&abilities, &sync, &store, eval).await?;
     tokio::spawn(sync.clone().run_schedule());
     let app = routes::router(
         AppState {
@@ -187,9 +206,11 @@ async fn start_tasks(
     abilities: &Abilities,
     sync: &LearningSync,
     store: &Store,
+    eval: Arc<learning_eval::EvalTask>,
 ) -> anyhow::Result<Arc<Runner>> {
     let mut handlers = abilities.task_handlers();
     handlers.push(sync.handler());
+    handlers.push(eval);
     let runner = Runner::new(store.clone(), handlers);
     runner.start().await?;
     Ok(runner)
