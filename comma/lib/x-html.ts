@@ -172,6 +172,9 @@ export function parseProfileHtml(html: string, page: string): XTimeline {
   };
 }
 
+/** The error a `fast_only` read answers with when the tab-free read missed. */
+export const fastOnlyFailure = (miss: string | null) => `fast path unavailable: ${miss ?? 'unknown reason'}`;
+
 /** Reads a profile without opening a tab. Null means "use the page reader" (reason in `fastPathMiss()`). */
 export async function readTimelineViaHtml(url: string, _scrolls: number): Promise<XTimeline | null> {
   lastMiss = null;

@@ -1,18 +1,42 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
-import { api, type Draft } from "../api";
+import { api } from "../api";
 import { median } from "../format";
 import { useToast } from "../ui/Toast";
+import { buildQueue } from "./stories";
 
-export const isOpenDraft = (draft: Draft) => draft.status === "proposed" || draft.status === "approved";
+/** How often drafts are fetched again while a post is being looked for, in case an event was missed. */
+const POSTING_POLL_MS = 5000;
 
 export function useDrafts() {
-  return useQuery({ queryKey: ["drafts"], queryFn: api.drafts });
+  return useQuery({
+    queryKey: ["drafts"],
+    queryFn: api.drafts,
+    refetchInterval: (query) => (query.state.data?.some((draft) => draft.stage === "posting") ? POSTING_POLL_MS : false),
+  });
 }
 
-/** Drafts still waiting for a decision or a post. */
-export function useWaitingCount(): number {
-  return useDrafts().data?.filter(isOpenDraft).length ?? 0;
+/** The Queue's contents: stories to review, and the posts on X. Null while the drafts load. */
+export function useQueue() {
+  const { data } = useDrafts();
+  return data ? buildQueue(data) : null;
+}
+
+/** What the badges and the strip count: stories to review, plus posts only the user can settle. Null while loading. */
+export function useReviewCount(): number | null {
+  const queue = useQueue();
+  return queue ? queue.stories.length + queue.needsUser : null;
+}
+
+/** The current time, refreshed every `everyMs`, for countdowns. */
+export function useNow(everyMs = 1000): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), everyMs);
+    return () => window.clearInterval(timer);
+  }, [everyMs]);
+  return now;
 }
 
 /** Style rules and the candidates the manager has noticed. */

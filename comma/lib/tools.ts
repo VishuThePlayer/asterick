@@ -4,7 +4,7 @@ import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSna
 import { API_BASE, apiFetch } from './api';
 import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageArticle, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
-import { fastPathMiss, readTimelineViaHtml } from './x-html';
+import { fastOnlyFailure, fastPathMiss, readTimelineViaHtml } from './x-html';
 import { begin, finish, start, waiting, type Refusal } from './activity';
 import { canActOn, hostOf } from './allowed-sites';
 import { isPaused, PAUSED_TEXT, readControl } from './control';
@@ -718,8 +718,11 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         if (url && !/^https:\/\/(www\.)?(x|twitter)\.com\//.test(url)) { result = { ok: false, text: 'x_read_timeline only opens x.com URLs.' }; break; }
         // One HTML fetch gives the newest few posts, no tab; asking for more depth (scrolls > 1) uses the tab.
         const scrolls = Math.floor(num('scrolls') ?? 4);
-        const fast = url && scrolls <= 1 ? await readTimelineViaHtml(url, scrolls) : null;
+        // `fast_only` is for callers that must never cost the user a tab: a miss is an error, not a fallback.
+        const fastOnly = a.fast_only === true;
+        const fast = url && (scrolls <= 1 || fastOnly) ? await readTimelineViaHtml(url, scrolls) : null;
         if (fast) { result = { ok: true, text: JSON.stringify({ ...fast, via: 'html' }) }; break; }
+        if (fastOnly) { result = { ok: false, text: fastOnlyFailure(url ? fastPathMiss() : 'no url to read') }; break; }
         if (url) {
           const tabId = await ensureTab(context);
           await browser.tabs.update(tabId, { url });

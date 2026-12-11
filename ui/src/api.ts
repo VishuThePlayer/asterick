@@ -24,12 +24,35 @@ export type PublishMode = "post" | "reply" | "quote";
 
 export type DraftStatus = "proposed" | "approved" | "rejected" | "posted";
 
+/** What the user sees of a draft: the decision, plus where its post is on X. `posting` is "Checking X…". */
+export type DraftStage = "proposed" | "approved" | "posting" | "unseen" | "posted" | "rejected";
+
+export type PostRef = { id: string; text: string; url: string };
+
+/** The post attempt behind an approved or posted draft. */
+export type PublishInfo = {
+  mode: PublishMode;
+  started_at: string;
+  checks: number;
+  next_check_at: string | null;
+  last_error: "signed_out" | "bridge_down" | "no_fast_path" | "busy" | null;
+  /** A post that looks like the draft but is not certain enough to act on. */
+  candidate: PostRef | null;
+  post_url: string | null;
+  /** Other versions of the story archived when this one was posted. */
+  archived: number;
+};
+
 export type Draft = {
   id: number;
   text: string;
   hook_type: string | null;
   status: DraftStatus;
+  stage: DraftStage;
   created_at: string;
+  /** When a proposed draft is dropped as stale. */
+  expires_at: string | null;
+  publish: PublishInfo | null;
   score?: number | null;
   review_note?: string | null;
   media_kind?: string | null;
@@ -244,7 +267,14 @@ export const api = {
   approve: (id: number, text: string) => post<null>(`/api/drafts/${id}/approve`, { text }),
   reject: (id: number, reason?: string) => post<null>(`/api/drafts/${id}/reject`, reason ? { reason } : undefined),
   publish: (id: number, mode: PublishMode = "post") =>
-    post<{ kind: "awaiting_user"; intent_url: string }>(`/api/drafts/${id}/publish`, { mode }),
+    post<{ kind: "awaiting_user"; intent_url: string; attempt: PublishInfo | null }>(`/api/drafts/${id}/publish`, { mode }),
+  /** Asks the server to look for the post now. */
+  verify: (id: number) => post<Draft>(`/api/drafts/${id}/verify`),
+  /** The post's link or status id is optional; without one the draft is closed but has no metrics. */
+  markPosted: (id: number, link?: string) => post<Draft>(`/api/drafts/${id}/posted`, link ? { url: link } : undefined),
+  /** "I didn't post it", or with `declined` a no to one possible match. */
+  notPosted: (id: number, declined?: string) => post<Draft>(`/api/drafts/${id}/not-posted`, declined ? { declined } : undefined),
+  restoreSiblings: (id: number) => post<{ restored: number }>(`/api/drafts/${id}/restore-siblings`),
   stories: () => request<Story[]>("/api/stories"),
   myPosts: () => request<Post[]>("/api/me/posts"),
   refreshMyPosts: () => post<{ seen: number; new: number }>("/api/me/refresh"),

@@ -2,9 +2,8 @@ import { Layers } from "lucide-react";
 
 import { FeedRow } from "../ui/FeedRow";
 import { Score } from "../ui/Score";
-import { isOpenDraft } from "./hooks";
 import { hostOf } from "./StoryHeader";
-import { bestScore, newestAt, outcomeSummary, type StoryGroup } from "./stories";
+import { bestScore, isOpenDraft, newestAt, outcomeSummary, type StoryGroup } from "./stories";
 
 type Props = { group: StoryGroup; selected: boolean; onSelect: () => void };
 

@@ -36,13 +36,29 @@ impl ApprovedDraft {
 }
 
 /// How the post relates to its source. Reply and quote need the source to be an X post.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PublishMode {
     #[default]
     Post,
     Reply,
     Quote,
+}
+
+impl PublishMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Post => "post",
+            Self::Reply => "reply",
+            Self::Quote => "quote",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        [Self::Post, Self::Reply, Self::Quote]
+            .into_iter()
+            .find(|mode| mode.as_str() == value)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -102,7 +118,8 @@ impl Publisher for IntentPublisher {
     }
 }
 
-fn x_status_id(url: &str) -> Option<&str> {
+/// The status id in a link to an X post.
+pub(crate) fn x_status_id(url: &str) -> Option<&str> {
     let is_x = url.starts_with("https://x.com/") || url.starts_with("https://twitter.com/");
     let id = url
         .split("/status/")

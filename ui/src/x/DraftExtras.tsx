@@ -20,8 +20,17 @@ function useCopy(text: string): [boolean, () => void] {
 }
 
 /** The source link goes in the user's own first reply, not the post: link posts get less reach. */
+export function CopyLinkButton({ url }: { url: string }) {
+  const [copied, copy] = useCopy(url);
+  return (
+    <Button size="sm" icon={Copy} onClick={copy} title="Paste it as your first reply">
+      {copied ? "Copied" : "Link for first reply"}
+    </Button>
+  );
+}
+
+/** Where the draft came from, with the link button. The Queue shows the story in its header instead. */
 export function SourceLine({ draft }: { draft: Draft }) {
-  const [copied, copy] = useCopy(draft.story_url ?? "");
   if (!draft.story_url) return null;
   return (
     <p className="draft-source">
@@ -29,9 +38,7 @@ export function SourceLine({ draft }: { draft: Draft }) {
       <a href={draft.story_url} target="_blank" rel="noreferrer" title={draft.story_title ?? draft.story_url}>
         {draft.story_title ?? draft.story_url}
       </a>
-      <Button size="sm" icon={Copy} onClick={copy} title="Paste it as your first reply">
-        {copied ? "Copied" : "Link for first reply"}
-      </Button>
+      <CopyLinkButton url={draft.story_url} />
     </p>
   );
 }

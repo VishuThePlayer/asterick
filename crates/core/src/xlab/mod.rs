@@ -1,6 +1,8 @@
 //! X Lab: collecting X posts and learning what makes them perform.
 
+pub mod checker;
 pub mod publish;
+pub mod verify;
 
 /// System prompt of the X Manager conversation.
 pub const X_MANAGER_PROMPT: &str = include_str!("../../prompts/x_manager.md");
@@ -17,6 +19,12 @@ use crate::store::{Store, StoreError};
 /// One read of an X page, as returned by the extension's `x_read_timeline` tool.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Timeline {
+    /// The page that was read; which posts are replies depends on it.
+    #[serde(default)]
+    pub page: String,
+    /// `html` for the tab-free read, `page` when a tab was used.
+    #[serde(default)]
+    pub via: Option<String>,
     pub captured_at: DateTime<Utc>,
     pub profile_followers: Option<u64>,
     pub stopped_by_wall: bool,
@@ -46,6 +54,41 @@ pub struct Post {
     pub is_reply: bool,
     pub quoted_id: Option<String>,
     pub is_ad: bool,
+}
+
+impl Timeline {
+    /// Each reply on the page with the post it answers. On a replies page every reply sits right
+    /// under its parent, whether or not X flagged it, so a post by the page's owner directly under
+    /// another author's post is a reply to it.
+    pub(crate) fn reply_links(&self) -> Vec<(&Post, &Post)> {
+        let posts: Vec<&Post> = self.posts.iter().filter(|post| !post.is_ad).collect();
+        let owner = self
+            .page
+            .strip_suffix("/with_replies")
+            .and_then(|page| page.rsplit('/').next());
+        posts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &post)| {
+                let parent = if post.is_reply {
+                    posts[..index]
+                        .iter()
+                        .rev()
+                        .find(|other| other.handle != post.handle)
+                } else if !post.is_repost
+                    && owner.is_some_and(|owner| post.handle.eq_ignore_ascii_case(owner))
+                {
+                    index
+                        .checked_sub(1)
+                        .and_then(|above| posts.get(above))
+                        .filter(|above| above.handle != post.handle && !above.is_repost)
+                } else {
+                    None
+                };
+                parent.map(|parent| (post, *parent))
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -79,21 +122,35 @@ pub async fn refresh_profile(
             .call("x_read_timeline", json!({ "url": page, "scrolls": 3 }))
             .await?;
         refreshed.seen += timeline.posts.len();
-        let own: Vec<String> = timeline
-            .posts
-            .iter()
-            .filter(|post| post.handle.eq_ignore_ascii_case(handle))
-            .map(|post| post.id.clone())
-            .collect();
-        let new_posts = store.record_timeline(timeline).await?;
-        for post in new_posts.into_iter().filter(|post| own.contains(post)) {
-            refreshed.new += 1;
-            store
-                .add_feed(crate::store::FeedKind::Performance, post)
-                .await?;
-        }
+        refreshed.new += record_own_page(store, timeline, handle).await?;
     }
     Ok(refreshed)
+}
+
+/// Stores a read of the user's own profile. Posts the user sent from a draft may be on it, so
+/// every post still being looked for is checked against what is now stored. Returns how many of
+/// the user's posts are new.
+pub async fn record_own_page(
+    store: &Store,
+    timeline: Timeline,
+    handle: &str,
+) -> Result<usize, StoreError> {
+    let own: Vec<String> = timeline
+        .posts
+        .iter()
+        .filter(|post| post.handle.eq_ignore_ascii_case(handle))
+        .map(|post| post.id.clone())
+        .collect();
+    let new_posts = store.record_timeline(timeline).await?;
+    let mut new = 0;
+    for post in new_posts.into_iter().filter(|post| own.contains(post)) {
+        new += 1;
+        store
+            .add_feed(crate::store::FeedKind::Performance, post)
+            .await?;
+    }
+    checker::settle(store, handle, None, None).await?;
+    Ok(new)
 }
 
 /// A few lines of current state for the X Manager's system prompt, computed from the database

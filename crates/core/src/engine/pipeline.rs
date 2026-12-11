@@ -14,6 +14,7 @@ use super::verify;
 use super::write::{self, Media, MediaKind, Version, WriteError, Written};
 use crate::model::{CompleteError, ModelClient};
 use crate::store::{DraftId, EngineDraft, Store, StoreError};
+use crate::xlab::verify::tokens;
 
 /// Drafts kept per story: the best (revised) version and the runner-up.
 const KEPT: usize = 2;
@@ -279,7 +280,7 @@ async fn keep(
         (version, false)
     };
     // The card shows the reviewer's suggestion only when it is still a suggestion.
-    let note = if applied {
+    let note = if applied || already_said(&version.text, &review.fix) {
         String::new()
     } else {
         review.fix.clone()
@@ -336,6 +337,14 @@ async fn keep(
             })
             .await?,
     ))
+}
+
+/// Reviewers often answer "fix" with replacement text, and often the draft already says it.
+fn already_said(draft: &str, fix: &str) -> bool {
+    let fix = fix.trim();
+    let fix = fix.strip_prefix("Revised:").unwrap_or(fix);
+    let fix = tokens(fix).join(" ");
+    !fix.is_empty() && tokens(draft).join(" ").contains(&fix)
 }
 
 /// A GIF only works as the punchline of a short setup that ends in a colon ("me after the
@@ -419,5 +428,15 @@ mod tests {
             "Claude: found a planet\nCursor: deleted my work"
         )));
         assert!(!gif_can_land(&version(&format!("{} :", "a".repeat(130)))));
+    }
+
+    #[test]
+    fn a_fix_the_draft_already_says_is_not_shown_again() {
+        let draft = "the whole $1k donation booked as fees\n\nthis is math";
+        assert!(already_said(draft, "Revised: this is math"));
+        assert!(already_said(draft, "this is   MATH."));
+        assert!(!already_said(draft, "Revised: this is maths"));
+        assert!(!already_said(draft, "cut the second line"));
+        assert!(!already_said(draft, "Revised:"));
     }
 }

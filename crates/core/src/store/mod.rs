@@ -1,6 +1,7 @@
 //! SQLite persistence. One connection behind a mutex, used only from blocking tasks, gives a
 //! single writer by construction.
 
+mod attempts;
 mod drafts;
 mod engine;
 mod feed;
@@ -17,7 +18,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
 
-pub use drafts::{Draft, DraftId, DraftStatus};
+pub use attempts::{Attempt, AttemptState, Claim, PostRef, PublishInfo, Schedule};
+pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
 pub use feed::{FeedItem, FeedKind};
 pub use learning::{DraftEvent, MAX_RULE_CHARS, ReviewApplied, Rule, RuleChange};
@@ -49,6 +51,8 @@ pub enum StoreError {
     UnknownDraft(DraftId),
     #[error("draft {id} is {status}")]
     DraftState { id: DraftId, status: DraftStatus },
+    #[error("draft {0} is being looked for on X; wait for the result or mark it posted")]
+    Posting(DraftId),
     #[error("unknown draft status {0:?} in the database")]
     BadStatus(String),
 }
@@ -58,6 +62,8 @@ pub struct Store {
     conn: Arc<Mutex<Connection>>,
     /// Announces new X Manager feed items to whoever is listening (the UI's event stream).
     feed: tokio::sync::broadcast::Sender<FeedKind>,
+    /// Announces a change to a draft's decision or to its post, so open screens reload.
+    drafts: tokio::sync::broadcast::Sender<()>,
 }
 
 impl Store {
@@ -77,7 +83,19 @@ impl Store {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             feed: tokio::sync::broadcast::channel(FEED_BUFFER).0,
+            drafts: tokio::sync::broadcast::channel(FEED_BUFFER).0,
         })
+    }
+
+    /// Notified whenever a draft or its post attempt changes.
+    #[must_use]
+    pub fn subscribe_drafts(&self) -> tokio::sync::broadcast::Receiver<()> {
+        self.drafts.subscribe()
+    }
+
+    fn notify_drafts(&self) {
+        // No listener is fine: the UI reloads drafts when it next opens.
+        let _ = self.drafts.send(());
     }
 
     async fn call<T, F>(&self, work: F) -> Result<T, StoreError>

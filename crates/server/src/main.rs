@@ -22,7 +22,7 @@ use asterick_core::tools::{
 };
 use asterick_core::xlab::X_MANAGER_PROMPT;
 use asterick_core::xlab::publish::IntentPublisher;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
@@ -71,21 +71,7 @@ async fn main() -> anyhow::Result<()> {
     // Background reads and interactive work use separate browser tabs, so a scheduled X read
     // never moves the page a chat is reading.
     let bridge = BridgeClient::new(http.clone(), config.comma.endpoint.as_str());
-    let background = bridge.named("asterick-auto");
-    if let Some(every) = config.x.refresh_every() {
-        tokio::spawn(scheduler::own_posts_loop(
-            background.clone(),
-            store.clone(),
-            config.x.handle.clone(),
-            every,
-        ));
-    }
-    tokio::spawn(scheduler::ingest_loop(
-        store.clone(),
-        http.clone(),
-        background,
-        config.engine.sources(),
-    ));
+    let checker = start_x_loops(&config, &store, &http, bridge.named("asterick-auto"));
 
     // Every caller shares one gate: one generation at a time, with a pause after each that
     // follows the GPU's temperature.
@@ -129,6 +115,7 @@ async fn main() -> anyhow::Result<()> {
             http,
             model_url: config.model.base_url.as_str().into(),
             jobs_url: config.jobs.endpoint.as_str().into(),
+            checker,
             sync,
             monitor,
             gate: gated.watch(),
@@ -144,6 +131,38 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+/// The loops that read X and the news in the background. Returns the handle that wakes the
+/// checker for posts the user sent to X.
+fn start_x_loops(
+    config: &Config,
+    store: &Store,
+    http: &reqwest::Client,
+    background: BridgeClient,
+) -> Arc<Notify> {
+    if let Some(every) = config.x.refresh_every() {
+        tokio::spawn(scheduler::own_posts_loop(
+            background.clone(),
+            store.clone(),
+            config.x.handle.clone(),
+            every,
+        ));
+    }
+    let checker = Arc::new(Notify::new());
+    tokio::spawn(scheduler::verify_loop(
+        background.clone(),
+        store.clone(),
+        config.x.handle.clone(),
+        checker.clone(),
+    ));
+    tokio::spawn(scheduler::ingest_loop(
+        store.clone(),
+        http.clone(),
+        background,
+        config.engine.sources(),
+    ));
+    checker
 }
 
 /// The model server's address without its `/v1` path, where `/metrics` and `/slots` live.
