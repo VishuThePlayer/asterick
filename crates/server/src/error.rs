@@ -50,7 +50,9 @@ impl IntoResponse for ApiError {
             ) => StatusCode::CONFLICT,
             Self::Store(StoreError::Invalid(_))
             | Self::Publish(PublishError::TooLong { .. } | PublishError::NoXSource)
-            | Self::Engine(PipelineError::NotAnXPost(_))
+            | Self::Engine(
+                PipelineError::NotAnXPost(_) | PipelineError::Store(StoreError::Invalid(_)),
+            )
             | Self::Reply(ReplyError::NotAPost(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Bridge(BridgeError::OverBudget(_))
             | Self::Refresh(RefreshError::Bridge(BridgeError::OverBudget(_)))

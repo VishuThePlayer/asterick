@@ -9,14 +9,15 @@ use super::checks;
 use super::dedupe::Corpus;
 use super::material;
 use super::media;
+use super::news;
 use super::rank;
 use super::review::{self, MEDIA_GATE, Review, ReviewError};
 use super::verify;
 use super::write::{self, Media, MediaKind, Version, WriteError, Written};
 use crate::model::{CompleteError, ModelClient};
-use crate::store::{DraftId, EngineDraft, Store, StoreError};
+use crate::store::{CandidateState, DraftId, EngineDraft, Store, StoreError};
 use crate::xlab::verify::tokens;
-use chrono::TimeDelta;
+use chrono::{TimeDelta, Utc};
 
 /// Drafts kept per story: the best (revised) version and the runner-up.
 const KEPT: usize = 2;
@@ -93,6 +94,32 @@ pub async fn draft_quote(
         return Err(PipelineError::NotAnXPost(story_id));
     }
     draft_story(model, http, store, story_id).await
+}
+
+/// Drafts quotes of a post the reply loop found: the stored post becomes a story, as a post from
+/// an X news source does, and goes through the same pipeline. Reads nothing from X.
+pub async fn draft_candidate_quote(
+    model: &dyn ModelClient,
+    http: &reqwest::Client,
+    store: &Store,
+    post_id: &str,
+) -> Result<Report, PipelineError> {
+    let post = store
+        .candidate_post(post_id.to_owned())
+        .await?
+        .ok_or_else(|| StoreError::Invalid("that post is no longer in the list".into()))?;
+    let item = news::x_item(&format!("https://x.com/{}", post.handle), &post, Utc::now());
+    let url = item.url.clone();
+    store.record_news(vec![item]).await?;
+    let story_id = store
+        .story_for_url(url)
+        .await?
+        .ok_or_else(|| StoreError::Invalid("the post was too old to draft from".into()))?;
+    let report = draft_quote(model, http, store, story_id).await?;
+    store
+        .set_candidate_state(post_id.to_owned(), CandidateState::Quoted)
+        .await?;
+    Ok(report)
 }
 
 pub async fn draft_story(
@@ -540,6 +567,47 @@ mod tests {
             .unwrap();
         assert_eq!(report.drafts.len(), 0);
         assert!(store.open_drafts().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_fresh_post_becomes_a_story_to_quote_and_is_marked_quoted() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .seed_authors(vec![("AnthropicAI", true)], "me".into())
+            .await
+            .unwrap();
+        let page = serde_json::from_value(serde_json::json!({
+            "page": "https://x.com/AnthropicAI", "captured_at": Utc::now(),
+            "profile_followers": 900_000, "stopped_by_wall": false,
+            "posts": [{
+                "id": "42", "handle": "AnthropicAI", "author": "Anthropic",
+                "created_at": Utc::now() - TimeDelta::minutes(20),
+                "text": "Claude 6 ships with a 1M token context window and writes Rust",
+                "replies": 3, "reposts": 0, "likes": 10, "bookmarks": null, "views": 5000,
+                "media_type": "none", "has_link": false, "is_repost": false, "is_reply": false,
+                "quoted_id": null, "is_ad": false
+            }]
+        }))
+        .unwrap();
+        store
+            .record_author_page(
+                "AnthropicAI".into(),
+                page,
+                "me".into(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
+        let model = Script {
+            draft: "claude 6 has 1M token context window now and i still can't finish a login page",
+        };
+        let report = draft_candidate_quote(&model, &reqwest::Client::new(), &store, "42")
+            .await
+            .unwrap();
+        assert_eq!(report.drafts.len(), 1, "{:?}", report.rejected);
+        let items = store.story_items(report.story_id).await.unwrap();
+        assert_eq!(items[0].url, "https://x.com/AnthropicAI/status/42");
+        assert!(store.fresh_posts("me".into()).await.unwrap().is_empty());
     }
 
     #[tokio::test]

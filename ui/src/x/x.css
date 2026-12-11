@@ -111,3 +111,20 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 .report-rows { display: grid; gap: var(--s-1); }
 .report-rows > div { display: flex; justify-content: space-between; gap: var(--s-3); }
 .report-pairs { display: grid; gap: var(--s-1); }
+
+/* fresh posts and watched accounts */
+.fresh, .authors { display: grid; gap: var(--s-3); }
+.fresh-list, .author-list { display: grid; gap: var(--s-3); }
+.fresh-row { display: grid; gap: var(--s-2); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.fresh-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.fresh-clock { font: var(--t-section); font-variant-numeric: tabular-nums; color: var(--text); }
+.fresh-clock.urgent { color: var(--danger); }
+.fresh-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.author-row { display: flex; align-items: center; gap: var(--s-4); padding: 10px 0; border-top: 1px solid var(--line); }
+.author-main { flex: 1; min-width: 0; display: grid; gap: var(--s-1); }
+.author-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.author-actions { display: flex; gap: 6px; }
+.author-subtitle { font: var(--t-ui); font-weight: 600; margin-top: var(--s-4); }
+.loop-status { display: grid; gap: var(--s-2); }
+.loop-line { display: flex; align-items: center; gap: var(--s-3); font: var(--t-ui); }
+.loop-paused { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); padding: var(--s-3) var(--s-4); border-radius: var(--r-md); background: var(--surface); font: var(--t-ui); }

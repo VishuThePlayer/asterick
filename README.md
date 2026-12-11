@@ -52,7 +52,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
 | X reads | one every 30 s across all callers | `comma/lib/tools.ts` |
 | Apply runs | 2 in parallel by default (1 to 4), 40 steps each | `jobs/apps/api/src/settings.ts` |
 | Watchdog | stops the model at 98 °C, under 2.5 GB free RAM, or under 3 GB commit headroom | `jobs/apps/api/src/watchdog.ts` |
-| Database | SQLite in WAL mode, 15 migrations, one connection | `crates/core/src/store` |
+| Database | SQLite in WAL mode, 16 migrations, one connection | `crates/core/src/store` |
 
 ## Architecture
 
@@ -141,7 +141,8 @@ These are enforced in code, not in settings.
 
 | Loop | Default | What it does | Code |
 |---|---|---|---|
-| News ingest | checks every 60 s; each source has its own interval | Fetches RSS and Atom, the Hacker News front page, and X pages through Comma. A failed source retries after 5 minutes, except after an X wall or a spent read budget, when it waits its full interval | `scheduler::ingest_loop`, `crates/core/src/engine/news.rs` |
+| News ingest | checks every 60 s; each source has its own interval | Fetches RSS and Atom, the Hacker News front page, and X pages through Comma. X sources are read every 240 minutes without a tab. A failed feed retries after 5 minutes; a failed X source waits its full interval, unless the bridge was down | `scheduler::ingest_loop`, `crates/core/src/engine/news.rs` |
+| Reply loop | one tick a minute; 5 watched accounts, each every 90 minutes, 11:00 to 21:00 IST (`[reply_first]`) | Reads the next due account on the tab-free path only (`fast_only`, purpose `reply_tier`), stores its posts, and keeps those under 2 hours old as fresh posts. Stops at the read limits, pauses 6 hours after an X wall and until Resume after a second one in a day; news ingest is not affected. Cleans out old data once a day | `scheduler::reply_loop`, `crates/core/src/engine/authors.rs`, `store/authors.rs` |
 | Engine | every 45 minutes | Expires stale drafts, then drafts the best unhandled story on the background lane. Skips its first tick so a restart does not start generating | `scheduler::engine_loop` |
 | Own profile | every 6 hours | Reads `x.com/<handle>` and `/with_replies` with 3 scrolls each and stores a metric snapshot per post | `scheduler::own_posts_loop`, `crates/core/src/xlab/mod.rs` |
 | Learning | every 30 minutes | Refreshes statistics lessons, then reviews new decisions | `crates/server/src/learning_sync.rs` |
@@ -166,6 +167,11 @@ Routes, all in `crates/server/src/routes.rs`:
 | `/api/engine/stories/{id}/quote` | POST | Draft quotes of a story that is an X post (user lane); 422 for any other story. Nothing is sent: the user picks Quote in the Queue |
 | `/api/x/report` | GET | Counts and medians of own posts' 24 h views, raw score and views pairs of posted drafts (2 h and 24 h), and the X read meter |
 | `/api/replies/suggest` | POST | Reply options for a post URL (user lane) |
+| `/api/replies/candidates` | GET | Fresh posts (under 2 hours old) from watched accounts, accounts your replies did best on first |
+| `/api/replies/candidates/{id}/suggest`, `/quote`, `/dismiss` | POST | Reply options for a fresh post (reads its thread only with 5 or more replies); quote drafts into the Queue (no X read); remove it |
+| `/api/replies/compose` | POST | Opens X's composer with the chosen reply written in it; you press Post there |
+| `/api/replies/loop`, `/api/replies/loop/resume` | PUT, POST | The reply loop's switch; resume after walls |
+| `/api/authors`, `/api/authors/{handle}`, `/api/authors/{handle}/pin` | GET, POST, DELETE, PUT | Watched accounts with your reply results and suggestions; add a handle or admit a suggestion; remove; pin or unpin |
 | `/api/me/posts`, `/api/me/refresh` | GET, POST | Your posts with latest metrics; re-read your profile once |
 | `/api/learning/rules`, `/api/learning/rules/{id}` | GET, POST, PATCH, DELETE | Learned rules |
 | `/api/learning/sync` | GET, POST | Status; POST starts a run and returns 202 |
@@ -379,6 +385,8 @@ When your profile is read later, a reply whose first 40 characters match a sugge
 ### X read budget
 
 Every X read goes through `BridgeClient::read_timeline` and is a row in `x_reads` (purpose, who asked, URL, `html` or `page`, posts, outcome). Reads nobody asked for (news, own profile) stop at 70 in a rolling 24 hours; nothing is read past 85, and a refused read says so instead of queueing. A scheduled read waits while one the user asked for (Suggest replies, post verification, Refresh, the chat tool) is waiting. The 30 s spacing itself cannot be jumped. Comma's own spacing and limits are unchanged.
+
+The scheduled budget as built: your own profile 8 reads a day (2 pages every 6 hours), the 4 X news sources 24 (every 240 minutes), the reply loop at most 35 (5 accounts, 7 reads each in the 10-hour window; the loop stretches its cadence rather than pass 38). That is about 67 of the 70 scheduled reads, leaving the gap to 85 for reads you trigger. Accounts under 500 followers are dropped from the loop after their first read; there is no upper limit. Only accounts you add, or admit from "Suggested", are ever read.
 
 ### Learning
 
@@ -887,7 +895,7 @@ crates/
     src/engine/          news, rank, material, write, checks, review, verify, media, reply, learn
     src/xlab/            profile reads, state brief, publish intent
     src/store/           SQLite: sessions, news, drafts, feed, learning, stats, sync
-    migrations/          0001 to 0015
+    migrations/          0001 to 0016
     prompts/             writer, reviewer, revise, verify, media, reply, learn, x_manager, profile, gifs.tsv
   server/
     src/main.rs          wiring: config, store, loops, agents, router

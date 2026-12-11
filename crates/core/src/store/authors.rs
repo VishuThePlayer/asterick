@@ -1,0 +1,1456 @@
+//! The accounts the reply loop watches, the fresh posts it finds on them, and how long that
+//! data is kept. Everything here about the user's own replies is scoped by [`OwnHandle`].
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use super::stats::median;
+use super::xlab::write_timeline;
+use super::{OwnHandle, Store, StoreError};
+use crate::xlab::{Post, Timeline};
+
+/// Accounts read on the schedule at one time.
+pub const ACTIVE_SLOTS: usize = 5;
+/// Below this many followers a reply is seen by too few people to be worth the read.
+pub const MIN_FOLLOWERS: i64 = 500;
+/// A reply to a post older than this is buried under the others.
+const REPLY_WINDOW: TimeDelta = TimeDelta::hours(2);
+/// Open posts kept per account, so one chatty account does not fill the list.
+const OPEN_PER_AUTHOR: i64 = 2;
+/// Reads in a row that found nothing before an account is given up on.
+const MAX_ERRORS: i64 = 3;
+/// How many fresh posts the list shows.
+const FRESH_LIMIT: usize = 5;
+/// Suggestions from the user's own reply results.
+const SUGGESTED_LIMIT: usize = 8;
+
+const SEEDED_KEY: &str = "authors_seeded";
+
+const SNAPSHOTS_FULL_FOR: TimeDelta = TimeDelta::days(14);
+const OTHER_POSTS_KEPT: TimeDelta = TimeDelta::days(90);
+const CANDIDATES_KEPT: TimeDelta = TimeDelta::days(14);
+const SUGGESTIONS_KEPT: TimeDelta = TimeDelta::days(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorStatus {
+    Active,
+    Candidate,
+    Suggested,
+    OutOfBand,
+    Unreadable,
+}
+
+impl AuthorStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Candidate => "candidate",
+            Self::Suggested => "suggested",
+            Self::OutOfBand => "out_of_band",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
+
+impl FromSql for AuthorStatus {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "active" => Ok(Self::Active),
+            "candidate" => Ok(Self::Candidate),
+            "suggested" => Ok(Self::Suggested),
+            "out_of_band" => Ok(Self::OutOfBand),
+            "unreadable" => Ok(Self::Unreadable),
+            other => Err(FromSqlError::Other(
+                format!("unknown author status {other:?}").into(),
+            )),
+        }
+    }
+}
+
+/// How the user's own replies to one author did.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ReplyResults {
+    pub count: i64,
+    pub median_views: Option<f64>,
+    pub max_views: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Author {
+    pub handle: String,
+    pub status: AuthorStatus,
+    pub pinned: bool,
+    pub followers: Option<i64>,
+    /// Why the account is out of band or unreadable.
+    pub note: Option<String>,
+    pub last_read_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub replies_sent: i64,
+    pub median_views: Option<f64>,
+    pub max_views: Option<i64>,
+}
+
+/// An account the user can add with one click, and why it is offered.
+#[derive(Debug, Clone, Serialize)]
+pub struct SuggestedAuthor {
+    pub handle: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuthorsPanel {
+    pub authors: Vec<Author>,
+    pub suggested: Vec<SuggestedAuthor>,
+}
+
+/// What one read of an author's page led to.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AuthorRead {
+    pub posts: usize,
+    pub new_candidates: usize,
+    /// The account turned out to be under [`MIN_FOLLOWERS`].
+    pub out_of_band: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateState {
+    Suggested,
+    Quoted,
+    Dismissed,
+}
+
+impl CandidateState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Suggested => "suggested",
+            Self::Quoted => "quoted",
+            Self::Dismissed => "dismissed",
+        }
+    }
+}
+
+/// A post that is still young enough to answer.
+#[derive(Debug, Clone, Serialize)]
+pub struct FreshPost {
+    pub id: String,
+    pub handle: String,
+    pub text: String,
+    pub posted_at: DateTime<Utc>,
+    /// When the post turns 2 hours old.
+    pub expires_at: DateTime<Utc>,
+    pub views: Option<i64>,
+    pub replies: Option<i64>,
+    pub followers: Option<i64>,
+    pub suggested: bool,
+    /// The user's own replies to this author.
+    pub replies_sent: i64,
+    pub median_views: Option<f64>,
+    pub max_views: Option<i64>,
+}
+
+/// What a retention pass removed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Pruned {
+    pub snapshots: usize,
+    pub posts: usize,
+    pub candidates: usize,
+}
+
+/// The user's replies grouped by the author they answered.
+struct OwnReplies {
+    by_author: HashMap<String, ReplyResults>,
+    /// Views of every reply that has any, for the overall median.
+    all_views: Vec<f64>,
+}
+
+fn own_replies(conn: &Connection, own: &OwnHandle) -> rusqlite::Result<OwnReplies> {
+    let mut statement = conn.prepare_cached(
+        "SELECT lower(p.reply_to_handle), m.views
+         FROM posts p
+         LEFT JOIN metric_snapshots m ON m.rowid = (
+             SELECT rowid FROM metric_snapshots WHERE post_id = p.id
+             ORDER BY captured_at DESC LIMIT 1)
+         WHERE p.handle = ?1 COLLATE NOCASE AND p.is_reply = 1 AND p.is_repost = 0
+           AND p.reply_to_handle IS NOT NULL",
+    )?;
+    let rows = statement
+        .query_map([own.as_str()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut views: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    let mut all_views = Vec::new();
+    for (author, seen) in rows {
+        *counts.entry(author.clone()).or_default() += 1;
+        if let Some(seen) = seen {
+            views.entry(author).or_default().push(seen);
+            #[allow(clippy::cast_precision_loss, reason = "view counts are far below 2^52")]
+            all_views.push(seen as f64);
+        }
+    }
+    let by_author = counts
+        .into_iter()
+        .map(|(author, count)| {
+            let seen = views.remove(&author).unwrap_or_default();
+            #[allow(clippy::cast_precision_loss, reason = "view counts are far below 2^52")]
+            let results = ReplyResults {
+                count,
+                median_views: median(seen.iter().map(|&views| views as f64)),
+                max_views: seen.iter().copied().max(),
+            };
+            (author, results)
+        })
+        .collect();
+    Ok(OwnReplies {
+        by_author,
+        all_views,
+    })
+}
+
+/// Fills the active slots: accounts the user pinned first, then the ones whose replies from the
+/// user got the most views, then the biggest. Accounts under the band or unreadable are not in it.
+fn rebalance(conn: &Connection, own: &OwnHandle) -> rusqlite::Result<()> {
+    let replies = own_replies(conn, own)?;
+    let mut ranked: Vec<(String, bool, f64, i64)> = conn
+        .prepare_cached(
+            "SELECT handle, pinned, profile_followers FROM niche_authors
+             WHERE status IN ('active', 'candidate') ORDER BY rowid",
+        )?
+        .query_map([], |row| {
+            let handle: String = row.get(0)?;
+            let median = replies
+                .by_author
+                .get(&handle.to_lowercase())
+                .and_then(|results| results.median_views)
+                .unwrap_or(f64::NEG_INFINITY);
+            Ok((
+                handle,
+                row.get(1)?,
+                median,
+                row.get::<_, Option<i64>>(2)?.unwrap_or(-1),
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    // The sort is stable, so accounts that tie keep the order they were added in.
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
+    });
+    for (place, (handle, ..)) in ranked.iter().enumerate() {
+        let status = if place < ACTIVE_SLOTS {
+            AuthorStatus::Active
+        } else {
+            AuthorStatus::Candidate
+        };
+        conn.execute(
+            "UPDATE niche_authors SET status = ?2 WHERE handle = ?1 AND status <> ?2",
+            params![handle, status.as_str()],
+        )?;
+    }
+    Ok(())
+}
+
+/// A handle from the text a user pastes: `@name`, `name` or a profile link.
+fn clean_handle(raw: &str) -> Result<String, StoreError> {
+    let last = raw
+        .trim()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    let handle = last
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('@');
+    if handle.is_empty()
+        || handle.len() > 15
+        || !handle
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(StoreError::Invalid(format!("{raw:?} is not an X handle")));
+    }
+    Ok(handle.to_owned())
+}
+
+impl Store {
+    /// Lists the first accounts to watch, once. Later removals are not undone by a restart.
+    pub async fn seed_authors(
+        &self,
+        seeds: Vec<(&'static str, bool)>,
+        own: OwnHandle,
+    ) -> Result<bool, StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let seeded = tx
+                .query_row(
+                    "SELECT 1 FROM settings WHERE key = ?1",
+                    [SEEDED_KEY],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if seeded {
+                return Ok(false);
+            }
+            let now = Utc::now();
+            for (handle, pinned) in seeds {
+                tx.execute(
+                    "INSERT OR IGNORE INTO niche_authors (handle, status, pinned, added_at)
+                     VALUES (?1, 'candidate', ?2, ?3)",
+                    params![handle, pinned, now],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, 'true', ?2)",
+                params![SEEDED_KEY, now],
+            )?;
+            rebalance(&tx, &own)?;
+            tx.commit()?;
+            Ok(true)
+        })
+        .await
+    }
+
+    /// The watched accounts with the user's reply results, and accounts worth adding.
+    pub async fn authors_panel(&self, own: OwnHandle) -> Result<AuthorsPanel, StoreError> {
+        self.call(move |conn| {
+            let replies = own_replies(conn, &own)?;
+            let authors = conn
+                .prepare_cached(
+                    "SELECT handle, status, pinned, profile_followers, note, last_read_at, last_error
+                     FROM niche_authors WHERE status <> 'suggested'
+                     ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'candidate' THEN 1 ELSE 2 END,
+                              pinned DESC, rowid",
+                )?
+                .query_map([], |row| {
+                    let handle: String = row.get(0)?;
+                    let results = replies
+                        .by_author
+                        .get(&handle.to_lowercase())
+                        .copied()
+                        .unwrap_or_default();
+                    Ok(Author {
+                        handle,
+                        status: row.get(1)?,
+                        pinned: row.get(2)?,
+                        followers: row.get(3)?,
+                        note: row.get(4)?,
+                        last_read_at: row.get(5)?,
+                        last_error: row.get(6)?,
+                        replies_sent: results.count,
+                        median_views: results.median_views,
+                        max_views: results.max_views,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let suggested = suggested_authors(conn, &own, &replies, &authors)?;
+            Ok(AuthorsPanel { authors, suggested })
+        })
+        .await
+    }
+
+    /// Adds an account the user typed, or admits one Asterick suggested. A new account is pinned,
+    /// since the user chose it. Returns the handle as stored.
+    pub async fn add_author(&self, raw: String, own: OwnHandle) -> Result<String, StoreError> {
+        let handle = clean_handle(&raw)?;
+        if handle.eq_ignore_ascii_case(own.as_str()) {
+            return Err(StoreError::Invalid("that is your own account".into()));
+        }
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let status: Option<AuthorStatus> = tx
+                .query_row(
+                    "SELECT status FROM niche_authors WHERE handle = ?1",
+                    [&handle],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match status {
+                None => {
+                    tx.execute(
+                        "INSERT INTO niche_authors (handle, status, pinned, added_at)
+                         VALUES (?1, 'candidate', 1, ?2)",
+                        params![handle, Utc::now()],
+                    )?;
+                }
+                Some(AuthorStatus::Suggested) => {
+                    tx.execute(
+                        "UPDATE niche_authors SET status = 'candidate', pinned = 1, note = NULL
+                         WHERE handle = ?1",
+                        [&handle],
+                    )?;
+                }
+                Some(_) => {
+                    return Err(StoreError::Invalid(format!("@{handle} is already listed")));
+                }
+            }
+            rebalance(&tx, &own)?;
+            let stored = tx.query_row(
+                "SELECT handle FROM niche_authors WHERE handle = ?1",
+                [&handle],
+                |row| row.get(0),
+            )?;
+            tx.commit()?;
+            Ok(stored)
+        })
+        .await
+    }
+
+    pub async fn remove_author(&self, handle: String, own: OwnHandle) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM niche_authors WHERE handle = ?1", [&handle])?;
+            rebalance(&tx, &own)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Pinned accounts take the slots first; an unpinned one keeps its slot only while it ranks.
+    pub async fn set_author_pinned(
+        &self,
+        handle: String,
+        pinned: bool,
+        own: OwnHandle,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let changed = tx.execute(
+                "UPDATE niche_authors SET pinned = ?2
+                 WHERE handle = ?1 AND status IN ('active', 'candidate')",
+                params![handle, pinned],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::Invalid(format!("@{handle} is not being read")));
+            }
+            rebalance(&tx, &own)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// The active account whose turn it is, and how many accounts are active.
+    pub async fn due_author(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(String, usize)>, StoreError> {
+        self.call(move |conn| {
+            let due = conn
+                .query_row(
+                    "SELECT handle FROM niche_authors
+                     WHERE status = 'active' AND (next_read_at IS NULL OR next_read_at <= ?1)
+                     ORDER BY next_read_at IS NOT NULL, next_read_at, rowid LIMIT 1",
+                    [now],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let Some(handle) = due else { return Ok(None) };
+            let active = conn.query_row(
+                "SELECT COUNT(*) FROM niche_authors WHERE status = 'active'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(Some((handle, active)))
+        })
+        .await
+    }
+
+    /// Stores what a read of `handle`'s page found: the account's own posts, its follower count
+    /// and the posts still young enough to reply to. An account under [`MIN_FOLLOWERS`] leaves
+    /// the active list and the next candidate takes its place.
+    pub async fn record_author_page(
+        &self,
+        handle: String,
+        timeline: Timeline,
+        own: OwnHandle,
+        next_read: TimeDelta,
+    ) -> Result<AuthorRead, StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let now = timeline.captured_at;
+            // `followers_at` is the page owner's count, so only the owner's posts are kept.
+            let owned: Vec<Post> = timeline
+                .posts
+                .iter()
+                .filter(|post| {
+                    post.handle.eq_ignore_ascii_case(&handle) && !post.is_repost && !post.is_ad
+                })
+                .cloned()
+                .collect();
+            let followers = timeline
+                .profile_followers
+                .and_then(|followers| i64::try_from(followers).ok());
+            if followers.is_none() && owned.is_empty() {
+                fail(
+                    &tx,
+                    &handle,
+                    "nothing readable on the page",
+                    true,
+                    next_read,
+                    now,
+                )?;
+                rebalance(&tx, &own)?;
+                tx.commit()?;
+                return Ok(AuthorRead::default());
+            }
+            let page = Timeline {
+                posts: owned.clone(),
+                ..timeline
+            };
+            write_timeline(&tx, &page)?;
+            let out_of_band = followers.is_some_and(|followers| followers < MIN_FOLLOWERS);
+            tx.execute(
+                "UPDATE niche_authors
+                 SET profile_followers = COALESCE(?2, profile_followers), last_read_at = ?3,
+                     next_read_at = ?4, errors = 0, last_error = NULL,
+                     status = CASE WHEN ?5 THEN 'out_of_band' ELSE status END,
+                     note = CASE WHEN ?5 THEN ?6 ELSE note END
+                 WHERE handle = ?1",
+                params![
+                    handle,
+                    followers,
+                    now,
+                    now + next_read,
+                    out_of_band,
+                    format!(
+                        "{} followers, under the {MIN_FOLLOWERS} a reply needs to be seen",
+                        followers.unwrap_or_default()
+                    ),
+                ],
+            )?;
+            let mut new_candidates = 0;
+            if !out_of_band {
+                new_candidates = find_candidates(&tx, &handle, &owned, followers, now)?;
+            }
+            rebalance(&tx, &own)?;
+            tx.commit()?;
+            Ok(AuthorRead {
+                posts: owned.len(),
+                new_candidates,
+                out_of_band,
+            })
+        })
+        .await
+    }
+
+    /// A read of `handle` failed. It is tried again after `retry_after`; a `strike` counts toward
+    /// giving the account up.
+    pub async fn author_failed(
+        &self,
+        handle: String,
+        message: String,
+        strike: bool,
+        retry_after: TimeDelta,
+        own: OwnHandle,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            fail(&tx, &handle, &message, strike, retry_after, Utc::now())?;
+            rebalance(&tx, &own)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Offers accounts that news sources repost, for the user to add or ignore.
+    pub async fn suggest_authors(
+        &self,
+        handles: Vec<String>,
+        reason: String,
+        own: OwnHandle,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            for handle in handles
+                .iter()
+                .filter(|handle| !handle.eq_ignore_ascii_case(own.as_str()))
+                .filter_map(|handle| clean_handle(handle).ok())
+            {
+                tx.execute(
+                    "INSERT OR IGNORE INTO niche_authors (handle, status, note, added_at)
+                     VALUES (?1, 'suggested', ?2, ?3)",
+                    params![handle, reason, Utc::now()],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Posts under 2 hours old worth replying to now: accounts the user's replies did best on
+    /// first, then the freshest. Posts the user already answered or quoted are left out.
+    pub async fn fresh_posts(&self, own: OwnHandle) -> Result<Vec<FreshPost>, StoreError> {
+        self.call(move |conn| {
+            let replies = own_replies(conn, &own)?;
+            let mut posts = conn
+                .prepare_cached(
+                    "SELECT p.id, p.handle, p.text, p.created_at, c.expires_at, c.views,
+                            c.replies, c.followers, c.state = 'suggested'
+                     FROM reply_candidates c JOIN posts p ON p.id = c.post_id
+                     WHERE c.state IN ('open', 'suggested') AND c.expires_at > ?1
+                       AND NOT EXISTS (SELECT 1 FROM posts r
+                                       WHERE r.handle = ?2 COLLATE NOCASE AND r.reply_to_id = p.id)
+                       AND NOT EXISTS (SELECT 1 FROM posts q
+                                       WHERE q.handle = ?2 COLLATE NOCASE AND q.quoted_id = p.id)",
+                )?
+                .query_map(params![Utc::now(), own.as_str()], |row| {
+                    let handle: String = row.get(1)?;
+                    let results = replies
+                        .by_author
+                        .get(&handle.to_lowercase())
+                        .copied()
+                        .unwrap_or_default();
+                    Ok(FreshPost {
+                        id: row.get(0)?,
+                        handle,
+                        text: row.get(2)?,
+                        posted_at: row.get(3)?,
+                        expires_at: row.get(4)?,
+                        views: row.get(5)?,
+                        replies: row.get(6)?,
+                        followers: row.get(7)?,
+                        suggested: row.get(8)?,
+                        replies_sent: results.count,
+                        median_views: results.median_views,
+                        max_views: results.max_views,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            posts.sort_by(|a, b| {
+                let best = |post: &FreshPost| post.median_views.unwrap_or(f64::NEG_INFINITY);
+                best(b)
+                    .total_cmp(&best(a))
+                    .then_with(|| b.posted_at.cmp(&a.posted_at))
+            });
+            posts.truncate(FRESH_LIMIT);
+            Ok(posts)
+        })
+        .await
+    }
+
+    /// A stored candidate as the post it is, with the counts from the read that found it.
+    pub async fn candidate_post(&self, id: String) -> Result<Option<Post>, StoreError> {
+        self.call(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT p.id, p.handle, p.text, p.created_at, p.media_type, p.has_link,
+                            c.views, c.replies,
+                            (SELECT likes FROM metric_snapshots WHERE post_id = p.id
+                             ORDER BY captured_at DESC LIMIT 1)
+                     FROM reply_candidates c JOIN posts p ON p.id = c.post_id
+                     WHERE c.post_id = ?1 AND c.state <> 'dismissed'",
+                    [id],
+                    |row| {
+                        let handle: String = row.get(1)?;
+                        Ok(Post {
+                            id: row.get(0)?,
+                            author: handle.clone(),
+                            handle,
+                            text: row.get(2)?,
+                            created_at: row.get(3)?,
+                            media_type: row
+                                .get::<_, Option<String>>(4)?
+                                .unwrap_or_else(|| "none".into()),
+                            has_link: row.get(5)?,
+                            views: row.get(6)?,
+                            replies: row.get(7)?,
+                            likes: row.get(8)?,
+                            reposts: None,
+                            bookmarks: None,
+                            is_repost: false,
+                            is_reply: false,
+                            quoted_id: None,
+                            is_ad: false,
+                        })
+                    },
+                )
+                .optional()?)
+        })
+        .await
+    }
+
+    /// Marks what the user did with a candidate. A post already quoted or dismissed stays so.
+    pub async fn set_candidate_state(
+        &self,
+        id: String,
+        state: CandidateState,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE reply_candidates SET state = ?2
+                 WHERE post_id = ?1 AND (?2 = 'dismissed' OR state IN ('open', 'suggested'))",
+                params![id, state.as_str()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Removes what is no longer needed. Never touches the user's own posts, or the posts their
+    /// replies answered. Run once a day.
+    pub async fn prune(&self, own: OwnHandle) -> Result<Pruned, StoreError> {
+        self.call(move |conn| {
+            let now = Utc::now();
+            let tx = conn.transaction()?;
+            let other_posts = "SELECT id FROM posts
+                WHERE handle <> ?1 COLLATE NOCASE
+                  AND id NOT IN (SELECT reply_to_id FROM posts WHERE reply_to_id IS NOT NULL)";
+            let candidates = tx.execute(
+                "DELETE FROM reply_candidates WHERE found_at < ?1",
+                [now - CANDIDATES_KEPT],
+            )?;
+            tx.execute(
+                "DELETE FROM niche_authors WHERE status = 'suggested' AND added_at < ?1",
+                [now - SUGGESTIONS_KEPT],
+            )?;
+            let snapshots = tx.execute(
+                &format!(
+                    "DELETE FROM metric_snapshots
+                     WHERE post_id IN ({other_posts} AND first_seen_at < ?2)
+                       AND rowid NOT IN (SELECT MAX(rowid) FROM metric_snapshots GROUP BY post_id)"
+                ),
+                params![own.as_str(), now - SNAPSHOTS_FULL_FOR],
+            )?;
+            let posts = tx.execute(
+                &format!("DELETE FROM posts WHERE id IN ({other_posts} AND first_seen_at < ?2)"),
+                params![own.as_str(), now - OTHER_POSTS_KEPT],
+            )?;
+            tx.commit()?;
+            Ok(Pruned {
+                snapshots,
+                posts,
+                candidates,
+            })
+        })
+        .await
+    }
+}
+
+fn fail(
+    conn: &Connection,
+    handle: &str,
+    message: &str,
+    strike: bool,
+    retry_after: TimeDelta,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE niche_authors
+         SET last_error = ?2, next_read_at = ?3, errors = errors + ?4,
+             status = CASE WHEN errors + ?4 >= ?5 THEN 'unreadable' ELSE status END,
+             note = CASE WHEN errors + ?4 >= ?5 THEN ?2 ELSE note END
+         WHERE handle = ?1",
+        params![
+            handle,
+            message,
+            now + retry_after,
+            i64::from(strike),
+            MAX_ERRORS
+        ],
+    )?;
+    Ok(())
+}
+
+/// Records the young original posts of `author` as candidates. Returns how many are new.
+fn find_candidates(
+    conn: &Connection,
+    author: &str,
+    posts: &[Post],
+    followers: Option<i64>,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<usize> {
+    let mut fresh: Vec<(&Post, DateTime<Utc>)> = posts
+        .iter()
+        .filter(|post| !post.is_reply)
+        .filter_map(|post| Some((post, post.created_at?)))
+        .filter(|(_, posted)| *posted <= now && now - *posted < REPLY_WINDOW)
+        .collect();
+    fresh.sort_by_key(|(_, posted)| std::cmp::Reverse(*posted));
+    let mut open: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM reply_candidates c JOIN posts p ON p.id = c.post_id
+         WHERE p.handle = ?1 COLLATE NOCASE AND c.state IN ('open', 'suggested')
+           AND c.expires_at > ?2",
+        params![author, now],
+        |row| row.get(0),
+    )?;
+    let mut new = 0;
+    for (post, posted) in fresh {
+        let updated = conn.execute(
+            "UPDATE reply_candidates SET views = ?2, replies = ?3, followers = ?4
+             WHERE post_id = ?1",
+            params![post.id, post.views, post.replies, followers],
+        )?;
+        if updated > 0 || open >= OPEN_PER_AUTHOR {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO reply_candidates
+                 (post_id, found_at, followers, views, replies, state, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6)",
+            params![
+                post.id,
+                now,
+                followers,
+                post.views,
+                post.replies,
+                posted + REPLY_WINDOW
+            ],
+        )?;
+        open += 1;
+        new += 1;
+    }
+    Ok(new)
+}
+
+/// Accounts the user's replies did well under, accounts that answered the user, and accounts the
+/// news sources repost, minus everyone already listed.
+fn suggested_authors(
+    conn: &Connection,
+    own: &OwnHandle,
+    replies: &OwnReplies,
+    listed: &[Author],
+) -> rusqlite::Result<Vec<SuggestedAuthor>> {
+    let mut known: HashSet<String> = listed
+        .iter()
+        .map(|author| author.handle.to_lowercase())
+        .collect();
+    known.insert(own.as_str().to_lowercase());
+    let mut suggested = Vec::new();
+
+    let overall = median(replies.all_views.iter().copied());
+    let mut did_well: Vec<(&String, &ReplyResults)> = replies
+        .by_author
+        .iter()
+        .filter(|(author, results)| {
+            !known.contains(*author)
+                && results
+                    .median_views
+                    .zip(overall)
+                    .is_some_and(|(author, overall)| author >= overall)
+        })
+        .collect();
+    did_well.sort_by(|a, b| {
+        b.1.median_views
+            .unwrap_or_default()
+            .total_cmp(&a.1.median_views.unwrap_or_default())
+    });
+    for (author, results) in did_well.into_iter().take(SUGGESTED_LIMIT) {
+        known.insert(author.clone());
+        suggested.push(SuggestedAuthor {
+            handle: original_case(conn, author)?,
+            reason: format!(
+                "your replies there got a median of {:.0} views (n={})",
+                results.median_views.unwrap_or_default(),
+                results.count
+            ),
+        });
+    }
+
+    let mut answered = conn.prepare_cached(
+        "SELECT handle, COUNT(*) FROM posts
+         WHERE reply_to_handle = ?1 COLLATE NOCASE AND is_reply = 1
+           AND handle <> ?1 COLLATE NOCASE
+         GROUP BY handle ORDER BY COUNT(*) DESC",
+    )?;
+    for row in answered.query_map([own.as_str()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })? {
+        let (handle, count) = row?;
+        if known.insert(handle.to_lowercase()) {
+            suggested.push(SuggestedAuthor {
+                handle,
+                reason: format!("replied to your posts ({count})"),
+            });
+        }
+    }
+
+    let mut found = conn.prepare_cached(
+        "SELECT handle, note FROM niche_authors WHERE status = 'suggested' ORDER BY added_at DESC",
+    )?;
+    for row in found.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })? {
+        let (handle, note) = row?;
+        if known.insert(handle.to_lowercase()) {
+            suggested.push(SuggestedAuthor {
+                handle,
+                reason: note.unwrap_or_default(),
+            });
+        }
+    }
+    Ok(suggested)
+}
+
+/// `handle` as X spells it, from a stored post, since the stats are keyed in lower case.
+fn original_case(conn: &Connection, handle: &str) -> rusqlite::Result<String> {
+    Ok(conn
+        .query_row(
+            "SELECT reply_to_handle FROM posts WHERE reply_to_handle = ?1 COLLATE NOCASE LIMIT 1",
+            [handle],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| handle.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn me() -> OwnHandle {
+        "me".into()
+    }
+
+    fn article(id: &str, handle: &str, minutes_old: i64, views: u64, replies: u64) -> Value {
+        json!({
+            "id": id, "handle": handle, "author": handle,
+            "created_at": Utc::now() - TimeDelta::minutes(minutes_old),
+            "text": format!("post {id} by {handle}"), "replies": replies, "reposts": 0, "likes": 1,
+            "bookmarks": null, "views": views, "media_type": "none", "has_link": false,
+            "is_repost": false, "is_reply": false, "quoted_id": null, "is_ad": false
+        })
+    }
+
+    fn page(url: &str, followers: Option<u64>, posts: impl IntoIterator<Item = Value>) -> Timeline {
+        serde_json::from_value(json!({
+            "page": url, "captured_at": Utc::now(), "profile_followers": followers,
+            "stopped_by_wall": false, "posts": posts.into_iter().collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    /// The user's replies under `author`, one per view count, as a replies page shows them.
+    async fn replied(store: &Store, author: &str, views: &[u64]) {
+        let mut posts = Vec::new();
+        for (n, views) in views.iter().enumerate() {
+            posts.push(article(&format!("{author}-p{n}"), author, 600, 50_000, 10));
+            posts.push(article(&format!("{author}-r{n}"), "me", 590, *views, 0));
+        }
+        store
+            .record_timeline(page("https://x.com/me/with_replies", Some(28), posts))
+            .await
+            .unwrap();
+    }
+
+    async fn seeded(store: &Store) {
+        let seeds = vec![
+            ("xenovacom", true),
+            ("Prince_Canuma", true),
+            ("xQc_dailyy", false),
+            ("WatcherGuru", false),
+            ("cocktailpeanut", false),
+            ("jmorganca", false),
+        ];
+        store.seed_authors(seeds, me()).await.unwrap();
+    }
+
+    async fn status_of(store: &Store, handle: &str) -> AuthorStatus {
+        let handle = handle.to_owned();
+        store
+            .call(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT status FROM niche_authors WHERE handle = ?1",
+                    [handle],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_five_active_slots_go_to_pinned_accounts_then_to_the_best_reply_results() {
+        let store = Store::open_in_memory().unwrap();
+        replied(&store, "WatcherGuru", &[358, 200]).await;
+        replied(&store, "xQc_dailyy", &[12_166]).await;
+        replied(&store, "jmorganca", &[40]).await;
+        seeded(&store).await;
+
+        let active: Vec<String> = store
+            .authors_panel(me())
+            .await
+            .unwrap()
+            .authors
+            .into_iter()
+            .filter(|author| author.status == AuthorStatus::Active)
+            .map(|author| author.handle)
+            .collect();
+        assert_eq!(
+            active,
+            [
+                "xenovacom",
+                "Prince_Canuma",
+                "xQc_dailyy",
+                "WatcherGuru",
+                "jmorganca"
+            ]
+        );
+        assert_eq!(
+            status_of(&store, "cocktailpeanut").await,
+            AuthorStatus::Candidate
+        );
+        // A second start does not list them again.
+        assert!(
+            !store
+                .seed_authors(vec![("extra", false)], me())
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_panel_shows_the_users_reply_count_median_and_best() {
+        let store = Store::open_in_memory().unwrap();
+        replied(&store, "WatcherGuru", &[100, 358, 900]).await;
+        seeded(&store).await;
+        let panel = store.authors_panel(me()).await.unwrap();
+        let guru = panel
+            .authors
+            .iter()
+            .find(|author| author.handle == "WatcherGuru")
+            .unwrap();
+        assert_eq!(
+            (guru.replies_sent, guru.median_views, guru.max_views),
+            (3, Some(358.0), Some(900))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_account_under_500_followers_is_replaced_by_the_next_candidate() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        assert_eq!(
+            status_of(&store, "jmorganca").await,
+            AuthorStatus::Candidate
+        );
+
+        let read = store
+            .record_author_page(
+                "cocktailpeanut".into(),
+                page("https://x.com/cocktailpeanut", Some(320), vec![]),
+                me(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
+        assert!(read.out_of_band);
+        assert_eq!(
+            status_of(&store, "cocktailpeanut").await,
+            AuthorStatus::OutOfBand
+        );
+        assert_eq!(status_of(&store, "jmorganca").await, AuthorStatus::Active);
+        let panel = store.authors_panel(me()).await.unwrap();
+        let note = panel
+            .authors
+            .iter()
+            .find(|author| author.handle == "cocktailpeanut")
+            .and_then(|author| author.note.clone())
+            .unwrap();
+        assert!(note.starts_with("320 followers"), "{note}");
+    }
+
+    #[tokio::test]
+    async fn a_huge_account_is_in_band() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        let read = store
+            .record_author_page(
+                "xQc_dailyy".into(),
+                page(
+                    "https://x.com/xQc_dailyy",
+                    Some(9_000_000),
+                    vec![article("1", "xQc_dailyy", 20, 40_000, 3)],
+                ),
+                me(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
+        assert!(!read.out_of_band);
+        assert_eq!(read.new_candidates, 1);
+        assert_eq!(status_of(&store, "xQc_dailyy").await, AuthorStatus::Active);
+    }
+
+    #[tokio::test]
+    async fn only_young_original_posts_by_the_page_owner_become_candidates() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        let mut reply = article("reply", "xenovacom", 10, 100, 0);
+        reply["is_reply"] = true.into();
+        let mut repost = article("repost", "someone", 10, 100, 0);
+        repost["is_repost"] = true.into();
+        let posts = vec![
+            article("young", "xenovacom", 30, 900, 2),
+            article("old", "xenovacom", 130, 9_000, 2),
+            reply,
+            repost,
+            article("future", "xenovacom", -5, 1, 0),
+        ];
+        let read = store
+            .record_author_page(
+                "xenovacom".into(),
+                page("https://x.com/xenovacom", Some(4_000), posts),
+                me(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read.new_candidates, 1);
+        let fresh = store.fresh_posts(me()).await.unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].id, "young");
+        assert!(fresh[0].expires_at > Utc::now() + TimeDelta::minutes(85));
+        // The repost's author was not stored as if the page were theirs.
+        let stored: i64 = store
+            .call(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM posts WHERE handle = 'someone'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+    }
+
+    #[tokio::test]
+    async fn at_most_two_posts_per_account_are_open_and_dismissing_removes_one_for_good() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        let posts = || {
+            vec![
+                article("a", "xenovacom", 10, 100, 0),
+                article("b", "xenovacom", 20, 100, 0),
+                article("c", "xenovacom", 30, 100, 0),
+            ]
+        };
+        let read = |posts| {
+            store.record_author_page(
+                "xenovacom".into(),
+                page("https://x.com/xenovacom", Some(4_000), posts),
+                me(),
+                TimeDelta::minutes(90),
+            )
+        };
+        assert_eq!(read(posts()).await.unwrap().new_candidates, 2);
+        store
+            .set_candidate_state("a".into(), CandidateState::Dismissed)
+            .await
+            .unwrap();
+        read(posts()).await.unwrap();
+        let ids: Vec<String> = store
+            .fresh_posts(me())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|post| post.id)
+            .collect();
+        assert!(!ids.contains(&"a".to_owned()), "{ids:?}");
+        assert!(store.candidate_post("a".into()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_post_the_user_already_answered_leaves_the_list() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        store
+            .record_author_page(
+                "xenovacom".into(),
+                page(
+                    "https://x.com/xenovacom",
+                    Some(4_000),
+                    vec![article("young", "xenovacom", 30, 900, 2)],
+                ),
+                me(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.fresh_posts(me()).await.unwrap().len(), 1);
+        let mut mine = article("mine", "me", 5, 3, 0);
+        mine["is_reply"] = true.into();
+        store
+            .record_timeline(page(
+                "https://x.com/me/with_replies",
+                Some(28),
+                vec![article("young", "xenovacom", 30, 900, 2), mine],
+            ))
+            .await
+            .unwrap();
+        assert!(store.fresh_posts(me()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fresh_posts_list_accounts_the_users_replies_did_best_on_first_then_the_newest() {
+        let store = Store::open_in_memory().unwrap();
+        replied(&store, "WatcherGuru", &[358]).await;
+        replied(&store, "xQc_dailyy", &[12_166]).await;
+        seeded(&store).await;
+        for (account, id, minutes) in [
+            ("xenovacom", "x1", 5),
+            ("WatcherGuru", "w1", 60),
+            ("xQc_dailyy", "q1", 100),
+            ("Prince_Canuma", "p1", 20),
+        ] {
+            store
+                .record_author_page(
+                    account.into(),
+                    page(
+                        &format!("https://x.com/{account}"),
+                        Some(5_000),
+                        vec![article(id, account, minutes, 10, 0)],
+                    ),
+                    me(),
+                    TimeDelta::minutes(90),
+                )
+                .await
+                .unwrap();
+        }
+        let ids: Vec<String> = store
+            .fresh_posts(me())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|post| post.id)
+            .collect();
+        assert_eq!(ids, ["q1", "w1", "x1", "p1"]);
+    }
+
+    #[tokio::test]
+    async fn three_empty_reads_give_an_account_up_and_the_next_one_takes_its_slot() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        for _ in 0..3 {
+            store
+                .author_failed(
+                    "xQc_dailyy".into(),
+                    "no such account".into(),
+                    true,
+                    TimeDelta::minutes(10),
+                    me(),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            status_of(&store, "xQc_dailyy").await,
+            AuthorStatus::Unreadable
+        );
+        assert_eq!(status_of(&store, "jmorganca").await, AuthorStatus::Active);
+    }
+
+    #[tokio::test]
+    async fn handles_are_added_removed_and_pinned_by_the_user() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        let added = store
+            .add_author("https://x.com/@newperson/".into(), me())
+            .await
+            .unwrap();
+        assert_eq!(added, "newperson");
+        // Pinned by the click, so it took a slot from an unpinned account.
+        assert_eq!(status_of(&store, "newperson").await, AuthorStatus::Active);
+        assert!(store.add_author("newperson".into(), me()).await.is_err());
+        assert!(store.add_author("not a handle".into(), me()).await.is_err());
+        assert!(store.add_author("@ME".into(), me()).await.is_err());
+
+        store
+            .set_author_pinned("newperson".into(), false, me())
+            .await
+            .unwrap();
+        store.remove_author("newperson".into(), me()).await.unwrap();
+        let panel = store.authors_panel(me()).await.unwrap();
+        assert!(
+            panel
+                .authors
+                .iter()
+                .all(|author| author.handle != "newperson")
+        );
+    }
+
+    #[tokio::test]
+    async fn suggested_authors_are_read_only_after_the_user_adds_them() {
+        let store = Store::open_in_memory().unwrap();
+        replied(&store, "WatcherGuru", &[900]).await;
+        replied(&store, "tinyaccount", &[5]).await;
+        let mut answer = article("their-reply", "friendly", 30, 10, 0);
+        answer["is_reply"] = true.into();
+        store
+            .record_timeline(page(
+                "https://x.com/me",
+                Some(28),
+                vec![article("mine", "me", 60, 100, 1), answer],
+            ))
+            .await
+            .unwrap();
+        store
+            .suggest_authors(
+                vec!["reposted_one".into(), "ME".into()],
+                "reposted by @AnthropicAI".into(),
+                me(),
+            )
+            .await
+            .unwrap();
+
+        let panel = store.authors_panel(me()).await.unwrap();
+        let offered: Vec<(&str, &str)> = panel
+            .suggested
+            .iter()
+            .map(|suggested| (suggested.handle.as_str(), suggested.reason.as_str()))
+            .collect();
+        assert_eq!(offered.len(), 3, "{offered:?}");
+        assert_eq!(offered[0].0, "WatcherGuru");
+        assert!(offered[0].1.contains("median of 900 views"), "{offered:?}");
+        assert_eq!(offered[1], ("friendly", "replied to your posts (1)"));
+        assert_eq!(offered[2], ("reposted_one", "reposted by @AnthropicAI"));
+        // Nothing is read until the click.
+        assert!(panel.authors.is_empty());
+        assert!(store.due_author(Utc::now()).await.unwrap().is_none());
+
+        store.add_author("reposted_one".into(), me()).await.unwrap();
+        assert_eq!(
+            store.due_author(Utc::now()).await.unwrap(),
+            Some(("reposted_one".to_owned(), 1))
+        );
+    }
+
+    #[tokio::test]
+    async fn other_accounts_rows_never_count_as_the_users_own() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        let posts: Vec<Value> = (0..500)
+            .map(|n| article(&format!("c{n}"), "xenovacom", 600 + n, 80_000, 4))
+            .collect();
+        store
+            .record_author_page(
+                "xenovacom".into(),
+                page("https://x.com/xenovacom", Some(4_000), posts),
+                me(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
+
+        assert!(store.own_posts(me(), 100).await.unwrap().is_empty());
+        assert_eq!(store.refresh_stat_lessons(me()).await.unwrap(), 0);
+        let report = store.report(me()).await.unwrap();
+        assert_eq!(report.followers_now, None);
+        assert!(report.kinds.iter().all(|kind| kind.posts == 0));
+        assert_eq!(store.reply_examples(me()).await.unwrap(), "");
+        let claims = store
+            .own_candidates(me(), Utc::now() - TimeDelta::days(30), true)
+            .await
+            .unwrap();
+        assert!(claims.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retention_keeps_the_users_posts_the_parents_of_their_replies_and_young_data() {
+        let store = Store::open_in_memory().unwrap();
+        let old = |id: &str, handle: &str, days: i64| {
+            let mut post = article(id, handle, 60, 10, 0);
+            post["created_at"] = json!(Utc::now() - TimeDelta::days(days));
+            post
+        };
+        store
+            .record_timeline(page(
+                "https://x.com/xenovacom",
+                Some(4_000),
+                vec![
+                    old("other-old", "xenovacom", 100),
+                    old("other-new", "xenovacom", 1),
+                    old("parent", "xenovacom", 100),
+                ],
+            ))
+            .await
+            .unwrap();
+        let mut mine = old("mine-old", "me", 100);
+        mine["is_reply"] = true.into();
+        store
+            .record_timeline(page(
+                "https://x.com/me/with_replies",
+                Some(28),
+                vec![
+                    old("parent", "xenovacom", 100),
+                    mine,
+                    old("mine-plain", "me", 100),
+                ],
+            ))
+            .await
+            .unwrap();
+        store
+            .call(|conn| {
+                // Everything was first seen 100 days ago, and the "new" post twice.
+                let long_ago = Utc::now() - TimeDelta::days(100);
+                conn.execute("UPDATE posts SET first_seen_at = ?1", [long_ago])?;
+                conn.execute(
+                    "UPDATE posts SET first_seen_at = ?1 WHERE id = 'other-new'",
+                    [Utc::now() - TimeDelta::days(20)],
+                )?;
+                conn.execute(
+                    "INSERT INTO metric_snapshots (post_id, captured_at, views)
+                     VALUES ('other-new', ?1, 5), ('other-new', ?2, 9),
+                            ('mine-plain', ?1, 5), ('mine-plain', ?2, 9)",
+                    params![
+                        Utc::now() - TimeDelta::days(19),
+                        Utc::now() - TimeDelta::days(18)
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let pruned = store.prune(me()).await.unwrap();
+        assert_eq!(pruned.posts, 1);
+        let left: Vec<String> = store
+            .call(|conn| {
+                Ok(conn
+                    .prepare("SELECT id FROM posts ORDER BY id")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(left, ["mine-old", "mine-plain", "other-new", "parent"]);
+        // Past 14 days only the newest snapshot of another account's post is kept.
+        let snapshots: i64 = store
+            .call(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM metric_snapshots WHERE post_id = 'other-new'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(snapshots, 1);
+        let own_snapshots: i64 = store
+            .call(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM metric_snapshots WHERE post_id = 'mine-plain'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(own_snapshots, 3);
+    }
+}

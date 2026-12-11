@@ -1,5 +1,6 @@
 //! The post engine: turns incoming news into reviewed post drafts.
 
+pub mod authors;
 pub mod checks;
 pub mod dedupe;
 pub mod learn;

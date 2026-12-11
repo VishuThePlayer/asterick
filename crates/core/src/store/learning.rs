@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use super::{Store, StoreError};
+use super::{OwnHandle, Store, StoreError};
 
 /// Rule text longer than this is not a rule any more but an essay.
 pub const MAX_RULE_CHARS: usize = 140;
@@ -349,7 +349,7 @@ fn link_evidence(conn: &Connection, rule: i64, events: &[i64]) -> rusqlite::Resu
 
 impl Store {
     /// For the reply writer: `handle`'s best real replies by views, and the reply lessons in force.
-    pub async fn reply_examples(&self, handle: String) -> Result<String, StoreError> {
+    pub async fn reply_examples(&self, handle: OwnHandle) -> Result<String, StoreError> {
         self.call(move |conn| {
             let mut block = String::new();
             let mut statement = conn.prepare_cached(
@@ -358,12 +358,12 @@ impl Store {
                  JOIN metric_snapshots m ON m.rowid = (
                      SELECT rowid FROM metric_snapshots WHERE post_id = p.id
                      ORDER BY captured_at DESC LIMIT 1)
-                 WHERE p.handle = ?1 AND p.is_reply = 1 AND p.reply_to_handle IS NOT NULL
+                 WHERE p.handle = ?1 COLLATE NOCASE AND p.is_reply = 1 AND p.reply_to_handle IS NOT NULL
                    AND m.views IS NOT NULL
                  ORDER BY m.views DESC LIMIT ?2",
             )?;
             let best = statement
-                .query_map(params![handle, BEST_REPLIES], |row| {
+                .query_map(params![handle.as_str(), BEST_REPLIES], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,

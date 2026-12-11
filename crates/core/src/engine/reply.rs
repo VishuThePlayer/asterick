@@ -10,13 +10,15 @@ use super::dedupe::Corpus;
 use super::write::{WriteError, complete_json};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::model::{Message, ModelClient};
-use crate::store::{ReadPurpose, Store, StoreError};
-use crate::xlab::Post;
+use crate::store::{CandidateState, OwnHandle, ReadPurpose, Store, StoreError};
+use crate::xlab::{Post, Timeline};
 
 const REPLY: &str = include_str!("../../prompts/reply.md");
 const REPLY_TOKENS: u32 = 700;
 const EXISTING_REPLIES: usize = 8;
 const SEARCH_RESULTS: usize = 4;
+/// Posts with fewer replies than this have no thread worth a tab read.
+const THREAD_READ_FROM: u64 = 5;
 const INTENT_URL: &str = "https://x.com/intent/post";
 /// Stored posts a suggestion is compared with for copied wording.
 const COPY_WINDOW: TimeDelta = TimeDelta::days(30);
@@ -92,7 +94,7 @@ pub async fn suggest(
     model: &dyn ModelClient,
     bridge: &BridgeClient,
     store: &Store,
-    handle: &str,
+    handle: &OwnHandle,
     post_url: &str,
 ) -> Result<Suggestions, ReplyError> {
     let id = status_id(post_url).ok_or_else(|| ReplyError::NotAPost(post_url.to_owned()))?;
@@ -104,13 +106,61 @@ pub async fn suggest(
         .iter()
         .find(|post| post.id == id)
         .ok_or(ReplyError::PostMissing)?;
-    let others: Vec<&Post> = page
-        .posts
+    let others = thread_replies(&page, id);
+    generate(model, bridge, store, handle, post, &others).await
+}
+
+/// Replies for a post found by the reply loop. The thread is read only when the post has enough
+/// replies for there to be something to avoid repeating.
+pub async fn suggest_for_candidate(
+    model: &dyn ModelClient,
+    bridge: &BridgeClient,
+    store: &Store,
+    handle: &OwnHandle,
+    post_id: &str,
+) -> Result<Suggestions, ReplyError> {
+    let post = store
+        .candidate_post(post_id.to_owned())
+        .await?
+        .ok_or(ReplyError::PostMissing)?;
+    let others = if post
+        .replies
+        .is_some_and(|replies| replies >= THREAD_READ_FROM)
+    {
+        let url = format!("https://x.com/{}/status/{post_id}", post.handle);
+        let page = bridge
+            .read_timeline(XRead::by_user(ReadPurpose::ReplyThread), &url, 1, false)
+            .await?;
+        thread_replies(&page, post_id)
+    } else {
+        Vec::new()
+    };
+    let suggestions = generate(model, bridge, store, handle, &post, &others).await?;
+    store
+        .set_candidate_state(post_id.to_owned(), CandidateState::Suggested)
+        .await?;
+    Ok(suggestions)
+}
+
+/// `(handle, text)` of the replies already under the post.
+fn thread_replies(page: &Timeline, id: &str) -> Vec<(String, String)> {
+    page.posts
         .iter()
         .filter(|other| other.id != id && !other.text.is_empty())
         .take(EXISTING_REPLIES)
-        .collect();
+        .map(|other| (other.handle.clone(), other.text.clone()))
+        .collect()
+}
 
+async fn generate(
+    model: &dyn ModelClient,
+    bridge: &BridgeClient,
+    store: &Store,
+    handle: &OwnHandle,
+    post: &Post,
+    others: &[(String, String)],
+) -> Result<Suggestions, ReplyError> {
+    let id = post.id.as_str();
     // Context is a bonus: a failed search still leaves the post itself to reply to.
     let query: String = post
         .text
@@ -130,14 +180,14 @@ pub async fn suggest(
         "POST by @{}\n{}\n\nEXISTING REPLIES\n",
         post.handle, post.text
     );
-    for other in &others {
-        prompt.push_str(&["- @", &other.handle, ": ", &other.text, "\n"].concat());
+    for (other, text) in others {
+        prompt.push_str(&["- @", other, ": ", text, "\n"].concat());
     }
     prompt.push_str("\nCONTEXT FROM WEB SEARCH\n");
     for result in context.iter().take(SEARCH_RESULTS) {
         prompt.push_str(&["- ", &result.title, ": ", &result.snippet, "\n"].concat());
     }
-    let learned = store.reply_examples(handle.to_owned()).await?;
+    let learned = store.reply_examples(handle.clone()).await?;
     let system = if learned.is_empty() {
         REPLY.to_owned()
     } else {
@@ -208,7 +258,123 @@ fn status_id(url: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use async_trait::async_trait;
+    use chrono::Utc;
+    use futures_util::stream;
+    use serde_json::json;
+    use wiremock::matchers::{body_partial_json, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
     use super::*;
+    use crate::model::{ChatEvent, ChatRequest, ChatStream, FinishReason, ModelError};
+
+    struct Replier;
+
+    #[async_trait]
+    impl ModelClient for Replier {
+        async fn chat(&self, _request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            let reply = json!({"replies": [
+                {"kind": "question", "text": "does it still fall over on arm64 builds?"}
+            ]});
+            let events = [
+                Ok(ChatEvent::TextDelta(reply.to_string())),
+                Ok(ChatEvent::Done {
+                    finish: FinishReason::Stop,
+                    usage: None,
+                }),
+            ];
+            Ok(Box::pin(stream::iter(events)))
+        }
+    }
+
+    /// A store holding one fresh post with `replies` replies, and an extension that answers
+    /// searches and thread reads.
+    async fn setup(replies: u64) -> (Store, MockServer) {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .seed_authors(vec![("xenovacom", true)], "me".into())
+            .await
+            .unwrap();
+        let post = json!({
+            "id": "77", "handle": "xenovacom", "author": "Xenova",
+            "created_at": Utc::now() - TimeDelta::minutes(15), "text": "we shipped webgpu support",
+            "replies": replies, "reposts": 0, "likes": 4, "bookmarks": null, "views": 800,
+            "media_type": "none", "has_link": false, "is_repost": false, "is_reply": false,
+            "quoted_id": null, "is_ad": false
+        });
+        let page = serde_json::from_value(json!({
+            "page": "https://x.com/xenovacom", "captured_at": Utc::now(),
+            "profile_followers": 4000, "stopped_by_wall": false, "posts": [post],
+        }))
+        .unwrap();
+        store
+            .record_author_page(
+                "xenovacom".into(),
+                page,
+                "me".into(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
+
+        let server = MockServer::start().await;
+        let thread = json!({"captured_at": Utc::now(), "profile_followers": null,
+            "stopped_by_wall": false, "via": "page", "posts": []});
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"tool": "x_read_timeline"})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"text": thread.to_string(), "isError": false})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"tool": "web_search"})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"text": "[]", "isError": false})),
+            )
+            .mount(&server)
+            .await;
+        (store, server)
+    }
+
+    async fn thread_reads(server: &MockServer) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| String::from_utf8_lossy(&request.body).contains("x_read_timeline"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_post_with_few_replies_is_suggested_for_without_reading_x() {
+        let (store, server) = setup(4).await;
+        let bridge =
+            BridgeClient::new(reqwest::Client::new(), server.uri()).with_ledger(store.clone());
+        let suggestions = suggest_for_candidate(&Replier, &bridge, &store, &"me".into(), "77")
+            .await
+            .unwrap();
+        assert_eq!(suggestions.replies.len(), 1);
+        assert!(suggestions.replies[0].intent_url.contains("in_reply_to=77"));
+        assert_eq!(thread_reads(&server).await, 0);
+        assert_eq!(store.x_read_meter().await.unwrap().total, 0);
+        assert!(store.fresh_posts("me".into()).await.unwrap()[0].suggested);
+    }
+
+    #[tokio::test]
+    async fn a_post_with_five_replies_has_its_thread_read_once_for_the_user() {
+        let (store, server) = setup(5).await;
+        let bridge =
+            BridgeClient::new(reqwest::Client::new(), server.uri()).with_ledger(store.clone());
+        suggest_for_candidate(&Replier, &bridge, &store, &"me".into(), "77")
+            .await
+            .unwrap();
+        assert_eq!(thread_reads(&server).await, 1);
+        let meter = store.x_read_meter().await.unwrap();
+        assert_eq!((meter.total, meter.scheduled), (1, 0));
+    }
 
     #[test]
     fn reads_status_ids_from_post_links() {

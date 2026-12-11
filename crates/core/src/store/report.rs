@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::stats::median;
-use super::{Store, StoreError};
+use super::{OwnHandle, Store, StoreError};
 
 /// How far back the report looks.
 const DAYS: i64 = 28;
@@ -81,7 +81,7 @@ struct OwnPost {
 }
 
 impl Store {
-    pub async fn report(&self, handle: String) -> Result<Report, StoreError> {
+    pub async fn report(&self, handle: OwnHandle) -> Result<Report, StoreError> {
         self.call(move |conn| {
             let since = Utc::now() - TimeDelta::days(DAYS);
             let readings = readings_by_post(conn, &handle)?;
@@ -99,7 +99,7 @@ impl Store {
 
 fn own_posts(
     conn: &Connection,
-    handle: &str,
+    handle: &OwnHandle,
     since: DateTime<Utc>,
 ) -> rusqlite::Result<Vec<OwnPost>> {
     conn.prepare_cached(
@@ -107,7 +107,7 @@ fn own_posts(
          WHERE handle = ?1 COLLATE NOCASE AND is_repost = 0
            AND created_precision = 'exact' AND created_at >= ?2",
     )?
-    .query_map(params![handle, since], |row| {
+    .query_map(params![handle.as_str(), since], |row| {
         Ok(OwnPost {
             id: row.get(0)?,
             posted: row.get(1)?,
@@ -120,7 +120,7 @@ fn own_posts(
 
 fn readings_by_post(
     conn: &Connection,
-    handle: &str,
+    handle: &OwnHandle,
 ) -> rusqlite::Result<HashMap<String, Readings>> {
     let mut readings: HashMap<String, Readings> = HashMap::new();
     let mut statement = conn.prepare_cached(
@@ -128,7 +128,7 @@ fn readings_by_post(
          JOIN posts p ON p.id = m.post_id
          WHERE p.handle = ?1 COLLATE NOCASE AND m.views IS NOT NULL",
     )?;
-    for row in statement.query_map([handle], |row| {
+    for row in statement.query_map([handle.as_str()], |row| {
         Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, u64>(2)?))
     })? {
         let (post, captured, views) = row?;
@@ -169,7 +169,7 @@ fn kind_reports(posts: &[OwnPost], readings: &HashMap<String, Readings>) -> Vec<
 /// The follower count in the newest (`DESC`) or oldest (`ASC`) reading of the window.
 fn followers(
     conn: &Connection,
-    handle: &str,
+    handle: &OwnHandle,
     since: DateTime<Utc>,
     order: &str,
 ) -> rusqlite::Result<Option<i64>> {
@@ -179,7 +179,7 @@ fn followers(
              WHERE p.handle = ?1 COLLATE NOCASE AND m.followers_at IS NOT NULL
                AND m.captured_at >= ?2 ORDER BY m.captured_at {order} LIMIT 1"
         ),
-        params![handle, since],
+        params![handle.as_str(), since],
         |row| row.get(0),
     )
     .optional()

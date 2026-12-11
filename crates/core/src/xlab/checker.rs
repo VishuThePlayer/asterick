@@ -11,7 +11,9 @@ use serde::Serialize;
 use super::verify::{self, Outcome};
 use super::{Timeline, record_own_page};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
-use crate::store::{Attempt, AttemptState, DraftId, ReadPurpose, Schedule, Store, StoreError};
+use crate::store::{
+    Attempt, AttemptState, DraftId, OwnHandle, ReadPurpose, Schedule, Store, StoreError,
+};
 use crate::xlab::publish::PublishMode;
 
 /// When the first look happens after Post: long enough for the user to press it on X.
@@ -90,7 +92,7 @@ enum Read {
     Failed(Failure),
 }
 
-fn page_of(handle: &str, mode: PublishMode) -> String {
+fn page_of(handle: &OwnHandle, mode: PublishMode) -> String {
     match mode {
         PublishMode::Reply => format!("https://x.com/{handle}/with_replies"),
         PublishMode::Post | PublishMode::Quote => format!("https://x.com/{handle}"),
@@ -101,7 +103,7 @@ fn page_of(handle: &str, mode: PublishMode) -> String {
 /// certain match confirms the draft; a likely one is kept for the user to answer.
 pub async fn settle(
     store: &Store,
-    handle: &str,
+    handle: &OwnHandle,
     only: Option<DraftId>,
     since: Option<DateTime<Utc>>,
 ) -> Result<(), StoreError> {
@@ -114,7 +116,7 @@ pub async fn settle(
         }
         let found = store
             .own_candidates(
-                handle.to_owned(),
+                handle.clone(),
                 since.unwrap_or_else(|| claim.window_start()),
                 claim.wants_replies(),
             )
@@ -134,7 +136,7 @@ pub async fn settle(
 pub async fn check_due<R: TimelineReader>(
     store: &Store,
     reader: &R,
-    handle: &str,
+    handle: &OwnHandle,
     now: DateTime<Utc>,
 ) -> Result<(), StoreError> {
     if store.due_attempts(now).await?.is_empty() {
@@ -290,15 +292,11 @@ pub struct Preview {
 }
 
 /// What each approved draft would be matched with, from stored posts alone: no read, no write.
-pub async fn preview(store: &Store, handle: &str) -> Result<Vec<Preview>, StoreError> {
+pub async fn preview(store: &Store, handle: &OwnHandle) -> Result<Vec<Preview>, StoreError> {
     let mut rows = Vec::new();
     for claim in store.approved_claims().await? {
         let found = store
-            .own_candidates(
-                handle.to_owned(),
-                claim.window_start(),
-                claim.wants_replies(),
-            )
+            .own_candidates(handle.clone(), claim.window_start(), claim.wants_replies())
             .await?;
         let verdict = verify::judge(
             &claim.text,
@@ -338,7 +336,7 @@ pub enum RehearseError {
 pub async fn rehearse<R: TimelineReader>(
     store: &Store,
     reader: &R,
-    handle: &str,
+    handle: &OwnHandle,
     draft: DraftId,
     since: Option<DateTime<Utc>>,
 ) -> Result<Rehearsal, RehearseError> {
@@ -346,7 +344,7 @@ pub async fn rehearse<R: TimelineReader>(
     let timeline = reader.read(&page_of(handle, claim.mode), true).await?;
     let via = timeline.via.clone();
     let verdict = store
-        .rehearse(timeline, claim, handle.to_owned(), since)
+        .rehearse(timeline, claim, handle.clone(), since)
         .await?;
     Ok(Rehearsal {
         preview: Preview {
@@ -455,13 +453,13 @@ mod tests {
             (TimeDelta::minutes(9), 3),
             (TimeDelta::minutes(10), 4),
         ] {
-            check_due(&store, &reader, "me", started + offset)
+            check_due(&store, &reader, &"me".into(), started + offset)
                 .await
                 .unwrap();
             assert_eq!(reader.reads(), reads, "at {offset}");
         }
         assert_eq!(stage(&store, id).await, Stage::Unseen);
-        check_due(&store, &reader, "me", started + TimeDelta::hours(1))
+        check_due(&store, &reader, &"me".into(), started + TimeDelta::hours(1))
             .await
             .unwrap();
         assert_eq!(reader.reads(), 4);
@@ -482,9 +480,14 @@ mod tests {
         let id = sent(&store, started).await;
         let reader = Script::new(vec![Ok(timeline(&[("99", TEXT)], Some("html")))]);
 
-        check_due(&store, &reader, "me", started + TimeDelta::seconds(20))
-            .await
-            .unwrap();
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            started + TimeDelta::seconds(20),
+        )
+        .await
+        .unwrap();
         let draft = store.draft(id).await.unwrap();
         assert_eq!(draft.status, DraftStatus::Posted);
         assert_eq!(draft.stage, Stage::Posted);
@@ -502,15 +505,25 @@ mod tests {
             tool_error("fast path unavailable: redirected to a login page"),
         ]);
 
-        check_due(&store, &reader, "me", started + TimeDelta::seconds(20))
-            .await
-            .unwrap();
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            started + TimeDelta::seconds(20),
+        )
+        .await
+        .unwrap();
         let info = store.draft(id).await.unwrap().publish.unwrap();
         assert_eq!(info.last_error.as_deref(), Some("signed_out"));
         assert_eq!(stage(&store, id).await, Stage::Posting);
-        check_due(&store, &reader, "me", started + TimeDelta::seconds(60))
-            .await
-            .unwrap();
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            started + TimeDelta::seconds(60),
+        )
+        .await
+        .unwrap();
         assert_eq!(stage(&store, id).await, Stage::Unseen);
         assert_eq!(reader.reads(), 2);
     }
@@ -525,16 +538,28 @@ mod tests {
         )]);
 
         let first = started + TimeDelta::seconds(20);
-        check_due(&store, &reader, "me", first).await.unwrap();
+        check_due(&store, &reader, &"me".into(), first)
+            .await
+            .unwrap();
         let info = store.draft(id).await.unwrap().publish.unwrap();
         assert_eq!((info.checks, info.last_error.as_deref()), (0, Some("busy")));
-        check_due(&store, &reader, "me", first + TimeDelta::seconds(39))
-            .await
-            .unwrap();
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            first + TimeDelta::seconds(39),
+        )
+        .await
+        .unwrap();
         assert_eq!(reader.reads(), 1);
-        check_due(&store, &reader, "me", first + TimeDelta::seconds(40))
-            .await
-            .unwrap();
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            first + TimeDelta::seconds(40),
+        )
+        .await
+        .unwrap();
         assert_eq!(reader.reads(), 2);
         assert_eq!(store.draft(id).await.unwrap().publish.unwrap().checks, 1);
     }
@@ -548,9 +573,14 @@ mod tests {
             "fast path unavailable: no posts in the page HTML",
         )]);
 
-        check_due(&store, &reader, "me", started + TimeDelta::seconds(20))
-            .await
-            .unwrap();
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            started + TimeDelta::seconds(20),
+        )
+        .await
+        .unwrap();
         assert_eq!(stage(&store, id).await, Stage::Posting);
         for offset in [
             TimeDelta::minutes(2),
@@ -558,7 +588,7 @@ mod tests {
             TimeDelta::minutes(10),
             TimeDelta::hours(2),
         ] {
-            check_due(&store, &reader, "me", started + offset)
+            check_due(&store, &reader, &"me".into(), started + offset)
                 .await
                 .unwrap();
         }
@@ -574,15 +604,20 @@ mod tests {
         let id = sent(&store, started).await;
         let reader = Script::new(vec![Ok(timeline(&[], Some("page")))]);
 
-        check_due(&store, &reader, "me", started + TimeDelta::seconds(20))
-            .await
-            .unwrap();
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            started + TimeDelta::seconds(20),
+        )
+        .await
+        .unwrap();
         for offset in [
             TimeDelta::minutes(3),
             TimeDelta::minutes(10),
             TimeDelta::hours(2),
         ] {
-            check_due(&store, &reader, "me", started + offset)
+            check_due(&store, &reader, &"me".into(), started + offset)
                 .await
                 .unwrap();
         }
@@ -597,9 +632,14 @@ mod tests {
         let id = sent(&store, started).await;
         let reader = Script::new(vec![Ok(timeline(&[("99", TEXT)], Some("html")))]);
 
-        check_due(&store, &reader, "me", started + TimeDelta::seconds(20))
-            .await
-            .unwrap();
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            started + TimeDelta::seconds(20),
+        )
+        .await
+        .unwrap();
         let confirmed = Utc::now();
         assert_eq!(store.draft(id).await.unwrap().stage, Stage::Posted);
         for offset in [
@@ -609,7 +649,7 @@ mod tests {
             TimeDelta::minutes(125),
             TimeDelta::hours(5),
         ] {
-            check_due(&store, &reader, "me", confirmed + offset)
+            check_due(&store, &reader, &"me".into(), confirmed + offset)
                 .await
                 .unwrap();
         }
@@ -629,7 +669,7 @@ mod tests {
             .await
             .unwrap();
 
-        let rows = preview(&store, "me").await.unwrap();
+        let rows = preview(&store, &"me".into()).await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].post_id.as_deref(), Some("77"));
         assert_eq!(rows[0].result, Outcome::Confirmed);

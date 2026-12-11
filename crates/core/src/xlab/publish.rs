@@ -206,6 +206,29 @@ impl<C: Composer> Publisher for ComposerPublisher<C> {
     }
 }
 
+/// Opens X's composer with a reply to `status` written in it, for text the user picked from
+/// reply suggestions. They press Post there; falls back to the intent link like a draft does.
+pub async fn compose_reply<C: Composer>(
+    composer: &C,
+    status: &str,
+    text: &str,
+) -> Result<Published, PublishError> {
+    let length = text.chars().count();
+    if length > MAX_CHARS {
+        return Err(PublishError::TooLong { length });
+    }
+    let intent_url =
+        url::Url::parse_with_params(INTENT_URL, [("text", text), ("in_reply_to", status)])?.into();
+    let request = json!({ "text": text, "mode": "reply", "in_reply_to": status });
+    Ok(match composer.compose(request).await {
+        Some(opened) if opened.ok => Published::OpenedOnX {
+            gif_attached: opened.gif_attached,
+            note: opened.note,
+        },
+        _ => Published::AwaitingUser { intent_url },
+    })
+}
+
 /// The status id in a link to an X post.
 pub(crate) fn x_status_id(url: &str) -> Option<&str> {
     let is_x = url.starts_with("https://x.com/") || url.starts_with("https://twitter.com/");

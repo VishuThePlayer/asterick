@@ -41,7 +41,7 @@ const X_READ_SPACING: Duration = Duration::from_secs(32);
 
 /// Reads nobody pressed a button for stop at this many in 24 hours, so they cannot use up what
 /// the user's own reads need.
-const SCHEDULED_READS_PER_DAY: u32 = 70;
+pub const SCHEDULED_READS_PER_DAY: u32 = 70;
 /// No X read at all, whoever asked, past this many in 24 hours.
 pub const READS_PER_DAY: u32 = 85;
 
@@ -276,6 +276,14 @@ impl BridgeClient {
     }
 }
 
+impl BridgeError {
+    /// X sent the browser to its login page.
+    #[must_use]
+    pub fn is_wall(&self) -> bool {
+        matches!(self, Self::Tool(text) if text.contains("login"))
+    }
+}
+
 /// How a read ended, for the ledger.
 fn outcome_of(result: &Result<Timeline, BridgeError>, fast_only: bool) -> ReadOutcome {
     match result {
@@ -283,7 +291,7 @@ fn outcome_of(result: &Result<Timeline, BridgeError>, fast_only: bool) -> ReadOu
         Ok(_) => ReadOutcome::Ok,
         Err(BridgeError::Transport(_)) => ReadOutcome::BridgeDown,
         Err(BridgeError::Tool(text)) if text.starts_with("Too many X reads") => ReadOutcome::Busy,
-        Err(BridgeError::Tool(text)) if text.contains("login") => ReadOutcome::Wall,
+        Err(error) if error.is_wall() => ReadOutcome::Wall,
         Err(BridgeError::Tool(_)) if fast_only => ReadOutcome::NoFastPath,
         Err(BridgeError::Tool(_) | BridgeError::Decode(_)) => ReadOutcome::Error,
         Err(BridgeError::OverBudget(_)) => ReadOutcome::OverBudget,

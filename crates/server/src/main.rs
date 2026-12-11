@@ -2,6 +2,7 @@ mod config;
 mod error;
 mod jobs_proxy;
 mod learning_sync;
+mod replies;
 mod routes;
 mod scheduler;
 mod system;
@@ -14,8 +15,9 @@ use anyhow::Context;
 use asterick_core::agent::Agent;
 use asterick_core::bridge::BridgeClient;
 use asterick_core::context::Budget;
+use asterick_core::engine::authors::{self, Schedule};
 use asterick_core::model::{GatedModel, ModelClient, OpenAiClient};
-use asterick_core::store::Store;
+use asterick_core::store::{OwnHandle, Store};
 use asterick_core::tools::{
     DraftStory, Drafts, NewsTop, PostStats, ReadWebPage, RememberRule, SaveDraft, ToolRegistry,
     WebSearch, XReadTimeline,
@@ -72,7 +74,19 @@ async fn main() -> anyhow::Result<()> {
     // never moves the page a chat is reading.
     let bridge =
         BridgeClient::new(http.clone(), config.comma.endpoint.as_str()).with_ledger(store.clone());
-    let checker = start_x_loops(&config, &store, &http, bridge.named("asterick-auto"));
+    let own_handle = OwnHandle::from(config.x.handle.as_str());
+    let schedule = config.reply_first.schedule()?;
+    if authors::seed(&store, &own_handle).await? {
+        tracing::info!("listed the first accounts to watch");
+    }
+    let checker = start_x_loops(
+        &config,
+        &store,
+        &http,
+        bridge.named("asterick-auto"),
+        &own_handle,
+        schedule,
+    );
 
     // Every caller shares one gate: one generation at a time, with a pause after each that
     // follows the GPU's temperature.
@@ -100,18 +114,19 @@ async fn main() -> anyhow::Result<()> {
     let sync = LearningSync::new(
         store.clone(),
         model.clone(),
-        config.x.handle.clone(),
+        own_handle.clone(),
         gated.watch(),
     )
     .await?;
     tokio::spawn(sync.clone().run_schedule());
-    let (agent, x_agent) = agents(&config, &model, &store, &bridge, &http);
+    let (agent, x_agent) = agents(&config, &own_handle, &model, &store, &bridge, &http);
     let app = routes::router(
         AppState {
             agent: Arc::new(agent),
             x_agent: Arc::new(x_agent),
             publisher: Arc::new(ComposerPublisher::new(bridge.clone())),
-            handle: config.x.handle.as_str().into(),
+            handle: own_handle.clone(),
+            reply_schedule: schedule,
             bridge,
             http,
             model_url: config.model.base_url.as_str().into(),
@@ -141,12 +156,14 @@ fn start_x_loops(
     store: &Store,
     http: &reqwest::Client,
     background: BridgeClient,
+    handle: &OwnHandle,
+    schedule: Schedule,
 ) -> Arc<Notify> {
     if let Some(every) = config.x.refresh_every() {
         tokio::spawn(scheduler::own_posts_loop(
             background.clone(),
             store.clone(),
-            config.x.handle.clone(),
+            handle.clone(),
             every,
         ));
     }
@@ -154,13 +171,20 @@ fn start_x_loops(
     tokio::spawn(scheduler::verify_loop(
         background.clone(),
         store.clone(),
-        config.x.handle.clone(),
+        handle.clone(),
         checker.clone(),
+    ));
+    tokio::spawn(scheduler::reply_loop(
+        background.clone(),
+        store.clone(),
+        handle.clone(),
+        schedule,
     ));
     tokio::spawn(scheduler::ingest_loop(
         store.clone(),
         http.clone(),
         background,
+        handle.clone(),
         config.engine.sources(),
     ));
     checker
@@ -176,6 +200,7 @@ fn model_origin(base_url: &str) -> &str {
 /// prompts.
 fn agents(
     config: &Config,
+    handle: &OwnHandle,
     model: &Arc<dyn ModelClient>,
     store: &Store,
     bridge: &BridgeClient,
@@ -198,10 +223,7 @@ fn agents(
         store.clone(),
     )));
     x_tools.register(Arc::new(Drafts::new(store.clone())));
-    x_tools.register(Arc::new(PostStats::new(
-        store.clone(),
-        config.x.handle.clone(),
-    )));
+    x_tools.register(Arc::new(PostStats::new(store.clone(), handle.clone())));
     x_tools.register(Arc::new(RememberRule::new(store.clone())));
 
     let budget = Budget {

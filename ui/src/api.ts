@@ -130,6 +130,54 @@ export type ReplySuggestions = {
   rejected: { text: string; reason: string }[];
 };
 
+/** A post by a watched account that is still young enough for a reply to be seen. */
+export type FreshPost = {
+  id: string;
+  handle: string;
+  text: string;
+  posted_at: string;
+  /** When the post turns 2 hours old. */
+  expires_at: string;
+  views: number | null;
+  replies: number | null;
+  followers: number | null;
+  suggested: boolean;
+  /** The user's own replies to this author. */
+  replies_sent: number;
+  median_views: number | null;
+  max_views: number | null;
+};
+
+export type AuthorStatus = "active" | "candidate" | "suggested" | "out_of_band" | "unreadable";
+
+export type Author = {
+  handle: string;
+  status: AuthorStatus;
+  pinned: boolean;
+  followers: number | null;
+  /** Why the account is out of band or unreadable. */
+  note: string | null;
+  last_read_at: string | null;
+  last_error: string | null;
+  replies_sent: number;
+  median_views: number | null;
+  max_views: number | null;
+};
+
+export type SuggestedAuthor = { handle: string; reason: string };
+
+export type ReplyLoop = {
+  on: boolean;
+  pause: { state: "running" } | { state: "until"; until: string } | { state: "until_resumed" };
+  window: string;
+  cadence_minutes: number;
+  reads: { total: number; scheduled: number; in_tab: number; walls: number };
+  read_limit: number;
+  scheduled_limit: number;
+};
+
+export type Authors = { authors: Author[]; suggested: SuggestedAuthor[]; reply_loop: ReplyLoop };
+
 export type SessionKind = "chat" | "x_manager";
 
 export type SessionSummary = { id: number; created_at: string; title: string | null; kind?: SessionKind };
@@ -280,10 +328,9 @@ const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
 /** Comma opened the composer itself, or the user has to open X's compose link. */
-export type Publication = { attempt: PublishInfo | null } & (
-  | { kind: "awaiting_user"; intent_url: string }
-  | { kind: "opened_on_x"; gif_attached: boolean; note: string }
-);
+export type ComposeResult = { kind: "awaiting_user"; intent_url: string } | { kind: "opened_on_x"; gif_attached: boolean; note: string };
+
+export type Publication = { attempt: PublishInfo | null } & ComposeResult;
 
 export const api = {
   sessions: () => request<SessionSummary[]>("/api/sessions"),
@@ -320,6 +367,20 @@ export const api = {
   draftQuote: (storyId: number) => post<EngineReport>(`/api/engine/stories/${storyId}/quote`),
   xReport: () => request<XReport>("/api/x/report"),
   suggestReplies: (url: string) => post<ReplySuggestions>("/api/replies/suggest", { url }),
+  freshPosts: () => request<FreshPost[]>("/api/replies/candidates"),
+  suggestForFresh: (id: string) => post<ReplySuggestions>(`/api/replies/candidates/${id}/suggest`),
+  /** Drafts quotes of a fresh post into the Queue. */
+  quoteFresh: (id: string) => post<EngineReport>(`/api/replies/candidates/${id}/quote`),
+  dismissFresh: (id: string) => post<null>(`/api/replies/candidates/${id}/dismiss`),
+  /** Opens X's composer with the reply written in it; the user presses Post there. */
+  composeReply: (postId: string, text: string) => post<ComposeResult>("/api/replies/compose", { post_id: postId, text }),
+  authors: () => request<Authors>("/api/authors"),
+  addAuthor: (handle: string) => post<string>("/api/authors", { handle }),
+  removeAuthor: (handle: string) => request<null>(`/api/authors/${encodeURIComponent(handle)}`, { method: "DELETE" }),
+  pinAuthor: (handle: string, pinned: boolean) =>
+    request<null>(`/api/authors/${encodeURIComponent(handle)}/pin`, { method: "PUT", body: JSON.stringify({ pinned }) }),
+  switchReplyLoop: (on: boolean) => request<null>("/api/replies/loop", { method: "PUT", body: JSON.stringify({ on }) }),
+  resumeReplyLoop: () => post<null>("/api/replies/loop/resume"),
   learningSync: () => request<SyncStatus>("/api/learning/sync"),
   learnNow: () => post<SyncStatus>("/api/learning/sync"),
   setLearningSchedule: (schedule: { auto: boolean; every_minutes: number }) =>

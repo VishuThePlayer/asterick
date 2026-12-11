@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asterick_core::bridge::{BridgeClient, BridgeError, XRead};
+use asterick_core::engine::authors::{self, Idle, Schedule, Step};
 use asterick_core::engine::news::FetchError;
-use asterick_core::engine::news::{self, Source};
+use asterick_core::engine::news::{self, Source, SourceKind};
 use asterick_core::engine::pipeline::{self, PipelineError};
 use asterick_core::model::{Labelled, Lane, ModelClient};
-use asterick_core::store::{DRAFT_SHELF_LIFE, ReadPurpose, Store, StoreError};
+use asterick_core::store::{DRAFT_SHELF_LIFE, OwnHandle, ReadPurpose, Store, StoreError};
 use asterick_core::xlab::{self, checker};
 use chrono::Utc;
 use tokio::sync::Notify;
@@ -22,12 +23,14 @@ const MAX_WAITING_DRAFTS: usize = 6;
 const VERIFY_TICK: Duration = Duration::from_secs(5);
 /// A failed source is tried again soon rather than after its full interval.
 const RETRY_AFTER: Duration = Duration::from_mins(5);
+const PRUNE_EVERY: Duration = Duration::from_hours(24);
 
 /// Fetches each source when it falls due, one at a time.
 pub async fn ingest_loop(
     store: Store,
     http: reqwest::Client,
     bridge: BridgeClient,
+    own: OwnHandle,
     sources: Vec<Source>,
 ) {
     let mut ticker = tokio::time::interval(TICK);
@@ -41,18 +44,18 @@ pub async fn ingest_loop(
                 continue;
             }
             *due = Instant::now() + source.every;
-            match ingest(&store, &http, &bridge, source).await {
+            match ingest(&store, &http, &bridge, &own, source).await {
                 Ok(new) => tracing::info!(source = source.label(), new, "ingested news"),
                 Err(error) => {
                     tracing::warn!(source = source.label(), %error, "ingest failed");
-                    // Trying X again soon after a wall, or with the day's budget spent, only
-                    // makes both worse.
-                    if !matches!(
-                        error,
-                        IngestError::Fetch(
-                            FetchError::XWall | FetchError::Bridge(BridgeError::OverBudget(_))
+                    // Trying X again soon after a wall, a refused read or a miss of the tab-free
+                    // read only spends more reads. Only a bridge that is down is worth retrying.
+                    if source.kind != SourceKind::X
+                        || matches!(
+                            error,
+                            IngestError::Fetch(FetchError::Bridge(BridgeError::Transport(_)))
                         )
-                    ) {
+                    {
                         *due = Instant::now() + RETRY_AFTER.min(source.every);
                     }
                 }
@@ -73,10 +76,26 @@ async fn ingest(
     store: &Store,
     http: &reqwest::Client,
     bridge: &BridgeClient,
+    own: &OwnHandle,
     source: &Source,
 ) -> Result<usize, IngestError> {
-    let items = news::fetch(http, bridge, source).await?;
-    Ok(store.record_news(items).await?)
+    let fetched = news::fetch(http, bridge, source).await?;
+    if !fetched.reposted.is_empty() {
+        let account = source
+            .url
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default();
+        store
+            .suggest_authors(
+                fetched.reposted,
+                format!("reposted by @{account}"),
+                own.clone(),
+            )
+            .await?;
+    }
+    Ok(store.record_news(fetched.items).await?)
 }
 
 /// Drafts one story per interval. One at a time on purpose: back-to-back local generation
@@ -119,7 +138,12 @@ pub async fn engine_loop(
 }
 
 /// Re-reads the user's profile on an interval so every post gets views at several ages.
-pub async fn own_posts_loop(bridge: BridgeClient, store: Store, handle: String, every: Duration) {
+pub async fn own_posts_loop(
+    bridge: BridgeClient,
+    store: Store,
+    handle: OwnHandle,
+    every: Duration,
+) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -139,7 +163,7 @@ pub async fn own_posts_loop(bridge: BridgeClient, store: Store, handle: String, 
 
 /// Looks for the posts the user sent to X's composer: wakes every few seconds, or when a route
 /// asks, and reads X once for everything that is due.
-pub async fn verify_loop(bridge: BridgeClient, store: Store, handle: String, wake: Arc<Notify>) {
+pub async fn verify_loop(bridge: BridgeClient, store: Store, handle: OwnHandle, wake: Arc<Notify>) {
     loop {
         tokio::select! {
             () = tokio::time::sleep(VERIFY_TICK) => {}
@@ -147,6 +171,47 @@ pub async fn verify_loop(bridge: BridgeClient, store: Store, handle: String, wak
         }
         if let Err(error) = checker::check_due(&store, &bridge, &handle, Utc::now()).await {
             tracing::warn!(%error, "checking for sent posts failed");
+        }
+    }
+}
+
+/// Reads the watched accounts one at a time inside the user's active hours, and keeps the fresh
+/// posts it finds. Cleans out old data once a day.
+pub async fn reply_loop(bridge: BridgeClient, store: Store, own: OwnHandle, schedule: Schedule) {
+    let mut ticker = tokio::time::interval(TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut last_prune: Option<Instant> = None;
+    loop {
+        ticker.tick().await;
+        if last_prune.is_none_or(|at| at.elapsed() >= PRUNE_EVERY) {
+            last_prune = Some(Instant::now());
+            match store.prune(own.clone()).await {
+                Ok(pruned) => tracing::info!(?pruned, "cleaned out old posts"),
+                Err(error) => tracing::warn!(%error, "cleaning out old posts failed"),
+            }
+        }
+        match authors::read_next(&bridge, &store, &own, &schedule, Utc::now()).await {
+            Ok(Step::Read { handle, found }) => tracing::info!(
+                account = handle,
+                posts = found.posts,
+                new_candidates = found.new_candidates,
+                out_of_band = found.out_of_band,
+                "read a watched account"
+            ),
+            Ok(Step::Walled(handle)) => {
+                tracing::warn!(
+                    account = handle,
+                    "X showed a wall; the reply loop is paused"
+                );
+            }
+            Ok(Step::Failed { handle, reason }) => {
+                tracing::warn!(account = handle, reason, "reading a watched account failed");
+            }
+            Ok(Step::Idle(Idle::OverBudget)) => {
+                tracing::debug!("reply reads wait: the day's budget is used");
+            }
+            Ok(Step::Idle(_)) => {}
+            Err(error) => tracing::warn!(%error, "the reply loop failed"),
         }
     }
 }

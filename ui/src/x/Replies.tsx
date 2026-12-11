@@ -8,6 +8,8 @@ import { count } from "../format";
 import { Button, buttonClass } from "../ui/Button";
 import { Input, Textarea } from "../ui/Field";
 import { Chip } from "../ui/Chip";
+import { Authors } from "./Authors";
+import { FreshPosts } from "./FreshPosts";
 
 const KIND_LABEL: Record<string, string> = {
   add: "Adds a detail",
@@ -26,6 +28,7 @@ export function Replies() {
 
   return (
     <ScrollPage>
+      <FreshPosts />
       <p className="quiet">Your best numbers came from replies under big posts. Paste one, pick a reply, send it from X.</p>
       <form className="reply-form" onSubmit={submit}>
         <Input value={url} aria-label="Post link" placeholder="https://x.com/someone/status/…" onChange={(event) => setUrl(event.target.value)} />
@@ -50,6 +53,7 @@ export function Replies() {
           {suggest.data.replies.length === 0 && <p className="quiet">Every option broke the house rules. Try again.</p>}
         </>
       )}
+      <Authors />
     </ScrollPage>
   );
 }
