@@ -253,6 +253,12 @@ async function optional<T>(load: Promise<T>, fallback: T): Promise<T> {
 const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
+/** Comma opened the composer itself, or the user has to open X's compose link. */
+export type Publication = { attempt: PublishInfo | null } & (
+  | { kind: "awaiting_user"; intent_url: string }
+  | { kind: "opened_on_x"; gif_attached: boolean; note: string }
+);
+
 export const api = {
   sessions: () => request<SessionSummary[]>("/api/sessions"),
   createSession: () => post<number>("/api/sessions"),
@@ -267,7 +273,7 @@ export const api = {
   approve: (id: number, text: string) => post<null>(`/api/drafts/${id}/approve`, { text }),
   reject: (id: number, reason?: string) => post<null>(`/api/drafts/${id}/reject`, reason ? { reason } : undefined),
   publish: (id: number, mode: PublishMode = "post") =>
-    post<{ kind: "awaiting_user"; intent_url: string; attempt: PublishInfo | null }>(`/api/drafts/${id}/publish`, { mode }),
+    post<Publication>(`/api/drafts/${id}/publish`, { mode }),
   /** Asks the server to look for the post now. */
   verify: (id: number) => post<Draft>(`/api/drafts/${id}/verify`),
   /** The post's link or status id is optional; without one the draft is closed but has no metrics. */

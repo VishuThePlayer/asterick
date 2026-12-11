@@ -95,7 +95,7 @@ impl BridgeClient {
     /// Runs `tool` in the user's browser and returns its text output as is.
     pub async fn call_text(&self, tool: &str, args: Value) -> Result<String, BridgeError> {
         // Holding the lock across the call queues concurrent X reads behind each other.
-        let mut last_x_read = if tool.starts_with("x_") {
+        let mut last_x_read = if tool == "x_read_timeline" {
             let mut last = self.last_x_read.lock().await;
             if let Some(at) = *last {
                 tokio::time::sleep_until(at + X_READ_SPACING).await;

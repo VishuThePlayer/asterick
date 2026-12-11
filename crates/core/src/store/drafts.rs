@@ -295,17 +295,19 @@ impl Store {
     pub async fn approved_draft(&self, id: DraftId) -> Result<ApprovedDraft, StoreError> {
         self.call(move |conn| {
             require_status(conn, id, DraftStatus::Approved)?;
-            let (text, source_url) = conn.query_row(
+            let (text, source_url, gif_query) = conn.query_row(
                 "SELECT d.text,
-                        (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1)
+                        (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
+                        CASE WHEN d.media_kind = 'gif' THEN NULLIF(TRIM(d.media_query), '') END
                  FROM drafts d WHERE d.id = ?1",
                 [id.0],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
             Ok(ApprovedDraft {
                 id,
                 text,
                 source_url,
+                gif_query,
             })
         })
         .await
