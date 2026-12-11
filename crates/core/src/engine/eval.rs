@@ -19,7 +19,7 @@ use crate::skills::SkillLibrary;
 use crate::store::{EvalCase, Finished, OwnHandle, SET_VERSION, Store, StoreError};
 
 const JUDGE: &str = include_str!("../../prompts/judge.md");
-const JUDGE_TOKENS: u32 = 300;
+const JUDGE_TOKENS: u32 = 1_200;
 const REVIEW_TOKENS: u32 = 1_500;
 /// Fewer decided pairs than this prove nothing.
 pub const MIN_DECIDED: usize = 20;

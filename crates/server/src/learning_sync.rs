@@ -235,6 +235,9 @@ impl LearningSync {
                     match self.start(SyncTrigger::Auto).await {
                         Ok(true) => {}
                         Ok(false) => {
+                            // `start` just announced a change itself; wait for the next one (the
+                            // queued run ending), or this spins while that run cannot start.
+                            changes.borrow_and_update();
                             let _ = changes.changed().await;
                         }
                         Err(error) => {
