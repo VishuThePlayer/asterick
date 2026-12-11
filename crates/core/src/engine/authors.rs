@@ -29,9 +29,8 @@ const SEEDS: [(&str, bool); 16] = [
     ("tom_doerr", false),
 ];
 
-/// Scheduled reads the reply loop may use in a day: what is left of the scheduled limit after the
-/// user's own profile (8) and the four X news sources (24).
-const REPLY_READS_PER_DAY: i64 = 38;
+/// Scheduled reads the reply loop may use in a day, out of the scheduled ceiling.
+const REPLY_READS_PER_DAY: i64 = 1_000;
 const SLOWER_BY: TimeDelta = TimeDelta::minutes(15);
 /// A failed read is tried again after this, not on the next tick.
 const RETRY_AFTER: TimeDelta = TimeDelta::minutes(10);
@@ -248,12 +247,13 @@ mod tests {
     }
 
     #[test]
-    fn five_accounts_every_90_minutes_fit_and_more_stretch_the_cadence() {
+    fn accounts_keep_their_cadence_until_the_budget_and_past_it_stretch() {
         let schedule = schedule();
-        // 5 accounts x 7 reads in a 10 hour window.
+        // 7 reads each in a 10 hour window; the budget is 1,000 reads.
         assert_eq!(schedule.cadence_for(5), TimeDelta::minutes(90));
         assert_eq!(schedule.cadence_for(0), TimeDelta::minutes(90));
-        assert!(schedule.cadence_for(8) > TimeDelta::minutes(90));
+        assert_eq!(schedule.cadence_for(100), TimeDelta::minutes(90));
+        assert!(schedule.cadence_for(200) > TimeDelta::minutes(90));
     }
 
     #[test]

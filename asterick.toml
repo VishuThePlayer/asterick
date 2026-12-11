@@ -208,7 +208,8 @@ every_minutes = 240
 
 # The reply loop reads the accounts pinned on /x/replies for fresh posts to answer, all day, aiming at
 # every 2 hours per account; it stretches the gap to stay inside its share of the read budget
-# (Asterick stops scheduled X reads at 70 a day and every read at 85).
+# (reads are spaced 32 s apart; the daily ceilings of 1,200 scheduled and 1,500 in all only stop
+# a runaway loop).
 [reply_first]
 cadence_minutes = 120
 window_start = "00:00"

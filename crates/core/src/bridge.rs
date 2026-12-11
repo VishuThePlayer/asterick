@@ -39,11 +39,12 @@ const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// The extension spaces X reads 30 s apart; a little slack avoids queueing there.
 const X_READ_SPACING: Duration = Duration::from_secs(32);
 
-/// Reads nobody pressed a button for stop at this many in 24 hours, so they cannot use up what
-/// the user's own reads need.
-pub const SCHEDULED_READS_PER_DAY: u32 = 70;
+/// The user lifted the daily read budget on 2026-12-12: the 32 s spacing between reads is the real
+/// pace (at most about 2,700 a day). These ceilings only stop a runaway loop from reading all day.
+/// Reads nobody pressed a button for stop at this many in 24 hours, leaving room for the user's own.
+pub const SCHEDULED_READS_PER_DAY: u32 = 1_200;
 /// No X read at all, whoever asked, past this many in 24 hours.
-pub const READS_PER_DAY: u32 = 85;
+pub const READS_PER_DAY: u32 = 1_500;
 
 /// Why an X read is made and who asked for it. Reads the user asked for go ahead of scheduled
 /// ones and may use the budget they leave.
@@ -378,7 +379,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scheduled_reads_stop_at_70_but_the_users_do_not() {
+    async fn scheduled_reads_stop_at_their_ceiling_but_the_users_do_not() {
         let server = extension(TIMELINE, false).await;
         let store = Store::open_in_memory().unwrap();
         log(&store, false, SCHEDULED_READS_PER_DAY).await;
@@ -425,7 +426,7 @@ mod tests {
         let Err(BridgeError::OverBudget(message)) = read else {
             panic!("the read was not refused");
         };
-        assert!(message.contains("85"), "{message}");
+        assert!(message.contains(&READS_PER_DAY.to_string()), "{message}");
         assert_eq!(server.received_requests().await.unwrap().len(), 0);
     }
 
