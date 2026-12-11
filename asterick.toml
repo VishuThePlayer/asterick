@@ -41,6 +41,14 @@ timeout_seconds = 60
 [providers.privacy]
 job_data_to_cloud = true
 
+# Relay (C:\coding\relay), the local endpoint in front of Gemini, Groq and Claude. It holds the keys,
+# so there is none here. Route steps read "relay:<route or target>", e.g. "relay:smart" or
+# "relay:claude:sonnet". It counts as cloud for the privacy rule. If Relay is not running the call
+# fails at once and the next step is tried; Asterick never starts it.
+[providers.relay]
+base_url = "http://127.0.0.1:8799/v1"
+caller = "asterick"
+
 [providers.groq]
 key_env = "GROQ_API_KEY"
 base_url = "https://api.groq.com/openai/v1"
@@ -64,14 +72,14 @@ chat = ["glm"]
 post = ["glm"]
 learn = ["glm"]
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
-reply = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"]
-quote = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"]
+reply = ["relay:fast", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
+quote = ["relay:fast", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
 # Public posts only: the voice profile, the offline test's judge and, later, the autopilot's second reader.
-study = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
+study = ["relay:smart", "gemini:gemini-3.5-flash", "glm"]
 # Job engine kinds, used only when the job engine sends its model traffic through Asterick.
 job_read = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
 job_private = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
-vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite"]
+vision = ["relay:vision", "gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite"]
 embed = ["gemini:gemini-embedding-2"]
 
 [x]

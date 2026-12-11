@@ -15,6 +15,9 @@ pub enum Provider {
     Glm,
     Gemini,
     Groq,
+    /// Relay on this machine: one endpoint in front of Gemini, Groq, Claude and more. Its model is
+    /// a Relay route or target, so it is treated as cloud.
+    Relay,
 }
 
 impl Provider {
@@ -24,6 +27,7 @@ impl Provider {
             Self::Glm => "glm",
             Self::Gemini => "gemini",
             Self::Groq => "groq",
+            Self::Relay => "relay",
         }
     }
 
@@ -33,7 +37,7 @@ impl Provider {
     }
 }
 
-/// One step of a route: `glm`, or `gemini:<model>`, or `groq:<model>`.
+/// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>` or `relay:<route or target>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HopSpec {
     pub provider: Provider,
@@ -43,7 +47,9 @@ pub struct HopSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RoutingError {
-    #[error("{0:?} is not a provider step; write glm, gemini:<model> or groq:<model>")]
+    #[error(
+        "{0:?} is not a provider step; write glm, gemini:<model>, groq:<model> or relay:<route>"
+    )]
     BadStep(String),
     #[error("{task:?} work is private, so its route may only be [\"glm\"], not {step:?}")]
     PrivateOnCloud { task: Purpose, step: String },
@@ -67,6 +73,7 @@ impl FromStr for HopSpec {
                 let provider = match name {
                     "gemini" => Provider::Gemini,
                     "groq" => Provider::Groq,
+                    "relay" => Provider::Relay,
                     _ => return Err(bad()),
                 };
                 Ok(Self {
@@ -101,11 +108,34 @@ pub struct CloudConfig {
     pub limits: HashMap<String, Limit>,
 }
 
+/// Relay, the local endpoint that holds the keys itself: no key here, only where it is and who
+/// Asterick says it is.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RelayConfig {
+    pub base_url: String,
+    /// Sent as `x-caller`, which Relay counts its calls by.
+    pub caller: String,
+    /// Long enough for Claude, which Relay allows 180 seconds.
+    pub timeout_seconds: u64,
+}
+
+impl Default for RelayConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "http://127.0.0.1:8799/v1".into(),
+            caller: "asterick".into(),
+            timeout_seconds: 200,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProvidersConfig {
     pub gemini: CloudConfig,
     pub groq: CloudConfig,
+    pub relay: RelayConfig,
     pub privacy: PrivacyConfig,
 }
 
@@ -139,6 +169,7 @@ impl Default for ProvidersConfig {
                 ]),
             },
             privacy: PrivacyConfig::default(),
+            relay: RelayConfig::default(),
             groq: CloudConfig {
                 key_env: "GROQ_API_KEY".into(),
                 base_url: "https://api.groq.com/openai/v1".into(),
@@ -168,7 +199,7 @@ impl ProvidersConfig {
     #[must_use]
     pub fn cloud(&self, provider: Provider) -> Option<&CloudConfig> {
         match provider {
-            Provider::Glm => None,
+            Provider::Glm | Provider::Relay => None,
             Provider::Gemini => Some(&self.gemini),
             Provider::Groq => Some(&self.groq),
         }
@@ -192,6 +223,15 @@ const STUDY_ROUTE: [&str; 4] = [
 ];
 
 impl RoutingConfig {
+    /// One kind of work with the given steps, the rest at their defaults.
+    #[cfg(test)]
+    pub(super) fn from_steps(task: Purpose, steps: &[&str]) -> Self {
+        Self(HashMap::from([(
+            task,
+            steps.iter().map(|&s| s.to_owned()).collect(),
+        )]))
+    }
+
     fn default_route(task: Purpose) -> Vec<String> {
         let route: &[&str] = match task {
             Purpose::Reply | Purpose::Quote => &REPLY_ROUTE,
@@ -245,8 +285,10 @@ impl RoutingConfig {
                                 step: step.clone(),
                             });
                         }
+                        let sees_images =
+                            task == Purpose::Vision && hop.provider == Provider::Relay;
                         let sees = matches!(task, Purpose::Vision | Purpose::Embed);
-                        if sees && hop.provider != Provider::Gemini {
+                        if sees && hop.provider != Provider::Gemini && !sees_images {
                             return Err(RoutingError::GeminiOnly {
                                 task,
                                 step: step.clone(),
@@ -282,9 +324,56 @@ mod tests {
         let groq: HopSpec = "groq:openai/gpt-oss-120b".parse().unwrap();
         assert_eq!(groq.model, "openai/gpt-oss-120b");
         assert_eq!("glm".parse::<HopSpec>().unwrap().provider, Provider::Glm);
-        for bad in ["gemini", "gemini:", "openai:gpt", "glm:x", ""] {
+        for bad in [
+            "gemini",
+            "gemini:",
+            "openai:gpt",
+            "glm:x",
+            "relay",
+            "relay:",
+            "",
+        ] {
             assert!(bad.parse::<HopSpec>().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_relay_step_splits_at_the_first_colon_only() {
+        let route: HopSpec = "relay:smart".parse().unwrap();
+        assert_eq!(
+            (route.provider, route.model.as_str()),
+            (Provider::Relay, "smart")
+        );
+        let target: HopSpec = "relay:claude:sonnet".parse().unwrap();
+        assert_eq!(
+            (target.provider, target.model.as_str()),
+            (Provider::Relay, "claude:sonnet")
+        );
+    }
+
+    #[test]
+    fn relay_counts_as_cloud_so_private_work_may_not_name_it() {
+        assert!(Provider::Relay.is_cloud());
+        for task in [Purpose::Chat, Purpose::Post, Purpose::Learn] {
+            let config = routing(&[(task, &["glm", "relay:smart"])]);
+            assert!(
+                matches!(config.resolve(), Err(RoutingError::PrivateOnCloud { .. })),
+                "{task:?}"
+            );
+        }
+        let ok = routing(&[
+            (Purpose::Reply, &["relay:fast", "glm"]),
+            (
+                Purpose::Vision,
+                &["relay:vision", "gemini:gemini-3.5-flash"],
+            ),
+        ]);
+        assert!(ok.resolve().is_ok());
+        assert!(
+            routing(&[(Purpose::Embed, &["relay:fast"])])
+                .resolve()
+                .is_err()
+        );
     }
 
     #[test]

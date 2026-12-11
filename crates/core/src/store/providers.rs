@@ -114,6 +114,18 @@ impl Store {
         .await
     }
 
+    /// Notes which target Relay says answered the call.
+    pub async fn set_call_served_by(&self, id: i64, served_by: String) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE provider_calls SET served_by = ?2 WHERE id = ?1",
+                params![id, served_by],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Requests and tokens in the last minute and since `day_start`, and the last 429.
     pub async fn provider_window(
         &self,
@@ -189,9 +201,12 @@ impl Store {
     ) -> Result<Vec<TaskTotals>, StoreError> {
         self.call(move |conn| {
             let mut statement = conn.prepare_cached(
-                "SELECT task, provider, model, COUNT(*) FROM provider_calls
+                "SELECT task, provider,
+                        CASE WHEN served_by IS NULL THEN model ELSE model || ' > ' || served_by END,
+                        COUNT(*)
+                 FROM provider_calls
                  WHERE at >= ?1 AND outcome = 'ok'
-                 GROUP BY task, provider, model ORDER BY task, COUNT(*) DESC",
+                 GROUP BY 1, 2, 3 ORDER BY task, COUNT(*) DESC",
             )?;
             let rows = statement.query_map([day_start], |row| {
                 Ok(TaskTotals {
