@@ -182,11 +182,20 @@ impl ProvidersConfig {
 pub struct RoutingConfig(HashMap<Purpose, Vec<String>>);
 
 const REPLY_ROUTE: [&str; 3] = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"];
+/// Public posts only, so the cloud goes first: it reads better than the local model and the work
+/// is a few calls a day.
+const STUDY_ROUTE: [&str; 4] = [
+    "gemini:gemini-3.5-flash",
+    "gemini:gemini-3.5-flash-lite",
+    "glm",
+    "groq:openai/gpt-oss-120b",
+];
 
 impl RoutingConfig {
     fn default_route(task: Purpose) -> Vec<String> {
         let route: &[&str] = match task {
             Purpose::Reply | Purpose::Quote => &REPLY_ROUTE,
+            Purpose::Study => &STUDY_ROUTE,
             Purpose::Vision => &[
                 "gemini:gemini-3.5-flash-lite",
                 "gemini:gemini-3.5-flash",
@@ -299,6 +308,13 @@ mod tests {
             .map(|hop| hop.provider)
             .collect();
         assert_eq!(reply, [Provider::Glm, Provider::Gemini, Provider::Groq]);
+        let mut study: Vec<_> = routes[&Purpose::Study]
+            .iter()
+            .map(|hop| hop.provider)
+            .collect();
+        // Gemini first, in two models, then the local model, then Groq.
+        study.dedup();
+        assert_eq!(study, [Provider::Gemini, Provider::Glm, Provider::Groq]);
         assert_eq!(routes[&Purpose::Vision].len(), 3);
     }
 
@@ -313,6 +329,8 @@ mod tests {
         }
         let allowed = routing(&[(Purpose::Reply, &["gemini:gemini-3.5-flash", "glm"])]);
         assert!(allowed.resolve().is_ok());
+        // Study reads public posts; a route of only the local model needs no key at all.
+        assert!(routing(&[(Purpose::Study, &["glm"])]).resolve().is_ok());
     }
 
     #[test]

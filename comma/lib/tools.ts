@@ -10,7 +10,7 @@ import { canActOn, hostOf } from './allowed-sites';
 import { isPaused, PAUSED_TEXT, readControl } from './control';
 import { approveSubmit as awaitSubmitApproval, raise } from './requests';
 import { closeTab, requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
-import { isComposerUrl, parseComposeArgs } from './x-compose-rules';
+import { grantFor, isComposerUrl, parseComposeArgs } from './x-compose-rules';
 import { fillComposer, type ComposeOutcome } from './x-compose';
 import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits, pageSensitiveField } from './page-scripts';
 
@@ -86,11 +86,14 @@ async function replaceTab(context: RunContext, url: string, purpose: string): Pr
 async function composeOnX(context: RunContext, raw: Record<string, unknown>): Promise<ComposeOutcome> {
   const args = parseComposeArgs(raw);
   if (typeof args === 'string') return { ok: false, gif_attached: false, note: args };
+  // Pressing Schedule or Reply is for Asterick's autopilot alone, and only with what grantFor checks.
+  const grant = grantFor(args, context.runId, Date.now());
+  if (typeof grant === 'string') return { ok: false, gif_attached: false, note: grant };
   const tabId = await replaceTab(context, args.url, 'X composer');
   if (tabId === null) return { ok: false, gif_attached: false, note: 'Could not open a tab.' };
   await waitForLoad(tabId, 20_000);
   if (!await focusRunTab(context.runId)) return { ok: false, gif_attached: false, note: 'The composer tab could not be brought to the front.' };
-  return fillComposer(tabId, args);
+  return fillComposer(tabId, args, grant);
 }
 
 async function inPage<A extends unknown[]>(context: RunContext, func: (...args: A) => PageResult, args: A): Promise<PageResult> {
@@ -787,7 +790,8 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
       case 'x_compose': {
         // Not routed through click/type, so it needs no allowed-sites grant or Allow once: it is the user's own
         // Post press, it only fills X's composer (never pressing a send control, which the page script refuses)
-        // and leaves the tab in front, so the user reads the post and presses Post themselves.
+        // and leaves the tab in front, so the user reads the post and presses Post themselves. The one exception
+        // is Asterick's autopilot (see grantFor): it may press Schedule 60+ minutes ahead, or Reply.
         const outcome = await composeOnX(context, a);
         result = { ok: true, text: JSON.stringify(outcome) };
         break;

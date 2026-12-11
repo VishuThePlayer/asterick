@@ -22,6 +22,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
   - [Model providers](#model-providers)
   - [X Manager pipeline](#x-manager-pipeline)
   - [Replies](#replies)
+  - [Autopilot](#autopilot)
   - [Durable tasks](#durable-tasks)
   - [Learning](#learning)
   - [Comma](#comma)
@@ -121,7 +122,7 @@ Two details shape everything else:
 
 These are enforced in code, not in settings.
 
-1. **Every post and reply needs your approval, and nothing auto-posts.**
+1. **Every post and reply needs your approval, except what the autopilot does inside its own gates.** The autopilot (see [Autopilot](#autopilot)) is the one exception, chosen by the user on 2026-12-12, and it is narrow: it only schedules posts through X's own "Schedule post", at least 60 minutes ahead where you can still delete them, and sends replies that pass every check. Both channels have an off switch, and each pauses itself on trouble. Comma refuses every send or schedule control unless the call carries the autopilot token (below).
    - Engine drafts are stored as `proposed`. `POST /api/drafts/{id}/approve` is the only route that approves one.
    - `ApprovedDraft` has one constructor, `Store::approved_draft`, which returns it only for a draft whose status is `approved` (`crates/core/src/xlab/publish.rs`, `crates/core/src/store/drafts.rs`).
    - The publisher is `ComposerPublisher` (`main.rs` mounts it through the X ability). It has Comma open X's composer with the text written in, and falls back to an `https://x.com/intent/post` link when Comma cannot; either way you press Post on X.
@@ -438,6 +439,35 @@ When your profile is read later, a reply whose first 40 characters match a sugge
 
 On a confirm the attempt links the posted reply, tracks its views with two follow-up reads, links the suggestion it came from, marks the candidate `replied` and adds a performance item. "Check again" on a candidate opens an attempt for a reply sent before Asterick was watching; any stored reply of yours under a post marks it `replied` whatever the words.
 
+### Autopilot
+
+Decided by the user on 2026-12-12: no more approving each post, and no waiting for a track record ("don't wait, start it, learn by mistakes"). Both channels are on unless switched off. The design is `docs/design/todo-autopilot.md` and `learner-v2.md` section 5, without the 20/30-sample promotion gate and the first-week ramp; every quality check, the pacing, the 60-minute lead, the off switches and the auto-pause are kept. Code: `crates/core/src/autopilot/` (`mod.rs` settings, pacing and checks; `posts.rs`; `replies.rs`; `reader.rs` the second reader), `store/autopilot.rs`, `crates/server/src/autopilot.rs` (the timer and the routes), `ui/src/x/Autopilot.tsx`.
+
+**Posts.** Every 5 minutes (after a 30 s tick settles earlier items) `posts::tick` plans a slot, then looks at up to 12 proposed drafts.
+
+| Gate | Bar (`[autopilot.posts]`) |
+|---|---|
+| Reviewer | total at least `min_score` (8.0), voice at least 8, grounding 10, risk at most 2 |
+| House rules | `check_fixed` (no bait, cliché, link, hashtag, over 280) and the privacy rule |
+| Duplicate | no 6 words in a row from a post of the last 30 days |
+| One per story | no other draft of the story posted, approved or taken by the autopilot |
+| Fresh at the minute it goes out | a news story under `news_max_age_hours` (24); a reaction to a post on X under `x_max_age_hours` (12); build-in-public episodes always |
+| Source understood | a quote's source post has no picture or quoted post the writer could not see |
+| Claims verified | the source is read again just now and the claim checker (`verify.md`) must find nothing unsupported |
+| Second reader | a different pass, `Purpose::Reply` (Gemini first, public text only), answers: anything unsupported, would a stranger mute it, could it embarrass him. Any yes, or no answer, stops it |
+
+Pacing: at most `per_day` (3) a day and `min_gap_hours` (3) apart, counting his own posts too, only between `window_start` and `window_end` (09:00 to 23:00 IST), on a 15-minute mark, and never closer than 60 minutes ahead (`lead_minutes` cannot go below 60). A draft that passes is approved by the autopilot (no `approved` event for the learner), and Comma's `x_compose` is called with `autopilot: "posts"` and `schedule_at`. Comma opens the composer, fills the text and any GIF, opens X's scheduler, sets the date and time, checks the composer says "Will send on ...", presses Schedule and waits for the composer to close. Asterick then opens a `post_attempts` row that starts at the scheduled time, so the existing checker finds the post on the profile 20 seconds after it goes out and confirms it. Drafts that were scheduled leave the Queue and show under Autopilot, "Scheduled on X", with a link to X's scheduled list.
+
+**Replies.** Every 30 seconds `replies::tick` takes the most viewed fresh post (reply candidate from a watched account) that is under `max_age_minutes` (60), that the user is not working on, and that the autopilot has not looked at. It asks the reply writer (`suggest_for_candidate`, which already checks copying, house rules and claims) and then needs all of: the post is not itself a reply; every picture and quoted post was understood (no `NOTE`); the post has no grief, politics, religion, legal fight, giveaway or ad (keyword list); the reply is a fact, experience or question of at least 5 words, not on the empty-reply list ("Real", "Same", "so true"), and does not begin with the same two words as any of the last 20 auto-replies (the writer already uses his own best replies as examples, so options vary in shape; skipping is the default); no mention, link, hashtag or never-mention term; no reply of his under the post, and none to that author in 24 hours; and a second reader says it makes sense, adds something, is not spam and is not sensitive. Pacing: `per_hour` (3), `min_gap_minutes` (10), 08:00 to 24:00 IST. Replies cannot be scheduled on X, so this is the one place a send control is pressed: `x_compose` with `autopilot: "replies"` presses Reply. The reply is then verified by an ordinary reply attempt.
+
+**Comma's guard** (`comma/lib/x-compose-rules.ts`, `grantFor`, with tests). `x_compose` still refuses Post, Reply, Send and Tweet. A call earns a grant only if all of these hold: the caller is `caller:asterick` or `caller:asterick-auto`; it carries `autopilot: "posts"` with `schedule_at` at least 60 minutes ahead on a 15-minute mark and a post or quote mode (the grant lifts only "Schedule" and "Schedule post"), or `autopilot: "replies"` with a reply mode and a numeric `in_reply_to` (the grant lifts only "Reply"). Asterick sends the token only for an enabled, unpaused channel. The user's own compose path (`xlab/publish.rs`) never sends it; a test checks that.
+
+**Pausing.** Each channel has the user's switch (`settings` keys `autopilot.posts.off` and `autopilot.replies.off`) and a pause that only the user clears. It pauses itself when X shows a wall, a press fails, a press never reports back, a reply's composer does not close, or two items in a row never turn up on X (a scheduled post deleted or cancelled from X's list, or a reply that never appeared). A failed press returns the draft to the queue as a suggestion. Posts and replies that fail a check are left as suggestions with the failed check kept.
+
+**Learning from mistakes.** Every decision is a row of `autopilot_log` (migration 0023) with its checks, its status (`scheduling`, `scheduled`, `posted`, `missing`, `failed`, `skipped`; replies `sending`, `sent`, `posted`, `unverified`), the post found on X and its views at 2 h and 24 h (the highest snapshot by 3 h and 26 h; the own-profile reads provide them). A scheduled post that is not on X 30 minutes after its time, or that the user marks "I deleted it", is `missing`: its draft becomes `rejected` with reason `cancelled_on_x` and a `rejected` draft event, a strong negative for the learner. A post that went out gets the usual `posted` event. The X Manager's Autopilot tab shows the switches, the scheduled list and the log.
+
+**Settings.** `[autopilot.posts]` and `[autopilot.replies]` in `asterick.toml`, each with `enabled = true` and the numbers above. Settings are read at start-up.
+
 ### Durable tasks
 
 A long action is a task: a row in `tasks` that a runner works through, so the work outlives the page that asked for it and the process that ran it. A route validates, queues the task and answers `202 { task, deduped }`; it never runs the work. The design, and why it is a table rather than BullMQ, is in `docs/design/jobs.md`.
@@ -724,7 +754,7 @@ stateDiagram-v2
 
 ## Data
 
-Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 21 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
+Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 23 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
 
 ```mermaid
 erDiagram
@@ -982,7 +1012,7 @@ crates/
     src/ability.rs       what an ability provides: tools, prompt, loops, task handlers
     src/projects.rs      reading a repository's commit subjects
     src/skills.rs        the skill library
-    migrations/          0001 to 0021
+    migrations/          0001 to 0023
     prompts/             writer, reviewer, revise, verify, verify_replies, media, reply, learn, x_manager, profile, gifs.tsv
   server/
     src/main.rs          wiring: config, store, loops, agents, router; `asterick bench providers`

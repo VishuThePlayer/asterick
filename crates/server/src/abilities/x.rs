@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use asterick_core::ability::{Ability, Audience, BackgroundLoop, Harness, Manifest};
+use asterick_core::autopilot::Settings;
 use asterick_core::engine::authors::Schedule;
 use asterick_core::engine::news::Source;
 use asterick_core::store::{OwnHandle, StoreError};
@@ -31,10 +32,14 @@ pub struct XAbility {
     series: Option<Series>,
     /// Wakes the checker that looks for posts the user sent to X.
     checker: Arc<Notify>,
+    /// What the autopilot may do, and how fast.
+    autopilot: Settings,
 }
 
 impl XAbility {
     pub fn new(config: &Config, handle: OwnHandle, schedule: Schedule) -> anyhow::Result<Self> {
+        config.autopilot.validate().map_err(anyhow::Error::msg)?;
+        asterick_core::autopilot::publish_settings(config.autopilot.clone());
         Ok(Self {
             handle,
             refresh_every: config.x.refresh_every(),
@@ -43,6 +48,7 @@ impl XAbility {
             schedule,
             series: config.build_in_public.series()?,
             checker: Arc::new(Notify::new()),
+            autopilot: config.autopilot.clone(),
         })
     }
 
@@ -154,6 +160,18 @@ impl Ability for XAbility {
                 self.handle.clone(),
                 self.sources.clone(),
             )),
+        });
+        loops.push(BackgroundLoop {
+            name: "autopilot",
+            run: Box::pin(crate::autopilot::run(crate::autopilot::Autopilot {
+                store: store.clone(),
+                model: harness.model.clone(),
+                bridge: harness.bridge.named("asterick-auto"),
+                http: harness.http.clone(),
+                skills: harness.skills.clone(),
+                handle: self.handle.clone(),
+                settings: self.autopilot.clone(),
+            })),
         });
         if let Some(every) = self.draft_every {
             loops.push(BackgroundLoop {

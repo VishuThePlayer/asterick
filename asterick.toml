@@ -29,8 +29,8 @@ timeout_seconds = 60
 # behind a sign-in, so these are cautious guesses: raise them to what that page says. The daily
 # count resets at midnight US Pacific time, 13:30 IST in winter.
 [providers.gemini.limits]
-"gemini-3.5-flash" = { rpm = 10, tpm = 200000, rpd = 200 }
-"gemini-3.5-flash-lite" = { rpm = 15, tpm = 200000, rpd = 500 }
+"gemini-3.5-flash" = { rpm = 10, tpm = 200000, rpd = 20 }
+"gemini-3.5-flash-lite" = { rpm = 15, tpm = 200000, rpd = 20 }
 "gemini-3.1-flash-lite" = { rpm = 15, tpm = 200000, rpd = 500 }
 "gemini-embedding-2" = { rpm = 20, tpm = 100000, rpd = 1000 }
 
@@ -54,7 +54,7 @@ timeout_seconds = 30
 # are "gemini:<model>" and "groq:<model>". A provider is skipped when it fails (429, 5xx, a timeout,
 # a model that is down) or is at its own limit above, and the next one is tried.
 #
-# The privacy rule is enforced in code, not here. Only reply, quote, vision, embed, scene and
+# The privacy rule is enforced in code, not here. Only study, reply, quote, vision, embed, scene and
 # job_read work may name a cloud provider, and what they send is public X content, web pages and
 # images: chats, notes, the profile and the never-mention list stay on glm. job_private (resume,
 # profile, form answers) may name one only because of [providers.privacy] above. Naming a cloud
@@ -66,6 +66,8 @@ learn = ["glm"]
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
 reply = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"]
 quote = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"]
+# Public posts only: the voice profile, the offline test's judge and, later, the autopilot's second reader.
+study = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
 # Job engine kinds, used only when the job engine sends its model traffic through Asterick.
 job_read = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
 job_private = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
@@ -163,14 +165,16 @@ every_minutes = 60
 
 # X accounts, read through the extension at a human pace (one page each, every 4 hours, without opening a tab).
 # Better: make a private X List of the accounts you want and put its URL here as one source.
+# Swapped 2026-12-12: AnthropicAI and OpenAI yielded no kept draft from 15 ingested stories (OpenAI's
+# news is also in the RSS feed above); WatcherGuru and ramxcodes are accounts he replies to twice each.
 [[engine.sources]]
 kind = "x"
-url = "https://x.com/AnthropicAI"
+url = "https://x.com/WatcherGuru"
 every_minutes = 240
 
 [[engine.sources]]
 kind = "x"
-url = "https://x.com/OpenAI"
+url = "https://x.com/ramxcodes"
 every_minutes = 240
 
 [[engine.sources]]
@@ -213,4 +217,42 @@ per_day = 3
 min_gap_hours = 3
 window_start = "10:00"
 window_end = "22:00"
+utc_offset_minutes = 330
+
+# Autopilot, decided by the user on 2026-12-12: it starts on, without waiting for a track record,
+# and learns from its mistakes. Each channel has its own switch in X Manager (the "Autopilot" tab)
+# and pauses itself on an X wall, a failed press, two items in a row that never turned up on X, or
+# a post you deleted from X's scheduled list. enabled = false here removes a channel altogether.
+#
+# Posts are scheduled through X's own "Schedule post", at least an hour ahead, so you can still
+# delete them in X's scheduled list. A draft is scheduled only when it clears every check: reviewer
+# total, voice, grounding and risk, house rules, no copied wording, one post per story, fresh at
+# the minute it goes out, claims checked again against the source, and a second model reading it.
+[autopilot.posts]
+enabled = true
+min_score = 8.0
+min_voice = 8
+min_grounding = 10
+max_risk = 2
+per_day = 3
+min_gap_hours = 3
+window_start = "09:00"
+window_end = "23:00"
+# Never less than 60, whatever is written here.
+lead_minutes = 60
+utc_offset_minutes = 330
+# A news story must be this young at the minute it goes out; a reaction to a post on X, younger.
+news_max_age_hours = 24
+x_max_age_hours = 12
+
+# Replies cannot be scheduled on X, so the autopilot presses Reply itself, only under a fresh post
+# from a watched account that passes every check, and at a pace that avoids mutes.
+[autopilot.replies]
+enabled = true
+per_hour = 3
+min_gap_minutes = 12
+window_start = "08:00"
+window_end = "24:00"
+# The post answered must be younger than this when the reply is sent.
+max_age_minutes = 60
 utc_offset_minutes = 330

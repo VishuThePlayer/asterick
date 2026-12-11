@@ -25,6 +25,7 @@ export function XLayout() {
     { to: "/x", label: "Stream", end: true },
     { to: "/x/queue", label: "Queue", count: waiting ?? undefined },
     { to: "/x/replies", label: "Replies" },
+    { to: "/x/autopilot", label: "Autopilot" },
     { to: "/x/performance", label: "Performance", count: posts.data?.length },
     { to: "/x/learned", label: "Learned", count: noticed },
   ];

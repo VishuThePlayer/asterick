@@ -21,6 +21,7 @@ import { Shell } from "./shell/Shell";
 import { SkillsPage } from "./skills/SkillsPage";
 import { Learned } from "./x/Learned";
 import { Performance } from "./x/Performance";
+import { Autopilot } from "./x/Autopilot";
 import { Replies } from "./x/Replies";
 import { XLayout } from "./x/XLayout";
 import { XQueue } from "./x/XQueue";
@@ -58,6 +59,7 @@ function Laptop() {
           <Route index element={<XStream />} />
           <Route path="queue" element={<XQueue />} />
           <Route path="replies" element={<Replies />} />
+          <Route path="autopilot" element={<Autopilot />} />
           <Route path="performance" element={<Performance />} />
           <Route path="learned" element={<Learned />} />
         </Route>

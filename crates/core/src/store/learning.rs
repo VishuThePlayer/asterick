@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use super::ledger::{self, Entry};
 use super::{OwnHandle, Store, StoreError};
 
 /// Rule text longer than this is not a rule any more but an essay.
@@ -16,23 +17,45 @@ const REVIEW_BATCH: usize = 40;
 const APPROVED_EXAMPLES: usize = 3;
 const REJECTED_EXAMPLES: usize = 2;
 const BEST_REPLIES: usize = 3;
+/// Scoped lines a draft is shown at most: the newest ones for its kind and topic.
+pub const SCOPED_LINES: usize = 5;
 
-const RULE_SELECT: &str = "SELECT r.id, r.file, r.text, r.status, r.origin,
-            (SELECT COUNT(*) FROM rule_evidence WHERE rule_id = r.id), r.updated_at
+pub(super) const RULE_SELECT: &str = "SELECT r.id, r.file, r.text, r.status, r.origin,
+            (SELECT COUNT(*) FROM rule_evidence WHERE rule_id = r.id), r.updated_at,
+            r.about, r.scope_kind, r.scope_format, r.scope_topic, r.check_key, r.mode, r.pinned,
+            r.helpful, r.harmful,
+            (SELECT json_object('kind', e.kind, 'draft', e.original_text, 'final', e.final_text,
+                                'reason', e.reason)
+             FROM rule_evidence ev JOIN draft_events e ON e.id = ev.event_id
+             WHERE ev.rule_id = r.id ORDER BY e.id DESC LIMIT 1)
      FROM rules r";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Rule {
     pub id: i64,
-    /// `style` (voice) or `lessons` (what performs).
+    /// `style` (voice), `lessons` (what performs) or `house` (a check and its mode).
     pub file: String,
     pub text: String,
-    /// `candidate`, `active` or `retired`.
+    /// `candidate`, `active` or `archived`.
     pub status: String,
-    /// `user`, `review` or `stats`.
+    /// `user`, `edit`, `own_posts` or `stats`, highest first.
     pub origin: String,
     pub evidence: i64,
     pub updated_at: DateTime<Utc>,
+    /// What the rule is about: voice, opener, ending, length, format, context, topic or media.
+    pub about: Option<String>,
+    /// A scoped rule is shown only to drafts of this kind, format and topic.
+    pub scope_kind: Option<String>,
+    pub scope_format: Option<String>,
+    pub scope_topic: Option<String>,
+    /// A house rule's check and mode.
+    pub check_key: Option<String>,
+    pub mode: Option<String>,
+    pub pinned: bool,
+    pub helpful: i64,
+    pub harmful: i64,
+    /// The newest decision behind the rule: its kind, the draft, what he made of it and why.
+    pub because: Option<serde_json::Value>,
 }
 
 pub(super) fn rule_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Rule> {
@@ -44,6 +67,18 @@ pub(super) fn rule_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Rule> {
         origin: row.get(4)?,
         evidence: row.get(5)?,
         updated_at: row.get(6)?,
+        about: row.get(7)?,
+        scope_kind: row.get(8)?,
+        scope_format: row.get(9)?,
+        scope_topic: row.get(10)?,
+        check_key: row.get(11)?,
+        mode: row.get(12)?,
+        pinned: row.get(13)?,
+        helpful: row.get(14)?,
+        harmful: row.get(15)?,
+        because: row
+            .get::<_, Option<String>>(16)?
+            .and_then(|json| serde_json::from_str(&json).ok()),
     })
 }
 
@@ -66,11 +101,17 @@ impl Store {
                 let text = validate_text(&text)?;
                 let now = Utc::now();
                 conn.execute(
-                    "INSERT INTO rules (file, text, status, origin, activated_at, updated_at)
-                     VALUES (?1, ?2, 'active', 'user', ?3, ?3)",
+                    "INSERT INTO rules (file, text, status, origin, activated_at, updated_at,
+                                        last_supported_at)
+                     VALUES (?1, ?2, 'active', 'user', ?3, ?3, ?3)",
                     params![file, text, now],
                 )?;
-                Ok(conn.last_insert_rowid())
+                let id = conn.last_insert_rowid();
+                let mut entry = Entry::new("user", "add");
+                entry.rule_id = Some(id);
+                entry.after = Some(&text);
+                ledger::record(conn, &entry)?;
+                Ok(id)
             })
             .await?;
         self.add_feed(super::FeedKind::Learned, id.to_string())
@@ -89,17 +130,35 @@ impl Store {
             let now = Utc::now();
             if let Some(text) = text {
                 let text = validate_text(&text)?;
+                let before: String =
+                    conn.query_row("SELECT text FROM rules WHERE id = ?1", [id], |row| {
+                        row.get(0)
+                    })?;
                 conn.execute(
                     "UPDATE rules SET text = ?2, updated_at = ?3 WHERE id = ?1",
                     params![id, text, now],
                 )?;
+                let mut entry = Entry::new("user", "update");
+                entry.rule_id = Some(id);
+                entry.before = Some(&before);
+                entry.after = Some(&text);
+                ledger::record(conn, &entry)?;
             }
             if let Some(status) = status {
-                if !matches!(status.as_str(), "candidate" | "active" | "retired") {
+                if !matches!(status.as_str(), "candidate" | "active" | "archived") {
                     return Err(StoreError::Invalid(format!(
                         "unknown rule status {status:?}"
                     )));
                 }
+                let before: String =
+                    conn.query_row("SELECT status FROM rules WHERE id = ?1", [id], |row| {
+                        row.get(0)
+                    })?;
+                let mut entry = Entry::new("user", "status");
+                entry.rule_id = Some(id);
+                entry.before = Some(&before);
+                entry.after = Some(&status);
+                ledger::record(conn, &entry)?;
                 conn.execute(
                     "UPDATE rules SET status = ?2, updated_at = ?3,
                          activated_at = CASE WHEN ?2 = 'active' THEN ?3 ELSE activated_at END
@@ -112,11 +171,13 @@ impl Store {
         .await
     }
 
-    /// The learned context for the writer: active rules and a few real decisions as examples.
-    /// Empty until the user has taught it something.
-    pub async fn learned_prompt(&self) -> Result<String, StoreError> {
-        self.call(|conn| {
-            let mut block = String::new();
+    /// The learned context for a draft of `kind` on `topic`: the global rules, the newest scoped
+    /// lines for exactly this kind and topic, and a few real decisions as examples. Empty until
+    /// the user has taught it something.
+    pub async fn learned_prompt(&self, kind: &str, topic: &str) -> Result<Learned, StoreError> {
+        let (kind, topic) = (kind.to_owned(), topic.to_owned());
+        self.call(move |conn| {
+            let mut learned = Learned::default();
             for (file, heading) in [
                 (
                     "style",
@@ -125,24 +186,50 @@ impl Store {
                 ("lessons", "Learned from how his posts performed:"),
             ] {
                 let mut statement = conn.prepare_cached(
-                    "SELECT text FROM rules WHERE file = ?1 AND status = 'active' ORDER BY id",
+                    "SELECT id, text FROM rules
+                     WHERE file = ?1 AND status = 'active' AND scope_kind IS NULL
+                       AND scope_format IS NULL AND scope_topic IS NULL
+                     ORDER BY id",
                 )?;
                 let rules = statement
-                    .query_map([file], |row| row.get::<_, String>(0))?
+                    .query_map([file], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                    })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 if !rules.is_empty() {
-                    block.push_str(heading);
-                    block.push('\n');
-                    for rule in rules {
-                        block.push_str(&["- ", &rule, "\n"].concat());
+                    learned.text.push_str(heading);
+                    learned.text.push('\n');
+                    for (id, rule) in rules {
+                        learned.rule_ids.push(id);
+                        learned.text.push_str(&["- ", &rule, "\n"].concat());
                     }
-                    block.push('\n');
+                    learned.text.push('\n');
                 }
             }
+            // A scoped rule is live at once, but only for the drafts it came from.
+            let scoped = scoped_rules(conn, &kind, &topic)?;
+            if !scoped.is_empty() {
+                learned.text.push_str(
+                    "From his latest decisions on drafts like this one (follow these):\n",
+                );
+                for (id, rule, format) in scoped {
+                    learned.rule_ids.push(id);
+                    let when = format
+                        .map(|format| format!("for {format} drafts: "))
+                        .unwrap_or_default();
+                    learned.text.push_str(&["- ", &when, &rule, "\n"].concat());
+                }
+                learned.text.push('\n');
+            }
+            // Drafts are what he approved and rejected; a reply is not shaped by them.
+            if kind == "reply" {
+                return Ok(learned);
+            }
+            let block = &mut learned.text;
             let approved = examples(
                 conn,
                 "SELECT COALESCE(final_text, original_text), NULL FROM draft_events e
-                 WHERE kind IN ('approved', 'edited', 'posted')
+                 WHERE kind IN ('approved', 'edited', 'posted') AND draft_id IS NOT NULL
                    AND id = (SELECT MAX(id) FROM draft_events
                              WHERE draft_id = e.draft_id
                                AND kind IN ('approved', 'edited', 'posted'))
@@ -152,7 +239,7 @@ impl Store {
             let rejected = examples(
                 conn,
                 "SELECT original_text, reason FROM draft_events
-                 WHERE kind = 'rejected' ORDER BY id DESC LIMIT ?1",
+                 WHERE kind = 'rejected' AND draft_id IS NOT NULL ORDER BY id DESC LIMIT ?1",
                 REJECTED_EXAMPLES,
             )?;
             if !approved.is_empty() {
@@ -171,10 +258,17 @@ impl Store {
                     block.push_str(&["- ", &text.replace('\n', " / "), &why, "\n"].concat());
                 }
             }
-            Ok(block)
+            Ok(learned)
         })
         .await
     }
+}
+
+/// What a draft was told it had learned, and the rules that said it.
+#[derive(Debug, Clone, Default)]
+pub struct Learned {
+    pub text: String,
+    pub rule_ids: Vec<i64>,
 }
 
 /// One decision for the review job to read.
@@ -286,29 +380,42 @@ impl Store {
                         RuleChange::Add { text, events } => {
                             let text = validate_text(&text)?;
                             tx.execute(
-                                "INSERT INTO rules (file, text, status, origin, updated_at)
-                                 VALUES ('style', ?1, 'candidate', 'review', ?2)",
+                                "INSERT INTO rules (file, text, status, origin, updated_at,
+                                                    last_supported_at)
+                                 VALUES ('style', ?1, 'candidate', 'edit', ?2, ?2)",
                                 params![text, now],
                             )?;
                             let rule = tx.last_insert_rowid();
                             link_evidence(&tx, rule, &events)?;
+                            let mut entry = Entry::new("review", "add");
+                            entry.rule_id = Some(rule);
+                            entry.after = Some(&text);
+                            entry.cause = Some(serde_json::json!(events).to_string());
+                            ledger::record(&tx, &entry)?;
                             touched.push(rule);
                             applied.added += 1;
                         }
                         RuleChange::Support { rule, events } => {
                             link_evidence(&tx, rule, &events)?;
                             tx.execute(
-                                "UPDATE rules SET updated_at = ?2 WHERE id = ?1",
+                                "UPDATE rules SET updated_at = ?2, last_supported_at = ?2
+                                 WHERE id = ?1",
                                 params![rule, now],
                             )?;
                             touched.push(rule);
                         }
                         RuleChange::Retire { rule } => {
-                            applied.retired += tx.execute(
-                                "UPDATE rules SET status = 'retired', updated_at = ?2
-                                 WHERE id = ?1 AND origin != 'user'",
+                            let archived = tx.execute(
+                                "UPDATE rules SET status = 'archived', updated_at = ?2
+                                 WHERE id = ?1 AND origin != 'user' AND pinned = 0",
                                 params![rule, now],
                             )?;
+                            if archived > 0 {
+                                let mut entry = Entry::new("review", "archive");
+                                entry.rule_id = Some(rule);
+                                ledger::record(&tx, &entry)?;
+                            }
+                            applied.retired += archived;
                         }
                     }
                 }
@@ -326,9 +433,10 @@ impl Store {
                 }
                 // Over the cap, retire the learned rule whose support is oldest; user rules stay.
                 applied.retired += tx.execute(
-                    "UPDATE rules SET status = 'retired', updated_at = ?1
+                    "UPDATE rules SET status = 'archived', updated_at = ?1
                      WHERE id IN (SELECT id FROM rules
                                   WHERE file = 'style' AND status = 'active' AND origin != 'user'
+                                    AND pinned = 0
                                   ORDER BY updated_at
                                   LIMIT MAX(0, (SELECT COUNT(*) FROM rules
                                                 WHERE file = 'style' AND status = 'active') - ?2))",
@@ -362,32 +470,45 @@ fn link_evidence(conn: &Connection, rule: i64, events: &[i64]) -> rusqlite::Resu
 }
 
 impl Store {
-    /// For the reply writer: `handle`'s best real replies by views, and the reply lessons in force.
-    pub async fn reply_examples(&self, handle: OwnHandle) -> Result<String, StoreError> {
+    /// The reply writer as it was before his own posts were studied: `handle`'s best real replies
+    /// by views, and the reply lessons in force. Only the baseline of the offline test uses it;
+    /// `exclude` keeps the post under test from being its own example.
+    pub async fn legacy_reply_examples(
+        &self,
+        handle: OwnHandle,
+        exclude: &[String],
+    ) -> Result<String, StoreError> {
+        let exclude = exclude.to_vec();
         self.call(move |conn| {
             let mut block = String::new();
             let mut statement = conn.prepare_cached(
-                "SELECT p.text, m.views, p.reply_to_handle
+                "SELECT p.text, m.views, p.reply_to_handle, p.id
                  FROM posts p
                  JOIN metric_snapshots m ON m.rowid = (
                      SELECT rowid FROM metric_snapshots WHERE post_id = p.id
                      ORDER BY captured_at DESC LIMIT 1)
                  WHERE p.handle = ?1 COLLATE NOCASE AND p.is_reply = 1 AND p.reply_to_handle IS NOT NULL
                    AND m.views IS NOT NULL
-                 ORDER BY m.views DESC LIMIT ?2",
+                 ORDER BY m.views DESC",
             )?;
             let best = statement
-                .query_map(params![handle.as_str(), BEST_REPLIES], |row| {
+                .query_map(params![handle.as_str()], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let best: Vec<_> = best
+                .into_iter()
+                .filter(|(.., id)| !exclude.contains(id))
+                .take(BEST_REPLIES)
+                .collect();
             if !best.is_empty() {
                 block.push_str("His best replies so far (views, under whom):\n");
-                for (text, views, parent) in best {
+                for (text, views, parent, _) in best {
                     let _ = writeln!(
                         block,
                         "- {views} views under @{parent}: {}",
@@ -406,6 +527,27 @@ impl Store {
         })
         .await
     }
+}
+
+/// The newest rules scoped to drafts of `kind` and `topic`, and at most [`SCOPED_LINES`] of them,
+/// as `(id, text, format)`. A candidate counts: it is shown at once.
+fn scoped_rules(
+    conn: &Connection,
+    kind: &str,
+    topic: &str,
+) -> rusqlite::Result<Vec<(i64, String, Option<String>)>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT id, text, scope_format FROM rules
+         WHERE file = 'style' AND status IN ('candidate', 'active')
+           AND (scope_kind IS NOT NULL OR scope_format IS NOT NULL OR scope_topic IS NOT NULL)
+           AND (scope_kind IS NULL OR scope_kind = ?1)
+           AND (scope_topic IS NULL OR scope_topic = ?2)
+         ORDER BY updated_at DESC, id DESC LIMIT ?3",
+    )?;
+    let rows = statement.query_map(params![kind, topic, SCOPED_LINES], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    rows.collect()
 }
 
 fn examples(
@@ -450,7 +592,14 @@ mod tests {
     #[tokio::test]
     async fn decisions_and_rules_shape_the_writer_prompt() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(store.learned_prompt().await.unwrap(), "");
+        assert_eq!(
+            store
+                .learned_prompt("original", "other")
+                .await
+                .unwrap()
+                .text,
+            ""
+        );
 
         let kept = store
             .create_draft("claude 6 writes rust".into(), None)
@@ -473,16 +622,27 @@ mod tests {
             .await
             .unwrap();
 
-        let prompt = store.learned_prompt().await.unwrap();
+        let prompt = store
+            .learned_prompt("original", "other")
+            .await
+            .unwrap()
+            .text;
         assert!(prompt.contains("- never use the word delve"));
         assert!(prompt.contains("- claude 6 writes rust now"));
         assert!(prompt.contains("- here is a thread (generic)"));
 
         store
-            .update_rule(rule, None, Some("retired".into()))
+            .update_rule(rule, None, Some("archived".into()))
             .await
             .unwrap();
-        assert!(!store.learned_prompt().await.unwrap().contains("delve"));
+        assert!(
+            !store
+                .learned_prompt("original", "other")
+                .await
+                .unwrap()
+                .text
+                .contains("delve")
+        );
         assert!(
             store
                 .add_user_rule("style".into(), "x".repeat(141))
@@ -549,7 +709,11 @@ mod tests {
             .await
             .unwrap();
 
-        let prompt = store.learned_prompt().await.unwrap();
+        let prompt = store
+            .learned_prompt("original", "other")
+            .await
+            .unwrap()
+            .text;
         assert_eq!(prompt.matches("claude 6 writes rust").count(), 1);
         assert!(prompt.contains("- claude 6 writes rust now, finally"));
     }

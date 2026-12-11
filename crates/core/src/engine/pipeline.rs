@@ -5,8 +5,9 @@
 
 use serde::Serialize;
 
-use super::checks;
+use super::checks::{self, Style};
 use super::dedupe::Corpus;
+use super::guidance::{Guidance, Which};
 use super::material;
 use super::media;
 use super::news;
@@ -14,11 +15,12 @@ use super::rank;
 use super::review::{self, MEDIA_GATE, Review, ReviewError};
 use super::seen;
 use super::verify;
+use super::voice;
 use super::write::{self, Media, MediaKind, Version, WriteError, Written};
 use crate::model::{CompleteError, ModelClient};
 use crate::privacy::{self, NeverMention};
 use crate::skills::SkillLibrary;
-use crate::store::{CandidateState, DraftId, EngineDraft, Store, StoreError};
+use crate::store::{CandidateState, DraftContext, DraftId, EngineDraft, Store, StoreError};
 use crate::xlab::verify::tokens;
 use chrono::{TimeDelta, Utc};
 
@@ -42,6 +44,18 @@ pub struct Report {
     pub skipped: Option<String>,
     pub drafts: Vec<DraftId>,
     pub rejected: Vec<Rejected>,
+}
+
+impl Report {
+    fn empty(story_id: i64) -> Self {
+        Self {
+            story_id,
+            angle: None,
+            skipped: None,
+            drafts: Vec::new(),
+            rejected: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -197,11 +211,8 @@ async fn run(
             .mark_story_processed(story_id, Some(note.to_owned()))
             .await?;
         return Ok(Report {
-            story_id,
-            angle: None,
             skipped: Some(note.to_owned()),
-            drafts: Vec::new(),
-            rejected: Vec::new(),
+            ..Report::empty(story_id)
         });
     }
     let standalone = !material.from_x;
@@ -214,24 +225,25 @@ async fn run(
             .iter()
             .map(|(label, text)| (label.as_str(), text.as_str())),
     );
-    let learned = store.learned_prompt().await?;
-    let never = store.never_mention().await?;
     let playbook = skills.playbooks(material.skills());
     let source = material.text;
+    // A story that is an X post is answered like one; any other starts a post of his own.
+    let kind = if material.from_x { "quote" } else { "original" };
+    let topic = voice::topic_of(&source);
+    let learned = store.learned_prompt(kind, topic).await?;
+    let guidance = Guidance::load(store, Which::Live, kind, topic, &[]).await?;
+    let never = store.never_mention().await?;
+    let context = guidance.context(learned.rule_ids.clone(), &write::writer_prompt(&guidance));
     let writing = Writing {
         source: &source,
         playbook: &playbook,
-        learned: &learned,
+        learned: &learned.text,
         standalone,
         never: &never,
+        guidance: &guidance,
+        context: &context,
     };
-    let mut report = Report {
-        story_id,
-        angle: None,
-        skipped: None,
-        drafts: Vec::new(),
-        rejected: Vec::new(),
-    };
+    let mut report = Report::empty(story_id);
 
     let mut feedback = String::new();
     for round in 1..=ROUNDS {
@@ -296,6 +308,10 @@ struct Writing<'a> {
     /// The story is not an X post, so the reviewer judges it without a post to react to.
     standalone: bool,
     never: &'a NeverMention,
+    /// His voice and his best posts, or the baseline prompts until they have won the test.
+    guidance: &'a Guidance,
+    /// What the drafts were shown, stored beside each one.
+    context: &'a DraftContext,
 }
 
 enum Attempt {
@@ -317,19 +333,27 @@ async fn attempt(
         learned,
         standalone,
         never,
+        guidance,
+        ..
     } = *writing;
-    let versions = match write::write(model, source, playbook, learned, feedback).await? {
+    let versions = match write::write(model, source, playbook, learned, feedback, guidance).await? {
         Written::Skipped(reason) => return Ok(Attempt::Skipped(reason)),
         Written::Versions { angle, versions } => {
             report.angle = Some(angle);
             versions
         }
     };
-    let passing = keep_passing(versions, source, never, &mut report.rejected);
+    let passing = keep_passing(
+        versions,
+        source,
+        never,
+        guidance.style,
+        &mut report.rejected,
+    );
     if passing.is_empty() {
         return Ok(Attempt::Ranked(Vec::new()));
     }
-    let reviews = review::review(model, source, &passing).await?;
+    let reviews = review::review(model, source, &passing, guidance).await?;
     let mut ranked = Vec::new();
     for (index, version) in passing.into_iter().enumerate() {
         let Some(review) = reviews.iter().find(|review| review.index == index).cloned() else {
@@ -388,9 +412,15 @@ async fn keep(
     review: &Review,
     total: f64,
 ) -> Result<Option<DraftId>, PipelineError> {
-    let Writing { source, never, .. } = *writing;
+    let Writing {
+        source,
+        never,
+        guidance,
+        context,
+        ..
+    } = *writing;
     let (version, applied) = if rank == 0 && total < READY_SCORE && !review.fix.trim().is_empty() {
-        improve(model, source, never, version, &review.fix).await
+        improve(model, source, never, guidance, version, &review.fix).await
     } else {
         (version, false)
     };
@@ -444,19 +474,19 @@ async fn keep(
             _ => Media::NONE,
         }
     };
-    Ok(Some(
-        store
-            .save_engine_draft(EngineDraft {
-                story_id,
-                text: version.text,
-                format: version.format,
-                score: total,
-                scores: review.scores,
-                review_note: note,
-                media,
-            })
-            .await?,
-    ))
+    let id = store
+        .save_engine_draft(EngineDraft {
+            story_id,
+            text: version.text,
+            format: version.format,
+            score: total,
+            scores: review.scores,
+            review_note: note,
+            media,
+        })
+        .await?;
+    store.record_draft_context(id, context.clone()).await?;
+    Ok(Some(id))
 }
 
 /// Reviewers often answer "fix" with replacement text, and often the draft already says it.
@@ -485,16 +515,22 @@ fn keep_passing(
     versions: Vec<Version>,
     source: &str,
     never: &NeverMention,
+    style: Style,
     rejected: &mut Vec<Rejected>,
 ) -> Vec<Version> {
     versions
         .into_iter()
         .filter_map(|version| {
-            let verdict =
-                match checks::check(&version.text, &version.specifics, source, write::PROFILE) {
-                    Ok(()) => privacy::violation(&version.text, never).map_or(Ok(()), Err),
-                    Err(reason) => Err(reason.to_string()),
-                };
+            let verdict = match checks::check(
+                &version.text,
+                &version.specifics,
+                source,
+                write::PROFILE,
+                &style,
+            ) {
+                Ok(()) => privacy::violation(&version.text, never).map_or(Ok(()), Err),
+                Err(reason) => Err(reason.to_string()),
+            };
             match verdict {
                 Ok(()) => Some(version),
                 Err(reason) => {
@@ -515,16 +551,22 @@ async fn improve(
     model: &dyn ModelClient,
     source: &str,
     never: &NeverMention,
+    guidance: &Guidance,
     version: Version,
     fix: &str,
 ) -> (Version, bool) {
-    match write::revise(model, source, &version, fix).await {
+    match write::revise(model, source, &version, fix, guidance).await {
         Ok(revised) => {
-            let broken =
-                match checks::check(&revised.text, &revised.specifics, source, write::PROFILE) {
-                    Ok(()) => privacy::violation(&revised.text, never),
-                    Err(reason) => Some(reason.to_string()),
-                };
+            let broken = match checks::check(
+                &revised.text,
+                &revised.specifics,
+                source,
+                write::PROFILE,
+                &guidance.style,
+            ) {
+                Ok(()) => privacy::violation(&revised.text, never),
+                Err(reason) => Some(reason.to_string()),
+            };
             if let Some(reason) = broken {
                 tracing::debug!(%reason, "revision broke a house rule; keeping the original");
                 (version, false)

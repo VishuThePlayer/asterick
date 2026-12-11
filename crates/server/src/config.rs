@@ -40,6 +40,9 @@ pub struct Config {
     pub projects: ProjectsConfig,
     #[serde(default)]
     pub build_in_public: BuildInPublicConfig,
+    /// Scheduling posts and replying on its own; both channels are on unless switched off.
+    #[serde(default)]
+    pub autopilot: asterick_core::autopilot::Settings,
 }
 
 #[derive(Debug, Deserialize)]

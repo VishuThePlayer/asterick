@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use asterick_core::engine::guidance::Guidance;
 use asterick_core::engine::learn;
 use asterick_core::engine::material;
 use asterick_core::engine::rank;
@@ -534,7 +535,15 @@ async fn judge_piece(
     if versions.is_empty() {
         return drafts;
     }
-    match review::review_with(judge, &piece.material, &versions, JUDGE_TOKENS).await {
+    match review::review_with(
+        judge,
+        &piece.material,
+        &versions,
+        JUDGE_TOKENS,
+        &Guidance::baseline(),
+    )
+    .await
+    {
         Ok(reviews) => {
             for review in reviews {
                 drafts[order[review.index]].scores = Some(review.scores);

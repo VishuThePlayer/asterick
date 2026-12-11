@@ -69,7 +69,7 @@ impl Store {
                 let tx = conn.transaction()?;
                 let now = Utc::now();
                 tx.execute(
-                    "UPDATE rules SET status = 'retired', updated_at = ?1
+                    "UPDATE rules SET status = 'archived', updated_at = ?1
                      WHERE origin = 'stats' AND status = 'active'",
                     [now],
                 )?;

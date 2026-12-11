@@ -263,21 +263,118 @@ export type ReplyLoop = {
 
 export type Authors = { authors: Author[]; suggested: SuggestedAuthor[]; reply_loop: ReplyLoop };
 
+export type AutopilotChannelName = "posts" | "replies";
+export type AutopilotCheck = { name: string; passed: boolean; detail: string };
+export type AutopilotStatus = "scheduling" | "scheduled" | "sending" | "sent" | "posted" | "missing" | "unverified" | "failed" | "skipped";
+export type AutopilotRow = {
+  id: number;
+  channel: AutopilotChannelName;
+  draft_id: number | null;
+  parent_id: string | null;
+  parent_handle: string | null;
+  text: string;
+  mode: "post" | "quote" | "reply";
+  score: number | null;
+  checks: AutopilotCheck[];
+  status: AutopilotStatus;
+  detail: string | null;
+  scheduled_for: string | null;
+  acted_at: string;
+  post_id: string | null;
+  views_2h: number | null;
+  views_24h: number | null;
+  finished_at: string | null;
+};
+export type AutopilotChannel = {
+  channel: AutopilotChannelName;
+  /** `enabled` in asterick.toml. */
+  configured: boolean;
+  /** The user's switch. */
+  off: boolean;
+  /** Why it paused itself; the user resumes it. */
+  paused: string | null;
+  running: boolean;
+};
+export type Autopilot = {
+  posts: AutopilotChannel;
+  replies: AutopilotChannel;
+  settings: {
+    posts: { min_score: number; per_day: number; min_gap_hours: number; window_start: string; window_end: string; lead_minutes: number };
+    replies: { per_hour: number; min_gap_minutes: number; window_start: string; window_end: string; max_age_minutes: number };
+  };
+  scheduled: AutopilotRow[];
+  log: AutopilotRow[];
+  x_scheduled_url: string;
+};
+
 export type SessionKind = "chat" | "x_manager";
 
 export type SessionSummary = { id: number; created_at: string; title: string | null; kind?: SessionKind };
 
-export type RuleFile = "style" | "lessons";
-export type RuleStatus = "candidate" | "active" | "retired";
+export type RuleFile = "style" | "lessons" | "house";
+export type RuleStatus = "candidate" | "active" | "archived";
 
 export type Rule = {
   id: number;
   file: RuleFile;
   text: string;
   status: RuleStatus;
-  origin: "user" | "review" | "stats";
+  origin: "user" | "edit" | "own_posts" | "stats";
   evidence: number;
   updated_at: string;
+  /** What the rule is about: voice, opener, ending, length, format, context, topic or media. */
+  about: string | null;
+  /** A scoped rule is shown only to drafts of this kind, format and topic. */
+  scope_kind: string | null;
+  scope_format: string | null;
+  scope_topic: string | null;
+  /** House rules: the check and what it does to a draft that breaks it. */
+  check_key: string | null;
+  mode: "off" | "warn" | "block" | null;
+  pinned: boolean;
+  helpful: number;
+  harmful: number;
+  /** The newest decision behind the rule. */
+  because: { kind: string; draft: string; final: string | null; reason: string | null } | null;
+};
+
+export type Voice = { id: number; text: string; built_from: number; built_at: string; status: string; eval_run: number | null };
+
+export type EvalRun = {
+  id: number;
+  started_at: string;
+  finished_at: string | null;
+  verdict: "pass" | "fail" | "waiting" | "error" | null;
+  generator: string;
+  judge: string;
+  wins_a: number;
+  wins_b: number;
+  ties: number;
+  results: { summary?: { reasons: string[]; p_value: number } } | null;
+};
+
+export type Learner = {
+  posts: number;
+  settled: number;
+  live: Voice | null;
+  candidate: Voice | null;
+  house: Rule[];
+  last_run: EvalRun | null;
+  running: boolean;
+  waiting: boolean;
+};
+
+export type LedgerRow = {
+  id: number;
+  at: string;
+  actor: string;
+  model: string | null;
+  op: string;
+  outcome: "applied" | "refused";
+  reason: string | null;
+  rule_id: number | null;
+  before: string | null;
+  after: string | null;
 };
 
 export type ServiceStatus = { model: boolean; bridge: boolean };
@@ -506,6 +603,10 @@ export const api = {
   refreshMyPosts: () => post<Queued>("/api/me/refresh"),
   draftNext: () => post<Queued>("/api/engine/next"),
   rules: () => optional(request<Rule[]>("/api/learning/rules"), []),
+  learner: () => request<Learner>("/api/learning/learner"),
+  ledger: () => optional(request<LedgerRow[]>("/api/learning/ledger"), []),
+  /** Tests the waiting voice profile now instead of tonight. */
+  runEval: () => post<Queued>("/api/learning/eval"),
   addRule: (file: RuleFile, text: string) => post<number>("/api/learning/rules", { file, text }),
   updateRule: (id: number, change: { text?: string; status?: RuleStatus }) =>
     request<null>(`/api/learning/rules/${id}`, { method: "PATCH", body: JSON.stringify(change) }),
@@ -539,6 +640,12 @@ export const api = {
     request<null>(`/api/authors/${encodeURIComponent(handle)}/pin`, { method: "PUT", body: JSON.stringify({ pinned }) }),
   switchReplyLoop: (on: boolean) => request<null>("/api/replies/loop", { method: "PUT", body: JSON.stringify({ on }) }),
   resumeReplyLoop: () => post<null>("/api/replies/loop/resume"),
+  autopilot: () => request<Autopilot>("/api/autopilot"),
+  switchAutopilot: (channel: AutopilotChannelName, on: boolean) =>
+    request<null>(`/api/autopilot/${channel}/switch`, { method: "PUT", body: JSON.stringify({ on }) }),
+  resumeAutopilot: (channel: AutopilotChannelName) => post<null>(`/api/autopilot/${channel}/resume`),
+  /** "I deleted it on X": noted at once as a cancellation, which the learner reads as a strong no. */
+  autopilotCancelled: (id: number) => post<null>(`/api/autopilot/log/${id}/cancelled`),
   learningSync: () => request<SyncStatus>("/api/learning/sync"),
   learnNow: () => post<SyncStatus>("/api/learning/sync"),
   setLearningSchedule: (schedule: { auto: boolean; every_minutes: number }) =>

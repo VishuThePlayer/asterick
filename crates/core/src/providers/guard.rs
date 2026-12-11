@@ -180,6 +180,7 @@ mod tests {
             assert_eq!(refused, Err(Refusal::PrivateTask(task)), "{task:?}");
         }
         for task in [
+            Purpose::Study,
             Purpose::Reply,
             Purpose::Quote,
             Purpose::Vision,

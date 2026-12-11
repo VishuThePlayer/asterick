@@ -120,6 +120,8 @@ pub struct NewTask {
     pub lane: Lane,
     pub pool: Pool,
     pub max_attempts: u32,
+    /// How long it waits before a worker may take it.
+    pub delay: chrono::TimeDelta,
 }
 
 impl NewTask {
@@ -135,7 +137,14 @@ impl NewTask {
             lane,
             pool,
             max_attempts: 1,
+            delay: chrono::TimeDelta::zero(),
         }
+    }
+
+    /// A worker takes it this long from now, so a burst of the same work becomes one task.
+    #[must_use]
+    pub fn delayed(self, delay: chrono::TimeDelta) -> Self {
+        Self { delay, ..self }
     }
 
     #[must_use]
@@ -329,7 +338,7 @@ impl Store {
                 let inserted = tx.execute(
                     "INSERT INTO tasks (kind, title, payload, owner, dedupe_key, lane, pool, state,
                                         max_attempts, run_after, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8, ?9, ?9)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8, ?10, ?9)
                      ON CONFLICT DO NOTHING",
                     params![
                         new.kind,
@@ -341,6 +350,7 @@ impl Store {
                         new.pool.as_str(),
                         new.max_attempts,
                         now,
+                        now + new.delay,
                     ],
                 )?;
                 let (id, deduped) = if inserted == 1 {
@@ -661,6 +671,7 @@ mod tests {
             lane,
             pool: Pool::of(lane),
             max_attempts: 1,
+            delay: TimeDelta::zero(),
         }
     }
 

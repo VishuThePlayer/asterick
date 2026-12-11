@@ -5,6 +5,7 @@
 
 pub mod ability;
 pub mod agent;
+pub mod autopilot;
 pub mod bridge;
 pub mod context;
 pub mod engine;

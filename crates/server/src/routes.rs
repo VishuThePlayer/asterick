@@ -33,6 +33,7 @@ use crate::abilities::Abilities;
 use crate::config::Series;
 
 use crate::error::ApiError;
+use crate::learning_eval;
 use crate::learning_sync::{LearningSync, SyncStatus};
 use crate::system::{SystemMonitor, SystemSnapshot};
 
@@ -85,6 +86,9 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/learning/sync/settings", put(sync_settings))
         .route("/api/learning/rules", get(list_rules).post(add_rule))
         .route("/api/learning/rules/{id}", patch(update_rule))
+        .route("/api/learning/learner", get(learner_state))
+        .route("/api/learning/ledger", get(rule_ledger))
+        .route("/api/learning/eval", post(run_eval))
         .route("/api/me/posts", get(my_posts))
         .route("/api/me/refresh", post(refresh_my_posts))
         .route("/api/engine/next", post(engine_next))
@@ -93,6 +97,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/engine/stories/{id}/quote", post(engine_quote))
         .route("/api/x/report", get(x_report))
         .merge(crate::replies::routes())
+        .merge(crate::autopilot::routes())
         .merge(crate::knowledge::routes())
         .route(
             "/api/sessions/{id}/messages",
@@ -635,6 +640,9 @@ async fn system_stream(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+/// How many ledger rows the Learned page asks for.
+const LEDGER_ROWS: usize = 30;
+
 async fn list_rules(State(state): State<AppState>) -> Result<Json<Vec<Rule>>, ApiError> {
     Ok(Json(state.agent.store.rules().await?))
 }
@@ -675,6 +683,25 @@ async fn update_rule(
         .update_rule(id, body.text, body.status)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// His voice profile, the house rules his data supports and how the last offline test went.
+async fn learner_state(
+    State(state): State<AppState>,
+) -> Result<Json<learning_eval::Learner>, ApiError> {
+    Ok(Json(learning_eval::learner(&state.agent.store).await?))
+}
+
+/// The newest changes to the rules, and the ones that were refused.
+async fn rule_ledger(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<asterick_core::store::LedgerRow>>, ApiError> {
+    Ok(Json(state.agent.store.ledger(LEDGER_ROWS).await?))
+}
+
+/// Queues the offline test of the waiting voice profile now, instead of tonight.
+async fn run_eval(State(state): State<AppState>) -> Result<Response, ApiError> {
+    queue(&state, learning_eval::task(Lane::User)).await
 }
 
 #[derive(serde::Serialize)]
