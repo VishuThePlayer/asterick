@@ -1,23 +1,911 @@
 # Asterick
 
-A local AI workbench with two workspaces: **X Manager** grows an X account with posts and replies
-worth reading, and **Job Manager** finds jobs and fills applications in your own browser, asking
-before it submits. Rust does the work; a React UI sits on top.
+![Asterick system architecture: the browser with the UI and Comma, Asterick in Rust, the job engine in Node, llama-server on the GPU, and the web](docs/architecture.svg)
 
-## Run it
+Asterick is a local AI workbench with two workspaces and a chat.
 
-Requirements: Rust (stable), Node 22+ with pnpm, a model server, and the job engine on `:8787`
-(`cd jobs && pnpm install && pnpm --filter @applyer/api dev`) with the Comma browser extension connected.
-Comma (the extension) is how Asterick reads X, searches the web and fills job forms.
+- **X Manager** watches news, drafts posts and replies for one X account, and learns from what you approve, edit and reject. You press Post on X yourself.
+- **Job Manager** finds jobs from company career systems, the web and LinkedIn, and fills applications in your own browser. It asks before it submits.
+- **Comma**, a Chrome extension, is how both workspaces read and act in your signed-in browser.
 
-```sh
-cd ui && npm install && npm run build   # builds the UI into web/dist
-cd .. && cargo run --release            # serves http://127.0.0.1:8790
+Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) does the job work and relays calls to Comma. One local model on one GPU serves both.
+
+## Contents
+
+- [At a glance](#at-a-glance)
+- [Architecture](#architecture)
+- [Safety rules](#safety-rules)
+- [Subsystems](#subsystems)
+  - [Server and background loops](#server-and-background-loops)
+  - [Agent loop and context rendering](#agent-loop-and-context-rendering)
+  - [GPU gate](#gpu-gate)
+  - [X Manager pipeline](#x-manager-pipeline)
+  - [Replies](#replies)
+  - [Learning](#learning)
+  - [Comma](#comma)
+  - [Job Manager](#job-manager)
+  - [System monitor](#system-monitor)
+  - [UI](#ui)
+- [Data](#data)
+- [Model and GPU](#model-and-gpu)
+- [Running it](#running-it)
+- [Repository layout](#repository-layout)
+- [Development rules](#development-rules)
+- [Roadmap](#roadmap)
+
+## At a glance
+
+| Process | Address | Code | Role |
+|---|---|---|---|
+| Asterick | `127.0.0.1:8790` | `crates/server`, `crates/core` | HTTP API under `/api/*`, SSE, the built UI, scheduler loops, the GPU gate, SQLite |
+| Job engine | `127.0.0.1:8787` | `jobs/apps/api` | Job discovery, apply runs, the WebSocket hub for Comma, model launcher, watchdog |
+| llama-server | `127.0.0.1:8080` | started by `jobs/apps/api/src/local-llm.ts` | llama.cpp with an OpenAI-compatible API; one slot |
+
+| Fact | Value | Where |
+|---|---|---|
+| Model | `glm-4.7-flash`, 16,384-token window, 2,048 output, 12 agent steps, thinking off | `asterick.toml` `[model]` |
+| Generations at once | 1, in three lanes: interactive, user, background | `crates/core/src/model/gate.rs` |
+| News sources | 1 Hacker News, 13 feeds, 4 X accounts; every 30 to 240 minutes | `asterick.toml` `[[engine.sources]]` |
+| Drafting | one story every 45 minutes; paused while 6 drafts wait; drafts expire after 48 h | `crates/server/src/scheduler.rs` |
+| Own profile read | every 360 minutes | `asterick.toml` `[x]` |
+| Learning | every 30 minutes by default; a review needs 10 new decisions | `crates/server/src/learning_sync.rs` |
+| X reads | one every 30 s across all callers | `comma/lib/tools.ts` |
+| Apply runs | 2 in parallel by default (1 to 4), 40 steps each | `jobs/apps/api/src/settings.ts` |
+| Watchdog | stops the model at 98 °C, under 2.5 GB free RAM, or under 3 GB commit headroom | `jobs/apps/api/src/watchdog.ts` |
+| Database | SQLite in WAL mode, 13 migrations, one connection | `crates/core/src/store` |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Browser["Your browser"]
+    UI["Asterick UI<br/>React 19"]
+    Comma["Comma<br/>MV3 extension"]
+    Tabs["Signed-in tabs<br/>x.com, job sites"]
+  end
+  subgraph Asterick["Asterick, Rust, :8790"]
+    Server["asterick-server<br/>axum routes, loops"]
+    Core["asterick-core<br/>agent, engine, tools"]
+    Gate["GPU gate"]
+    DB[("SQLite<br/>data/asterick.sqlite")]
+  end
+  subgraph Engine["Job engine, Node, :8787"]
+    Api["Hono API /v1"]
+    Hub["Bridge hub"]
+    Dog["Watchdog"]
+    Files[("jobs/data<br/>JSON files")]
+  end
+  Llama["llama-server :8080<br/>llama.cpp on the GPU"]
+  Web["Feeds, Hacker News,<br/>article pages"]
+  Boards["ATS APIs, search,<br/>Groq"]
+
+  UI <-- "HTTP and SSE /api" --> Server
+  Server --> Core
+  Core --> DB
+  Core --> Gate
+  Gate -- "OpenAI API, streamed" --> Llama
+  Llama -. "GPU temperature via nvidia-smi" .-> Gate
+  Server -- "HTTP proxy /api/jobs to /v1" --> Api
+  Core -- "POST /v1/comma/call" --> Api
+  Api --> Hub
+  Hub <-- "WebSocket /v1/bridge" --> Comma
+  Comma -- "scripting, CDP, HTML fetch" --> Tabs
+  Core -- "HTTPS" --> Web
+  Api -- "OpenAI API, not gated" --> Llama
+  Api -- "HTTPS" --> Boards
+  Api --> Files
+  Dog -. "kills on danger" .-> Llama
 ```
 
-Start the local model through the job engine (Settings, or `POST /v1/local/start {"preset":"glm"}`). To use
-Groq instead, set `base_url = "https://api.groq.com/openai/v1"`, `api_key_env = "GROQ_API_KEY"` and
-`thinking = true` in `asterick.toml`, and export the key.
+How the pieces talk:
+
+| From | To | Protocol | Detail |
+|---|---|---|---|
+| UI | Asterick | HTTP, SSE | `fetch` on `/api/*`; `EventSource` on `/api/events`, `/api/system/stream` and the chat reply |
+| UI | Job engine | HTTP, SSE through Asterick | `/api/jobs/<path>` is forwarded to `<jobs.endpoint>/<path>` by `crates/server/src/jobs_proxy.rs`, body cap 20 MB, with `x-applyer: 1` added |
+| Asterick | llama-server | OpenAI chat completions, streamed | `POST {base_url}/chat/completions` from `crates/core/src/model/openai.rs`, always through the gate |
+| Asterick | Comma | HTTP, then WebSocket | `POST /v1/comma/call` on the job engine, which relays over the socket Comma opened to `/v1/bridge` |
+| Comma | Job engine | WebSocket | `ws://127.0.0.1:8787/v1/bridge`; hello, a ping every 20 s, tool requests and results |
+| Job engine | llama-server | OpenAI API, process control | The model router probes `:8080`; `POST /v1/local/start` spawns the server, `POST /v1/local/stop` kills it |
+| Asterick | GPU | child process | One long-lived `nvidia-smi -l 5` feeds the gate and the System view |
+
+Two details shape everything else:
+
+- **`crates/core` has no HTTP server and reads no configuration or environment.** The server crate owns config, routes and loops, so the same core can sit behind a desktop shell later.
+- **The job engine's model traffic does not pass through Asterick's gate.** A job run can hold the model's single slot while a chat waits. The System view reports it as other clients waiting.
+
+## Safety rules
+
+These are enforced in code, not in settings.
+
+1. **Every post and reply needs your approval, and nothing auto-posts.**
+   - Engine drafts are stored as `proposed`. `POST /api/drafts/{id}/approve` is the only route that approves one.
+   - `ApprovedDraft` has one constructor, `Store::approved_draft`, which returns it only for a draft whose status is `approved` (`crates/core/src/xlab/publish.rs`, `crates/core/src/store/drafts.rs`).
+   - The only publisher is `IntentPublisher`. It returns an `https://x.com/intent/post` link; the UI opens it and you press Post on X.
+   - Reply suggestions come back with a prefilled intent link each. Nothing sends them.
+   - The model has no approve or publish tool. The X Manager prompt (`crates/core/prompts/x_manager.md`) says so, and the tool registry has none to call.
+2. **Outside callers need your OK to submit.** A caller of `/v1/comma/call` runs as `caller:<name>`, and that includes Asterick itself.
+   - Reading works on any page. Clicking and typing work only on hosts you allowed in the Comma side panel (`comma/lib/allowed-sites.ts`).
+   - A submit-like click, or Enter in a form, waits up to 40 s for **Allow once** in the panel (`comma/lib/requests.ts`). The caller's own `intent: "submit"` does not count.
+   - Password and card fields are always refused, and so is any call carrying `secret`.
+   - The allow list, the pause switch and the approvals live in extension storage. Only the side panel writes them, so no API caller can grant itself access.
+3. **Apply runs ask before submitting.** The job engine's own runs default to `SUPERVISED`: a click or key with intent `submit` raises an approval that shows what the form holds, and you answer it in the UI or the panel. Buttons that only open or advance a form (Easy Apply, Next, Review) need none. `ASSISTED` behaves the same in the browser agent today. `AUTONOMOUS` skips the approval and exists only as a mode you choose yourself.
+4. **Secrets stay out of the model.** Logins sit AES-256-GCM encrypted in `jobs/data/vault.json`; they are decrypted only to fill one form and never enter events, logs or prompts (`jobs/apps/api/src/vault.ts`).
+5. **Loopback only.** All three processes bind `127.0.0.1`. State-changing calls to the job engine need `x-applyer: 1`, and `/v1/bridge` accepts only a Chrome or Edge extension origin.
+
+## Subsystems
+
+### Server and background loops
+
+`crates/server/src/main.rs` loads `asterick.toml`, opens the database, builds two agents and starts the loops.
+
+| Loop | Default | What it does | Code |
+|---|---|---|---|
+| News ingest | checks every 60 s; each source has its own interval | Fetches RSS and Atom, the Hacker News front page, and X pages through Comma. A failed source retries after 5 minutes | `scheduler::ingest_loop`, `crates/core/src/engine/news.rs` |
+| Engine | every 45 minutes | Expires stale drafts, then drafts the best unhandled story on the background lane. Skips its first tick so a restart does not start generating | `scheduler::engine_loop` |
+| Own profile | every 6 hours | Reads `x.com/<handle>` and `/with_replies` with 3 scrolls each and stores a metric snapshot per post | `scheduler::own_posts_loop`, `crates/core/src/xlab/mod.rs` |
+| Learning | every 30 minutes | Refreshes statistics lessons, then reviews new decisions | `crates/server/src/learning_sync.rs` |
+| GPU totals | continuous | One `nvidia-smi -l 5`; restarts with a back-off from 5 s to 5 minutes | `crates/server/src/system/nvidia.rs` |
+
+Routes, all in `crates/server/src/routes.rs`:
+
+| Route | Method | Purpose |
+|---|---|---|
+| `/api/sessions` | GET, POST | List and create chats |
+| `/api/sessions/{id}` | DELETE | Delete a chat; the X Manager session is protected |
+| `/api/sessions/{id}/messages` | GET, POST | Read the log; POST appends the message and streams the run as SSE |
+| `/api/x/session` | GET | The one permanent X Manager session |
+| `/api/x/feed` | GET | The X Manager stream, 50 per page, `before` cursor |
+| `/api/stories` | GET | Recent stories with coverage and engine notes |
+| `/api/drafts` | GET, POST | Open drafts; create one by hand |
+| `/api/drafts/{id}/approve` | POST | Your approval, with your final text |
+| `/api/drafts/{id}/reject` | POST | Rejection with an optional reason |
+| `/api/drafts/{id}/publish` | POST | Returns the X intent link for an approved draft; `mode` is `post`, `reply` or `quote` |
+| `/api/engine/next` | POST | Draft the best unhandled story now (user lane) |
+| `/api/engine/stories/{id}` | POST | Draft one story now (user lane) |
+| `/api/replies/suggest` | POST | Reply options for a post URL (user lane) |
+| `/api/me/posts`, `/api/me/refresh` | GET, POST | Your posts with latest metrics; re-read your profile once |
+| `/api/learning/rules`, `/api/learning/rules/{id}` | GET, POST, PATCH, DELETE | Learned rules |
+| `/api/learning/sync` | GET, POST | Status; POST starts a run and returns 202 |
+| `/api/learning/sync/settings` | PUT | `auto` and `every_minutes` (15, 30, 60, 180 or 360) |
+| `/api/system`, `/api/system/stream` | GET | One snapshot; a snapshot every 2 s as SSE |
+| `/api/events` | GET | SSE: `feed`, `learning` and `gate` events |
+| `/api/status` | GET | Whether the model server and Comma answer |
+| `/api/jobs/{*path}` | any | Proxy to the job engine |
+
+Anything else serves the single-page app from `web/dist`, with `index.html` as the fallback.
+
+### Agent loop and context rendering
+
+There are two agents with the same model and store (`main.rs`, `agents`):
+
+| Agent | Prompt | Tools |
+|---|---|---|
+| Chat | `system_prompt` in `asterick.toml` | `web_search`, `read_web_page`, `x_read_timeline`, `save_draft` |
+| X Manager | `crates/core/prompts/x_manager.md` | `web_search`, `read_web_page`, `x_read_timeline`, `x_news_top`, `x_draft_story`, `x_drafts`, `x_post_stats`, `x_remember_rule` |
+
+A session of kind `x_manager` routes to the X Manager agent. Each turn it also gets a state brief computed from the database: the time, drafts waiting, the latest post with views and likes, followers, and active rules (`xlab::state_brief`).
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant UI as UI
+  participant S as asterick-server
+  participant A as Agent
+  participant DB as SQLite
+  participant G as GPU gate
+  participant L as llama-server
+  participant T as Tool
+
+  UI->>S: POST /api/sessions/ID/messages
+  S->>DB: append user message
+  S-->>UI: SSE stream opens
+  loop up to max_steps (12)
+    A->>DB: read the session log
+    A->>A: render context (prefix, then note last)
+    A->>G: chat request, lane interactive, label "Chat reply"
+    G->>G: wait for turn and pause
+    G->>L: POST /v1/chat/completions (stream)
+    L-->>A: text deltas and tool calls
+    A-->>UI: text_delta events
+    A->>G: drop the stream, gate released
+    A->>DB: append assistant message
+    alt the reply has tool calls
+      A-->>UI: tool_started
+      A->>T: dispatch
+      Note over T,G: x_draft_story calls the model itself, on the user lane
+      T-->>A: output and sources
+      A-->>UI: tool_finished
+      A->>DB: append tool result
+    else no tool calls
+      A-->>UI: finished with tokens per second
+    end
+  end
+```
+
+Rules of the loop (`crates/core/src/agent.rs`):
+
+- Every message is appended to the log as it is produced, so an interrupted run loses nothing already done.
+- The model is released before tools run. A tool that writes with the model (`x_draft_story`) would otherwise wait forever on the gate.
+- A tool failure is output too: the model sees the error text and can correct itself.
+- The run ends with `StepLimit` after `max_steps`, `OutputTruncated` when a reply hits the output limit, and `EmptyResponse` when the model returns nothing.
+
+Context rendering (`crates/core/src/context.rs`) builds a fresh view of the append-only log for every request. The log is never edited.
+
+```mermaid
+flowchart TD
+  Log["Session log<br/>append-only"] --> Close["Close interrupted calls:<br/>every tool call without a result<br/>gets a 'Not done' result"]
+  Close --> Stub["Stub old tool results:<br/>all but the newest 3 become<br/>one line with a 120-char preview"]
+  Stub --> Units["Group into exchanges:<br/>a message plus the tool results after it"]
+  Units --> Pin["Pin the system prompt<br/>and the first user message"]
+  Pin --> Fit["Add exchanges newest first<br/>until the input budget is used.<br/>The newest is always sent"]
+  Fit --> Note["Append the per-run note<br/>as the last message"]
+  Note --> Out["Messages sent to the model"]
+```
+
+- **Stable prefix.** The system prompt, the first user message and the kept history do not change between turns. llama-server reuses its cache for the longest unchanged prefix, so only the new tail is read.
+- **Note last.** The state brief changes every turn because it carries the time. `render_with_note` sends it as the final system message, after shrinking the window by the note's size. At the front it would make the server re-read the whole conversation on every turn.
+- **Interrupted calls.** A crash or restart can leave a tool call without a result. `close_interrupted_calls` gives each one a stand-in result that says it did not run. Without it the model reads its own promise as done, and some providers reject a call with no answer.
+- **Budget.** Input budget is `window - output`. Tokens are estimated at 5 per 18 characters plus 4 per message. An assistant message and its tool results are kept or dropped together.
+
+### GPU gate
+
+`GatedModel` (`crates/core/src/model/gate.rs`) wraps the model client. Every generation in Asterick goes through it: chat, drafting, replies and learning.
+
+| Lane | Who | Set by |
+|---|---|---|
+| `interactive` | A chat reply | `Agent::step` |
+| `user` | A button you pressed: Draft next, Suggest replies, Learn now, and `x_draft_story` from chat | `Labelled::new(.., Lane::User, ..)` in `routes.rs`, `tools/x_manager.rs`, `learning_sync.rs` |
+| `background` | Scheduled drafting and scheduled learning | `scheduler.rs`, `learning_sync.rs` |
+
+```mermaid
+flowchart TD
+  Req["Request arrives<br/>with a lane and a label"] --> Queue["Join the waiting list"]
+  Queue --> Busy{"A generation<br/>is running?"}
+  Busy -- yes --> Wait["Wait for a change"]
+  Wait --> Busy
+  Busy -- no --> Hold{"Background lane and a chat<br/>reply finished under 90 s ago?"}
+  Hold -- yes --> Wait
+  Hold -- no --> Head{"Highest lane,<br/>oldest first?"}
+  Head -- no --> Wait
+  Head -- yes --> Pause{"Pause since the last<br/>generation is over?"}
+  Pause -- no --> Cool["Cooling: wait until ready,<br/>or sooner if overtaken"]
+  Cool --> Busy
+  Pause -- yes --> Run["Run. The gate stays closed until<br/>the stream is read to its last<br/>event or dropped"]
+  Run --> Done["Release. Record the finish time"]
+```
+
+The pause before a generation depends on the lane and the GPU temperature (`pause_for`):
+
+| Lane | Under 80 °C | 80 to 84 °C | 85 to 89 °C | 90 to 92 °C | 93 °C and above | Unknown |
+|---|---|---|---|---|---|---|
+| interactive | 0 s | 0 s | 5 s | 5 s | 15 s | 15 s |
+| user, background | 15 s | 30 s | 30 s | 60 s | 60 s | 15 s |
+
+- A running generation is never cancelled.
+- Background work stays out for 90 s after a chat reply (`CHAT_HOLD`), so a follow-up message does not land behind a draft and the conversation stays in the model's single slot.
+- Dropping a slot at any point leaves the queue or releases the model, so a disconnected client cannot block it.
+- The gate publishes a snapshot (running, waiting in start order, `cooling_until`) on every change. `/api/events` forwards it, and the chat shows what it is waiting behind.
+- The gate also measures speed: stream chunks per second while generating, and `completion_tokens` over elapsed time when a reply finishes.
+
+### X Manager pipeline
+
+```mermaid
+flowchart TD
+  subgraph Ingest["Ingest, no model"]
+    Src["Feeds, Hacker News,<br/>X accounts via Comma"] --> Rec["record_news:<br/>drop items older than 72 h,<br/>join stories by headline"]
+    Rec --> Rank["rank: skip essays and questions,<br/>score by coverage, points,<br/>niche, tools, freshness"]
+  end
+  Rank --> Mat["Material: headlines, summaries,<br/>first article's paragraphs"]
+  Mat --> HasArt{"Article or<br/>200+ chars of summary?"}
+  HasArt -- no --> SkipA["Mark story processed<br/>with the reason"]
+  HasArt -- yes --> Write["Write: 4 versions in different formats<br/>plus learned rules and examples"]
+  Write --> Checks["House rules in code"]
+  Checks --> Review["Review: one call scores all versions"]
+  Review --> Gates{"Grounding 7+, specificity 5+,<br/>context 6+ for standalone posts,<br/>total 6.5+?"}
+  Gates -- "none pass, round 1" --> Feedback["Feedback: rejected texts with reasons,<br/>scores and the editor's fix"]
+  Feedback --> Write
+  Gates -- "none pass, round 2" --> SkipB["Mark story processed:<br/>nothing scored 6.5"]
+  Gates -- pass --> Revise["Best draft under 8.5:<br/>apply the reviewer's fix once"]
+  Revise --> Verify["Verify: every claim needs an exact<br/>quote that is in the source"]
+  Verify -- "unsupported or check failed" --> Drop["Drop the draft"]
+  Verify -- ok --> Media["Media: curated GIF only when it lands,<br/>image or video only at 8+"]
+  Media --> Store["Store as proposed.<br/>Keep the best 2 per story"]
+  Store --> Approve["You approve, edit or reject"]
+  Approve --> Intent["Publish intent:<br/>x.com/intent/post link"]
+  Approve --> Learn["draft_events feed the learning loop"]
+```
+
+Each stage, with its file under `crates/core/src/engine/`:
+
+| Stage | File | What it does | Numbers |
+|---|---|---|---|
+| Ingest | `news.rs`, `../store/news.rs` | Canonical URLs dedupe items. Two headlines are one story when at least half of their distinct words match | Items older than 72 h are ignored; stories group within 48 h |
+| Rank | `rank.rs` | Plain arithmetic. `(3·coverage + 2·log10(points+1) + 2.5·niche + 5·tools) × freshness` | Freshness halves every 12 h; niche counts up to 3, tools up to 2 |
+| Material | `material.rs` | Up to 6 items' headlines and summaries, plus up to 3,000 characters of the first article. An X post is its own article | Article fetch timeout 15 s; paragraphs under 60 characters are dropped |
+| Write | `write.rs`, `prompts/writer.md` | One JSON call returns an angle and 4 posts, or a skip with a reason. Formats: reaction, contrast, discovery, take, recognition, question | 2,600 tokens, 2 attempts |
+| Checks | `checks.rs` | 280 characters; banned phrases; no hashtags, emoji or links; no lecture-style advice; no restated punchline; one concrete detail shared with the source; no unsourced superlative, speaker or number | No model |
+| Review | `review.rs`, `prompts/reviewer.md` | Scores hook, specificity, context, voice, replyability, grounding and media, and suggests one fix. Total is `0.25·hook + 0.25·replyability + 0.20·context + 0.15·voice + 0.15·specificity` | 900 tokens |
+| Retry | `pipeline.rs` | If nothing reaches 6.5, a second round is told exactly why the first failed | 2 rounds |
+| Revise | `write.rs`, `prompts/revise.md` | The reviewer's fix is applied once to the best draft if it scored under 8.5. A revision that breaks a house rule is discarded | 600 tokens |
+| Verify | `verify.rs`, `prompts/verify.md` | The model lists each factual claim with an exact quote. Code checks that the quote is at least 12 characters and really is in the source. A draft that cannot be verified is not stored | 900 tokens |
+| Media | `media.rs`, `prompts/media.md`, `prompts/gifs.tsv` | A GIF is possible only for a setup of 120 characters or fewer that ends in a colon. It must be on the curated list and rated 8 or more; if none fits, the draft is dropped, because the setup is half a joke | 200 tokens |
+| Store | `../store/engine.rs` | Saved as `proposed` with score, review note and media; a `draft` item joins the stream | Best 2 per story |
+
+Each model call's result is stored before the next one starts, so a crash loses at most the call in flight. A story whose output the model cannot get right is marked processed with the error, so it is not picked again on every run.
+
+Draft lifecycle:
+
+```mermaid
+stateDiagram-v2
+  [*] --> proposed: engine, save_draft tool, or POST /api/drafts
+  proposed --> approved: you approve, with your final text
+  proposed --> rejected: you reject, with an optional reason
+  proposed --> expired: 48 h without a decision
+  approved --> intent: publish returns the intent link
+  intent --> [*]: you press Post on X
+  rejected --> [*]
+  expired --> [*]
+
+  note right of approved
+    Logged as approved, or edited
+    when your text differs
+  end note
+  note right of expired
+    expired_at is set. It is not
+    a decision, so no event is logged
+  end note
+```
+
+The routes behind these transitions are `POST /api/drafts/{id}/approve`, `/reject` and `/publish`. `reply` and `quote` modes need a draft whose source is an X post: `reply` adds `in_reply_to`, `quote` adds the post URL. A text over 280 characters is refused.
+
+### Replies
+
+`POST /api/replies/suggest` with a post URL (`crates/core/src/engine/reply.rs`):
+
+1. Reads the post and up to 8 existing replies through Comma (`x_read_timeline`, 1 scroll).
+2. Searches the web for the post's first 12 words and keeps 4 results as context. A failed search is not an error.
+3. Adds your 3 best replies by views and any reply lessons from the learning loop.
+4. One model call (700 tokens, `prompts/reply.md`) returns suggestions. Each passes `check_style`, the same house rules without the source checks.
+5. Each kept suggestion gets a prefilled `https://x.com/intent/post?in_reply_to=…` link and is saved to `reply_suggestions`.
+
+When your profile is read later, a reply whose first 40 characters match a suggestion under the same parent is linked to it, so replies get measured against their suggestions.
+
+### Learning
+
+```mermaid
+flowchart LR
+  subgraph Signals["Signals"]
+    D["You approve, edit<br/>or reject a draft"] --> E[("draft_events")]
+    P["Profile reads<br/>every 6 h"] --> M[("posts,<br/>metric_snapshots")]
+  end
+  subgraph Sync["LearningSync run"]
+    S1["1. Statistics lessons:<br/>medians by feature, in code"]
+    S2["2. Review: one model call<br/>over up to 40 new decisions"]
+    S3["3. Code validates<br/>each proposal"]
+    S1 --> S2 --> S3
+  end
+  E --> S2
+  M --> S1
+  S1 --> R[("rules")]
+  S3 --> R
+  R --> W["Writer prompt:<br/>active rules, 3 approved<br/>and 2 rejected examples"]
+  R --> RP["Reply prompt:<br/>reply lessons, best replies"]
+  W --> N["Next drafts"]
+  N --> D
+  You["You: rules screen,<br/>x_remember_rule"] --> R
+```
+
+**Events.** `approve_draft` logs `approved`, or `edited` with both versions when your text differs. `reject_draft` logs `rejected` with your one-tap reason. Expiry logs nothing, because it says nothing about your taste.
+
+**Rules** are rows in `rules`, in two files:
+
+| File | Origin | How a rule appears | How it leaves |
+|---|---|---|---|
+| `style` | `review` | The review proposes `add` citing at least 2 decisions it was shown. The rule starts as a `candidate` and becomes `active` at 3 distinct supporting decisions | The review proposes `retire`; or the cap of 12 active style rules retires the one supported longest ago |
+| `style`, `lessons` | `user` | You add it in the UI or state it in chat (`x_remember_rule`) | Only you can retire or delete it |
+| `lessons` | `stats` | Code compares medians of your settled posts (older than 24 h). A group needs 5 examples and a median 1.5 times above or below the overall one | Rewritten on every run from current data |
+
+The statistics groups are: posts under 80 characters, posts over 180, posts with a link, posts with media, and replies under posts with 10,000 or more views (`crates/core/src/store/stats.rs`).
+
+The review (`crates/core/src/engine/learn.rs`, `prompts/learn.md`) is one call of 900 tokens. Code then decides what is accepted: an operation may cite only event ids it was shown and only rules that exist and are not retired, and a rule is at most 140 characters. Unusable output marks the batch reviewed, since it would come back the same next time.
+
+**The sync service** (`crates/server/src/learning_sync.rs`) owns all learning runs, so the timer and the Learn now button can never run two at once.
+
+```mermaid
+stateDiagram-v2
+  [*] --> idle
+  idle --> stats: timer due, or Learn now
+  stats --> idle: fewer than 10 new decisions, outcome waiting
+  stats --> queued: review waits at the gate
+  queued --> cooling: next in line, pause running
+  cooling --> reviewing: generation starts
+  queued --> reviewing: no pause needed
+  reviewing --> idle: outcome learned, no_changes or failed
+```
+
+- A manual run uses the user lane; an automatic one uses the background lane.
+- The schedule and the on/off switch are stored in `settings` (`learning.auto`, `learning.every_minutes`) and survive a restart. After a restart an overdue run waits 2 minutes.
+- Every run is a row in `learning_syncs` (the last 200 are kept). `learning_runs` stays the review cursor: the id of the last decision reviewed.
+- While queued, the status names what the review is waiting behind, taken from the gate snapshot.
+
+### Comma
+
+Comma (`comma/`, built with WXT) is a Chrome MV3 extension. Its service worker holds the WebSocket and runs the tools; its side panel is where you see callers, answer requests and press pause.
+
+**Callers and owners.** Every request carries a `runId`. `ownerOf` in `comma/lib/agent-tabs.ts` turns it into an owner:
+
+| Owner | Who | Tab | Gated? |
+|---|---|---|---|
+| `caller:asterick` | Asterick's chat and buttons | its own | yes, as an outside caller |
+| `caller:asterick-auto` | Asterick's scheduled reads | its own, so a scheduled X read never moves the page a chat is reading | yes |
+| `caller:<name>` | Any other program using `/v1/comma/call`; a missing or invalid name becomes `guest` | its own | yes; a new name raises a "New caller" card |
+| `<run id>` | A job engine apply run | its own, in the Comma tab group | approvals come from the engine |
+| `default` | Internal calls: live view, search, system | shared | no |
+
+**Per-owner tabs and queues.**
+
+- The tab registry is persisted in `chrome.storage.local` (up to 25 tabs), so it survives service worker and browser restarts. A closed tab is reopened at its last URL, in the background.
+- `oneAtATime` runs one call at a time per owner; different owners run side by side. `web_search`, `linkedin_search`, `tabs_list` and `reload_extension` skip the queue because they never touch the owner's tab.
+- The pause switch (`comma/lib/control.ts`) is checked before every call, for everything or for one owner. A paused call returns text telling the agent to stop and not retry.
+
+**Tools over `/v1/comma/call`** (`jobs/apps/api/src/app.ts`):
+
+| Kind | Tools |
+|---|---|
+| Reading and moving | `read_page`, `read_article`, `find`, `get_page_text`, `inspect_design`, `tabs_list`, `navigate`, `open_tab`, `scroll`, `read_console`, `screenshot`, `wait`, `x_read_timeline`, `web_search` |
+| Acting | `click`, `type`, `key`, `form_input` |
+
+Any other tool name is refused with 400. The engine's own runs can use more (`fill_form`, `select_option`, `upload_resume`, `linkedin_search`, `focus_tab`).
+
+A call from an outside caller that tries to submit:
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as Caller (Asterick or another program)
+  participant E as Job engine :8787
+  participant B as Comma service worker
+  participant P as Comma side panel
+  participant T as The caller's tab
+
+  C->>E: POST /v1/comma/call with tool, args, client
+  E->>B: WebSocket tool request, runId caller:NAME
+  B->>B: paused? then refuse
+  B->>B: queue behind this owner's earlier calls
+  alt reading tool
+    B->>T: run the page script
+    T-->>B: text
+  else click, type, key or form_input
+    B->>B: host on the allowed-sites list?
+    opt host not allowed
+      B->>P: raise a "site" request
+      B-->>E: Refused, the user can allow this site
+    end
+    B->>T: type, key, form_input: password or card field?
+    opt sensitive field
+      B->>P: raise a "protected" request
+      B-->>E: Refused, ask the user to fill it
+    end
+    opt the click or Enter would submit
+      B->>P: raise a "submit" request with the button text
+      P-->>B: Allow once, or 40 s pass
+    end
+    B->>T: trusted click or keys over CDP
+    T-->>B: what changed
+  end
+  B-->>E: result with ok, text, image
+  E-->>C: text and isError
+```
+
+The submit approval in detail (`comma/lib/requests.ts`):
+
+- The caller's call is held for up to 40 s, inside the engine's 45 s bridge timeout.
+- An approval is spent by the call it lets through.
+- An approval that arrives after the caller gave up is kept for 2 minutes and used by the caller's retry of the same button.
+- Requests expire after 30 minutes; a snooze hides one for 60 minutes.
+- While the panel is closed, the toolbar badge shows the count and an OS notification names the caller (`comma/lib/attention.ts`).
+
+**The X HTML fast path and its fallback** (`comma/lib/x-html.ts`, `comma/lib/tools.ts`):
+
+```mermaid
+flowchart TD
+  Call["x_read_timeline with url and scrolls"] --> Turn{"Fewer than 3 reads<br/>already waiting?"}
+  Turn -- no --> Busy["Refuse: too many X reads waiting"]
+  Turn -- yes --> Space["Wait for the turn:<br/>one read every 30 s, all callers"]
+  Space --> Fast{"Profile URL and<br/>scrolls of 1 or less?"}
+  Fast -- yes --> Fetch["One credentialed GET of the page.<br/>Parse the server-rendered posts"]
+  Fetch --> Ok{"Status 200, no login redirect,<br/>at least one post?"}
+  Ok -- yes --> Html["Return posts, via html.<br/>No tab opened"]
+  Ok -- no --> Miss["Record the reason<br/>as fast_path_miss"]
+  Fast -- no --> Page
+  Miss --> Page["Page reader: navigate the owner's tab,<br/>wait, wake the page"]
+  Page --> Scroll["Up to 10 rounds: read, scroll,<br/>wait 1.8 to 3 s. Stop after 2 rounds<br/>with nothing new or at a wall"]
+  Scroll --> Result["Return posts, via page"]
+```
+
+- The fast path covers `x.com/<handle>` and `x.com/<handle>/with_replies`. News ingest asks for `scrolls: 0`, so scheduled reads of watched accounts open no tab.
+- Reply suggestions (a status URL) and the own-profile refresh (3 scrolls) use the page reader.
+- A login wall or rate-limit notice comes back as `stopped_by_wall`; ingest treats it as a failed source and retries later.
+- Asterick spaces its own X reads 32 s apart (`crates/core/src/bridge.rs`) so they do not queue inside the extension. Timeouts are layered: 150 s in the engine for an X read, 160 s in Asterick.
+
+### Job Manager
+
+The job engine is a pnpm workspace under `jobs/`:
+
+| Package | Path | Role |
+|---|---|---|
+| API | `jobs/apps/api` | Hono server: discovery, jobs, runs, queue, chats, vault, settings, bridge, model control, watchdog |
+| AI | `jobs/packages/ai` | Model router (Groq and local), tool loop, browser agent, chat agent, memory, skills, scoring |
+| Adapters | `jobs/packages/adapters` | ATS feeds, board detection, web search, safe fetch |
+| Shared | `jobs/packages/shared` | Zod schemas for jobs, bridge messages, browser tools |
+| Engine | `jobs/packages/engine` | Policy and application state rules |
+| Skills | `jobs/skills/*.md` | Site playbooks the agent loads on demand |
+
+The Asterick UI reaches it through `/api/jobs/*`. For example the UI's `POST /api/jobs/discover` becomes `POST /v1/discover`.
+
+**Discovery** (`Services.discover` in `jobs/apps/api/src/services.ts`):
+
+```mermaid
+flowchart TD
+  Q["POST /v1/discover<br/>query, location, sources"] --> B{"Board sources<br/>wanted?"}
+  B -- yes --> Boards["Boards: ATS APIs of known companies.<br/>greenhouse, lever, ashby, workday,<br/>smartrecruiters, recruitee, amazon, keka"]
+  Boards --> Cache["Board cache: 45 min TTL,<br/>refreshed every 40 min,<br/>stale data served up to 24 h"]
+  Q --> W{"web_search<br/>wanted?"}
+  W -- yes --> Web["Web: search chain, then<br/>turn hits into postings and<br/>enrich the first 14"]
+  Q --> L{"linkedin<br/>wanted?"}
+  L -- yes --> LI["LinkedIn: one results page read by Comma<br/>in your signed-in browser,<br/>at most one every 45 s"]
+  Web --> Chain["Search chain: SearXNG, DuckDuckGo,<br/>Brave with a key, then DuckDuckGo<br/>in a Comma background tab"]
+  Cache --> Fit["Rule-based fit score<br/>against your profile"]
+  Chain --> Fit
+  LI --> Fit
+  Fit --> Up["Upsert into jobs/data/store.json,<br/>deduped by job id"]
+  Up --> Out["Jobs, stats, errors, cache age"]
+```
+
+- Jobs from boards come from the company's own ATS API, with real dates and no model tokens.
+- Web search can also find new boards. A board joins the registry only after its ATS API answers.
+- Shortlisted postings with under 250 characters of description are enriched, up to 15 per search.
+
+**Apply runs** (`Services.startBrowserAgent`, `jobs/packages/ai/src/browser-agent.ts`):
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued: POST /v1/queue or POST /v1/agent/runs
+  queued --> running: a slot is free and Comma is connected
+  running --> waiting: approval, question, secret or human needed
+  waiting --> running: you answer the interaction
+  running --> done: the agent reports its status
+  running --> failed: error
+  running --> stopped: stop
+  waiting --> stopped: stop
+  queued --> stopped: stop
+  done --> [*]
+  failed --> [*]
+  stopped --> [*]
+```
+
+- **Queue.** `RunQueue` (`jobs/apps/api/src/run-queue.ts`) starts runs while fewer than `agent.parallelRuns` are active. Two runs for the same job never overlap. The waiting list is saved to `jobs/data/queue.json` and restored on start; a run that was mid-flight is not resumed, because it would redo steps.
+- **Tab.** Each run gets its own background tab, opened at the job URL. A run brings its tab to the front only when a human is needed.
+- **Interactions.** Answered with `POST /v1/runs/{id}/interactions/{iid}`; a run is stopped with `POST /v1/runs/{id}/stop`. The kinds are `approval` (a submit), `question` (missing information), `secret` (username, password or OTP, sent only to the form) and `human` (CAPTCHA or login). The run is `waiting` until every open interaction is answered.
+- **Events.** `GET /v1/runs/{id}/events?from=N` is an SSE stream that replays from `N` and sends a keepalive every 15 s. A run keeps its last 2,000 events.
+- **Outcome.** A job moves to `APPLYING` when its run starts and to `APPLIED` when the final text reports `status: submitted`. Every run is appended to `jobs/data/trajectories.jsonl`.
+- **Model.** The router's modes are `groq`, `local`, `backup` (Groq first, local on a missing key or quota; the default) and `both`.
+
+### System monitor
+
+`crates/server/src/system/` answers "what is the machine doing" in two tiers, so that watching costs almost nothing.
+
+| Tier | Runs | Source | Gives |
+|---|---|---|---|
+| Always on | from start | one `nvidia-smi -l 5` (`nvidia.rs`) | GPU percent, VRAM, temperature, power. The temperature also feeds the gate |
+| On demand | every 2 s while a `/api/system/stream` client is connected; stops 10 s after the last one leaves | `sysinfo` for processes (`apps.rs`), Windows GPU performance counters over WMI on one thread (`counters.rs`), llama-server `/metrics` and `/slots` (`llama.rs`) | CPU, RAM, per-app GPU and VRAM, model state and speed |
+
+- The Apps table pins four groups: Model (llama-server), Browser (Comma runs here), Asterick, and Job engine (node). It adds the 5 busiest others, re-ranked every 10 s, and one row for the rest.
+- Model state is `generating`, `reading` (processing the prompt), `idle` or `stopped`. llama-server's own metrics include the job engine's traffic, which never passes through the gate.
+- A source that fails is marked not ok with a reason and asked again after 60 s. Missing numbers are null, not zero.
+- The view marks 93 °C and 98 °C, the watchdog's warn and stop temperatures.
+- The screen is at `/settings#system` (`ui/src/screens/System.tsx`).
+
+### UI
+
+`ui/` is React 19 with Vite, React Router and TanStack Query. `npm run build` writes to `web/dist`, which Asterick serves. In development Vite proxies `/api` to `127.0.0.1:8790`.
+
+| Route | Screen | Code |
+|---|---|---|
+| `/`, `/c/:id` | Chat | `ui/src/chat` |
+| `/inbox` | Needs you | `ui/src/shell/Inbox.tsx` |
+| `/x` | X Manager stream: news, drafts, performance, learned | `ui/src/x/XStream.tsx` |
+| `/x/queue`, `/x/replies`, `/x/performance`, `/x/learned` | Draft queue, reply suggestions, your posts, rules and learning sync | `ui/src/x` |
+| `/jobs` | Job Manager stream | `ui/src/jobs/StreamPage.tsx` |
+| `/jobs/queue`, `/jobs/jobs`, `/jobs/tracker`, `/jobs/runs`, `/jobs/profile`, `/jobs/learned` | Apply queue, jobs, tracker, runs, profile, learned (empty for now) | `ui/src/jobs` |
+| `/settings`, `/settings#system` | Configuration reference; System | `ui/src/screens` |
+
+- `useServerEvents` (`ui/src/shell/serverEvents.ts`) holds one `EventSource` on `/api/events`. A `feed` event invalidates the matching queries, a `learning` event refreshes rules and sync status, and a `gate` event updates the queue that chat and System show.
+- Ctrl+K opens the command palette. G then X, J or I jumps to X Manager, Job Manager or the inbox.
+- The design system and layout rules are in `docs/design/ui-spec.md`.
+
+## Data
+
+Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 13 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
+
+```mermaid
+erDiagram
+  sessions ||--o{ messages : "has"
+  sessions ||--o{ usage : "records"
+  stories ||--o{ news_items : "covered by"
+  stories ||--o{ drafts : "drafted as"
+  drafts ||--o{ draft_events : "decided in"
+  draft_events ||--o{ rule_evidence : "supports"
+  rules ||--o{ rule_evidence : "backed by"
+  posts ||--o{ metric_snapshots : "measured in"
+  posts |o--o{ drafts : "post_id"
+  posts |o--o{ reply_suggestions : "sent as"
+
+  sessions {
+    INTEGER id PK
+    TEXT kind "chat or x_manager, one x_manager at most"
+    TEXT created_at
+  }
+  messages {
+    INTEGER session_id PK, FK
+    INTEGER seq PK
+    TEXT body "one message as JSON, append-only"
+    TEXT created_at
+  }
+  usage {
+    INTEGER session_id FK
+    INTEGER prompt_tokens
+    INTEGER completion_tokens
+    TEXT recorded_at
+  }
+  stories {
+    INTEGER id PK
+    TEXT title
+    TEXT first_seen_at
+    TEXT processed_at "set once the engine handled it"
+    TEXT engine_note "why it wrote nothing"
+  }
+  news_items {
+    INTEGER id PK
+    INTEGER story_id FK
+    TEXT source
+    TEXT url UK
+    TEXT title
+    TEXT summary
+    INTEGER points "Hacker News only"
+    TEXT published_at
+  }
+  drafts {
+    INTEGER id PK
+    TEXT text
+    TEXT hook_type
+    TEXT status "proposed, approved, rejected, posted"
+    INTEGER story_id FK
+    REAL score
+    TEXT review_note
+    TEXT media_kind
+    TEXT media_query
+    TEXT approved_at
+    TEXT expired_at
+    TEXT post_id FK
+  }
+  draft_events {
+    INTEGER id PK
+    INTEGER draft_id FK
+    TEXT kind "approved, edited, rejected, posted"
+    TEXT original_text
+    TEXT final_text
+    TEXT reason
+  }
+  rules {
+    INTEGER id PK
+    TEXT file "style or lessons"
+    TEXT text "140 characters at most"
+    TEXT status "candidate, active, retired"
+    TEXT origin "user, review, stats"
+    TEXT activated_at
+    TEXT updated_at
+  }
+  rule_evidence {
+    INTEGER rule_id PK, FK
+    INTEGER event_id PK, FK
+  }
+  posts {
+    TEXT id PK "X status id"
+    TEXT handle
+    TEXT text
+    TEXT created_at
+    TEXT media_type
+    INTEGER is_reply
+    TEXT reply_to_id
+    TEXT reply_to_handle
+  }
+  metric_snapshots {
+    TEXT post_id FK
+    TEXT captured_at
+    INTEGER views
+    INTEGER likes
+    INTEGER replies
+    INTEGER reposts
+    INTEGER bookmarks
+    INTEGER followers_at
+  }
+  reply_suggestions {
+    INTEGER id PK
+    TEXT parent_id "the post answered"
+    TEXT kind
+    TEXT text
+    TEXT post_id FK "set when you sent it"
+  }
+  feed_items {
+    INTEGER id PK
+    TEXT kind "news, draft, performance, learned"
+    TEXT ref_id "id in the table named by kind"
+    TEXT created_at
+  }
+  learning_runs {
+    INTEGER id PK
+    INTEGER last_event_id "the review cursor"
+    TEXT ran_at
+  }
+  learning_syncs {
+    INTEGER id PK
+    TEXT trigger "auto or manual"
+    TEXT outcome "learned, no_changes, waiting, failed"
+    INTEGER reviewed
+    INTEGER rules_added
+    INTEGER rules_promoted
+    INTEGER rules_retired
+    TEXT error
+  }
+  settings {
+    TEXT key PK
+    TEXT value
+    TEXT updated_at
+  }
+```
+
+Notes on the schema:
+
+- `messages` is an append-only event log. The context sent to a model is rendered from it and never edits it.
+- `metric_snapshots` gets one row per post per read, so each post builds a view curve. Counts are null when X did not show them.
+- `feed_items` is the X Manager stream. Code writes it, so it costs no tokens and never overflows a context window. A story joins the stream only when it comes from a watched X account or has 150 or more Hacker News points.
+- The schema allows `posted` for drafts and events, but no code writes it yet: a draft stays `approved` after its intent link is opened.
+
+The job engine keeps its state as files under `jobs/data/` (git-ignored). Each file is created when it is first needed; `vault.json` appears with the first saved login:
+
+| File | Holds |
+|---|---|
+| `store.json` | Profile, resume text, jobs, company boards. Atomic writes through a queue (`jobs/apps/api/src/store.ts`) |
+| `settings.json` | Model routing, search keys, agent mode, parallel runs |
+| `vault.json` | Encrypted logins |
+| `queue.json` | Apply runs waiting to start |
+| `board-cache.json` | Cached ATS postings |
+| `trajectories.jsonl` | One line per agent run |
+| `memory/` | `MEMORY.md` and per-chat notes |
+| `remote.json` | Phone pairing code and session hashes |
+| `llama-<preset>.log` | llama-server output |
+
+Comma keeps its state in `chrome.storage.local`: agent tabs, callers, allowed sites, requests, the pause switch and run labels.
+
+## Model and GPU
+
+Asterick talks to any OpenAI-compatible endpoint (`[model]` in `asterick.toml`). With `thinking = false` the client sends `chat_template_kwargs: {enable_thinking: false}`, because GLM and Qwen otherwise spend output tokens on hidden reasoning. For Groq, set `base_url = "https://api.groq.com/openai/v1"`, `api_key_env = "GROQ_API_KEY"` and `thinking = true`. Secrets are never in the file; it names the environment variable.
+
+**llama.cpp presets** (`jobs/apps/api/src/local-llm.ts`). The measured numbers are from the comments in that file, taken with llama-bench on this laptop:
+
+| Preset | Model | Context | Key flags | Measured | Free RAM needed |
+|---|---|---|---|---|---|
+| `glm` | GLM-4.7-Flash UD-Q4_K_XL | 16K | `--n-cpu-moe 19 -t 8 -ub 1024` | About 42 tok/s in use. Bench at 18 CPU expert layers, 8 threads, ubatch 1024: 656 tok/s prompt, 37.8 tok/s generation. At 21 layers, 24 threads, ubatch 512: 427 and 31.9. 19 layers keeps about 1 GB of VRAM free for the 16K KV cache | 9 GB |
+| `glm-gentle` | same | 16K | `--n-cpu-moe 21 -t 6 -tb 6 -b 256 -ub 256` | Slower, far less combined CPU and GPU load. Not benchmarked in the file | 9 GB |
+| `glm-long` | same | 32K | `--n-cpu-moe 23 -t 8 -ub 1024` | About 21 tok/s. At 23 layers it uses 11.1 GB of VRAM and reads 24K tokens at 570 tok/s; at 20 it spilled into shared memory and read at 66 to 372 tok/s | 12 GB |
+| `gemma` | Gemma 4 26B with vision projector | 16K | `--n-cpu-moe 14 --mmproj …` | About 49 tok/s; sees screenshots | 9 GB |
+
+Flags shared by every preset, and why:
+
+| Flag | Reason |
+|---|---|
+| `-ngl 99` | All layers on the GPU; `--n-cpu-moe` moves that many expert layers back to the CPU |
+| `-np 1` | One slot, so the prompt cache is not evicted between turns |
+| `--cache-ram 0 --ctx-checkpoints 1` | The defaults keep up to 8 GB of prompt cache and 8 checkpoints in system RAM, wasted for one user |
+| `-ctk q8_0 -ctv q8_0 -fa on` | Quantised KV cache and flash attention, to fit the context in VRAM |
+| `--metrics` | Lets the System view read speed and queue length |
+| `--no-reasoning-preserve` (GLM) | Old reasoning does not eat the context |
+| `--jinja --host 127.0.0.1 --port 8080` | Chat template support; loopback only |
+
+Starting a preset stops any running llama-server first. The model directory is `LOCAL_AI_DIR`, `D:\AI` by default. The model is never started automatically unless `llm.local.autoStart` is on in the job engine's settings.
+
+**The watchdog** (`jobs/apps/api/src/watchdog.ts`) polls every 3 s:
+
+| Signal | Warn | Danger |
+|---|---|---|
+| Free RAM | under 5 GB | under 2.5 GB |
+| Windows commit headroom | | under 3 GB |
+| GPU memory | over 98% used | |
+| GPU temperature | 93 °C | 98 °C |
+
+- **Danger:** kills `llama-server.exe` and stops every apply run, then holds off for 15 s. The last 20 actions are listed at `GET /v1/system/resources`.
+- **Warn:** background board refreshes skip their turn, and `POST /v1/local/start` is refused.
+- **Before a start:** `canStart` requires the preset's RAM on top of the 5 GB warn margin.
+- Every limit has an environment override, such as `WATCHDOG_GPU_TEMP_DANGER_C`.
+
+Heat is handled in three layers: the gate's pauses grow with temperature, the engine drafts one story per run, and the watchdog stops the model before the hardware protects itself.
+
+## Running it
+
+Requirements: Rust (stable, edition 2024), Node 22 or newer with pnpm, Chrome or Edge, and for the local model an NVIDIA GPU with llama.cpp under `D:\AI` (or `LOCAL_AI_DIR`).
+
+1. **Job engine**, on `:8787`:
+   ```sh
+   cd jobs && pnpm install && pnpm --filter @applyer/api dev
+   ```
+2. **Comma**:
+   ```sh
+   cd comma && pnpm install && pnpm build
+   ```
+   In `chrome://extensions`, turn on Developer mode and load `comma/.output/chrome-mv3` unpacked. The service worker connects to `ws://127.0.0.1:8787/v1/bridge` on its own and retries every minute.
+3. **Model**, on `:8080`:
+   ```sh
+   curl -X POST http://127.0.0.1:8787/v1/local/start -H "x-applyer: 1" -H "content-type: application/json" -d '{"preset":"glm"}'
+   ```
+   Loading takes two to three minutes. Stop it with `POST /v1/local/stop`.
+4. **Asterick**, on `:8790`:
+   ```sh
+   cd ui && npm install && npm run build   # builds the UI into web/dist
+   cd .. && cargo run --release            # serves http://127.0.0.1:8790
+   ```
+   `cargo run --release -- path/to/other.toml` uses another config file.
+
+For UI work, run `npm run dev` in `ui/` next to a running server; Vite proxies `/api`.
+
+The two status dots in the sidebar come from `GET /api/status`: the model answers `GET {base_url}/models`, and Comma answers a `tabs_list` call.
+
+**Phone access** exists only in the job engine. `POST /v1/remote/start` opens a Cloudflare quick tunnel to the job engine's own web app on `:3100` (`jobs/apps/web`), behind an 8-character pairing code (`jobs/apps/api/src/remote.ts`). Remote requests can never reach `/v1/vault`, `/v1/comma`, `/v1/local`, `/v1/extension`, `/v1/system` or the tunnel controls. Asterick's own UI on `:8790` is not tunnelled.
+
+## Repository layout
+
+```
+asterick.toml            configuration; secrets only by environment variable name
+Cargo.toml               workspace, shared dependency versions and lints
+crates/
+  core/                  no HTTP, no config, no environment
+    src/agent.rs         the agent loop
+    src/context.rs       context rendering from the append-only log
+    src/bridge.rs        client for Comma through /v1/comma/call
+    src/model/           chat types, OpenAI client, GPU gate
+    src/tools/           tools the model can call
+    src/engine/          news, rank, material, write, checks, review, verify, media, reply, learn
+    src/xlab/            profile reads, state brief, publish intent
+    src/store/           SQLite: sessions, news, drafts, feed, learning, stats, sync
+    migrations/          0001 to 0013
+    prompts/             writer, reviewer, revise, verify, media, reply, learn, x_manager, profile, gifs.tsv
+  server/
+    src/main.rs          wiring: config, store, loops, agents, router
+    src/routes.rs        /api routes and SSE
+    src/scheduler.rs     ingest, engine and own-profile loops
+    src/learning_sync.rs learning runs and their schedule
+    src/jobs_proxy.rs    /api/jobs/* to the job engine
+    src/system/          nvidia-smi, WMI counters, processes, llama metrics
+    src/config.rs        asterick.toml, unknown fields rejected
+ui/                      React 19 + Vite, built into web/dist
+  src/chat  src/x  src/jobs  src/screens  src/shell  src/ui
+jobs/                    the job engine, a pnpm workspace (TypeScript)
+  apps/api/              Hono API on :8787
+  apps/web/              the job engine's own Next.js app on :3100
+  packages/              adapters, ai, db, engine, shared, ui
+  skills/                site playbooks
+comma/                   the Chrome MV3 extension (WXT)
+  entrypoints/           background.ts, sidepanel
+  lib/                   tools, tabs, callers, requests, control, x-html
+docs/
+  architecture.svg       the graphic at the top of this file
+  design/                ui-spec, comma-panel, comma-panel-polish, learning-and-system
+data/                    asterick.sqlite (git-ignored)
+web/dist/                the built UI (git-ignored)
+```
+
+## Development rules
 
 Checks, as CI would run them:
 
@@ -25,52 +913,45 @@ Checks, as CI would run them:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cd ui && npm run build
+cd ui && npm run build        # tsc --noEmit, then vite build
+cd comma && pnpm typecheck && pnpm test
+cd jobs && pnpm typecheck && pnpm test
 ```
 
-## What runs
+Lints are set once in the workspace `Cargo.toml`:
 
-| Loop | Default | What it does |
+- `unsafe_code = "forbid"`.
+- Clippy `all` is denied, `pedantic` warns, and `unwrap_used` and `expect_used` are denied outside tests (`clippy.toml`).
+- Every public fallible function returns a module error enum (`thiserror`) whose variants name the failure modes.
+
+Rules the code follows; keep them when you change it:
+
+1. **Core stays hostable.** `crates/core` gets no HTTP server, no config reading and no environment access.
+2. **The log is append-only.** Change what the model sees in `context.rs`, never by editing `messages`.
+3. **Keep the prompt prefix stable.** Anything that changes per turn goes in the note, which is sent last.
+4. **Every model call names its lane and label.** Chat is `interactive`, a pressed button is `user`, a loop is `background`. Use `Labelled` for code that does not build its own request.
+5. **Release the model before running tools.**
+6. **One write, one transaction.** Loops need no shutdown handling because stopping mid-loop loses at most the fetch in flight.
+7. **Approval stays in the types.** Do not add a second constructor for `ApprovedDraft`, a second approving route, or a tool that approves or publishes.
+8. **Code decides, the model proposes.** House rules, score gates, claim evidence and rule changes are all checked in code after the model answers.
+9. **Config is strict.** Every config struct has `deny_unknown_fields`; a typo in `asterick.toml` fails at start.
+10. **Only the Comma side panel grants access.** The allow list, pause and approvals must stay out of reach of anything that talks to the API.
+11. **X reads stay slow.** One read every 30 s, read-only, and no burst.
+
+Prompts are files under `crates/core/prompts/`, compiled in with `include_str!`. The GIF list in `gifs.tsv` is both the writer's menu and the allow-list in code, so the two cannot drift apart.
+
+## Roadmap
+
+These are open items visible in the code and the design docs, not promises.
+
+| Item | State today | Source |
 |---|---|---|
-| News | every 30–240 min per source | RSS/Atom feeds and Hacker News into `stories`; duplicates across sources join one story; items older than 72 h are ignored |
-| Engine | every 45 min | Drafts the best unhandled story. One at a time: back-to-back local generation overheats this laptop's GPU |
-| Own profile | every 6 h | Reads your profile through the extension; each read is a snapshot, so posts get view curves |
-
-Screens: **Today** (what to do next), **Studio** (stories → drafts → approve → open in X),
-**Replies** (paste a post, get three replies worth sending), **Analytics** (your posts), and a chat
-dock with tools (`x_read_timeline`, `web_search`, `save_draft`). Ctrl+K opens the command palette.
-
-## How a post is made
-
-`crates/core/src/engine/pipeline.rs`, one story at a time:
-
-1. **Material**: headlines and summaries of every source on the story, plus the article's paragraphs.
-2. **Write**: four versions in different formats (`prompts/writer.md`): reaction, contrast,
-   discovery, take, recognition, question. The prompt carries the measured patterns from the
-   research in `Desktop/x-post-lab`, high-performing examples, and the voice card.
-3. **House rules in code** (`engine/checks.rs`): length, banned clichés, no hashtags, emoji or
-   links, no lecture-style advice, at least one concrete detail shared with the source, and no
-   number the source does not contain. The "personal brand" post is a permanent failing test.
-4. **Review** (`prompts/reviewer.md`): hook, specificity, voice, replyability, grounding, media.
-   Grounding and specificity are gates. Hook and replyability weigh most because X ranks on
-   predicted replies, quotes and shares.
-5. **Retry or revise**: if nothing scores 6.5+, a second round is told exactly why the first failed.
-   The best survivor gets the reviewer's fix applied once.
-6. **Media**: a GIF is kept only if it is on the curated list in `prompts/gifs.tsv` and the reviewer
-   rates it 8+ for this joke. Otherwise the post goes out as text.
-
-Drafts are stored as `proposed`. Nothing posts by itself: `ApprovedDraft` can only be created by
-`Store::approved_draft`, the model has no approve or publish tool, and "Open in X" opens X's own
-compose window with the text filled in. X's rules on automation, and the Original Content Rewards
-exclusion of automated posts, are why this line is in the types and not in a setting.
-
-## Layout
-
-```
-crates/core     model client, agent loop, context rendering, tools, engine, SQLite store
-crates/server   config, HTTP routes (axum), background loops
-ui              React 19 + Vite, built into web/dist
-jobs            the job engine (TypeScript): API, ATS adapters, browser agent
-comma           Comma, the Chrome extension: Asterick's hands in your browser (build: cd comma && pnpm install && pnpm build)
-asterick.toml    configuration; secrets only by environment variable name
-```
+| Route the job engine's model traffic through the gate | A job run can hold the model while a chat waits | `docs/design/learning-and-system.md` |
+| Watchdog without a process per tick | It starts `nvidia-smi` and PowerShell every 3 s | `docs/design/learning-and-system.md`, build step 9 |
+| Job learning | `/jobs/learned` is an empty state | `ui/src/jobs/JobsLearned.tsx` |
+| Phone layout in Asterick's UI | Specified; the tunnel still points at the job engine's own web app | `docs/design/ui-spec.md`, section 6 |
+| Mark drafts as posted | The `posted` status and event kind exist in the schema and nothing writes them | `crates/core/migrations/0003_drafts.sql`, `0008_learning.sql` |
+| Model controls in Asterick's Settings | Settings lists the config tables; presets are started through the job engine's API | `ui/src/screens/Settings.tsx` |
+| Desktop shell | Core is already free of HTTP and config for this | `crates/core/src/lib.rs` |
+| A database for the job engine | A JSON file with atomic writes, written to be swapped without touching callers | `jobs/apps/api/src/store.ts` |
+| Finish the rename | The job engine's packages, header (`x-applyer`) and README still say Applyer | `jobs/package.json`, `jobs/README.md` |

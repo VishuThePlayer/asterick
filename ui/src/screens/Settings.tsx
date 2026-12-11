@@ -7,7 +7,7 @@ import { System } from "./System";
 const SETTINGS: { id: string; name: string; table: string; detail: string }[] = [
   { id: "models", name: "Model", table: "[model]", detail: "base_url, name, window, output, max_steps and thinking for any OpenAI-compatible endpoint." },
   { id: "x", name: "X handle", table: "[x]", detail: "handle and refresh_every_minutes decide whose posts are read and how often." },
-  { id: "bridge", name: "Browser bridge", table: "[bridge]", detail: "endpoint of the extension bridge that reads X in your own browser." },
+  { id: "bridge", name: "Comma", table: "[comma]", detail: "where the job engine relays calls to Comma, the extension that reads and acts in your browser." },
   { id: "engine", name: "Story engine", table: "[engine]", detail: "draft_every_minutes and the [[engine.sources]] the news feed watches." },
 ];
 
