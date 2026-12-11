@@ -797,6 +797,7 @@ fn publish_info(
 mod tests {
     use super::*;
     use crate::engine::news::NewsItem;
+    use crate::engine::review::Scores;
     use crate::engine::write::Media;
     use crate::store::EngineDraft;
     use crate::xlab::Timeline;
@@ -844,6 +845,7 @@ mod tests {
                         text: text.into(),
                         format: "take".into(),
                         score,
+                        scores: Scores::default(),
                         review_note: String::new(),
                         media: Media::NONE,
                     })

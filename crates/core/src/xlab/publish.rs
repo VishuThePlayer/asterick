@@ -222,6 +222,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::engine::review::Scores;
     use crate::store::Store;
 
     fn intent(published: Published) -> String {
@@ -282,6 +283,7 @@ mod tests {
                 text: "claude 6 writes rust now".into(),
                 format: "take".into(),
                 score: 8.0,
+                scores: Scores::default(),
                 review_note: String::new(),
                 media: crate::engine::write::Media::NONE,
             })
@@ -478,6 +480,7 @@ mod tests {
                     text: "text".into(),
                     format: "take".into(),
                     score: 8.0,
+                    scores: Scores::default(),
                     review_note: String::new(),
                     media: Media {
                         kind,

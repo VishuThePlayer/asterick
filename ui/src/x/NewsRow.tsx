@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api, type Story } from "../api";
 import { Button } from "../ui/Button";
 import { FeedRow } from "../ui/FeedRow";
+import { isXStatus } from "./DraftExtras";
 import { useEngineRun } from "./hooks";
 
 /** More than this many stories in a row fold into one line. */
@@ -11,7 +12,9 @@ const SHOWN_IN_A_ROW = 3;
 
 /** One line per story: headline, how widely it is covered, and a way to draft it. */
 function NewsRow({ story, time }: { story: Story; time: string }) {
-  const draft = useEngineRun(() => api.draftStory(story.id));
+  // A post on X is drafted as a quote of it; the user picks Quote when sending.
+  const quotable = isXStatus(story.url);
+  const draft = useEngineRun(() => (quotable ? api.draftQuote(story.id) : api.draftStory(story.id)));
   const note = draft.data?.skipped ?? story.engine_note;
   return (
     <FeedRow
@@ -30,7 +33,7 @@ function NewsRow({ story, time }: { story: Story; time: string }) {
       time={time}
       actions={
         <Button size="sm" loading={draft.isPending} onClick={() => draft.mutate()}>
-          Draft this
+          {quotable ? "Draft a quote" : "Draft this"}
         </Button>
       }
     >

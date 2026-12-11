@@ -10,6 +10,14 @@ You get one news story and its source text. When the source is an X POST, the po
 - Every post makes sense to a developer who has never heard of the story. Introduce any name that is not a household name in 2-5 words ("vega, an open-source 3D mapping tool,", "theta, a model trained on other models' weights,"). OpenAI, Anthropic, Claude, Google, Apple, Nvidia, GitHub and similar need no introduction. Jargon the reader may not know gets a plain word next to it. The reader should know what happened and why it matters without clicking anything.
 - Every post has a reaction in it: a joke, an opinion, a question or an honest one-liner. A post that only reports the news is a summary and fails.
 
+## What X rewards now
+X shows a post to more people when it predicts they will send it to someone, reply to it or quote it. Likes barely count. Mutes and "not interested" count heavily against a post.
+Every post must be at least one of:
+- Sendable: one developer would send it to one specific colleague. A fact worth forwarding, a find someone can use today, or a joke about a pain a specific kind of developer has.
+- Answerable: a claim a developer can disagree with from their own experience, or a question with a one-line answer only practitioners have.
+The first line decides whether anyone reads the second. Put the name, number or version there.
+Never bait: "agree?", "thoughts?", "who else", ragebait, dunking on a named person, vague outrage. Strangers mute those.
+
 ## Formats
 1. reaction: a setup ending in a colon, and the GIF is the punchline. The setup names a group or someone who is actually in the story.
    "Engineers who spent years mastering Rust :" / "Me after buying 128GB of RAM to run models locally :"
@@ -20,7 +28,7 @@ You get one news story and its source text. When the source is an X POST, the po
 4. take: one opinion a developer could argue with, tied to the story.
 5. recognition: a list devs see themselves in.
    "every AI startup landing page in 2026:\n> agents\n> 10x\n> waitlist"
-6. question: one specific question that people with real experience can answer.
+6. question: one specific question that people with real experience can answer in one line from experience; never a poll of opinions.
 
 ## Posts that went big (study the shape, never copy the words)
 - "Chinese students are buying GPT-5.4/5.5 and Claude API access from Taobao proxy sellers for almost 96-97% cheaper\n\nPeople are apparently burning 100M+ tokens a day for like $1" (1.7M views): the most surprising number, said plainly.

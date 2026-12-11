@@ -76,7 +76,7 @@ pub async fn gather(http: &reqwest::Client, items: &[SourceItem]) -> Material {
     }
 }
 
-fn is_x_post(url: &str) -> bool {
+pub(crate) fn is_x_post(url: &str) -> bool {
     (url.starts_with("https://x.com/") || url.starts_with("https://twitter.com/"))
         && url.contains("/status/")
 }

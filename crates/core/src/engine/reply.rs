@@ -1,21 +1,25 @@
 //! Reply suggestions for someone else's post. The user picks one and sends it from X's own
 //! compose window; nothing here posts.
 
+use chrono::TimeDelta;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::checks;
+use super::dedupe::Corpus;
 use super::write::{WriteError, complete_json};
-use crate::bridge::{BridgeClient, BridgeError};
+use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::model::{Message, ModelClient};
-use crate::store::{Store, StoreError};
-use crate::xlab::{Post, Timeline};
+use crate::store::{ReadPurpose, Store, StoreError};
+use crate::xlab::Post;
 
 const REPLY: &str = include_str!("../../prompts/reply.md");
 const REPLY_TOKENS: u32 = 700;
 const EXISTING_REPLIES: usize = 8;
 const SEARCH_RESULTS: usize = 4;
 const INTENT_URL: &str = "https://x.com/intent/post";
+/// Stored posts a suggestion is compared with for copied wording.
+const COPY_WINDOW: TimeDelta = TimeDelta::days(30);
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SearchResult {
@@ -92,8 +96,8 @@ pub async fn suggest(
     post_url: &str,
 ) -> Result<Suggestions, ReplyError> {
     let id = status_id(post_url).ok_or_else(|| ReplyError::NotAPost(post_url.to_owned()))?;
-    let page: Timeline = bridge
-        .call("x_read_timeline", json!({ "url": post_url, "scrolls": 1 }))
+    let page = bridge
+        .read_timeline(XRead::by_user(ReadPurpose::ReplyThread), post_url, 1, false)
         .await?;
     let post = page
         .posts
@@ -145,9 +149,20 @@ pub async fn suggest(
     ];
     let reply: Reply = complete_json(model, &messages, REPLY_TOKENS).await?;
 
+    let mut known = store.recent_post_texts(COPY_WINDOW).await?;
+    known.push((post.id.clone(), post.text.clone()));
+    let corpus = Corpus::new(known.iter().map(|(id, text)| (id.as_str(), text.as_str())));
     let mut replies = Vec::new();
     let mut rejected = Vec::new();
     for mut suggestion in reply.replies {
+        if let Some(copied) = corpus.copied_from(&suggestion.text) {
+            tracing::info!(post = copied, "dropped a reply that copies a stored post");
+            rejected.push(RejectedReply {
+                text: suggestion.text,
+                reason: "copies wording from an existing post".to_owned(),
+            });
+            continue;
+        }
         match checks::check_style(&suggestion.text) {
             Ok(()) => {
                 suggestion.intent_url = url::Url::parse_with_params(

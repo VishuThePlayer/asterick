@@ -4,12 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use asterick_core::bridge::BridgeClient;
+use asterick_core::bridge::{BridgeClient, BridgeError, XRead};
 use asterick_core::engine::news::FetchError;
 use asterick_core::engine::news::{self, Source};
 use asterick_core::engine::pipeline::{self, PipelineError};
 use asterick_core::model::{Labelled, Lane, ModelClient};
-use asterick_core::store::{DRAFT_SHELF_LIFE, Store, StoreError};
+use asterick_core::store::{DRAFT_SHELF_LIFE, ReadPurpose, Store, StoreError};
 use asterick_core::xlab::{self, checker};
 use chrono::Utc;
 use tokio::sync::Notify;
@@ -45,7 +45,16 @@ pub async fn ingest_loop(
                 Ok(new) => tracing::info!(source = source.label(), new, "ingested news"),
                 Err(error) => {
                     tracing::warn!(source = source.label(), %error, "ingest failed");
-                    *due = Instant::now() + RETRY_AFTER.min(source.every);
+                    // Trying X again soon after a wall, or with the day's budget spent, only
+                    // makes both worse.
+                    if !matches!(
+                        error,
+                        IngestError::Fetch(
+                            FetchError::XWall | FetchError::Bridge(BridgeError::OverBudget(_))
+                        )
+                    ) {
+                        *due = Instant::now() + RETRY_AFTER.min(source.every);
+                    }
                 }
             }
         }
@@ -115,7 +124,9 @@ pub async fn own_posts_loop(bridge: BridgeClient, store: Store, handle: String, 
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        match xlab::refresh_profile(&bridge, &store, &handle).await {
+        match xlab::refresh_profile(&bridge, XRead::scheduled(ReadPurpose::Own), &store, &handle)
+            .await
+        {
             Ok(refreshed) => tracing::info!(
                 seen = refreshed.seen,
                 new = refreshed.new,

@@ -44,6 +44,10 @@ export function useRules() {
   return useQuery({ queryKey: ["rules"], queryFn: api.rules });
 }
 
+export function useReport() {
+  return useQuery({ queryKey: ["x-report"], queryFn: api.xReport });
+}
+
 export function useMyPosts() {
   return useQuery({ queryKey: ["my-posts"], queryFn: api.myPosts });
 }

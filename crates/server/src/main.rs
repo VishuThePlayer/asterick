@@ -70,7 +70,8 @@ async fn main() -> anyhow::Result<()> {
     };
     // Background reads and interactive work use separate browser tabs, so a scheduled X read
     // never moves the page a chat is reading.
-    let bridge = BridgeClient::new(http.clone(), config.comma.endpoint.as_str());
+    let bridge =
+        BridgeClient::new(http.clone(), config.comma.endpoint.as_str()).with_ledger(store.clone());
     let checker = start_x_loops(&config, &store, &http, bridge.named("asterick-auto"));
 
     // Every caller shares one gate: one generation at a time, with a pause after each that

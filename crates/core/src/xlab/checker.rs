@@ -7,12 +7,11 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
-use serde_json::json;
 
 use super::verify::{self, Outcome};
 use super::{Timeline, record_own_page};
-use crate::bridge::{BridgeClient, BridgeError};
-use crate::store::{Attempt, AttemptState, DraftId, Schedule, Store, StoreError};
+use crate::bridge::{BridgeClient, BridgeError, XRead};
+use crate::store::{Attempt, AttemptState, DraftId, ReadPurpose, Schedule, Store, StoreError};
 use crate::xlab::publish::PublishMode;
 
 /// When the first look happens after Post: long enough for the user to press it on X.
@@ -58,11 +57,8 @@ pub trait TimelineReader: Send + Sync {
 #[async_trait]
 impl TimelineReader for BridgeClient {
     async fn read(&self, page: &str, fast_only: bool) -> Result<Timeline, BridgeError> {
-        self.call(
-            "x_read_timeline",
-            json!({ "url": page, "scrolls": 1, "fast_only": fast_only }),
-        )
-        .await
+        self.read_timeline(XRead::by_user(ReadPurpose::Verify), page, 1, fast_only)
+            .await
     }
 }
 
@@ -78,6 +74,7 @@ impl Failure {
     fn of(error: &BridgeError) -> Self {
         match error {
             BridgeError::Tool(text) if text.starts_with("Too many X reads") => Self::Busy,
+            BridgeError::OverBudget(_) => Self::Busy,
             BridgeError::Tool(text) if text.contains("login") => Self::SignedOut,
             BridgeError::Tool(_) => Self::NoFastPath,
             BridgeError::Transport(_) | BridgeError::Decode(_) => Self::BridgeDown,
@@ -368,6 +365,8 @@ pub async fn rehearse<R: TimelineReader>(
 mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
+
+    use serde_json::json;
 
     use super::*;
     use crate::store::{DraftStatus, Stage};

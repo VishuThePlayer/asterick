@@ -3,6 +3,7 @@ use rusqlite::params;
 
 use super::{DraftId, Store, StoreError};
 use crate::engine::material::SourceItem;
+use crate::engine::review::Scores;
 use crate::engine::write::{Media, MediaKind};
 
 /// A reviewed draft ready to be stored as `proposed`.
@@ -12,6 +13,7 @@ pub struct EngineDraft {
     pub text: String,
     pub format: String,
     pub score: f64,
+    pub scores: Scores,
     pub review_note: String,
     pub media: Media,
 }
@@ -59,10 +61,11 @@ impl Store {
                     MediaKind::Image => (Some("image"), Some(draft.media.query)),
                     MediaKind::Video => (Some("video"), Some(draft.media.query)),
                 };
+                let scores = serde_json::to_string(&draft.scores)?;
                 conn.execute(
                     "INSERT INTO drafts (text, hook_type, status, created_at, story_id, score,
-                                     review_note, media_kind, media_query)
-                 VALUES (?1, ?2, 'proposed', ?3, ?4, ?5, ?6, ?7, ?8)",
+                                     review_note, media_kind, media_query, scores)
+                 VALUES (?1, ?2, 'proposed', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         draft.text,
                         draft.format,
@@ -72,6 +75,7 @@ impl Store {
                         draft.review_note,
                         media_kind,
                         media_query,
+                        scores,
                     ],
                 )?;
                 Ok(DraftId(conn.last_insert_rowid()))

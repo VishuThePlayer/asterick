@@ -43,6 +43,18 @@ export type PublishInfo = {
   archived: number;
 };
 
+/** What the reviewer scored a draft on, 0 to 10. `risk` is the one where higher is worse; it is not in the total. */
+export type DraftScores = {
+  hook: number;
+  specificity: number;
+  context: number;
+  voice: number;
+  shareability: number;
+  replyability: number;
+  risk: number;
+  grounding: number;
+};
+
 export type Draft = {
   id: number;
   text: string;
@@ -54,6 +66,8 @@ export type Draft = {
   expires_at: string | null;
   publish: PublishInfo | null;
   score?: number | null;
+  /** Absent on drafts written before the reviewer's scores were kept. */
+  scores?: DraftScores | null;
   review_note?: string | null;
   media_kind?: string | null;
   media_query?: string | null;
@@ -70,6 +84,18 @@ export type Story = {
   url: string;
   processed_at: string | null;
   engine_note: string | null;
+};
+
+/** Counts and medians of the user's posts, nothing fitted. `with_views` is the n behind each median. */
+export type XReport = {
+  days: number;
+  followers_now: number | null;
+  followers_then: number | null;
+  kinds: { kind: string; posts: number; with_views: number; median_views_24h: number | null }[];
+  /** Raw pairs: a posted draft's score and what its post got. */
+  posted_drafts: { draft_id: number; text: string; score: number; views_2h: number | null; views_24h: number | null }[];
+  reads: { total: number; scheduled: number; in_tab: number; walls: number };
+  read_limit: number;
 };
 
 export type Post = {
@@ -290,6 +316,9 @@ export const api = {
   updateRule: (id: number, change: { text?: string; status?: RuleStatus }) =>
     request<null>(`/api/learning/rules/${id}`, { method: "PATCH", body: JSON.stringify(change) }),
   draftStory: (storyId: number) => post<EngineReport>(`/api/engine/stories/${storyId}`),
+  /** For a story that is an X post: drafts to send with Quote. */
+  draftQuote: (storyId: number) => post<EngineReport>(`/api/engine/stories/${storyId}/quote`),
+  xReport: () => request<XReport>("/api/x/report"),
   suggestReplies: (url: string) => post<ReplySuggestions>("/api/replies/suggest", { url }),
   learningSync: () => request<SyncStatus>("/api/learning/sync"),
   learnNow: () => post<SyncStatus>("/api/learning/sync"),

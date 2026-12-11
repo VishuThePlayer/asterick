@@ -10,6 +10,7 @@ import { Chip } from "../ui/Chip";
 import { ContextPanel } from "../ui/ContextPanel";
 import { DataTable, type Column } from "../ui/DataTable";
 import { Stat } from "../ui/StatStrip";
+import { ReportPanel } from "./ReportPanel";
 import { useToast } from "../ui/Toast";
 import { useMyPosts } from "./hooks";
 
@@ -60,6 +61,7 @@ export function Performance() {
 
   return (
     <ScrollPage wide>
+      <ReportPanel />
       <div className="stat-row">
         <Stat label="Views · 30 days" value={count(views(recent).reduce((sum, value) => sum + value, 0))} />
         <Stat label="Median · originals" value={count(median(views(originals)))} />
