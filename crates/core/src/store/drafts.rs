@@ -1,11 +1,17 @@
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use super::attempts::{PublishInfo, attach_publish};
 use super::{Store, StoreError};
 use crate::xlab::publish::ApprovedDraft;
+
+/// A proposed draft nobody decided on is stale news after this long.
+pub const DRAFT_SHELF_LIFE: TimeDelta = TimeDelta::hours(48);
+/// How long a post stays in the Queue to be acknowledged, and its siblings can be restored.
+pub(super) const POSTED_SHOWN_FOR: TimeDelta = TimeDelta::hours(24);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -56,12 +62,17 @@ pub(super) const DRAFT_SELECT: &str =
      FROM drafts d LEFT JOIN stories s ON s.id = d.story_id";
 
 pub(super) fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Draft> {
+    let status: DraftStatus = row.get(3)?;
+    let created_at: DateTime<Utc> = row.get(4)?;
     Ok(Draft {
         id: DraftId(row.get(0)?),
         text: row.get(1)?,
         hook_type: row.get(2)?,
-        status: row.get(3)?,
-        created_at: row.get(4)?,
+        status,
+        stage: Stage::of(status),
+        created_at,
+        expires_at: (status == DraftStatus::Proposed).then(|| created_at + DRAFT_SHELF_LIFE),
+        publish: None,
         score: row.get(5)?,
         review_note: row.get(6)?,
         media_kind: row.get(7)?,
@@ -80,13 +91,43 @@ impl rusqlite::types::FromSql for DraftStatus {
     }
 }
 
+/// What the user sees of a draft: the decision, and for a sent post, what X has shown so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Proposed,
+    Approved,
+    /// Sent to the composer; Asterick is looking for it on X.
+    Posting,
+    /// The checks ran out without finding it.
+    Unseen,
+    Posted,
+    Rejected,
+}
+
+impl Stage {
+    fn of(status: DraftStatus) -> Self {
+        match status {
+            DraftStatus::Proposed => Self::Proposed,
+            DraftStatus::Approved => Self::Approved,
+            DraftStatus::Rejected => Self::Rejected,
+            DraftStatus::Posted => Self::Posted,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Draft {
     pub id: DraftId,
     pub text: String,
     pub hook_type: Option<String>,
     pub status: DraftStatus,
+    pub stage: Stage,
     pub created_at: DateTime<Utc>,
+    /// When a proposed draft will be dropped as stale.
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Set for approved drafts that were sent to X and for posted ones.
+    pub publish: Option<PublishInfo>,
     /// Engine drafts only: reviewer score 0–10, the reviewer's note, the suggested media and
     /// the story the draft reacts to.
     pub score: Option<f64>,
@@ -117,14 +158,39 @@ impl Store {
         Ok(id)
     }
 
-    /// Newest first, excluding rejected drafts.
+    /// Newest first: drafts still to decide or send, and posts confirmed in the last day.
     pub async fn open_drafts(&self) -> Result<Vec<Draft>, StoreError> {
         self.call(|conn| {
             let mut statement = conn.prepare_cached(&format!(
-                "{DRAFT_SELECT} WHERE d.status != 'rejected' AND d.expired_at IS NULL ORDER BY d.id DESC"
+                "{DRAFT_SELECT} WHERE d.expired_at IS NULL
+                   AND (d.status IN ('proposed', 'approved')
+                        OR (d.status = 'posted' AND EXISTS (
+                            SELECT 1 FROM post_attempts a
+                            WHERE a.draft_id = d.id AND a.state IN ('matched', 'manual')
+                              AND a.finished_at >= ?1)))
+                 ORDER BY d.id DESC"
             ))?;
-            let rows = statement.query_map([], draft_from_row)?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            let mut drafts = statement
+                .query_map([Utc::now() - POSTED_SHOWN_FOR], draft_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            attach_publish(conn, &mut drafts)?;
+            Ok(drafts)
+        })
+        .await
+    }
+
+    pub async fn draft(&self, id: DraftId) -> Result<Draft, StoreError> {
+        self.call(move |conn| {
+            let mut draft = conn
+                .query_row(
+                    &format!("{DRAFT_SELECT} WHERE d.id = ?1"),
+                    [id.0],
+                    draft_from_row,
+                )
+                .optional()?
+                .ok_or(StoreError::UnknownDraft(id))?;
+            attach_publish(conn, std::slice::from_mut(&mut draft))?;
+            Ok(draft)
         })
         .await
     }
@@ -137,7 +203,7 @@ impl Store {
         self.call(move |conn| {
             let now = Utc::now();
             conn.execute(
-                "UPDATE drafts SET expired_at = ?1
+                "UPDATE drafts SET expired_at = ?1, closed_reason = 'stale'
                  WHERE status = 'proposed' AND expired_at IS NULL AND created_at < ?2",
                 params![now, now - max_age],
             )?;
@@ -152,17 +218,23 @@ impl Store {
     }
 
     /// Records the user's approval of `text` (their possibly edited version of the draft).
-    /// The decision is logged for the learning loop: an edit records both versions.
+    /// The decision is logged for the learning loop: an edit records both versions. An approved
+    /// draft can still be edited; sending it unchanged records nothing new.
     pub async fn approve_draft(&self, id: DraftId, text: String) -> Result<(), StoreError> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
-            require_status(&tx, id, DraftStatus::Proposed)?;
+            let status = require_open(&tx, id)?;
             let original: String =
                 tx.query_row("SELECT text FROM drafts WHERE id = ?1", [id.0], |row| {
                     row.get(0)
                 })?;
+            if status == DraftStatus::Approved && text.trim() == original.trim() {
+                return Ok(());
+            }
             tx.execute(
-                "UPDATE drafts SET text = ?2, status = 'approved', approved_at = ?3 WHERE id = ?1",
+                "UPDATE drafts SET text = ?2, status = 'approved',
+                     approved_at = COALESCE(approved_at, ?3)
+                 WHERE id = ?1",
                 params![id.0, text, Utc::now()],
             )?;
             let kind = if text.trim() == original.trim() {
@@ -174,10 +246,13 @@ impl Store {
             tx.commit()?;
             Ok(())
         })
-        .await
+        .await?;
+        self.notify_drafts();
+        Ok(())
     }
 
-    /// `reason` is the user's one-tap reason ("not my voice", "wrong fact", …), if given.
+    /// `reason` is the user's one-tap reason ("not my voice", "wrong fact", …), if given. An
+    /// approved draft can be discarded too, unless Asterick is still looking for it on X.
     pub async fn reject_draft(
         &self,
         id: DraftId,
@@ -185,7 +260,20 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
-            require_status(&tx, id, DraftStatus::Proposed)?;
+            require_open(&tx, id)?;
+            let watching: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM post_attempts WHERE draft_id = ?1 AND state = 'watching')",
+                [id.0],
+                |row| row.get(0),
+            )?;
+            if watching {
+                return Err(StoreError::Posting(id));
+            }
+            tx.execute(
+                "UPDATE post_attempts SET state = 'cancelled', finished_at = ?2
+                 WHERE draft_id = ?1 AND state = 'unseen'",
+                params![id.0, Utc::now()],
+            )?;
             let original: String =
                 tx.query_row("SELECT text FROM drafts WHERE id = ?1", [id.0], |row| {
                     row.get(0)
@@ -198,7 +286,9 @@ impl Store {
             tx.commit()?;
             Ok(())
         })
-        .await
+        .await?;
+        self.notify_drafts();
+        Ok(())
     }
 
     /// The only constructor of [`ApprovedDraft`].
@@ -222,7 +312,7 @@ impl Store {
     }
 }
 
-fn log_event(
+pub(super) fn log_event(
     conn: &Connection,
     draft: DraftId,
     kind: &str,
@@ -238,14 +328,30 @@ fn log_event(
     Ok(())
 }
 
-fn require_status(conn: &Connection, id: DraftId, wanted: DraftStatus) -> Result<(), StoreError> {
+/// The status of a draft that can still be decided on: proposed or approved.
+fn require_open(conn: &Connection, id: DraftId) -> Result<DraftStatus, StoreError> {
+    match status_of(conn, id)? {
+        status @ (DraftStatus::Proposed | DraftStatus::Approved) => Ok(status),
+        status => Err(StoreError::DraftState { id, status }),
+    }
+}
+
+fn status_of(conn: &Connection, id: DraftId) -> Result<DraftStatus, StoreError> {
     let status: String = conn
         .query_row("SELECT status FROM drafts WHERE id = ?1", [id.0], |row| {
             row.get(0)
         })
         .optional()?
         .ok_or(StoreError::UnknownDraft(id))?;
-    let status = DraftStatus::parse(&status).ok_or(StoreError::BadStatus(status))?;
+    DraftStatus::parse(&status).ok_or(StoreError::BadStatus(status))
+}
+
+pub(super) fn require_status(
+    conn: &Connection,
+    id: DraftId,
+    wanted: DraftStatus,
+) -> Result<(), StoreError> {
+    let status = status_of(conn, id)?;
     if status == wanted {
         Ok(())
     } else {
@@ -278,6 +384,7 @@ mod tests {
             .unwrap();
         let approved = store.approved_draft(id).await.unwrap();
         assert_eq!(approved.text(), "first, edited");
+        store.reject_draft(id, None).await.unwrap();
         assert!(store.approve_draft(id, "again".into()).await.is_err());
     }
 

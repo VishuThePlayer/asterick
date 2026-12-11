@@ -150,8 +150,12 @@ impl Store {
             }
             let approved = examples(
                 conn,
-                "SELECT COALESCE(final_text, original_text), NULL FROM draft_events
-                 WHERE kind IN ('approved', 'edited', 'posted') ORDER BY id DESC LIMIT ?1",
+                "SELECT COALESCE(final_text, original_text), NULL FROM draft_events e
+                 WHERE kind IN ('approved', 'edited', 'posted')
+                   AND id = (SELECT MAX(id) FROM draft_events
+                             WHERE draft_id = e.draft_id
+                               AND kind IN ('approved', 'edited', 'posted'))
+                 ORDER BY id DESC LIMIT ?1",
                 APPROVED_EXAMPLES,
             )?;
             let rejected = examples(
@@ -503,5 +507,36 @@ mod tests {
             }
         );
         assert_eq!(store.count_unreviewed_events().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_posted_draft_is_one_example_with_the_text_that_went_out() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .create_draft("claude 6 writes rust".into(), None)
+            .await
+            .unwrap();
+        store
+            .approve_draft(id, "claude 6 writes rust now".into())
+            .await
+            .unwrap();
+        store
+            .call(move |conn| {
+                super::super::drafts::log_event(
+                    conn,
+                    id,
+                    "posted",
+                    "claude 6 writes rust now",
+                    Some("claude 6 writes rust now, finally"),
+                    None,
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let prompt = store.learned_prompt().await.unwrap();
+        assert_eq!(prompt.matches("claude 6 writes rust").count(), 1);
+        assert!(prompt.contains("- claude 6 writes rust now, finally"));
     }
 }

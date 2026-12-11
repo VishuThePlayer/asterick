@@ -6,9 +6,10 @@ use asterick_core::engine::pipeline::{self, Report};
 use asterick_core::engine::reply::{self, Suggestions};
 use asterick_core::model::{GateSnapshot, Labelled, Lane, Message};
 use asterick_core::store::{
-    Draft, DraftId, FeedItem, PostSummary, Rule, SessionId, SessionSummary, StorySummary,
-    SyncTrigger, TimedMessage,
+    Draft, DraftId, FeedItem, PostSummary, PublishInfo, Rule, SessionId, SessionSummary, Stage,
+    StorySummary, SyncTrigger, TimedMessage,
 };
+use asterick_core::xlab::checker::{self, Preview, Rehearsal};
 use asterick_core::xlab::publish::{PublishMode, Published, Publisher};
 use asterick_core::xlab::{self, Refreshed};
 use axum::extract::Query;
@@ -20,7 +21,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_stream::wrappers::{BroadcastStream, IntervalStream, ReceiverStream, WatchStream};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
@@ -42,6 +43,8 @@ pub struct AppState {
     pub model_url: Arc<str>,
     /// The job engine sidecar's API root.
     pub jobs_url: Arc<str>,
+    /// Wakes the checker that looks for posts sent to X.
+    pub checker: Arc<Notify>,
     pub sync: LearningSync,
     pub monitor: SystemMonitor,
     pub gate: watch::Receiver<GateSnapshot>,
@@ -81,6 +84,11 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/drafts/{id}/approve", post(approve_draft))
         .route("/api/drafts/{id}/reject", post(reject_draft))
         .route("/api/drafts/{id}/publish", post(publish_draft))
+        .route("/api/drafts/verify/preview", get(preview_verification))
+        .route("/api/drafts/{id}/verify", post(verify_draft))
+        .route("/api/drafts/{id}/posted", post(mark_posted))
+        .route("/api/drafts/{id}/not-posted", post(mark_not_posted))
+        .route("/api/drafts/{id}/restore-siblings", post(restore_siblings))
         // Client-side routes (/today, /studio, …) all load the single-page app.
         .fallback_service(
             ServeDir::new(web_dir).fallback(ServeFile::new(web_dir.join("index.html"))),
@@ -204,14 +212,137 @@ struct PublishRequest {
     mode: PublishMode,
 }
 
+#[derive(serde::Serialize)]
+struct Publication {
+    #[serde(flatten)]
+    published: Published,
+    /// What Asterick will now look for on X.
+    attempt: Option<PublishInfo>,
+}
+
+/// Builds the compose link and starts looking for the post it will become.
 async fn publish_draft(
     State(state): State<AppState>,
     Path(id): Path<DraftId>,
     body: Option<Json<PublishRequest>>,
-) -> Result<Json<Published>, ApiError> {
+) -> Result<Json<Publication>, ApiError> {
     let mode = body.map(|Json(request)| request.mode).unwrap_or_default();
-    let draft = state.agent.store.approved_draft(id).await?;
-    Ok(Json(state.publisher.publish(&draft, mode).await?))
+    let store = &state.agent.store;
+    let draft = store.approved_draft(id).await?;
+    let published = state.publisher.publish(&draft, mode).await?;
+    store.open_attempt(id, mode, Utc::now()).await?;
+    Ok(Json(Publication {
+        published,
+        attempt: store.draft(id).await?.publish,
+    }))
+}
+
+/// The matcher over stored posts for every approved draft. Reads nothing and writes nothing.
+async fn preview_verification(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Preview>>, ApiError> {
+    Ok(Json(
+        checker::preview(&state.agent.store, &state.handle).await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct VerifyQuery {
+    /// Judge a fresh read without keeping anything.
+    #[serde(default)]
+    dry_run: bool,
+    /// Moves the window of candidate posts back, to test against posts that are already old.
+    since: Option<DateTime<Utc>>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Verification {
+    Rehearsal(Rehearsal),
+    Draft(Box<Draft>),
+}
+
+/// Asks for a check now. The checker makes the read; this only brings the check forward, so
+/// pressing it twice reads X once. A dry run reads X here, judges it and forgets it.
+async fn verify_draft(
+    State(state): State<AppState>,
+    Path(id): Path<DraftId>,
+    Query(query): Query<VerifyQuery>,
+) -> Result<Json<Verification>, ApiError> {
+    let store = &state.agent.store;
+    if query.dry_run {
+        let rehearsal =
+            checker::rehearse(store, &state.bridge, &state.handle, id, query.since).await?;
+        return Ok(Json(Verification::Rehearsal(rehearsal)));
+    }
+    if store.draft(id).await?.stage != Stage::Posted {
+        store.check_now(id, Utc::now()).await?;
+        if query.since.is_some() {
+            checker::settle(store, &state.handle, Some(id), query.since).await?;
+        } else {
+            state.checker.notify_one();
+        }
+    }
+    Ok(Json(Verification::Draft(Box::new(store.draft(id).await?))))
+}
+
+#[derive(Deserialize, Default)]
+struct PostedRequest {
+    /// The post's link, or its status id.
+    url: Option<String>,
+    post_id: Option<String>,
+}
+
+/// The user says the draft is on X, with the post's link when they have it.
+async fn mark_posted(
+    State(state): State<AppState>,
+    Path(id): Path<DraftId>,
+    body: Option<Json<PostedRequest>>,
+) -> Result<Json<Draft>, ApiError> {
+    let request = body.map(|Json(request)| request).unwrap_or_default();
+    let store = &state.agent.store;
+    store
+        .mark_posted(
+            id,
+            request.url.or(request.post_id),
+            state.handle.to_string(),
+        )
+        .await?;
+    Ok(Json(store.draft(id).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct NotPostedRequest {
+    /// Turns down this possible match instead of the whole attempt.
+    declined: Option<String>,
+}
+
+async fn mark_not_posted(
+    State(state): State<AppState>,
+    Path(id): Path<DraftId>,
+    body: Option<Json<NotPostedRequest>>,
+) -> Result<Json<Draft>, ApiError> {
+    let request = body.map(|Json(request)| request).unwrap_or_default();
+    let store = &state.agent.store;
+    match request.declined {
+        Some(post) => store.decline_candidate(id, post).await?,
+        None => store.cancel_attempt(id).await?,
+    }
+    Ok(Json(store.draft(id).await?))
+}
+
+#[derive(serde::Serialize)]
+struct Restored {
+    restored: usize,
+}
+
+async fn restore_siblings(
+    State(state): State<AppState>,
+    Path(id): Path<DraftId>,
+) -> Result<Json<Restored>, ApiError> {
+    Ok(Json(Restored {
+        restored: state.agent.store.restore_siblings(id).await?,
+    }))
 }
 
 async fn list_sessions(
@@ -309,7 +440,8 @@ async fn x_feed(
     Ok(Json(state.agent.store.feed(query.before, limit).await?))
 }
 
-/// What screens refresh from: new X Manager feed items, learning runs and the GPU queue.
+/// What screens refresh from: new X Manager feed items, draft and post changes, learning runs and
+/// the GPU queue.
 async fn events(
     State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, axum::Error>>> {
@@ -320,6 +452,9 @@ async fn events(
                 Event::default().json_data(serde_json::json!({ "type": "feed", "kind": kind }))
             })
         });
+    // A lagged receiver missed some changes; one more reload covers them.
+    let drafts = BroadcastStream::new(state.agent.store.subscribe_drafts())
+        .map(|_| Event::default().json_data(serde_json::json!({ "type": "drafts" })));
     let learning = WatchStream::new(state.sync.changes())
         .map(|()| Event::default().json_data(serde_json::json!({ "type": "learning" })));
     let gate = WatchStream::new(state.gate).map(|gate| {
@@ -330,7 +465,7 @@ async fn events(
     });
     Sse::new(futures_util::stream::select(
         feed,
-        futures_util::stream::select(learning, gate),
+        futures_util::stream::select(drafts, futures_util::stream::select(learning, gate)),
     ))
     .keep_alive(KeepAlive::default())
 }

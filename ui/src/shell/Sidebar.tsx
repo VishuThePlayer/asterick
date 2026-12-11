@@ -11,7 +11,7 @@ import { IconButton } from "../ui/IconButton";
 import { StatusDot, type Status } from "../ui/Status";
 import { Tooltip } from "../ui/Tooltip";
 import { isToDecide, useEngineHealth, useJobs } from "../jobs/hooks";
-import { useServiceStatus, useWaitingCount } from "../x/hooks";
+import { useReviewCount, useServiceStatus } from "../x/hooks";
 import { emit, OPEN_PALETTE_EVENT } from "./events";
 import { useNeedsYouCount } from "./useNeedsYou";
 
@@ -27,7 +27,7 @@ type Props = { open: boolean; onClose: () => void };
 export function Sidebar({ open, onClose }: Props) {
   const { setTheme } = useTheme();
   const isDark = useIsDark();
-  const waiting = useWaitingCount();
+  const waiting = useReviewCount() ?? 0;
   const needsYou = useNeedsYouCount();
   const jobsToDecide = (useJobs().data ?? []).filter(isToDecide).length;
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions });
@@ -63,7 +63,7 @@ export function Sidebar({ open, onClose }: Props) {
         <h2 className="section-label">Workspaces</h2>
         <NavLink to="/x" className="nav-item">
           <AtSign aria-hidden="true" /> X Manager
-          {waiting > 0 && <Badge count={waiting} label={`${waiting} drafts waiting`} />}
+          {waiting > 0 && <Badge count={waiting} label={`${waiting} to review`} />}
         </NavLink>
         <NavLink to="/jobs" className="nav-item">
           <Briefcase aria-hidden="true" /> Job Manager

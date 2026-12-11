@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0011_draft_expiry.sql"),
     include_str!("../../migrations/0012_replies.sql"),
     include_str!("../../migrations/0013_learning_sync.sql"),
+    include_str!("../../migrations/0014_post_attempts.sql"),
 ];
 
 pub(super) fn apply(conn: &mut Connection) -> rusqlite::Result<()> {

@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
-import { describe, expect, it } from 'vitest';
-import { countFrom, createdAtFromId, decodeEntities, parseProfileHtml, profileTarget } from './x-html';
+import { describe, expect, it, vi } from 'vitest';
+import { countFrom, createdAtFromId, decodeEntities, fastOnlyFailure, parseProfileHtml, profileTarget, readTimelineViaHtml, fastPathMiss } from './x-html';
 import fixture from './fixtures/x-profile-logged-out.html?raw';
 
 const timeline = parseProfileHtml(fixture, 'https://x.com/vishubissa1');
@@ -84,5 +84,14 @@ describe('helpers', () => {
     expect(profileTarget('https://x.com/ann/with_replies')).toEqual({ handle: 'ann', withReplies: true });
     expect(profileTarget('https://x.com/search?q=a')).toBeNull();
     expect(profileTarget('https://x.com/ann/status/1')).toBeNull();
+  });
+});
+
+describe('fast_only', () => {
+  it('names the reason and never falls back to a tab', async () => {
+    vi.stubGlobal('fetch', async () => ({ status: 200, url: 'https://x.com/ann', text: async () => '<html><body>Sign in to X</body></html>' }));
+    expect(await readTimelineViaHtml('https://x.com/ann', 1)).toBeNull();
+    expect(fastOnlyFailure(fastPathMiss())).toBe('fast path unavailable: login wall');
+    vi.unstubAllGlobals();
   });
 });

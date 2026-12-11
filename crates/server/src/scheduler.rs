@@ -1,6 +1,7 @@
 //! Background loops. Every write they make is a single transaction, so they need no shutdown
 //! handling: stopping the process mid-loop loses at most the fetch in flight.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use asterick_core::bridge::BridgeClient;
@@ -8,15 +9,17 @@ use asterick_core::engine::news::FetchError;
 use asterick_core::engine::news::{self, Source};
 use asterick_core::engine::pipeline::{self, PipelineError};
 use asterick_core::model::{Labelled, Lane, ModelClient};
-use asterick_core::store::{Store, StoreError};
-use asterick_core::xlab;
+use asterick_core::store::{DRAFT_SHELF_LIFE, Store, StoreError};
+use asterick_core::xlab::{self, checker};
+use chrono::Utc;
+use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 
 const TICK: Duration = Duration::from_secs(60);
 /// The engine stops drafting while this many drafts wait: more would only bury the good ones.
 const MAX_WAITING_DRAFTS: usize = 6;
-/// A news draft is stale after two days.
-const DRAFT_SHELF_LIFE: chrono::TimeDelta = chrono::TimeDelta::hours(48);
+/// How often the checker looks for a check that has come due.
+const VERIFY_TICK: Duration = Duration::from_secs(5);
 /// A failed source is tried again soon rather than after its full interval.
 const RETRY_AFTER: Duration = Duration::from_mins(5);
 
@@ -119,6 +122,20 @@ pub async fn own_posts_loop(bridge: BridgeClient, store: Store, handle: String, 
                 "read own profile"
             ),
             Err(error) => tracing::warn!(%error, "reading own profile failed"),
+        }
+    }
+}
+
+/// Looks for the posts the user sent to X's composer: wakes every few seconds, or when a route
+/// asks, and reads X once for everything that is due.
+pub async fn verify_loop(bridge: BridgeClient, store: Store, handle: String, wake: Arc<Notify>) {
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(VERIFY_TICK) => {}
+            () = wake.notified() => {}
+        }
+        if let Err(error) = checker::check_due(&store, &bridge, &handle, Utc::now()).await {
+            tracing::warn!(%error, "checking for sent posts failed");
         }
     }
 }

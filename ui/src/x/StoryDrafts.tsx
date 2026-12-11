@@ -1,7 +1,6 @@
 import { DraftList } from "./DraftList";
-import { isOpenDraft } from "./hooks";
 import { StoryHeader } from "./StoryHeader";
-import { newestAt, type StoryGroup } from "./stories";
+import { isOpenDraft, newestAt, type StoryGroup } from "./stories";
 
 type Props = { group: StoryGroup; onDiscard: (...drafts: StoryGroup["drafts"]) => void };
 

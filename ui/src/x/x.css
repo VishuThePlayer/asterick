@@ -14,6 +14,7 @@
 .story-header { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .story-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .story-lead, .story-meta { flex: none; }
+.story-header > .btn { flex: none; margin-left: auto; }
 
 /* drafts */
 .draft-list { display: grid; gap: var(--s-2); }
@@ -32,23 +33,46 @@
 .draft-text { font: var(--t-body); white-space: pre-wrap; overflow-wrap: anywhere; }
 .draft-card:not(.expanded) .draft-text { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .draft-edit { min-height: 7rem; background: var(--bg); field-sizing: content; }
-.review-note { border-left: 2px solid var(--accent); padding-left: var(--s-3); color: var(--text-2); font: var(--t-caption); }
+.review-note { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s-2); color: var(--text-3); font: var(--t-caption); }
 .media { display: grid; gap: 6px; padding: 10px var(--s-3); border: 1px dashed var(--line); border-radius: var(--r-md); font: var(--t-ui); }
 .media-actions { display: flex; gap: var(--s-2); }
 .draft-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); min-height: 28px; }
 .draft-meta { display: flex; align-items: center; gap: 10px; }
+.draft-expiry { color: var(--text-3); font: var(--t-caption); }
 .media-icon { width: 14px; height: 14px; color: var(--text-3); }
 .draft-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .draft-card:not(.expanded) .draft-actions.idle { opacity: 0; transition: opacity var(--dur-fast); }
 .draft-card:not(.expanded):hover .draft-actions.idle, .draft-card:not(.expanded):focus-within .draft-actions.idle { opacity: 1; }
 @media (hover: none) { .draft-card:not(.expanded) .draft-actions.idle { opacity: 1; } }
-.queue-hint { margin-top: var(--s-5); color: var(--text-3); font: var(--t-caption); }
+.queue-hint { margin-top: var(--s-1); color: var(--text-3); font: var(--t-caption); }
 .queue-hint kbd { margin-right: var(--s-1); }
 section[aria-label="Story"] { display: grid; gap: var(--s-3); }
-.stale { border-top: 1px solid var(--line); padding-top: var(--s-3); color: var(--text-2); font: var(--t-ui); }
-.stale summary { cursor: pointer; }
-.stale-body { display: grid; justify-items: start; gap: var(--s-2); margin-top: var(--s-3); }
-.stale-body .story-header { width: 100%; }
+
+/* on X: posts sent to the composer, and what Asterick found */
+.onx, .up-next { min-width: 0; }
+.onx { display: grid; gap: var(--s-1); }
+.onx ul, .up-next ul { display: grid; gap: var(--s-1); list-style: none; padding: 0; }
+.onx-label { padding: 0 var(--s-3); color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+.onx-row { flex-wrap: wrap; border: 1px solid var(--line); }
+.onx-row .feed-main { flex: 1 1 16rem; }
+.onx-row .feed-title { display: flex; gap: var(--s-2); min-width: 0; }
+.onx-row .feed-title b { flex: none; }
+.onx-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.onx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); margin-left: auto; }
+.onx-others { color: var(--text-3); font: var(--t-caption); }
+.onx-others summary { cursor: pointer; }
+.onx-others ul { margin-top: var(--s-1); }
+.onx-mark { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); margin-top: var(--s-2); }
+.onx-mark .field { flex: 1; min-width: 12rem; }
+@media (max-width: 639px) { .onx-row .onx-actions { flex-basis: 100%; } }
+
+/* up next and the end of the queue */
+.up-next { display: grid; gap: var(--s-1); margin-top: var(--s-5); }
+.up-next li { min-width: 0; }
+.up-next-row { display: flex; align-items: baseline; gap: var(--s-3); width: 100%; padding: var(--s-2) var(--s-3); border: 0; border-radius: var(--r-sm); background: none; text-align: left; font: var(--t-ui); }
+.up-next-row:hover { background: var(--hover); }
+.up-next-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.end-actions { display: flex; gap: var(--s-2); }
 
 /* learned */
 .learned-section { display: grid; gap: var(--s-1); }

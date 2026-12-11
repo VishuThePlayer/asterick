@@ -3,6 +3,7 @@ use asterick_core::engine::pipeline::PipelineError;
 use asterick_core::engine::reply::ReplyError;
 use asterick_core::store::StoreError;
 use asterick_core::xlab::RefreshError;
+use asterick_core::xlab::checker::RehearseError;
 use asterick_core::xlab::publish::PublishError;
 use axum::Json;
 use axum::http::StatusCode;
@@ -25,6 +26,15 @@ pub enum ApiError {
     Refresh(#[from] RefreshError),
 }
 
+impl From<RehearseError> for ApiError {
+    fn from(error: RehearseError) -> Self {
+        match error {
+            RehearseError::Bridge(error) => Self::Bridge(error),
+            RehearseError::Store(error) => Self::Store(error),
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = match &self {
@@ -35,9 +45,9 @@ impl IntoResponse for ApiError {
             )
             | Self::Engine(PipelineError::NothingToDo | PipelineError::EmptyStory(_))
             | Self::Reply(ReplyError::PostMissing) => StatusCode::NOT_FOUND,
-            Self::Store(StoreError::DraftState { .. } | StoreError::Protected(_)) => {
-                StatusCode::CONFLICT
-            }
+            Self::Store(
+                StoreError::DraftState { .. } | StoreError::Protected(_) | StoreError::Posting(_),
+            ) => StatusCode::CONFLICT,
             Self::Store(StoreError::Invalid(_))
             | Self::Publish(PublishError::TooLong { .. } | PublishError::NoXSource)
             | Self::Reply(ReplyError::NotAPost(_)) => StatusCode::UNPROCESSABLE_ENTITY,

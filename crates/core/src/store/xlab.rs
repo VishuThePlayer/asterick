@@ -10,60 +10,67 @@ impl Store {
     pub async fn record_timeline(&self, timeline: Timeline) -> Result<Vec<String>, StoreError> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
-            let mut new_posts = Vec::new();
-            {
-                let mut insert_post = tx.prepare_cached(
-                    "INSERT INTO posts (id, handle, created_at, created_precision, text, media_type,
-                                        has_link, is_reply, is_repost, quoted_id, source,
-                                        first_seen_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'bridge', ?11)
-                     ON CONFLICT (id) DO NOTHING",
-                )?;
-                let mut insert_snapshot = tx.prepare_cached(
-                    "INSERT INTO metric_snapshots (post_id, captured_at, replies, reposts, likes,
-                                                   bookmarks, views, followers_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                )?;
-                for post in timeline.posts.iter().filter(|post| !post.is_ad) {
-                    let precision = if post.created_at.is_some() {
-                        "exact"
-                    } else {
-                        "unknown"
-                    };
-                    let inserted = insert_post.execute(params![
-                        post.id,
-                        post.handle,
-                        post.created_at,
-                        precision,
-                        post.text,
-                        post.media_type,
-                        post.has_link,
-                        post.is_reply,
-                        post.is_repost,
-                        post.quoted_id,
-                        timeline.captured_at,
-                    ])?;
-                    if inserted > 0 {
-                        new_posts.push(post.id.clone());
-                    }
-                    insert_snapshot.execute(params![
-                        post.id,
-                        timeline.captured_at,
-                        post.replies,
-                        post.reposts,
-                        post.likes,
-                        post.bookmarks,
-                        post.views,
-                        timeline.profile_followers,
-                    ])?;
-                }
-            }
-            link_replies(&tx, &timeline)?;
+            let new_posts = write_timeline(&tx, &timeline)?;
             tx.commit()?;
             Ok(new_posts)
         })
         .await
     }
+}
+
+pub(super) fn write_timeline(
+    conn: &rusqlite::Connection,
+    timeline: &Timeline,
+) -> rusqlite::Result<Vec<String>> {
+    let mut new_posts = Vec::new();
+    {
+        let mut insert_post = conn.prepare_cached(
+            "INSERT INTO posts (id, handle, created_at, created_precision, text, media_type,
+                                has_link, is_reply, is_repost, quoted_id, source, first_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'bridge', ?11)
+             ON CONFLICT (id) DO NOTHING",
+        )?;
+        let mut insert_snapshot = conn.prepare_cached(
+            "INSERT INTO metric_snapshots (post_id, captured_at, replies, reposts, likes,
+                                           bookmarks, views, followers_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        for post in timeline.posts.iter().filter(|post| !post.is_ad) {
+            let precision = if post.created_at.is_some() {
+                "exact"
+            } else {
+                "unknown"
+            };
+            let inserted = insert_post.execute(params![
+                post.id,
+                post.handle,
+                post.created_at,
+                precision,
+                post.text,
+                post.media_type,
+                post.has_link,
+                post.is_reply,
+                post.is_repost,
+                post.quoted_id,
+                timeline.captured_at,
+            ])?;
+            if inserted > 0 {
+                new_posts.push(post.id.clone());
+            }
+            insert_snapshot.execute(params![
+                post.id,
+                timeline.captured_at,
+                post.replies,
+                post.reposts,
+                post.likes,
+                post.bookmarks,
+                post.views,
+                timeline.profile_followers,
+            ])?;
+        }
+    }
+    link_replies(conn, timeline)?;
+    Ok(new_posts)
 }
 
 pub(super) const POST_SELECT: &str = "SELECT p.id, p.created_at, p.text, p.media_type, p.is_reply,
@@ -157,20 +164,11 @@ impl Store {
     }
 }
 
-/// On a replies page each reply sits right under the post it answers, so the nearest post above
-/// by someone else is its parent. Also ties a reply to the suggestion it was posted from.
+/// Ties each reply to the post it answers, and to the suggestion it was posted from.
 fn link_replies(conn: &rusqlite::Connection, timeline: &Timeline) -> rusqlite::Result<()> {
-    let posts: Vec<_> = timeline.posts.iter().filter(|post| !post.is_ad).collect();
-    for (index, reply) in posts.iter().enumerate().filter(|(_, post)| post.is_reply) {
-        let Some(parent) = posts[..index]
-            .iter()
-            .rev()
-            .find(|post| post.handle != reply.handle)
-        else {
-            continue;
-        };
+    for (reply, parent) in timeline.reply_links() {
         conn.execute(
-            "UPDATE posts SET reply_to_id = ?2, reply_to_handle = ?3
+            "UPDATE posts SET reply_to_id = ?2, reply_to_handle = ?3, is_reply = 1
              WHERE id = ?1 AND reply_to_id IS NULL",
             params![reply.id, parent.id, parent.handle],
         )?;
@@ -274,5 +272,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(used.as_deref(), Some("r1"));
+    }
+
+    #[tokio::test]
+    async fn on_a_replies_page_a_post_under_someone_elses_is_a_reply_whatever_x_flagged() {
+        let article = |id: &str, handle: &str, repost: bool| {
+            serde_json::json!({
+                "id": id, "handle": handle, "created_at": null, "text": format!("post {id}"),
+                "replies": 0, "reposts": 0, "likes": 0, "bookmarks": null, "views": 10,
+                "media_type": "none", "has_link": false, "is_repost": repost,
+                "is_reply": false, "quoted_id": null, "is_ad": false
+            })
+        };
+        let page: Timeline = serde_json::from_value(serde_json::json!({
+            "page": "https://x.com/me/with_replies", "captured_at": "2026-12-11T10:00:00Z",
+            "profile_followers": 28, "stopped_by_wall": false,
+            "posts": [
+                article("p1", "ann", false), article("r1", "me", false),
+                article("p2", "bob", false), article("r2", "me", false),
+                article("p3", "cy", false), article("r3", "me", false),
+                article("p4", "dee", true), article("o4", "me", false),
+            ],
+        }))
+        .unwrap();
+        let links: Vec<_> = page
+            .reply_links()
+            .iter()
+            .map(|(reply, parent)| (reply.id.as_str(), parent.id.as_str()))
+            .collect();
+        assert_eq!(links, [("r1", "p1"), ("r2", "p2"), ("r3", "p3")]);
+
+        let store = Store::open_in_memory().unwrap();
+        store.record_timeline(page).await.unwrap();
+        let mine = store.posts_by_handle("me".into(), 10).await.unwrap();
+        let replies: Vec<_> = mine
+            .iter()
+            .filter(|post| post.is_reply)
+            .map(|post| post.id.as_str())
+            .collect();
+        assert_eq!(replies.len(), 3);
+        assert!(mine.iter().any(|post| post.id == "o4" && !post.is_reply));
     }
 }

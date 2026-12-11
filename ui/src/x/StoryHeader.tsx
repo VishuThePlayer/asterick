@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { relativeTime } from "../format";
 
 /** The host of a link, or null when it is not one. */
@@ -9,10 +11,10 @@ export function hostOf(url: string | null): string | null {
   }
 }
 
-type Props = { title: string | null; url: string | null; at: string; lead?: string };
+type Props = { title: string | null; url: string | null; at: string; lead?: string; /** Sits at the end of the line, such as a button for the story. */ action?: ReactNode };
 
 /** Headline, source and age on one line, truncated rather than overflowing. */
-export function StoryHeader({ title, url, at, lead }: Props) {
+export function StoryHeader({ title, url, at, lead, action }: Props) {
   const host = hostOf(url);
   const headline = title ?? host ?? "Untitled story";
   return (
@@ -24,6 +26,7 @@ export function StoryHeader({ title, url, at, lead }: Props) {
         <span className="story-title">{headline}</span>
       )}
       <span className="mono story-meta">{[host, relativeTime(at)].filter(Boolean).join(" · ")}</span>
+      {action}
     </div>
   );
 }

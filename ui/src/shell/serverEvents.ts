@@ -28,8 +28,8 @@ export function useGate(): Gate | null {
 type ServerEvent = { type?: string; kind?: unknown } & Partial<Gate>;
 
 /**
- * Keeps every screen current from the server's event stream: new feed items, learning runs and
- * the GPU queue. A server without /api/events just never fires.
+ * Keeps every screen current from the server's event stream: new feed items, draft and post changes,
+ * learning runs and the GPU queue. A server without /api/events just never fires.
  */
 export function useServerEvents() {
   const queryClient = useQueryClient();
@@ -46,6 +46,8 @@ export function useServerEvents() {
         gate = { running: event.running ?? null, cooling_until: event.cooling_until ?? null, waiting: event.waiting ?? [] };
         listeners.forEach((listener) => listener());
         void queryClient.invalidateQueries({ queryKey: ["learning-sync"] });
+      } else if (event.type === "drafts") {
+        for (const queryKey of [["drafts"], ["my-posts"], ["x-feed"]]) void queryClient.invalidateQueries({ queryKey });
       } else if (event.type === "learning") {
         for (const queryKey of [["learning-sync"], ["rules"]]) void queryClient.invalidateQueries({ queryKey });
       } else {
