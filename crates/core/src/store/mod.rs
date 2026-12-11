@@ -2,12 +2,14 @@
 //! single writer by construction.
 
 mod attempts;
+mod authors;
 mod drafts;
 mod engine;
 mod feed;
 mod learning;
 mod migrations;
 mod news;
+mod own;
 mod reads;
 mod report;
 mod sessions;
@@ -21,11 +23,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rusqlite::Connection;
 
 pub use attempts::{Attempt, AttemptState, Claim, PostRef, PublishInfo, Schedule};
+pub use authors::{
+    ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshPost,
+    MIN_FOLLOWERS, Pruned, ReplyResults, SuggestedAuthor,
+};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
 pub use feed::{FeedItem, FeedKind};
 pub use learning::{DraftEvent, MAX_RULE_CHARS, ReviewApplied, Rule, RuleChange};
 pub use news::StorySummary;
+pub use own::OwnHandle;
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use report::{DraftOutcome, KindReport, Report};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};

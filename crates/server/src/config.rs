@@ -4,8 +4,10 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
+use asterick_core::engine::authors::Schedule;
 use asterick_core::engine::news::{Source, SourceKind};
+use chrono::{FixedOffset, NaiveTime, TimeDelta};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -20,6 +22,8 @@ pub struct Config {
     pub engine: EngineConfig,
     pub x: XConfig,
     pub jobs: JobsConfig,
+    #[serde(default)]
+    pub reply_first: ReplyFirstConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -34,6 +38,53 @@ pub struct XConfig {
 impl XConfig {
     pub fn refresh_every(&self) -> Option<Duration> {
         (self.refresh_every_minutes > 0).then(|| minutes(self.refresh_every_minutes))
+    }
+}
+
+/// The reply loop: pinned accounts read for fresh posts to reply to.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReplyFirstConfig {
+    /// Minutes between reads of one account.
+    pub cadence_minutes: i64,
+    /// The hours the user is around to reply, `HH:MM` in the zone below.
+    pub window_start: String,
+    pub window_end: String,
+    /// The window's zone as minutes east of UTC; 330 is IST.
+    pub utc_offset_minutes: i32,
+}
+
+impl Default for ReplyFirstConfig {
+    fn default() -> Self {
+        Self {
+            cadence_minutes: 90,
+            window_start: "11:00".into(),
+            window_end: "21:00".into(),
+            utc_offset_minutes: 330,
+        }
+    }
+}
+
+impl ReplyFirstConfig {
+    pub fn schedule(&self) -> anyhow::Result<Schedule> {
+        let time = |text: &str| {
+            NaiveTime::parse_from_str(text, "%H:%M")
+                .with_context(|| format!("[reply_first] {text:?} is not an HH:MM time"))
+        };
+        let (opens, closes) = (time(&self.window_start)?, time(&self.window_end)?);
+        if opens >= closes {
+            bail!("[reply_first] the window must open before it closes");
+        }
+        if self.cadence_minutes <= 0 {
+            bail!("[reply_first] cadence_minutes must be above 0; switch the loop off in the app");
+        }
+        Ok(Schedule {
+            cadence: TimeDelta::minutes(self.cadence_minutes),
+            opens,
+            closes,
+            zone: FixedOffset::east_opt(self.utc_offset_minutes.saturating_mul(60))
+                .context("[reply_first] utc_offset_minutes is out of range")?,
+        })
     }
 }
 

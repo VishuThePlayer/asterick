@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::store::ReadPurpose;
-use crate::xlab::Timeline;
+use crate::xlab::{Post, Timeline};
 
 const SUMMARY_CHARS: usize = 500;
 const HACKER_NEWS_FRONT_PAGE: &str = "https://hn.algolia.com/api/v1/search?tags=front_page";
@@ -68,17 +68,36 @@ pub enum FetchError {
     XWall,
 }
 
+/// What one fetch of a source brought back.
+#[derive(Debug)]
+pub struct Fetched {
+    pub items: Vec<NewsItem>,
+    /// Accounts an X source reposted: candidates for the user to start watching.
+    pub reposted: Vec<String>,
+}
+
+impl From<Vec<NewsItem>> for Fetched {
+    fn from(items: Vec<NewsItem>) -> Self {
+        Self {
+            items,
+            reposted: Vec::new(),
+        }
+    }
+}
+
 pub async fn fetch(
     http: &reqwest::Client,
     bridge: &BridgeClient,
     source: &Source,
-) -> Result<Vec<NewsItem>, FetchError> {
+) -> Result<Fetched, FetchError> {
     let now = Utc::now();
-    match source.kind {
-        SourceKind::Feed => parse_feed(source.label(), &get(http, &source.url).await?, now),
-        SourceKind::HackerNews => parse_hacker_news(&get(http, HACKER_NEWS_FRONT_PAGE).await?, now),
-        SourceKind::X => fetch_x(bridge, source).await,
-    }
+    Ok(match source.kind {
+        SourceKind::Feed => parse_feed(source.label(), &get(http, &source.url).await?, now)?.into(),
+        SourceKind::HackerNews => {
+            parse_hacker_news(&get(http, HACKER_NEWS_FRONT_PAGE).await?, now)?.into()
+        }
+        SourceKind::X => fetch_x(bridge, source).await?,
+    })
 }
 
 async fn get(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, reqwest::Error> {
@@ -93,15 +112,32 @@ async fn get(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, reqwest::Erro
 }
 
 /// Original posts from an X page become news items: the post is both headline and source text.
-async fn fetch_x(bridge: &BridgeClient, source: &Source) -> Result<Vec<NewsItem>, FetchError> {
-    // Only the newest posts matter for news: no scrolling lets Comma read the page without a tab.
+async fn fetch_x(bridge: &BridgeClient, source: &Source) -> Result<Fetched, FetchError> {
+    // Only the newest posts matter for news, so the page is read without a tab or scrolling. A
+    // source with no tab-free read is skipped, not opened in a tab.
     let timeline = bridge
-        .read_timeline(XRead::scheduled(ReadPurpose::News), &source.url, 0, false)
+        .read_timeline(XRead::scheduled(ReadPurpose::News), &source.url, 0, true)
         .await?;
     if timeline.stopped_by_wall {
         return Err(FetchError::XWall);
     }
-    Ok(x_items(source.label(), timeline))
+    let mut reposted: Vec<String> = Vec::new();
+    for post in timeline
+        .posts
+        .iter()
+        .filter(|post| post.is_repost && !post.is_ad)
+    {
+        if !reposted
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(&post.handle))
+        {
+            reposted.push(post.handle.clone());
+        }
+    }
+    Ok(Fetched {
+        items: x_items(source.label(), timeline),
+        reposted,
+    })
 }
 
 fn x_items(source: &str, timeline: Timeline) -> Vec<NewsItem> {
@@ -111,25 +147,29 @@ fn x_items(source: &str, timeline: Timeline) -> Vec<NewsItem> {
         .filter(|post| {
             !post.is_reply && !post.is_repost && !post.is_ad && !post.text.trim().is_empty()
         })
-        .map(|post| {
-            let first_line = post
-                .text
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or_default();
-            let title: String = first_line.chars().take(X_TITLE_CHARS).collect();
-            NewsItem {
-                source: source.to_owned(),
-                url: format!("https://x.com/{}/status/{}", post.handle, post.id),
-                title: format!("@{}: {title}", post.handle),
-                // The author line lets checks see who is speaking: "Anthropic: …" is a quote.
-                summary: format!("{} (@{}) posted:\n{}", post.author, post.handle, post.text),
-                points: post.likes.and_then(|likes| i64::try_from(likes).ok()),
-                published_at: post.created_at,
-                fetched_at: timeline.captured_at,
-            }
-        })
+        .map(|post| x_item(source, &post, timeline.captured_at))
         .collect()
+}
+
+/// An X post as a news item: the post is both headline and source text.
+#[must_use]
+pub fn x_item(source: &str, post: &Post, fetched_at: DateTime<Utc>) -> NewsItem {
+    let first_line = post
+        .text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let title: String = first_line.chars().take(X_TITLE_CHARS).collect();
+    NewsItem {
+        source: source.to_owned(),
+        url: format!("https://x.com/{}/status/{}", post.handle, post.id),
+        title: format!("@{}: {title}", post.handle),
+        // The author line lets checks see who is speaking: "Anthropic: …" is a quote.
+        summary: format!("{} (@{}) posted:\n{}", post.author, post.handle, post.text),
+        points: post.likes.and_then(|likes| i64::try_from(likes).ok()),
+        published_at: post.created_at,
+        fetched_at,
+    }
 }
 
 fn parse_feed(source: &str, body: &[u8], now: DateTime<Utc>) -> Result<Vec<NewsItem>, FetchError> {
@@ -314,7 +354,8 @@ mod tests {
         let bridge = BridgeClient::new(reqwest::Client::new(), server.uri());
         let items = fetch(&reqwest::Client::new(), &bridge, &source)
             .await
-            .unwrap();
+            .unwrap()
+            .items;
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].url, "https://example.com/post");
         assert_eq!(items[0].title, "Claude gets a new tool");
@@ -367,5 +408,48 @@ mod tests {
         );
         assert_eq!(items[0].url, "https://x.com/AnthropicAI/status/1");
         assert_eq!(items[0].points, Some(300));
+    }
+
+    #[tokio::test]
+    async fn an_x_source_is_read_without_a_tab_and_its_reposts_name_accounts_to_suggest() {
+        let timeline = serde_json::json!({
+            "captured_at": "2026-12-10T08:00:00Z", "profile_followers": 100,
+            "stopped_by_wall": false, "via": "html",
+            "posts": [
+                {"id":"1","handle":"AnthropicAI","author":"Anthropic","created_at":null,"text":"Own news",
+                 "replies":null,"reposts":null,"likes":null,"bookmarks":null,"views":null,
+                 "media_type":"none","has_link":false,"is_repost":false,"is_reply":false,
+                 "quoted_id":null,"is_ad":false},
+                {"id":"2","handle":"BigLab","author":"Big Lab","created_at":null,"text":"Theirs",
+                 "replies":null,"reposts":null,"likes":null,"bookmarks":null,"views":null,
+                 "media_type":"none","has_link":false,"is_repost":true,"is_reply":false,
+                 "quoted_id":null,"is_ad":false},
+                {"id":"3","handle":"biglab","author":"Big Lab","created_at":null,"text":"Again",
+                 "replies":null,"reposts":null,"likes":null,"bookmarks":null,"views":null,
+                 "media_type":"none","has_link":false,"is_repost":true,"is_reply":false,
+                 "quoted_id":null,"is_ad":false}
+            ]
+        });
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::body_partial_json(
+            serde_json::json!({"tool": "x_read_timeline", "args": {"fast_only": true, "scrolls": 0}}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"text": timeline.to_string(), "isError": false}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+        let source = Source {
+            kind: SourceKind::X,
+            url: "https://x.com/AnthropicAI".into(),
+            every: Duration::from_secs(14_400),
+        };
+        let bridge = BridgeClient::new(reqwest::Client::new(), server.uri());
+        let fetched = fetch(&reqwest::Client::new(), &bridge, &source)
+            .await
+            .unwrap();
+        assert_eq!(fetched.items.len(), 1);
+        assert_eq!(fetched.reposted, ["BigLab"]);
     }
 }

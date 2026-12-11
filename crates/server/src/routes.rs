@@ -2,12 +2,13 @@ use std::sync::Arc;
 
 use asterick_core::agent::{Agent, AgentError, AgentEvent};
 use asterick_core::bridge::{BridgeClient, READS_PER_DAY, XRead};
+use asterick_core::engine::authors::Schedule;
 use asterick_core::engine::pipeline::{self, Report as EngineReport};
 use asterick_core::engine::reply::{self, Suggestions};
 use asterick_core::model::{GateSnapshot, Labelled, Lane, Message};
 use asterick_core::store::{
-    Draft, DraftId, FeedItem, PostSummary, PublishInfo, ReadMeter, ReadPurpose, Report, Rule,
-    SessionId, SessionSummary, Stage, StorySummary, SyncTrigger, TimedMessage,
+    Draft, DraftId, FeedItem, OwnHandle, PostSummary, PublishInfo, ReadMeter, ReadPurpose, Report,
+    Rule, SessionId, SessionSummary, Stage, StorySummary, SyncTrigger, TimedMessage,
 };
 use asterick_core::xlab::checker::{self, Preview, Rehearsal};
 use asterick_core::xlab::publish::{PublishMode, Published, Publisher};
@@ -36,7 +37,7 @@ pub struct AppState {
     /// Same model and store, X tools and prompt: serves the X Manager session.
     pub x_agent: Arc<Agent>,
     pub publisher: Arc<dyn Publisher>,
-    pub handle: Arc<str>,
+    pub handle: OwnHandle,
     pub bridge: BridgeClient,
     pub http: reqwest::Client,
     /// The model server's API root, probed by the status route.
@@ -48,6 +49,7 @@ pub struct AppState {
     pub sync: LearningSync,
     pub monitor: SystemMonitor,
     pub gate: watch::Receiver<GateSnapshot>,
+    pub reply_schedule: Schedule,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -78,6 +80,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/engine/stories/{id}", post(engine_story))
         .route("/api/engine/stories/{id}/quote", post(engine_quote))
         .route("/api/x/report", get(x_report))
+        .merge(crate::replies::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
@@ -304,11 +307,7 @@ async fn mark_posted(
     let request = body.map(|Json(request)| request).unwrap_or_default();
     let store = &state.agent.store;
     store
-        .mark_posted(
-            id,
-            request.url.or(request.post_id),
-            state.handle.to_string(),
-        )
+        .mark_posted(id, request.url.or(request.post_id), state.handle.clone())
         .await?;
     Ok(Json(store.draft(id).await?))
 }
@@ -358,12 +357,11 @@ async fn list_stories(State(state): State<AppState>) -> Result<Json<Vec<StorySum
 }
 
 async fn my_posts(State(state): State<AppState>) -> Result<Json<Vec<PostSummary>>, ApiError> {
-    let handle = state.handle.to_string();
     Ok(Json(
         state
             .agent
             .store
-            .posts_by_handle(handle, LIST_LIMIT)
+            .own_posts(state.handle.clone(), LIST_LIMIT)
             .await?,
     ))
 }
@@ -420,7 +418,7 @@ struct XReport {
 async fn x_report(State(state): State<AppState>) -> Result<Json<XReport>, ApiError> {
     let store = &state.agent.store;
     Ok(Json(XReport {
-        report: store.report(state.handle.to_string()).await?,
+        report: store.report(state.handle.clone()).await?,
         reads: store.x_read_meter().await?,
         read_limit: READS_PER_DAY,
     }))

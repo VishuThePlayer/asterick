@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::params;
 use serde::Serialize;
 
-use super::{Store, StoreError};
+use super::{OwnHandle, Store, StoreError};
 use crate::xlab::Timeline;
 
 impl Store {
@@ -139,18 +139,18 @@ impl Store {
         .await
     }
 
-    /// A handle's posts, newest first, each with its most recent metric snapshot.
-    pub async fn posts_by_handle(
+    /// The user's own posts, newest first, each with its most recent metric snapshot.
+    pub async fn own_posts(
         &self,
-        handle: String,
+        handle: OwnHandle,
         limit: usize,
     ) -> Result<Vec<PostSummary>, StoreError> {
         self.call(move |conn| {
             let mut statement = conn.prepare_cached(&format!(
-                "{POST_SELECT} WHERE p.handle = ?1 AND p.is_repost = 0
+                "{POST_SELECT} WHERE p.handle = ?1 COLLATE NOCASE AND p.is_repost = 0
                  ORDER BY p.created_at DESC LIMIT ?2"
             ))?;
-            let rows = statement.query_map(params![handle, limit], post_from_row)?;
+            let rows = statement.query_map(params![handle.as_str(), limit], post_from_row)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await
@@ -271,10 +271,7 @@ mod tests {
         .unwrap();
         store.record_timeline(page).await.unwrap();
 
-        let replies = store
-            .posts_by_handle("vishubissa1".into(), 5)
-            .await
-            .unwrap();
+        let replies = store.own_posts("vishubissa1".into(), 5).await.unwrap();
         assert_eq!(replies[0].reply_to_handle.as_deref(), Some("bigacct"));
         assert_eq!(replies[0].parent_views, Some(12000));
         let used: Option<String> = store
@@ -320,7 +317,7 @@ mod tests {
 
         let store = Store::open_in_memory().unwrap();
         store.record_timeline(page).await.unwrap();
-        let mine = store.posts_by_handle("me".into(), 10).await.unwrap();
+        let mine = store.own_posts("me".into(), 10).await.unwrap();
         let replies: Vec<_> = mine
             .iter()
             .filter(|post| post.is_reply)

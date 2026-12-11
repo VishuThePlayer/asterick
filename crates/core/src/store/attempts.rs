@@ -10,7 +10,7 @@ use serde::Serialize;
 use super::drafts::{
     Draft, DraftId, DraftStatus, POSTED_SHOWN_FOR, Stage, log_event, require_status,
 };
-use super::{FeedKind, Store, StoreError};
+use super::{FeedKind, OwnHandle, Store, StoreError};
 use crate::xlab::checker::{FIRST_CHECK, FOLLOW_UP_GAPS, READ_GAP, schedule};
 use crate::xlab::publish::{PublishMode, x_status_id};
 use crate::xlab::verify::{self, Candidate, Outcome, Structure, Verdict};
@@ -306,7 +306,7 @@ impl Store {
     /// another draft, and posted after `since`.
     pub async fn own_candidates(
         &self,
-        handle: String,
+        handle: OwnHandle,
         since: DateTime<Utc>,
         replies: bool,
     ) -> Result<Vec<Candidate>, StoreError> {
@@ -320,7 +320,7 @@ impl Store {
         &self,
         timeline: crate::xlab::Timeline,
         claim: Claim,
-        handle: String,
+        handle: OwnHandle,
         since: Option<DateTime<Utc>>,
     ) -> Result<Verdict, StoreError> {
         self.call(move |conn| {
@@ -403,7 +403,7 @@ impl Store {
         &self,
         id: DraftId,
         link: Option<String>,
-        handle: String,
+        handle: OwnHandle,
     ) -> Result<(), StoreError> {
         let post_id = link
             .map(|link| {
@@ -649,7 +649,7 @@ fn open_in(
 fn known_post(
     tx: &Connection,
     post_id: &str,
-    handle: &str,
+    handle: &OwnHandle,
     draft: DraftId,
 ) -> rusqlite::Result<()> {
     tx.execute(
@@ -658,7 +658,7 @@ fn known_post(
          SELECT ?1, ?2, ?3, 'exact', d.text, 0, 0, 0, 'manual', ?4 FROM drafts d WHERE d.id = ?5",
         params![
             post_id,
-            handle,
+            handle.as_str(),
             verify::posted_at(post_id),
             Utc::now(),
             draft.0
@@ -692,7 +692,7 @@ fn claims(conn: &Connection, only: Option<DraftId>) -> Result<Vec<Claim>, StoreE
 
 fn candidates(
     conn: &Connection,
-    handle: &str,
+    handle: &OwnHandle,
     since: DateTime<Utc>,
     replies: bool,
 ) -> rusqlite::Result<Vec<Candidate>> {
@@ -702,7 +702,7 @@ fn candidates(
            AND (?3 OR (is_reply = 0 AND reply_to_id IS NULL))
            AND id NOT IN (SELECT post_id FROM drafts WHERE post_id IS NOT NULL)",
     )?;
-    let rows = statement.query_map(params![handle, since, replies], |row| {
+    let rows = statement.query_map(params![handle.as_str(), since, replies], |row| {
         Ok(Candidate {
             id: row.get(0)?,
             text: row.get(1)?,
@@ -1095,7 +1095,7 @@ mod tests {
             .unwrap();
 
         store.check_now(id, Utc::now()).await.unwrap();
-        crate::xlab::checker::settle(&store, "me", None, None)
+        crate::xlab::checker::settle(&store, &"me".into(), None, None)
             .await
             .unwrap();
         assert_eq!(store.draft(id).await.unwrap().stage, Stage::Posted);

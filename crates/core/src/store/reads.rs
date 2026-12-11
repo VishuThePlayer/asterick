@@ -1,7 +1,7 @@
 //! The ledger of every X read Asterick makes: the budget, the UI meter and the audit trail.
 
 use chrono::{DateTime, TimeDelta, Utc};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Store, StoreError};
@@ -10,6 +10,7 @@ use super::{Store, StoreError};
 const WINDOW: TimeDelta = TimeDelta::hours(24);
 /// The ledger keeps this long, so a wall can be traced back.
 const KEPT: TimeDelta = TimeDelta::days(90);
+const RESUMED_KEY: &str = "reply_resumed_at";
 
 /// Why a read was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub enum ReadPurpose {
     ReplyThread,
     /// An X account used as a news source.
     News,
+    /// A watched account, read for fresh posts to reply to.
+    ReplyTier,
     /// The agent's `x_read_timeline` tool.
     Chat,
 }
@@ -33,6 +36,7 @@ impl ReadPurpose {
             Self::Verify => "verify",
             Self::ReplyThread => "reply_thread",
             Self::News => "news",
+            Self::ReplyTier => "reply_tier",
             Self::Chat => "chat",
         }
     }
@@ -132,6 +136,35 @@ impl Store {
             Ok(meter)
         })
         .await
+    }
+
+    /// When the reply loop was last walled, within the last 24 hours and since the user last
+    /// pressed Resume. Oldest first.
+    pub async fn reply_walls(&self) -> Result<Vec<DateTime<Utc>>, StoreError> {
+        self.call(move |conn| {
+            let resumed: Option<DateTime<Utc>> = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    [RESUMED_KEY],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|at| at.parse().ok());
+            let day_ago = Utc::now() - WINDOW;
+            let since = resumed.map_or(day_ago, |at| at.max(day_ago));
+            let mut statement = conn.prepare_cached(
+                "SELECT at FROM x_reads
+                 WHERE purpose = 'reply_tier' AND outcome = 'wall' AND at >= ?1 ORDER BY at",
+            )?;
+            let walls = statement.query_map([since], |row| row.get(0))?;
+            Ok(walls.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// Forgets the walls so far: the reply loop reads again.
+    pub async fn resume_reply_reads(&self) -> Result<(), StoreError> {
+        self.set_setting(RESUMED_KEY, Utc::now().to_rfc3339()).await
     }
 }
 

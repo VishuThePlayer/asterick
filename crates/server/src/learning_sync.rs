@@ -8,7 +8,9 @@ use std::time::Duration;
 use asterick_core::engine::learn;
 use asterick_core::engine::write::WriteError;
 use asterick_core::model::{CompleteError, GateSnapshot, Labelled, Lane, ModelClient};
-use asterick_core::store::{Store, StoreError, SyncFinish, SyncOutcome, SyncRun, SyncTrigger};
+use asterick_core::store::{
+    OwnHandle, Store, StoreError, SyncFinish, SyncOutcome, SyncRun, SyncTrigger,
+};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -73,7 +75,7 @@ struct Live {
 struct Inner {
     store: Store,
     model: Arc<dyn ModelClient>,
-    handle: String,
+    handle: OwnHandle,
     gate: watch::Receiver<GateSnapshot>,
     busy: Arc<AsyncMutex<()>>,
     live: Mutex<Live>,
@@ -88,7 +90,7 @@ impl LearningSync {
     pub async fn new(
         store: Store,
         model: Arc<dyn ModelClient>,
-        handle: String,
+        handle: OwnHandle,
         gate: watch::Receiver<GateSnapshot>,
     ) -> Result<Self, StoreError> {
         store.close_open_syncs().await?;

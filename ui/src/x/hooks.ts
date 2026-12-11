@@ -48,6 +48,15 @@ export function useReport() {
   return useQuery({ queryKey: ["x-report"], queryFn: api.xReport });
 }
 
+/** Posts under 2 hours old on watched accounts; fetched again every minute as the loop finds more. */
+export function useFreshPosts() {
+  return useQuery({ queryKey: ["fresh-posts"], queryFn: api.freshPosts, refetchInterval: 60_000 });
+}
+
+export function useAuthors() {
+  return useQuery({ queryKey: ["authors"], queryFn: api.authors, refetchInterval: 60_000 });
+}
+
 export function useMyPosts() {
   return useQuery({ queryKey: ["my-posts"], queryFn: api.myPosts });
 }
@@ -75,7 +84,9 @@ const REFRESH_AFTER_RUN = ["drafts", "stories", "x-feed"];
  * Options shared by every mutation that starts an engine run, so any of them shows up as "drafting".
  * A story the engine skipped is reported as a toast; a failure stays until dismissed.
  */
-export function useEngineRun<TVariables = void>(run: (variables: TVariables) => Promise<{ skipped: string | null } | null>) {
+export function useEngineRun<TVariables = void, TReport extends { skipped: string | null } = { skipped: string | null }>(
+  run: (variables: TVariables) => Promise<TReport | null>,
+) {
   const queryClient = useQueryClient();
   const toast = useToast();
   return useMutation({

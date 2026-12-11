@@ -103,24 +103,33 @@ kind = "feed"
 url = "https://www.producthunt.com/feed"
 every_minutes = 60
 
-# X accounts, read through the extension at a human pace (one page each, every 2 hours).
+# X accounts, read through the extension at a human pace (one page each, every 4 hours, without opening a tab).
 # Better: make a private X List of the accounts you want and put its URL here as one source.
 [[engine.sources]]
 kind = "x"
 url = "https://x.com/AnthropicAI"
-every_minutes = 120
+every_minutes = 240
 
 [[engine.sources]]
 kind = "x"
 url = "https://x.com/OpenAI"
-every_minutes = 120
+every_minutes = 240
 
 [[engine.sources]]
 kind = "x"
 url = "https://x.com/karankendre"
-every_minutes = 180
+every_minutes = 240
 
 [[engine.sources]]
 kind = "x"
 url = "https://x.com/TestingCatalog"
-every_minutes = 120
+every_minutes = 240
+
+# The reply loop reads the accounts pinned on /x/replies for fresh posts to answer: 5 accounts, each
+# every 90 minutes inside these hours. With the news sources above and the profile read that is
+# about 67 scheduled X reads a day; Asterick stops scheduled reads at 70 and every read at 85.
+[reply_first]
+cadence_minutes = 90
+window_start = "11:00"
+window_end = "21:00"
+utc_offset_minutes = 330

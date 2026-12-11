@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::{BridgeClient, BridgeError, XRead};
-use crate::store::{Store, StoreError};
+use crate::store::{OwnHandle, Store, StoreError};
 
 /// One read of an X page, as returned by the extension's `x_read_timeline` tool.
 #[derive(Debug, Clone, Deserialize)]
@@ -110,7 +110,7 @@ pub async fn refresh_profile(
     bridge: &BridgeClient,
     read: XRead,
     store: &Store,
-    handle: &str,
+    handle: &OwnHandle,
 ) -> Result<Refreshed, RefreshError> {
     let mut refreshed = Refreshed { seen: 0, new: 0 };
     // Posts, then replies: the replies tab also shows each parent, which links and measures them.
@@ -131,12 +131,12 @@ pub async fn refresh_profile(
 pub async fn record_own_page(
     store: &Store,
     timeline: Timeline,
-    handle: &str,
+    handle: &OwnHandle,
 ) -> Result<usize, StoreError> {
     let own: Vec<String> = timeline
         .posts
         .iter()
-        .filter(|post| post.handle.eq_ignore_ascii_case(handle))
+        .filter(|post| post.handle.eq_ignore_ascii_case(handle.as_str()))
         .map(|post| post.id.clone())
         .collect();
     let new_posts = store.record_timeline(timeline).await?;
@@ -153,13 +153,13 @@ pub async fn record_own_page(
 
 /// A few lines of current state for the X Manager's system prompt, computed from the database
 /// each turn so the conversation never needs the feed in its history.
-pub async fn state_brief(store: &Store, handle: &str) -> Result<String, StoreError> {
+pub async fn state_brief(store: &Store, handle: &OwnHandle) -> Result<String, StoreError> {
     let drafts = store.open_drafts().await?;
     let waiting = drafts
         .iter()
         .filter(|draft| draft.status == crate::store::DraftStatus::Proposed)
         .count();
-    let posts = store.posts_by_handle(handle.to_owned(), 1).await?;
+    let posts = store.own_posts(handle.clone(), 1).await?;
     let mut brief = format!(
         "Current state ({}):\n- drafts waiting for his decision: {waiting}\n",
         Utc::now().format("%Y-%m-%d %H:%M UTC")

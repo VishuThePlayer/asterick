@@ -21,6 +21,20 @@ const STORY_WINDOW_HOURS: i64 = 48;
 const MAX_ITEM_AGE_HOURS: i64 = 72;
 
 impl Store {
+    /// The story a stored news item belongs to.
+    pub async fn story_for_url(&self, url: String) -> Result<Option<i64>, StoreError> {
+        self.call(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT story_id FROM news_items WHERE url = ?1",
+                    [url],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .await
+    }
+
     /// Stores unseen items, attaching each to a recent story with a matching headline or
     /// starting a new one. Returns the number of new items.
     pub async fn record_news(&self, items: Vec<NewsItem>) -> Result<usize, StoreError> {

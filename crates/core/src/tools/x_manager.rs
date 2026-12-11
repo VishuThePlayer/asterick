@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{Tool, ToolError, ToolOutput};
 use crate::engine::{pipeline, rank};
 use crate::model::{Labelled, Lane, ModelClient, ToolSpec};
-use crate::store::{DraftStatus, Store};
+use crate::store::{DraftStatus, OwnHandle, Store};
 
 const LISTED: usize = 8;
 
@@ -183,12 +183,12 @@ impl Tool for Drafts {
 /// How the user's own recent posts did, from the stored snapshots.
 pub struct PostStats {
     store: Store,
-    handle: String,
+    handle: OwnHandle,
 }
 
 impl PostStats {
     #[must_use]
-    pub fn new(store: Store, handle: String) -> Self {
+    pub fn new(store: Store, handle: OwnHandle) -> Self {
         Self { store, handle }
     }
 }
@@ -205,10 +205,7 @@ impl Tool for PostStats {
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {
         let NoArguments {} = serde_json::from_value(arguments)?;
-        let posts = self
-            .store
-            .posts_by_handle(self.handle.clone(), LISTED)
-            .await?;
+        let posts = self.store.own_posts(self.handle.clone(), LISTED).await?;
         let lines: Vec<String> = posts
             .iter()
             .map(|post| {

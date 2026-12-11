@@ -1,0 +1,226 @@
+{
+  "series": "Building Asterick",
+  "about": "Build-in-public episodes, oldest first, written by Claude from what actually happened. Every fact below is true; drafts may only use these facts. 2-3 episodes become drafts each day until the series reaches the present; the user approves and posts each one.",
+  "episodes": [
+    {
+      "seq": 1,
+      "title": "The idea: my own AI harness, local",
+      "facts": [
+        "I wanted my own AI harness instead of renting one: fast, local, mine.",
+        "It runs on one Windows laptop: RTX 5070 Ti Laptop GPU with 12 GB VRAM and 31 GB RAM.",
+        "The model is GLM-4.7-Flash running locally on llama.cpp. No cloud model, no per-token bill.",
+        "The core is written in Rust; the UI is React."
+      ],
+      "angle": "why build it yourself instead of using a hosted agent",
+      "media_hint": "screenshot of the Asterick home screen"
+    },
+    {
+      "seq": 2,
+      "title": "It started as a job-hunting agent",
+      "facts": [
+        "Before the harness there was Applyer: an agent that finds jobs on company career boards and fills applications in my own browser.",
+        "It never submits on its own; it stops and asks before every submit.",
+        "That job agent became one ability inside the harness, called Job Manager."
+      ],
+      "angle": "a side project that turned into the foundation",
+      "media_hint": "screenshot of Job Manager"
+    },
+    {
+      "seq": 3,
+      "title": "A laptop GPU at 98 C",
+      "facts": [
+        "Running a 30B model on a laptop GPU gets hot.",
+        "A watchdog stops the model at 98 C and warns at 93 C.",
+        "Every model call goes through one gate: one generation at a time, with a cool-down after each."
+      ],
+      "angle": "the unglamorous part of local AI: heat",
+      "media_hint": "GIF: this is fine"
+    },
+    {
+      "seq": 4,
+      "title": "Teaching it to write X posts that are not slop",
+      "facts": [
+        "The X Manager reads news (RSS, Hacker News, a few X accounts) and drafts posts in my voice.",
+        "Every draft goes through code checks, a reviewer score and a claim check: each claim must quote its source.",
+        "One early draft was a generic 'everyone needs a personal brand' post. It became a permanent failing test, so that kind of post can never pass again."
+      ],
+      "angle": "turning a bad output into a regression test",
+      "media_hint": "none"
+    },
+    {
+      "seq": 5,
+      "title": "Nothing posts without me",
+      "facts": [
+        "The agent never posts on its own.",
+        "Pressing Post opens X's own composer with the text written in; I press Post myself.",
+        "Approvals, edits and rejections are recorded so it can learn from them."
+      ],
+      "angle": "human-in-the-loop by design, not as an afterthought",
+      "media_hint": "screenshot of the Queue"
+    },
+    {
+      "seq": 6,
+      "title": "GIFs only when it is a banger",
+      "facts": [
+        "The agent may attach a GIF, but only when the post has a setup line ending in a colon and a curated GIF fits at 8 out of 10 or better.",
+        "The first GIF post it proposed used Hide the Pain Harold."
+      ],
+      "angle": "restraint as a feature",
+      "media_hint": "GIF: Hide the Pain Harold"
+    },
+    {
+      "seq": 7,
+      "title": "It learns from my decisions",
+      "facts": [
+        "Every approve, edit and reject becomes a decision event.",
+        "After 10 new decisions, the model reviews them and proposes rules; a rule goes live after it is confirmed 3 times.",
+        "It also learns from views: a statistics lesson needs at least 5 examples and a 1.5x effect."
+      ],
+      "angle": "learning from feedback without fine-tuning",
+      "media_hint": "screenshot of the Learned tab"
+    },
+    {
+      "seq": 8,
+      "title": "A browser extension as the agent's hands",
+      "facts": [
+        "The agent reads X, searches the web and fills forms through Comma, a Chrome extension running in my own signed-in browser.",
+        "Each AI caller gets its own tab, so two agents never move each other's page.",
+        "Clicking and typing work only on sites I allow; a submit waits for my 'Allow once'."
+      ],
+      "angle": "giving an agent a browser safely",
+      "media_hint": "screenshot of the Comma side panel"
+    },
+    {
+      "seq": 9,
+      "title": "The deadlock that looked like slowness",
+      "facts": [
+        "The X Manager showed 'Writing drafts' forever while the GPU sat idle.",
+        "The chat held the model gate while its drafting tool waited for the same gate: a deadlock.",
+        "The fix was one line: release the model before running tools. A test now catches it."
+      ],
+      "angle": "debugging story: idle GPU, spinning UI",
+      "media_hint": "GIF: waiting skeleton"
+    },
+    {
+      "seq": 10,
+      "title": "The agent lied that drafts were ready",
+      "facts": [
+        "After a crash, the agent said 'your cards are waiting' when no drafts existed.",
+        "Its own promise to draft was in the log, but the tool call never returned.",
+        "Now any tool call without a result is shown to the model as 'interrupted, not done'."
+      ],
+      "angle": "how an append-only log can mislead a model",
+      "media_hint": "none"
+    },
+    {
+      "seq": 11,
+      "title": "15 seconds saved per turn by moving one line",
+      "facts": [
+        "A status note with the current time sat at the very start of every prompt.",
+        "llama.cpp reuses its cache only for the unchanged start of a prompt, so every turn re-read the whole chat.",
+        "Moving the note to the end lets the cache work again; up to about 15 seconds saved per turn."
+      ],
+      "angle": "prompt caching on a local model",
+      "media_hint": "none"
+    },
+    {
+      "seq": 12,
+      "title": "Tuning GLM on a 12 GB GPU",
+      "facts": [
+        "GLM-4.7-Flash is 17.5 GB, so part of it has to run on the CPU.",
+        "Moving more expert layers to the GPU, using 8 threads instead of 24 and a bigger batch took prompt reading from 427 to 656 tokens/s and writing from 31.9 to 37.8 tokens/s in a benchmark.",
+        "Load time fell from about 3 minutes to 81 seconds."
+      ],
+      "angle": "fewer threads made it faster",
+      "media_hint": "screenshot of the speed chart"
+    },
+    {
+      "seq": 13,
+      "title": "32K context costs a third of the speed",
+      "facts": [
+        "At 32K context the KV cache spilled into shared memory and a 24K prompt crawled at 66 tokens/s.",
+        "With 3 more layers on the CPU it fit and read the same prompt at 570 tokens/s.",
+        "Writing speed dropped from about 30 to about 21 tokens/s, so 16K stays the default."
+      ],
+      "angle": "the hidden cost of more context on a laptop",
+      "media_hint": "none"
+    },
+    {
+      "seq": 14,
+      "title": "A build ate 39 GB of RAM and killed my model",
+      "facts": [
+        "The local model kept stopping. It was not heat.",
+        "A separate web build was using 39 GB of RAM, and the watchdog shut the model down to protect the PC.",
+        "That is why the harness now has a System view: CPU, RAM, GPU and VRAM per app."
+      ],
+      "angle": "the tool you build after an outage",
+      "media_hint": "screenshot of the System view"
+    },
+    {
+      "seq": 15,
+      "title": "Reading X without opening a tab",
+      "facts": [
+        "Reading an X profile used to open a background tab and scroll: about 15 seconds.",
+        "X's new web app renders a profile's posts on the server, with views, likes and replies in the page.",
+        "One fetch with my own session now reads a profile in about 1 second, no tab."
+      ],
+      "angle": "the fastest API was the page itself",
+      "media_hint": "screenshot of the latency chart"
+    },
+    {
+      "seq": 16,
+      "title": "Chat goes first",
+      "facts": [
+        "One GPU serves chat, drafting and learning, one generation at a time.",
+        "A three-lane gate lets chat start first, then my actions, then background work, without cancelling anything running.",
+        "Chat skips the cool-down while the GPU is under 85 C. A chat turn with a web search took 11 seconds."
+      ],
+      "angle": "scheduling for one GPU",
+      "media_hint": "none"
+    },
+    {
+      "seq": 17,
+      "title": "It now checks that I actually posted",
+      "facts": [
+        "After I press Post, it reads my profile at about 20 s, 1 min, 3 min and 10 min to find the post.",
+        "Real matches scored 0.98 to 1.00 similarity; the closest wrong match scored 0.26.",
+        "Once found, the draft is marked posted and its other versions are archived."
+      ],
+      "angle": "closing the loop between a queue and reality",
+      "media_hint": "none"
+    },
+    {
+      "seq": 18,
+      "title": "What X rewards in 2026",
+      "facts": [
+        "X published its ranking weights in August 2026: a copy-link share weighs 20, a reply 5, a like 0.5; a mute weighs -59.",
+        "So the agent now scores drafts on whether people would share or answer them, not like them.",
+        "Bait phrases like 'agree?' are blocked in code."
+      ],
+      "angle": "writing for shares and replies",
+      "media_hint": "none"
+    },
+    {
+      "seq": 19,
+      "title": "My best post was a reply",
+      "facts": [
+        "My most-viewed post is a short reply on a big account: 12,166 views.",
+        "Most of my own posts get 100 to 800 views.",
+        "So the agent now watches a few accounts and surfaces fresh posts to reply to within their first 2 hours."
+      ],
+      "angle": "borrowed reach for a small account",
+      "media_hint": "none"
+    },
+    {
+      "seq": 20,
+      "title": "Next: skills, so a local model can learn like Claude",
+      "facts": [
+        "The harness is getting skills: short playbooks the model opens only when it needs them, so they do not fill a 16K context.",
+        "It can research a topic and propose a new skill; I approve it before it is installed.",
+        "X and Jobs become plug-in abilities; more are coming."
+      ],
+      "angle": "what is next",
+      "media_hint": "architecture diagram"
+    }
+  ]
+}
