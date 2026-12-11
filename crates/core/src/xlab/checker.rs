@@ -291,33 +291,6 @@ pub struct Preview {
     pub result: Outcome,
 }
 
-/// What each approved draft would be matched with, from stored posts alone: no read, no write.
-pub async fn preview(store: &Store, handle: &OwnHandle) -> Result<Vec<Preview>, StoreError> {
-    let mut rows = Vec::new();
-    for claim in store.approved_claims().await? {
-        let Owner::Draft(draft_id) = claim.owner else {
-            continue;
-        };
-        let found = store
-            .own_candidates(handle.clone(), claim.window_start(), claim.wants_replies())
-            .await?;
-        let verdict = verify::judge(
-            &claim.text,
-            claim.structure(),
-            &claim.unless_declined(found),
-        );
-        rows.push(Preview {
-            draft_id,
-            post_id: verdict.post_id,
-            sim: verdict.scores.sim,
-            kept: verdict.scores.kept,
-            shown: verdict.scores.shown,
-            result: verdict.outcome,
-        });
-    }
-    Ok(rows)
-}
-
 #[derive(Debug, Serialize)]
 pub struct Rehearsal {
     #[serde(flatten)]
@@ -776,7 +749,7 @@ mod tests {
             wait > TimeDelta::minutes(29) && wait <= TimeDelta::minutes(30),
             "{wait}"
         );
-        let feed = store.feed(None, 10).await.unwrap();
+        let feed = store.feed(None, None, 10).await.unwrap();
         assert!(feed.iter().any(|item| item.kind == FeedKind::Performance));
         assert_eq!(reader.reads(), 1);
     }
@@ -862,26 +835,5 @@ mod tests {
         })
         .await;
         assert_eq!(used, None);
-    }
-
-    #[tokio::test]
-    async fn the_preview_names_the_post_without_changing_anything() {
-        let store = Store::open_in_memory().unwrap();
-        let id = store.create_draft(TEXT.into(), None).await.unwrap();
-        store.approve_draft(id, TEXT.into()).await.unwrap();
-        store
-            .record_timeline(timeline(
-                &[("77", TEXT), ("78", "something else entirely")],
-                None,
-            ))
-            .await
-            .unwrap();
-
-        let rows = preview(&store, &"me".into()).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].post_id.as_deref(), Some("77"));
-        assert_eq!(rows[0].result, Outcome::Confirmed);
-        assert_eq!(store.draft(id).await.unwrap().status, DraftStatus::Approved);
-        assert!(store.open_attempts().await.unwrap().is_empty());
     }
 }

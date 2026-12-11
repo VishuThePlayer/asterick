@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { Tabs, type TabItem } from "../ui/Tabs";
 
-type Props = { title: string; tabs: TabItem[]; /** The one primary button. */ action: ReactNode };
+type Props = { title: string; tabs: TabItem[]; /** The one primary button. */ action?: ReactNode };
 
 /** Page title, the workspace's one primary button, and its tabs. */
 export function WorkspaceHeader({ title, tabs, action }: Props) {

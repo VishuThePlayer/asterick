@@ -1,6 +1,6 @@
 import type { AgentEvent, Message, ToolSource } from "../api";
 
-export type ToolState = "running" | "done" | "failed";
+type ToolState = "running" | "done" | "failed";
 
 export type ToolPart = {
   kind: "tool";

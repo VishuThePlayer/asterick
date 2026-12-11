@@ -199,16 +199,6 @@ impl Store {
         })
         .await
     }
-
-    /// The house rules, newest first, for the Learned page.
-    pub async fn house_rules(&self) -> Result<Vec<super::Rule>, StoreError> {
-        Ok(self
-            .rules()
-            .await?
-            .into_iter()
-            .filter(|rule| rule.file == "house")
-            .collect())
-    }
 }
 
 fn promote(conn: &Connection, eval_run: i64) -> rusqlite::Result<()> {

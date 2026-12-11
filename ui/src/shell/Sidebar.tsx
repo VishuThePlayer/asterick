@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AtSign, Briefcase, FolderGit2, Inbox, Library, Moon, PanelLeftClose, Search, Settings, SquarePen, Sun, Trash2 } from "lucide-react";
+import { AtSign, Briefcase, FolderGit2, Library, Moon, PanelLeftClose, Search, Settings, SquarePen, Sun, Trash2 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
@@ -53,11 +53,6 @@ export function Sidebar({ open, onClose }: Props) {
         <button type="button" className="nav-item" aria-keyshortcuts="Control+K Meta+K" onClick={() => emit(OPEN_PALETTE_EVENT)}>
           <Search aria-hidden="true" /> Search <kbd>Ctrl K</kbd>
         </button>
-        {needsYou > 0 && (
-          <NavLink to="/inbox" className="nav-item">
-            <Inbox aria-hidden="true" /> Needs you <Badge count={needsYou} tone="attention" label={`${needsYou} need you`} />
-          </NavLink>
-        )}
         <NavLink to="/skills" className="nav-item">
           <Library aria-hidden="true" /> Skills
         </NavLink>
@@ -102,7 +97,7 @@ export function Sidebar({ open, onClose }: Props) {
   );
 }
 
-/** Model and Bridge come from the server and the job engine from its own health check; the phone has nothing to report yet. */
+/** Model and Bridge come from the server and the job engine from its own health check; each opens System in Settings. */
 function ServiceDots() {
   const status = useServiceStatus();
   const engine = useEngineHealth();
@@ -110,10 +105,9 @@ function ServiceDots() {
   const known = (up: boolean | undefined): Status => (up === undefined ? "unknown" : up ? "done" : "failed");
   return (
     <ul className="service-dots" aria-label="Services">
-      <ServiceDot label="Model" to="/settings#models" status={known(status.data?.model)} extra={modelReadout(system.data)} />
-      <ServiceDot label="Bridge" to="/settings#bridge" status={known(status.data?.bridge)} />
-      <ServiceDot label="Job engine" to="/settings#jobs" status={engine.isError ? "failed" : engine.data ? "done" : "unknown"} />
-      <ServiceDot label="Phone" to="/settings#phone" status="unknown" />
+      <ServiceDot label="Model" status={known(status.data?.model)} extra={modelReadout(system.data)} />
+      <ServiceDot label="Bridge" status={known(status.data?.bridge)} />
+      <ServiceDot label="Job engine" status={engine.isError ? "failed" : engine.data ? "done" : "unknown"} />
     </ul>
   );
 }
@@ -128,12 +122,12 @@ function modelReadout(system: SystemSnapshot | undefined): string | undefined {
   return parts.filter(Boolean).join(" · ") || undefined;
 }
 
-function ServiceDot({ label, to, status, extra }: { label: string; to: string; status: Status; extra?: string }): ReactNode {
+function ServiceDot({ label, status, extra }: { label: string; status: Status; extra?: string }): ReactNode {
   const state = STATE_WORD[status] ?? status;
   return (
     <li>
       <Tooltip label={`${label}: ${state}${extra ? ` · ${extra}` : ""}`}>
-        <NavLink to={to} className="service-dot" aria-label={`${label}: ${state}`}>
+        <NavLink to="/settings#system" className="service-dot" aria-label={`${label}: ${state}`}>
           <StatusDot status={status} />
           {label}
         </NavLink>

@@ -162,14 +162,12 @@ Routes live in three files: `routes.rs` (chat, drafts, engine, learning, system,
 | `/api/sessions` | GET, POST | List and create chats |
 | `/api/sessions/{id}` | DELETE | Delete a chat; the X Manager session is protected |
 | `/api/sessions/{id}/messages` | GET, POST | Read the log; POST appends the message and streams the run as SSE |
-| `/api/x/session` | GET | The one permanent X Manager session |
-| `/api/x/feed` | GET | The X Manager stream, 50 per page, `before` cursor |
+| `/api/x/feed` | GET | Feed items, newest first, at most 50; `kind` (the Drafts tab asks for `news`) and a `before` cursor |
 | `/api/drafts` | GET | Open drafts |
 | `/api/drafts/{id}/approve` | POST | Your approval, with your final text |
 | `/api/drafts/{id}/reject` | POST | Rejection with an optional reason |
 | `/api/drafts/{id}/publish` | POST | Opens X's composer for an approved draft, or answers with the intent link; `mode` is `post`, `reply` or `quote`. Runs as a `draft.publish` task and answers when it ends, so the attempt is opened even if the page leaves |
 | `/api/drafts/{id}/verify`, `/posted`, `/not-posted`, `/restore-siblings` | POST | Check for the post now (`?dry_run=true` judges a fresh read and keeps nothing); say it is posted, with its link when you have it, or that it was not; bring back the story's other versions |
-| `/api/drafts/verify/preview` | GET | What the matcher would pick for each approved draft from stored posts; no read, no write |
 | `/api/engine/next` | POST | Queue drafting the best unhandled story (user lane); `202` |
 | `/api/engine/stories/{id}` | POST | Queue drafting one story (user lane); `202` |
 | `/api/engine/stories/{id}/quote` | POST | Queue quotes of a story that is an X post (user lane); 422 for any other story. Nothing is sent: the user picks Quote in the Queue |
@@ -189,7 +187,8 @@ Routes live in three files: `routes.rs` (chat, drafts, engine, learning, system,
 | `/api/projects`, `/api/projects/{id}`, `/api/projects/{id}/refresh`, `/api/projects/{id}/activity` | GET, POST, PATCH, DELETE | Projects the series and chat may draw on, their settings, a git log read, and recent commits |
 | `/api/now-building`, `/api/never-mention`, `/api/never-mention/{id}` | GET, PUT, POST, DELETE | The one-line Now building note; terms no draft may mention |
 | `/api/backlog`, `/api/backlog/{seq}/posted` | GET, POST | The build-in-public episodes and their progress; mark one as posted |
-| `/api/learning/rules`, `/api/learning/rules/{id}` | GET, POST, PATCH | Learned rules |
+| `/api/learning/rules`, `/api/learning/rules/{id}` | GET, POST, PATCH, DELETE | Learned rules; DELETE removes one for good and leaves its text in the ledger |
+| `/api/learning/ledger` | GET | The newest 50 changes to the rules, and the ones that were refused |
 | `/api/learning/sync` | GET, POST | Status; POST queues a `learning.sync` task and returns 202 |
 | `/api/learning/sync/settings` | PUT | `auto` and `every_minutes` (15, 30, 60, 180 or 360) |
 | `/api/system`, `/api/system/stream` | GET | One snapshot; a snapshot every 2 s as SSE |
@@ -740,16 +739,17 @@ stateDiagram-v2
 | Route | Screen | Code |
 |---|---|---|
 | `/`, `/c/:id` | Chat | `ui/src/chat` |
-| `/inbox` | Needs you | `ui/src/shell/Inbox.tsx` |
-| `/x` | X Manager stream: news, drafts, performance, learned | `ui/src/x/XStream.tsx` |
-| `/x/queue`, `/x/replies`, `/x/performance`, `/x/learned` | Draft queue, reply suggestions with the state of each reply, your posts, rules and learning sync | `ui/src/x` |
+| `/x` | X Manager Replies: his live posts, fresh posts to reply under, and a pasted link | `ui/src/x/Replies.tsx` |
+| `/x/drafts`, `/x/activity`, `/x/setup` | Draft queue with news to draft from; autopilot switches, medians and posts; what it learned and the watched accounts | `ui/src/x` |
 | `/skills`, `/projects` | The skill library; projects, the Now building note and the build-in-public series | `ui/src/skills`, `ui/src/projects` |
-| `/jobs` | Job Manager stream | `ui/src/jobs/StreamPage.tsx` |
-| `/jobs/queue`, `/jobs/jobs`, `/jobs/tracker`, `/jobs/runs`, `/jobs/profile`, `/jobs/learned` | Apply queue, jobs, tracker, runs, profile (editable, with resume upload), learned (empty for now) | `ui/src/jobs` |
-| `/settings`, `#model`, `#phone`, `#never-mention`, `#system` | Configuration reference; local model start and stop; phone access; never-mention terms; System | `ui/src/screens` |
+| `/jobs` | Job Manager queue: what needs you, approvals, jobs to decide | `ui/src/jobs/QueuePage.tsx` |
+| `/jobs/jobs`, `/jobs/tracker`, `/jobs/runs`, `/jobs/profile` | Jobs, tracker, runs, profile (editable, with resume upload) | `ui/src/jobs` |
+| `/settings`, `#system`, `#phone`, `#never-mention` | Providers: routes and quota; local model and System; phone access; never-mention terms | `ui/src/screens` |
+
+Old paths (`/inbox`, `/x/queue`, `/x/replies`, `/x/autopilot`, `/x/performance`, `/x/learned`, `/jobs/queue`, `/jobs/learned`) redirect.
 
 - `useServerEvents` (`ui/src/shell/serverEvents.ts`) holds one `EventSource` on `/api/events`. A `feed` event invalidates the matching queries, a `learning` event refreshes rules and sync status, a `gate` event updates the queue that chat and System show, and a `task` event updates the open tasks. `WorkingOn` (`ui/src/shell/WorkingOn.tsx`) shows them in the sidebar footer, with "Checking X…" for posts and replies being looked for.
-- Ctrl+K opens the command palette. G then X, J or I jumps to X Manager, Job Manager or the inbox.
+- Ctrl+K opens the command palette. G then X, J or I jumps to X Manager, Job Manager or what needs you in the Job Manager.
 - The design system and layout rules are in `docs/design/ui-spec.md`.
 
 ## Data

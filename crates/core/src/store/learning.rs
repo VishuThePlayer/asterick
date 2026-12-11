@@ -171,6 +171,28 @@ impl Store {
         .await
     }
 
+    /// Deletes a rule and its evidence. The ledger keeps the text, so the deletion stays on record.
+    pub async fn delete_rule(&self, id: i64) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let text: String = conn
+                .query_row("SELECT text FROM rules WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .optional()?
+                .ok_or(StoreError::UnknownRule(id))?;
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM rule_evidence WHERE rule_id = ?1", [id])?;
+            tx.execute("DELETE FROM rules WHERE id = ?1", [id])?;
+            let mut entry = Entry::new("user", "delete");
+            entry.rule_id = Some(id);
+            entry.before = Some(&text);
+            ledger::record(&tx, &entry)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     /// The learned context for a draft of `kind` on `topic`: the global rules, the newest scoped
     /// lines for exactly this kind and topic, and a few real decisions as examples. Empty until
     /// the user has taught it something.
@@ -681,6 +703,25 @@ mod tests {
             }
         );
         assert_eq!(store.count_unreviewed_events().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_rule_is_gone_and_the_ledger_keeps_its_text() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .add_user_rule("style".into(), "no emoji".into())
+            .await
+            .unwrap();
+        store.delete_rule(id).await.unwrap();
+
+        assert!(store.rules().await.unwrap().is_empty());
+        let newest = store.ledger(1).await.unwrap().remove(0);
+        assert_eq!(newest.op, "delete");
+        assert_eq!(newest.before.as_deref(), Some("no emoji"));
+        assert!(matches!(
+            store.delete_rule(id).await,
+            Err(StoreError::UnknownRule(_))
+        ));
     }
 
     #[tokio::test]

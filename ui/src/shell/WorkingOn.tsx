@@ -26,10 +26,10 @@ function useItems(): Item[] {
     })),
     ...drafts
       .filter((draft) => draft.stage === "posting")
-      .map((draft) => ({ key: `draft-${draft.id}`, title: "Checking X…", note: draft.text.split("\n")[0] ?? "", path: "/x/queue", cancel: null })),
+      .map((draft) => ({ key: `draft-${draft.id}`, title: "Checking X…", note: draft.text.split("\n")[0] ?? "", path: "/x/drafts", cancel: null })),
     ...fresh
       .filter((post) => post.reply?.stage === "posting")
-      .map((post) => ({ key: `reply-${post.id}`, title: "Checking X…", note: `your reply to @${post.handle}`, path: "/x/replies", cancel: null })),
+      .map((post) => ({ key: `reply-${post.id}`, title: "Checking X…", note: `your reply to @${post.handle}`, path: "/x", cancel: null })),
   ];
 }
 

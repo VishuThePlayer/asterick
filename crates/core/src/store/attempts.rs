@@ -427,11 +427,6 @@ impl Store {
         .await
     }
 
-    /// What every approved draft would claim from X: its open attempt, or the draft itself.
-    pub async fn approved_claims(&self) -> Result<Vec<Claim>, StoreError> {
-        self.call(|conn| claims(conn, None)).await
-    }
-
     pub async fn claim(&self, id: DraftId) -> Result<Claim, StoreError> {
         self.call(move |conn| {
             require_status(conn, id, DraftStatus::Approved)?;

@@ -44,10 +44,10 @@ export function useTasksRunning(kinds: string[]): boolean {
 
 /** The screen a task's work shows up on, when it has one. */
 export function ownerPath(task: Pick<TaskNotice, "kind" | "owner">): string | null {
-  if (task.kind.startsWith("reply.")) return "/x/replies";
-  if (task.kind.startsWith("engine.") || task.kind === "draft.publish") return "/x/queue";
-  if (task.kind === "x.refresh_own") return "/x/performance";
-  if (task.kind === "learning.sync") return "/x/learned";
+  if (task.kind.startsWith("reply.")) return "/x";
+  if (task.kind.startsWith("engine.") || task.kind === "draft.publish") return "/x/drafts";
+  if (task.kind === "x.refresh_own") return "/x/activity";
+  if (task.kind === "learning.sync") return "/x/setup";
   return null;
 }
 

@@ -6,7 +6,7 @@ import { relativeTime } from "../format";
 export const isEpisodeUrl = (url: string | null | undefined) => Boolean(url?.startsWith("backlog://"));
 
 /** The host of a link, or null when it is not one. */
-export function hostOf(url: string | null): string | null {
+function hostOf(url: string | null): string | null {
   if (isEpisodeUrl(url)) return "build in public";
   try {
     return url ? new URL(url).hostname.replace(/^www\./, "") : null;

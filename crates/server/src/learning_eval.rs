@@ -1,5 +1,4 @@
-//! The offline test as a task, and what the Learned page shows of the learner: his voice
-//! profile, the house rules his data supports and how the last test went.
+//! The offline test of a new voice profile, as a task and from the command line.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -13,12 +12,9 @@ use asterick_core::model::{
 };
 use asterick_core::providers::{Only, Router, Setup as RouterSetup};
 use asterick_core::skills::{SkillLibrary, SkillRoot};
-use asterick_core::store::{
-    EvalRunRow, NewTask, OwnHandle, Pool, Rule, Store, StoreError, TaskFilter, Voice,
-};
+use asterick_core::store::{NewTask, OwnHandle, Pool, Store};
 use asterick_core::tasks::{Done, Handler, Spec, TaskCtx, TaskError};
 use async_trait::async_trait;
-use serde::Serialize;
 
 use crate::config::Config;
 
@@ -28,7 +24,10 @@ pub const KIND: &str = "learning.eval";
 /// The two judges come from different families; every pair goes to both and a win needs them to agree.
 const JUDGES: [[&str; 2]; 2] = [
     ["gemini:gemini-3.5-flash", "claude:haiku"],
-    ["openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "claude:haiku"],
+    [
+        "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+        "claude:haiku",
+    ],
 ];
 /// Writes the voice profile's lines.
 const VOICE_WRITER: [&str; 2] = ["gemini:gemini-3.5-flash", "claude:sonnet"];
@@ -43,7 +42,12 @@ impl FirstOf {
     /// Each Relay target in turn.
     #[must_use]
     pub fn relay(router: &Arc<Router>, targets: &[&str]) -> Self {
-        Self(targets.iter().map(|target| router.relay_only(target)).collect())
+        Self(
+            targets
+                .iter()
+                .map(|target| router.relay_only(target))
+                .collect(),
+        )
     }
 }
 
@@ -197,50 +201,6 @@ impl Handler for EvalTask {
             "reasons": outcome.reasons,
         }))
     }
-}
-
-/// What the Learned page shows of the learner.
-#[derive(Debug, Serialize)]
-pub struct Learner {
-    /// His hand-written posts measured, and how many have settled.
-    pub posts: usize,
-    pub settled: usize,
-    pub live: Option<Voice>,
-    pub candidate: Option<Voice>,
-    pub house: Vec<Rule>,
-    /// The newest run with a verdict, without its per-case results.
-    pub last_run: Option<EvalRunRow>,
-    pub running: bool,
-    /// A candidate waits for its first test.
-    pub waiting: bool,
-}
-
-pub async fn learner(store: &Store) -> Result<Learner, StoreError> {
-    let (posts, settled) = store.own_counts().await?;
-    let mut last_run = store.last_decided_run().await?;
-    if let Some(run) = &mut last_run
-        && let Some(serde_json::Value::Object(results)) = &mut run.results
-    {
-        results.remove("cases");
-    }
-    let running = !store
-        .tasks(TaskFilter {
-            kind: Some(KIND.to_owned()),
-            state: Some("active".to_owned()),
-            ..TaskFilter::default()
-        })
-        .await?
-        .is_empty();
-    Ok(Learner {
-        posts,
-        settled,
-        live: store.live_voice().await?,
-        candidate: store.candidate_voice().await?,
-        house: store.house_rules().await?,
-        last_run,
-        running,
-        waiting: store.eval_waiting().await?,
-    })
 }
 
 /// Pause before each local generation: the GPU gate is not in this path, so the cooling it

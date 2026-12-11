@@ -5,7 +5,7 @@ import { cx } from "./cx";
 /** The one status vocabulary shared by every workspace. */
 export type Status = "queued" | "running" | "needs-you" | "done" | "failed" | "stopped" | "unknown";
 
-export const STATUS_WORD: Record<Status, string> = {
+const STATUS_WORD: Record<Status, string> = {
   queued: "Queued",
   running: "Running",
   "needs-you": "Needs you",

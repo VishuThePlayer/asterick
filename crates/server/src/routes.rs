@@ -8,11 +8,12 @@ use asterick_core::model::{GateSnapshot, Lane, Message};
 use asterick_core::providers::{Router as ModelRouter, Usage};
 use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{
-    Draft, DraftId, FeedItem, NewTask, OwnHandle, PostSummary, ReadMeter, Report, Rule, SessionId,
-    SessionSummary, Stage, SyncTrigger, Task, TaskEvent, TaskFilter, TaskState, TimedMessage,
+    Draft, DraftId, FeedItem, FeedKind, NewTask, OwnHandle, PostSummary, ReadMeter, Report, Rule,
+    SessionId, SessionSummary, Stage, SyncTrigger, Task, TaskEvent, TaskFilter, TaskState,
+    TimedMessage,
 };
 use asterick_core::tasks::{CancelError, Runner, handlers};
-use asterick_core::xlab::checker::{self, Preview, Rehearsal};
+use asterick_core::xlab::checker::{self, Rehearsal};
 use asterick_core::xlab::publish::{self, PublishMode};
 use axum::extract::Query;
 use axum::extract::{Path, State};
@@ -33,7 +34,6 @@ use crate::abilities::Abilities;
 use crate::config::Series;
 
 use crate::error::ApiError;
-use crate::learning_eval;
 use crate::learning_sync::{LearningSync, SyncStatus};
 use crate::system::{SystemMonitor, SystemSnapshot};
 
@@ -69,7 +69,6 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
     Router::new()
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", delete(delete_session))
-        .route("/api/x/session", get(x_session))
         .route("/api/status", get(status))
         .route("/api/jobs/{*path}", any(crate::jobs_proxy::forward))
         .route("/api/auth/session", get(crate::remote::session))
@@ -85,10 +84,11 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/learning/sync", get(sync_status).post(sync_now))
         .route("/api/learning/sync/settings", put(sync_settings))
         .route("/api/learning/rules", get(list_rules).post(add_rule))
-        .route("/api/learning/rules/{id}", patch(update_rule))
-        .route("/api/learning/learner", get(learner_state))
+        .route(
+            "/api/learning/rules/{id}",
+            patch(update_rule).delete(delete_rule),
+        )
         .route("/api/learning/ledger", get(rule_ledger))
-        .route("/api/learning/eval", post(run_eval))
         .route("/api/me/posts", get(my_posts))
         .route("/api/me/refresh", post(refresh_my_posts))
         .route("/api/engine/next", post(engine_next))
@@ -107,7 +107,6 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/drafts/{id}/approve", post(approve_draft))
         .route("/api/drafts/{id}/reject", post(reject_draft))
         .route("/api/drafts/{id}/publish", post(publish_draft))
-        .route("/api/drafts/verify/preview", get(preview_verification))
         .route("/api/drafts/{id}/verify", post(verify_draft))
         .route("/api/drafts/{id}/posted", post(mark_posted))
         .route("/api/drafts/{id}/not-posted", post(mark_not_posted))
@@ -274,15 +273,6 @@ async fn publish_draft(
     let draft = state.agent.store.approved_draft(id).await?;
     publish::validate(&draft, mode)?;
     answer_when_done(&state, handlers::publish_task(id, mode)).await
-}
-
-/// The matcher over stored posts for every approved draft. Reads nothing and writes nothing.
-async fn preview_verification(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<Preview>>, ApiError> {
-    Ok(Json(
-        checker::preview(&state.agent.store, &state.handle).await?,
-    ))
 }
 
 #[derive(Deserialize, Default)]
@@ -458,10 +448,6 @@ async fn suggest_replies(
     queue(&state, handlers::suggest_url_task(&body.url)?).await
 }
 
-async fn x_session(State(state): State<AppState>) -> Result<Json<SessionId>, ApiError> {
-    Ok(Json(state.agent.store.x_manager_session().await?))
-}
-
 async fn delete_session(
     State(state): State<AppState>,
     Path(session): Path<SessionId>,
@@ -476,6 +462,8 @@ const FEED_PAGE: usize = 50;
 struct FeedQuery {
     before: Option<DateTime<Utc>>,
     limit: Option<usize>,
+    /// Only items of this kind; the Drafts tab asks for `news`.
+    kind: Option<FeedKind>,
 }
 
 async fn x_feed(
@@ -483,7 +471,13 @@ async fn x_feed(
     Query(query): Query<FeedQuery>,
 ) -> Result<Json<Vec<FeedItem>>, ApiError> {
     let limit = query.limit.unwrap_or(FEED_PAGE).min(FEED_PAGE);
-    Ok(Json(state.agent.store.feed(query.before, limit).await?))
+    Ok(Json(
+        state
+            .agent
+            .store
+            .feed(query.before, query.kind, limit)
+            .await?,
+    ))
 }
 
 /// What screens refresh from: new X Manager feed items, draft and post changes, learning runs and
@@ -640,8 +634,8 @@ async fn system_stream(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-/// How many ledger rows the Learned page asks for.
-const LEDGER_ROWS: usize = 30;
+/// How many ledger rows the Setup tab asks for.
+const LEDGER_ROWS: usize = 50;
 
 async fn list_rules(State(state): State<AppState>) -> Result<Json<Vec<Rule>>, ApiError> {
     Ok(Json(state.agent.store.rules().await?))
@@ -685,13 +679,6 @@ async fn update_rule(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// His voice profile, the house rules his data supports and how the last offline test went.
-async fn learner_state(
-    State(state): State<AppState>,
-) -> Result<Json<learning_eval::Learner>, ApiError> {
-    Ok(Json(learning_eval::learner(&state.agent.store).await?))
-}
-
 /// The newest changes to the rules, and the ones that were refused.
 async fn rule_ledger(
     State(state): State<AppState>,
@@ -699,9 +686,13 @@ async fn rule_ledger(
     Ok(Json(state.agent.store.ledger(LEDGER_ROWS).await?))
 }
 
-/// Queues the offline test of the waiting voice profile now, instead of tonight.
-async fn run_eval(State(state): State<AppState>) -> Result<Response, ApiError> {
-    queue(&state, learning_eval::task(Lane::User)).await
+/// Deletes a rule for good; the ledger keeps its text.
+async fn delete_rule(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    state.agent.store.delete_rule(id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(serde::Serialize)]

@@ -2,9 +2,8 @@
 
 export type ToolSource = { title: string; url: string };
 
-export type ToolCall = { id: string; name: string; arguments: string };
+type ToolCall = { id: string; name: string; arguments: string };
 
-/** `created_at` is optional: it lets the X Manager stream place messages among feed items. */
 export type Message =
   | { role: "system"; content: string }
   | { role: "user"; content: string; created_at?: string }
@@ -22,15 +21,15 @@ export type AgentEvent =
 /** Reply and quote target the draft's source post, so they need an X source. */
 export type PublishMode = "post" | "reply" | "quote";
 
-export type DraftStatus = "proposed" | "approved" | "rejected" | "posted";
+type DraftStatus = "proposed" | "approved" | "rejected" | "posted";
 
 /** What the user sees of a draft: the decision, plus where its post is on X. `posting` is "Checking X…". */
 export type DraftStage = "proposed" | "approved" | "posting" | "unseen" | "posted" | "rejected";
 
-export type PostRef = { id: string; text: string; url: string };
+type PostRef = { id: string; text: string; url: string };
 
 /** The post attempt behind an approved or posted draft. */
-export type PublishInfo = {
+type PublishInfo = {
   mode: PublishMode;
   started_at: string;
   checks: number;
@@ -43,17 +42,8 @@ export type PublishInfo = {
   archived: number;
 };
 
-/** What the reviewer scored a draft on, 0 to 10. `risk` is the one where higher is worse; it is not in the total. */
-export type DraftScores = {
-  hook: number;
-  specificity: number;
-  context: number;
-  voice: number;
-  shareability: number;
-  replyability: number;
-  risk: number;
-  grounding: number;
-};
+/** Of the reviewer's 0-to-10 scores the UI reads only `risk`, the one where higher is worse. */
+type DraftScores = { risk: number };
 
 export type Draft = {
   id: number;
@@ -92,10 +82,6 @@ export type XReport = {
   followers_now: number | null;
   followers_then: number | null;
   kinds: { kind: string; posts: number; with_views: number; median_views_24h: number | null }[];
-  /** Raw pairs: a posted draft's score and what its post got. */
-  posted_drafts: { draft_id: number; text: string; score: number; views_2h: number | null; views_24h: number | null }[];
-  reads: { total: number; scheduled: number; in_tab: number; walls: number };
-  read_limit: number;
 };
 
 export type Post = {
@@ -110,7 +96,9 @@ export type Post = {
   reposts: number | null;
   followers: number | null;
   captured_at: string | null;
-  snapshots: number;
+  /** For a reply: whom it answered and the views the parent had. */
+  reply_to_handle: string | null;
+  parent_views: number | null;
 };
 
 /** What one engine run did with a story; drafts land in the drafts list. */
@@ -200,26 +188,36 @@ export type ModelUsage = {
   local: boolean;
   key_set: boolean;
   requests: number;
-  tokens_in: number;
-  tokens_out: number;
   errors: number;
   last_rate_limit: string | null;
-  avg_latency_ms: number | null;
   requests_minute: number;
-  /** What Asterick holds itself to: requests a minute, tokens a minute, requests a day; 0 is none. */
-  limit: { rpm: number; tpm: number; rpd: number } | null;
+  /** What Asterick holds itself to: requests a minute and a day; 0 is none. */
+  limit: { rpm: number; rpd: number } | null;
+};
+
+/** One API key, named only by its environment variable. */
+export type KeyUsage = {
+  provider: string;
+  key: string;
+  requests: number;
+  errors: number;
+  /** Models this key is left alone for after a 429, and until when. */
+  cooling: { model: string; until: string }[];
+  /** Why the provider refused the key (401 or 403); it stays out until a restart. */
+  refused: string | null;
 };
 
 export type ProviderUsage = {
-  day_started: string;
   /** Midnight US Pacific, when the daily counters reset. */
   resets_at: string;
   models: ModelUsage[];
+  /** Every key that is set; absent on servers from before more than one key per provider. */
+  keys?: KeyUsage[];
   by_task: { task: string; provider: string; model: string; requests: number }[];
   routes: { task: string; public: boolean; steps: string[] }[];
 };
 
-export type ReplyStage = "posting" | "possible" | "unseen";
+type ReplyStage = "posting" | "possible" | "unseen";
 
 /** What a candidate row shows about a reply the user is sending or sent. */
 export type ReplyAttempt = {
@@ -249,7 +247,7 @@ export type Author = {
   max_views: number | null;
 };
 
-export type SuggestedAuthor = { handle: string; reason: string };
+type SuggestedAuthor = { handle: string; reason: string };
 
 export type ReplyLoop = {
   on: boolean;
@@ -264,7 +262,7 @@ export type ReplyLoop = {
 export type Authors = { authors: Author[]; suggested: SuggestedAuthor[]; reply_loop: ReplyLoop };
 
 export type AutopilotChannelName = "posts" | "replies";
-export type AutopilotCheck = { name: string; passed: boolean; detail: string };
+type AutopilotCheck = { name: string; passed: boolean; detail: string };
 export type AutopilotStatus = "scheduling" | "scheduled" | "sending" | "sent" | "posted" | "missing" | "unverified" | "failed" | "skipped";
 export type AutopilotRow = {
   id: number;
@@ -307,9 +305,8 @@ export type Autopilot = {
   x_scheduled_url: string;
 };
 
-export type SessionKind = "chat" | "x_manager";
-
-export type SessionSummary = { id: number; created_at: string; title: string | null; kind?: SessionKind };
+/** `x_manager` is the X workspace's own conversation, which the chat lists leave out. */
+export type SessionSummary = { id: number; created_at: string; title: string | null; kind?: "chat" | "x_manager" };
 
 export type RuleFile = "style" | "lessons" | "house";
 export type RuleStatus = "candidate" | "active" | "archived";
@@ -321,54 +318,21 @@ export type Rule = {
   status: RuleStatus;
   origin: "user" | "edit" | "own_posts" | "stats";
   evidence: number;
-  updated_at: string;
-  /** What the rule is about: voice, opener, ending, length, format, context, topic or media. */
-  about: string | null;
   /** A scoped rule is shown only to drafts of this kind, format and topic. */
   scope_kind: string | null;
   scope_format: string | null;
   scope_topic: string | null;
-  /** House rules: the check and what it does to a draft that breaks it. */
-  check_key: string | null;
+  /** House rules: what the check does to a draft that breaks it. */
   mode: "off" | "warn" | "block" | null;
-  pinned: boolean;
-  helpful: number;
-  harmful: number;
   /** The newest decision behind the rule. */
   because: { kind: string; draft: string; final: string | null; reason: string | null } | null;
 };
 
-export type Voice = { id: number; text: string; built_from: number; built_at: string; status: string; eval_run: number | null };
-
-export type EvalRun = {
-  id: number;
-  started_at: string;
-  finished_at: string | null;
-  verdict: "pass" | "fail" | "waiting" | "error" | null;
-  generator: string;
-  judge: string;
-  wins_a: number;
-  wins_b: number;
-  ties: number;
-  results: { summary?: { reasons: string[]; p_value: number } } | null;
-};
-
-export type Learner = {
-  posts: number;
-  settled: number;
-  live: Voice | null;
-  candidate: Voice | null;
-  house: Rule[];
-  last_run: EvalRun | null;
-  running: boolean;
-  waiting: boolean;
-};
-
+/** One change to the rules, or one refused with its reason. `actor` is user, review, reflect, derive or eval. */
 export type LedgerRow = {
   id: number;
   at: string;
   actor: string;
-  model: string | null;
   op: string;
   outcome: "applied" | "refused";
   reason: string | null;
@@ -381,23 +345,16 @@ export type ServiceStatus = { model: boolean; bridge: boolean };
 
 export type FeedKind = "news" | "draft" | "performance" | "learned";
 
-export type FeedItem = {
-  id: string | number;
-  kind: FeedKind;
-  created_at: string;
-  story?: Story;
-  draft?: Draft;
-  post?: Post;
-  rule?: Rule;
-};
+/** A news item of the feed; the feed's other kinds are no longer shown. */
+export type FeedItem = { id: number; created_at: string; story?: Story };
 
 export type GateEntry = { id: number; label: string; lane: "background" | "user" | "interactive"; since: string };
 
 /** Who holds the model, who waits and when the GPU's pause ends. */
 export type Gate = { running: GateEntry | null; cooling_until: string | null; waiting: GateEntry[] };
 
-export type SyncState = "idle" | "stats" | "queued" | "cooling" | "reviewing";
-export type SyncOutcome = "learned" | "no_changes" | "waiting" | "failed";
+type SyncState = "idle" | "stats" | "queued" | "cooling" | "reviewing";
+type SyncOutcome = "learned" | "no_changes" | "waiting" | "failed";
 
 export type SyncRun = {
   trigger: "auto" | "manual";
@@ -427,7 +384,7 @@ export type SyncStatus = {
   already_running: boolean;
 };
 
-export type Source = { ok: boolean; reason: string | null };
+type Source = { ok: boolean; reason: string | null };
 
 export type AppRow = {
   key: string;
@@ -484,7 +441,7 @@ export type SkillMeta = {
 
 export type SkillList = { skills: SkillMeta[]; index_lines: number; index_limit: number; index_tokens: number };
 
-export type ProjectStatus = "active" | "paused" | "done";
+type ProjectStatus = "active" | "paused" | "done";
 
 export type Project = {
   id: number;
@@ -583,9 +540,8 @@ export const api = {
   deleteSession: (id: number) => request<null>(`/api/sessions/${id}`, { method: "DELETE" }),
   /** A server without /api/status reads as both services being down. */
   status: () => optional(request<ServiceStatus>("/api/status"), { model: false, bridge: false }),
-  xSession: () => optional(request<number>("/api/x/session"), null),
-  xFeed: (before?: string) =>
-    optional(request<FeedItem[]>(`/api/x/feed?limit=50${before ? `&before=${encodeURIComponent(before)}` : ""}`), []),
+  /** The newest stories the news engine found, to draft from. */
+  newsFeed: () => request<FeedItem[]>("/api/x/feed?kind=news&limit=10"),
   messages: (session: number) => request<Message[]>(`/api/sessions/${session}/messages`),
   drafts: () => request<Draft[]>("/api/drafts"),
   approve: (id: number, text: string) => post<null>(`/api/drafts/${id}/approve`, { text }),
@@ -603,13 +559,11 @@ export const api = {
   refreshMyPosts: () => post<Queued>("/api/me/refresh"),
   draftNext: () => post<Queued>("/api/engine/next"),
   rules: () => optional(request<Rule[]>("/api/learning/rules"), []),
-  learner: () => request<Learner>("/api/learning/learner"),
-  ledger: () => optional(request<LedgerRow[]>("/api/learning/ledger"), []),
-  /** Tests the waiting voice profile now instead of tonight. */
-  runEval: () => post<Queued>("/api/learning/eval"),
+  ledger: () => request<LedgerRow[]>("/api/learning/ledger"),
   addRule: (file: RuleFile, text: string) => post<number>("/api/learning/rules", { file, text }),
   updateRule: (id: number, change: { text?: string; status?: RuleStatus }) =>
     request<null>(`/api/learning/rules/${id}`, { method: "PATCH", body: JSON.stringify(change) }),
+  deleteRule: (id: number) => request<null>(`/api/learning/rules/${id}`, { method: "DELETE" }),
   draftStory: (storyId: number) => post<Queued>(`/api/engine/stories/${storyId}`),
   /** For a story that is an X post: drafts to send with Quote. */
   draftQuote: (storyId: number) => post<Queued>(`/api/engine/stories/${storyId}/quote`),

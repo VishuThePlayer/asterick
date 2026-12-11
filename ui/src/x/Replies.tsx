@@ -9,8 +9,8 @@ import { isOpen } from "../shell/tasks";
 import { Button, buttonClass } from "../ui/Button";
 import { Input, Textarea } from "../ui/Field";
 import { Chip } from "../ui/Chip";
-import { Authors } from "./Authors";
 import { Blindness, FreshPosts, TaskLine } from "./FreshPosts";
+import { LivePosts } from "./LivePosts";
 
 const KIND_LABEL: Record<string, string> = {
   add: "Adds a detail",
@@ -18,6 +18,7 @@ const KIND_LABEL: Record<string, string> = {
   question: "Question",
 };
 
+/** His live posts, then fresh posts to reply under, then any post by its link. */
 export function Replies() {
   const [url, setUrl] = useState("");
   const queryClient = useQueryClient();
@@ -38,8 +39,8 @@ export function Replies() {
 
   return (
     <ScrollPage>
-      <FreshPosts />
-      <p className="quiet">Your best numbers came from replies under big posts. Paste one, pick a reply, send it from X.</p>
+      <LivePosts />
+      <FreshPosts linkSetup />
       <form className="reply-form" onSubmit={submit}>
         <Input value={url} aria-label="Post link" placeholder="https://x.com/someone/status/…" onChange={(event) => setUrl(event.target.value)} />
         <Button type="submit" variant="primary" loading={suggest.isPending} disabled={!url.trim()}>
@@ -50,7 +51,6 @@ export function Replies() {
       {(links.data ?? []).map((task) => (
         <LinkResult key={task.id} task={task} />
       ))}
-      <Authors />
     </ScrollPage>
   );
 }

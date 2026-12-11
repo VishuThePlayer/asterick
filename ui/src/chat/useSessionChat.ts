@@ -6,7 +6,7 @@ import { useRuns } from "./runs";
 import { toTurns, type Turn } from "./turns";
 
 /** Messages and the in-flight run for one session, plus a ref that keeps its scroller pinned to the newest text. */
-export function useSessionChat(session: number | null, watch?: unknown) {
+export function useSessionChat(session: number | null) {
   const { live, stats, ask, stop } = useRuns();
   const messages = useQuery({
     queryKey: ["messages", session],
@@ -21,7 +21,7 @@ export function useSessionChat(session: number | null, watch?: unknown) {
   useEffect(() => {
     const element = scroller.current;
     if (element && stuck.current) element.scrollTo({ top: element.scrollHeight });
-  }, [messages.data, run, watch]);
+  }, [messages.data, run]);
 
   const onScroll = () => {
     const element = scroller.current;
