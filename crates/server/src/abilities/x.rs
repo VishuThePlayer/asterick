@@ -8,9 +8,12 @@ use asterick_core::ability::{Ability, Audience, BackgroundLoop, Harness, Manifes
 use asterick_core::engine::authors::Schedule;
 use asterick_core::engine::news::Source;
 use asterick_core::store::{OwnHandle, StoreError};
+use asterick_core::tasks::Handler;
+use asterick_core::tasks::handlers::{self, Env};
 use asterick_core::tools::{
     DraftStory, Drafts, NewsTop, PostStats, RememberRule, SaveDraft, Tool, XReadTimeline,
 };
+use asterick_core::xlab::publish::ComposerPublisher;
 use asterick_core::xlab::{self, X_MANAGER_PROMPT};
 use async_trait::async_trait;
 use tokio::sync::Notify;
@@ -96,6 +99,22 @@ impl Ability for XAbility {
         xlab::state_brief(&harness.store, &self.handle).await
     }
 
+    fn tasks(&self, harness: &Harness) -> Vec<Arc<dyn Handler>> {
+        let env = Env {
+            model: harness.model.clone(),
+            store: harness.store.clone(),
+            bridge: harness.bridge.clone(),
+            background_bridge: harness.bridge.named("asterick-auto"),
+            http: harness.http.clone(),
+            skills: harness.skills.clone(),
+            handle: self.handle.clone(),
+        };
+        handlers::all(
+            &env,
+            Arc::new(ComposerPublisher::new(harness.bridge.clone())),
+        )
+    }
+
     fn loops(&self, harness: &Harness) -> Vec<BackgroundLoop> {
         // Background reads and interactive work use separate browser tabs, so a scheduled X
         // read never moves the page a chat is reading.
@@ -105,12 +124,7 @@ impl Ability for XAbility {
         if let Some(every) = self.refresh_every {
             loops.push(BackgroundLoop {
                 name: "own posts",
-                run: Box::pin(scheduler::own_posts_loop(
-                    background.clone(),
-                    store.clone(),
-                    self.handle.clone(),
-                    every,
-                )),
+                run: Box::pin(scheduler::own_posts_loop(store.clone(), every)),
             });
         }
         loops.push(BackgroundLoop {
@@ -144,23 +158,14 @@ impl Ability for XAbility {
         if let Some(every) = self.draft_every {
             loops.push(BackgroundLoop {
                 name: "drafting",
-                run: Box::pin(scheduler::engine_loop(
-                    harness.model.clone(),
-                    store.clone(),
-                    harness.http.clone(),
-                    harness.skills.clone(),
-                    every,
-                )),
+                run: Box::pin(scheduler::engine_loop(store.clone(), every)),
             });
         }
         if let Some(series) = &self.series {
             loops.push(BackgroundLoop {
                 name: "build in public",
                 run: Box::pin(scheduler::backlog_loop(
-                    harness.model.clone(),
                     store.clone(),
-                    harness.http.clone(),
-                    harness.skills.clone(),
                     series.plan,
                     series.file.clone(),
                 )),

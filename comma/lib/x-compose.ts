@@ -17,7 +17,7 @@ type Located = { ok: boolean; text: string; x?: number; y?: number };
  * Injected into the composer page, so it is self-contained. `sendSource` is SEND_CONTROL's pattern:
  * every element it would touch is checked against it, whatever the caller asked for.
  */
-export function pageCompose(sendSource: string, request: ComposeOp): Located {
+function pageCompose(sendSource: string, request: ComposeOp): Located {
   const sends = new RegExp(sendSource, 'i');
   const shown = (el: Element) => {
     const rect = el.getBoundingClientRect();

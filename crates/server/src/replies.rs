@@ -3,19 +3,19 @@
 
 use asterick_core::bridge::{READS_PER_DAY, SCHEDULED_READS_PER_DAY};
 use asterick_core::engine::authors::{self, Pause};
-use asterick_core::engine::pipeline::{self, Report as EngineReport};
-use asterick_core::engine::reply::{self, Suggestions};
-use asterick_core::model::{Labelled, Lane};
-use asterick_core::store::{AuthorsPanel, CandidateState, FreshPost, ReadMeter};
-use asterick_core::xlab::publish::{self, Published};
+use asterick_core::engine::reply::ReplyError;
+use asterick_core::store::{AuthorsPanel, CandidateState, FreshPost, ReadMeter, ReplyAttempt};
+use asterick_core::tasks::handlers;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
-use crate::routes::AppState;
+use crate::routes::{AppState, answer_when_done, queue};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -28,7 +28,14 @@ pub fn routes() -> Router<AppState> {
         .route("/api/replies/candidates/{id}/suggest", post(suggest))
         .route("/api/replies/candidates/{id}/quote", post(quote))
         .route("/api/replies/candidates/{id}/dismiss", post(dismiss))
+        .route("/api/replies/candidates/{id}/check", post(check))
         .route("/api/replies/compose", post(compose))
+        .route("/api/replies/attempts/{id}/verify", post(verify_attempt))
+        .route("/api/replies/attempts/{id}/posted", post(attempt_posted))
+        .route(
+            "/api/replies/attempts/{id}/not-posted",
+            post(attempt_not_posted),
+        )
 }
 
 #[derive(Serialize)]
@@ -153,41 +160,29 @@ async fn fresh_posts(State(state): State<AppState>) -> Result<Json<Vec<FreshPost
     ))
 }
 
-/// Reply options for a fresh post. Reads a thread only when the post has 5 replies or more.
+/// The handle of a candidate that is still in the list, or the reason it is not.
+async fn candidate_handle(state: &AppState, id: &str) -> Result<String, ApiError> {
+    let post = state.agent.store.candidate_post(id.to_owned()).await?;
+    Ok(post.ok_or(ReplyError::PostMissing)?.handle)
+}
+
+/// Queues reply options for a fresh post. Reads a thread only when the post has 5 replies or
+/// more. The options are kept with the task, so they are there when the user comes back.
 async fn suggest(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Suggestions>, ApiError> {
-    let model = Labelled::new(&*state.agent.model, Lane::User, "Suggesting replies");
-    Ok(Json(
-        reply::suggest_for_candidate(
-            &model,
-            &state.bridge,
-            &state.agent.store,
-            &state.skills,
-            &state.handle,
-            &id,
-        )
-        .await?,
-    ))
+) -> Result<Response, ApiError> {
+    let handle = candidate_handle(&state, &id).await?;
+    queue(&state, handlers::suggest_task(&id, &handle)).await
 }
 
-/// Drafts quotes of a fresh post into the Queue. Reads nothing from X.
+/// Queues quote drafts of a fresh post for the Queue. Reads nothing from X.
 async fn quote(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<EngineReport>, ApiError> {
-    let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a quote");
-    Ok(Json(
-        pipeline::draft_candidate_quote(
-            &model,
-            &state.http,
-            &state.agent.store,
-            &state.skills,
-            &id,
-        )
-        .await?,
-    ))
+) -> Result<Response, ApiError> {
+    let handle = candidate_handle(&state, &id).await?;
+    queue(&state, handlers::quote_task(&id, &handle)).await
 }
 
 async fn dismiss(
@@ -206,14 +201,87 @@ async fn dismiss(
 struct Compose {
     post_id: String,
     text: String,
+    /// The option picked, when the page knows which; otherwise the one with this text.
+    suggestion_id: Option<i64>,
 }
 
-/// Opens X's composer with the chosen reply written in it. The user presses Post there.
+/// Opens X's composer with the chosen reply written in it, and starts looking for the reply on
+/// X. The user presses Post there. The answer waits for the task so the page can fall back to
+/// the compose link; a page that leaves does not stop it.
 async fn compose(
     State(state): State<AppState>,
     Json(body): Json<Compose>,
-) -> Result<Json<Published>, ApiError> {
-    Ok(Json(
-        publish::compose_reply(&state.bridge, &body.post_id, &body.text).await?,
-    ))
+) -> Result<Response, ApiError> {
+    candidate_handle(&state, &body.post_id).await?;
+    let task = handlers::compose_task(&body.post_id, &body.text, body.suggestion_id);
+    answer_when_done(&state, task).await
+}
+
+/// "Check again": looks for the user's reply now. A reply sent before Asterick was watching for
+/// it gets an attempt dated from the first suggestion made for the post.
+async fn check(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Option<ReplyAttempt>>, ApiError> {
+    candidate_handle(&state, &id).await?;
+    state
+        .agent
+        .store
+        .check_reply(id.clone(), Utc::now())
+        .await?;
+    state.checker.notify_one();
+    Ok(Json(state.agent.store.reply_attempt(id).await?))
+}
+
+async fn verify_attempt(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .agent
+        .store
+        .check_reply_attempt(id, Utc::now())
+        .await?;
+    state.checker.notify_one();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+struct PostedReply {
+    /// The reply's link, or its status id.
+    url: Option<String>,
+}
+
+/// The user says the reply is on X, with its link when they have it.
+async fn attempt_posted(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    body: Option<Json<PostedReply>>,
+) -> Result<StatusCode, ApiError> {
+    let url = body.and_then(|Json(body)| body.url);
+    state
+        .agent
+        .store
+        .mark_reply_posted(id, url, state.handle.clone())
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+struct NotPostedReply {
+    /// Turns down this possible match instead of the whole attempt.
+    declined: Option<String>,
+}
+
+async fn attempt_not_posted(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    body: Option<Json<NotPostedReply>>,
+) -> Result<StatusCode, ApiError> {
+    let store = &state.agent.store;
+    match body.and_then(|Json(body)| body.declined) {
+        Some(post) => store.decline_reply_candidate(id, post).await?,
+        None => store.cancel_reply_attempt(id).await?,
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

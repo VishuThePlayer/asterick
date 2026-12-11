@@ -1,7 +1,7 @@
 const day = new Intl.DateTimeFormat("en", { weekday: "short", day: "numeric", month: "short" });
 
 /** "Today", "Yesterday", or "Tue 8 Dec". */
-export function dayLabel(iso: string): string {
+function dayLabel(iso: string): string {
   const then = new Date(iso);
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 86_400_000);
   return days === 0 ? "Today" : days === 1 ? "Yesterday" : day.format(then);

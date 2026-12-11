@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 
 /** Repo root = apps/api/src/../../.. ; everything user-owned lives under ./data (git-ignored). */
-export const ROOT = resolve(import.meta.dirname, '..', '..', '..');
+const ROOT = resolve(import.meta.dirname, '..', '..', '..');
 export const DATA_DIR = process.env.APPLYER_DATA_DIR ? resolve(process.env.APPLYER_DATA_DIR) : resolve(ROOT, 'data');
 export const SKILLS_DIR = resolve(ROOT, 'skills');
 export const MEMORY_DIR = resolve(DATA_DIR, 'memory');

@@ -14,6 +14,7 @@ import { isToDecide, useEngineHealth, useJobs } from "../jobs/hooks";
 import { useReviewCount, useServiceStatus } from "../x/hooks";
 import { emit, OPEN_PALETTE_EVENT } from "./events";
 import { useNeedsYouCount } from "./useNeedsYou";
+import { WorkingOn } from "./WorkingOn";
 
 // The theme is only known in the browser, so the server-less first render assumes dark.
 const subscribeNever = () => () => {};
@@ -88,6 +89,7 @@ export function Sidebar({ open, onClose }: Props) {
       </div>
 
       <div className="sidebar-footer" onClick={closeOnNarrow}>
+        <WorkingOn />
         <ServiceDots />
         <div className="sidebar-bottom">
           <NavLink to="/settings" className="nav-item">

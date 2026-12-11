@@ -5,7 +5,7 @@ export type Place = { path: string; label: string; icon: LucideIcon; keys?: stri
 /** Pressing G and then one of these keys jumps to the workspace or the inbox. */
 export const JUMPS: Record<string, string> = { x: "/x", j: "/jobs", i: "/inbox" };
 
-export const X_TABS: Place[] = [
+const X_TABS: Place[] = [
   { path: "/x", label: "X Manager: Stream", icon: AtSign, keys: "G X" },
   { path: "/x/queue", label: "X Manager: Queue", icon: Inbox },
   { path: "/x/replies", label: "X Manager: Replies", icon: Reply },
@@ -13,7 +13,7 @@ export const X_TABS: Place[] = [
   { path: "/x/learned", label: "X Manager: Learned", icon: BookOpen },
 ];
 
-export const JOB_TABS: Place[] = [
+const JOB_TABS: Place[] = [
   { path: "/jobs", label: "Job Manager: Stream", icon: Briefcase, keys: "G J" },
   { path: "/jobs/queue", label: "Job Manager: Queue", icon: Inbox },
   { path: "/jobs/jobs", label: "Job Manager: Jobs", icon: ListChecks },

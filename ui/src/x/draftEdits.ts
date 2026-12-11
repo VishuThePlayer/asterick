@@ -5,11 +5,11 @@ import type { Draft } from "../api";
 const PREFIX = "asterick.draft-edit.";
 
 /** Unsaved changes live here, by draft id, so pressing N or reloading does not lose them. */
-export function storedEdit(id: number): string | null {
+function storedEdit(id: number): string | null {
   return localStorage.getItem(PREFIX + id);
 }
 
-export function saveEdit(id: number, original: string, text: string) {
+function saveEdit(id: number, original: string, text: string) {
   if (text === original) localStorage.removeItem(PREFIX + id);
   else localStorage.setItem(PREFIX + id, text);
 }

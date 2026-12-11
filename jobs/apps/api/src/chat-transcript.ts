@@ -47,8 +47,8 @@ export function forView(messages: StoredMessage[]): StoredMessage[] {
   return messages.filter(message => !message.internal);
 }
 
-export const CONTEXT_LIMIT = 40;
-export const CONTEXT_KEEP = 16;
+const CONTEXT_LIMIT = 40;
+const CONTEXT_KEEP = 16;
 
 /**
  * Decide where the model's window into the transcript starts.

@@ -1,23 +1,24 @@
 use std::sync::Arc;
 
 use asterick_core::agent::{Agent, AgentError, AgentEvent};
-use asterick_core::bridge::{BridgeClient, READS_PER_DAY, XRead};
+use asterick_core::bridge::{BridgeClient, READS_PER_DAY};
 use asterick_core::engine::authors::Schedule;
-use asterick_core::engine::pipeline::{self, Report as EngineReport};
-use asterick_core::engine::reply::{self, Suggestions};
-use asterick_core::model::{GateSnapshot, Labelled, Lane, Message};
+use asterick_core::engine::pipeline;
+use asterick_core::model::{GateSnapshot, Lane, Message};
 use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{
-    Draft, DraftId, FeedItem, OwnHandle, PostSummary, PublishInfo, ReadMeter, ReadPurpose, Report,
-    Rule, SessionId, SessionSummary, Stage, StorySummary, SyncTrigger, TimedMessage,
+    Draft, DraftId, FeedItem, NewTask, OwnHandle, PostSummary, ReadMeter, Report, Rule, SessionId,
+    SessionSummary, Stage, StorySummary, SyncTrigger, Task, TaskEvent, TaskFilter, TaskState,
+    TimedMessage,
 };
+use asterick_core::tasks::{CancelError, Runner, handlers};
 use asterick_core::xlab::checker::{self, Preview, Rehearsal};
-use asterick_core::xlab::publish::{PublishMode, Published, Publisher};
-use asterick_core::xlab::{self, Refreshed};
+use asterick_core::xlab::publish::{self, PublishMode};
 use axum::extract::Query;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -30,6 +31,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::abilities::Abilities;
 use crate::config::Series;
+
 use crate::error::ApiError;
 use crate::learning_sync::{LearningSync, SyncStatus};
 use crate::system::{SystemMonitor, SystemSnapshot};
@@ -42,7 +44,7 @@ pub struct AppState {
     pub skills: Arc<SkillLibrary>,
     /// The build-in-public series, when switched on.
     pub series: Option<Series>,
-    pub publisher: Arc<dyn Publisher>,
+    pub runner: Arc<Runner>,
     pub handle: OwnHandle,
     pub bridge: BridgeClient,
     pub http: reqwest::Client,
@@ -69,6 +71,9 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/jobs/{*path}", any(crate::jobs_proxy::forward))
         .route("/api/x/feed", get(x_feed))
         .route("/api/events", get(events))
+        .route("/api/tasks", get(list_tasks))
+        .route("/api/tasks/{id}", get(get_task))
+        .route("/api/tasks/{id}/cancel", post(cancel_task))
         .route("/api/system", get(system))
         .route("/api/system/stream", get(system_stream))
         .route("/api/learning/sync", get(sync_status).post(sync_now))
@@ -220,29 +225,64 @@ struct PublishRequest {
     mode: PublishMode,
 }
 
+/// How long a request waits for a task to finish before it answers with the running task.
+const WAIT_FOR_TASK: std::time::Duration = std::time::Duration::from_secs(175);
+
 #[derive(serde::Serialize)]
-struct Publication {
-    #[serde(flatten)]
-    published: Published,
-    /// What Asterick will now look for on X.
-    attempt: Option<PublishInfo>,
+pub struct Queued {
+    task: Task,
+    /// An open task of the same work was already there, so nothing new was queued.
+    deduped: bool,
 }
 
-/// Builds the compose link and starts looking for the post it will become.
+/// Queues a task and answers at once with it.
+pub async fn queue(state: &AppState, new: NewTask) -> Result<Response, ApiError> {
+    let (task, deduped) = state.agent.store.enqueue(new).await?;
+    Ok((StatusCode::ACCEPTED, Json(Queued { task, deduped })).into_response())
+}
+
+/// Queues a task and answers with its result when it ends within the wait, as the route used to.
+/// A client that leaves does not stop the task.
+pub async fn answer_when_done(state: &AppState, new: NewTask) -> Result<Response, ApiError> {
+    let store = &state.agent.store;
+    let (task, deduped) = store.enqueue(new).await?;
+    let ended = tokio::time::timeout(WAIT_FOR_TASK, async {
+        let mut changes = store.subscribe_tasks();
+        loop {
+            match store.task(task.id).await? {
+                Some(task) if matches!(task.state, TaskState::Queued | TaskState::Running) => {
+                    let _ = changes.recv().await;
+                }
+                other => break Ok::<_, ApiError>(other),
+            }
+        }
+    })
+    .await;
+    match ended {
+        Ok(Ok(Some(task))) => match (task.state, task.error, task.result) {
+            (TaskState::Done, _, result) => Ok(Json(result).into_response()),
+            (_, error, _) => Err(ApiError::TaskFailed(
+                error.unwrap_or_else(|| "The task did not finish".into()),
+            )),
+        },
+        Ok(Ok(None)) => Err(CancelError::Unknown(task.id).into()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Ok((StatusCode::ACCEPTED, Json(Queued { task, deduped })).into_response()),
+    }
+}
+
+/// Opens X's composer with the draft and starts looking for the post it will become. The work
+/// is a task, so the attempt is opened even if this page goes away while Comma is slow; the
+/// answer waits for it so the page can fall back to the compose link.
 async fn publish_draft(
     State(state): State<AppState>,
     Path(id): Path<DraftId>,
     body: Option<Json<PublishRequest>>,
-) -> Result<Json<Publication>, ApiError> {
+) -> Result<Response, ApiError> {
     let mode = body.map(|Json(request)| request.mode).unwrap_or_default();
-    let store = &state.agent.store;
-    let draft = store.approved_draft(id).await?;
-    let published = state.publisher.publish(&draft, mode).await?;
-    store.open_attempt(id, mode, Utc::now()).await?;
-    Ok(Json(Publication {
-        published,
-        attempt: store.draft(id).await?.publish,
-    }))
+    let draft = state.agent.store.approved_draft(id).await?;
+    publish::validate(&draft, mode)?;
+    answer_when_done(&state, handlers::publish_task(id, mode)).await
 }
 
 /// The matcher over stored posts for every approved draft. Reads nothing and writes nothing.
@@ -369,59 +409,35 @@ async fn my_posts(State(state): State<AppState>) -> Result<Json<Vec<PostSummary>
     ))
 }
 
-/// Reads the user's own profile once through the browser extension and stores the snapshot.
-async fn refresh_my_posts(State(state): State<AppState>) -> Result<Json<Refreshed>, ApiError> {
-    Ok(Json(
-        xlab::refresh_profile(
-            &state.bridge,
-            XRead::by_user(ReadPurpose::Own),
-            &state.agent.store,
-            &state.handle,
-        )
-        .await?,
-    ))
+/// Queues a read of the user's own profile through the browser extension.
+async fn refresh_my_posts(State(state): State<AppState>) -> Result<Response, ApiError> {
+    queue(&state, handlers::refresh_own_task(Lane::User)).await
 }
 
-/// Drafts the best story the engine has not handled yet. Takes a minute or two on a local model.
-async fn engine_next(State(state): State<AppState>) -> Result<Json<EngineReport>, ApiError> {
-    let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a story");
-    let report =
-        pipeline::draft_next(&model, &state.http, &state.agent.store, &state.skills).await?;
-    Ok(Json(report))
+/// Queues drafting the best story the engine has not handled yet. A minute or two on a local
+/// model.
+async fn engine_next(State(state): State<AppState>) -> Result<Response, ApiError> {
+    queue(&state, handlers::next_task(Lane::User)).await
 }
 
 async fn engine_story(
     State(state): State<AppState>,
     Path(story_id): Path<i64>,
-) -> Result<Json<EngineReport>, ApiError> {
-    let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a story");
-    let report = pipeline::draft_story(
-        &model,
-        &state.http,
-        &state.agent.store,
-        &state.skills,
-        story_id,
-    )
-    .await?;
-    Ok(Json(report))
+) -> Result<Response, ApiError> {
+    if state.agent.store.story_items(story_id).await?.is_empty() {
+        return Err(pipeline::PipelineError::EmptyStory(story_id).into());
+    }
+    queue(&state, handlers::story_task(story_id, false)).await
 }
 
-/// Drafts quotes of a story that is an X post. Nothing is sent: the drafts land in the Queue and
-/// the user presses Quote and then Post there.
+/// Queues quote drafts of a story that is an X post. Nothing is sent: the drafts land in the
+/// Queue and the user presses Quote and then Post there.
 async fn engine_quote(
     State(state): State<AppState>,
     Path(story_id): Path<i64>,
-) -> Result<Json<EngineReport>, ApiError> {
-    let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a quote");
-    let report = pipeline::draft_quote(
-        &model,
-        &state.http,
-        &state.agent.store,
-        &state.skills,
-        story_id,
-    )
-    .await?;
-    Ok(Json(report))
+) -> Result<Response, ApiError> {
+    pipeline::ensure_quotable(&state.agent.store, story_id).await?;
+    queue(&state, handlers::story_task(story_id, true)).await
 }
 
 #[derive(serde::Serialize)]
@@ -447,23 +463,12 @@ struct ReplyRequest {
     url: String,
 }
 
-/// Reply options for someone else's post; the user sends the one they like from X itself.
+/// Queues reply options for someone else's post; the user sends the one they like from X.
 async fn suggest_replies(
     State(state): State<AppState>,
     Json(body): Json<ReplyRequest>,
-) -> Result<Json<Suggestions>, ApiError> {
-    let model = Labelled::new(&*state.agent.model, Lane::User, "Suggesting replies");
-    Ok(Json(
-        reply::suggest(
-            &model,
-            &state.bridge,
-            &state.agent.store,
-            &state.skills,
-            &state.handle,
-            &body.url,
-        )
-        .await?,
-    ))
+) -> Result<Response, ApiError> {
+    queue(&state, handlers::suggest_url_task(&body.url)?).await
 }
 
 async fn x_session(State(state): State<AppState>) -> Result<Json<SessionId>, ApiError> {
@@ -517,11 +522,70 @@ async fn events(
             gate: &gate,
         })
     });
+    // A lagged receiver missed some changes; the screen fetches the active tasks when it
+    // reconnects, and the next event corrects the rest.
+    let tasks =
+        BroadcastStream::new(state.agent.store.subscribe_tasks()).filter_map(|event| async move {
+            event.ok().map(|event| {
+                Event::default().json_data(TaskNotice {
+                    kind: "task",
+                    event,
+                })
+            })
+        });
     Sse::new(futures_util::stream::select(
         feed,
-        futures_util::stream::select(drafts, futures_util::stream::select(learning, gate)),
+        futures_util::stream::select(
+            drafts,
+            futures_util::stream::select(learning, futures_util::stream::select(gate, tasks)),
+        ),
     ))
     .keep_alive(KeepAlive::default())
+}
+
+#[derive(serde::Serialize)]
+struct TaskNotice {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    event: TaskEvent,
+}
+
+#[derive(Deserialize)]
+struct TaskQuery {
+    kind: Option<String>,
+    /// A state, or `active` for queued and running.
+    state: Option<String>,
+    owner: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_tasks(
+    State(state): State<AppState>,
+    Query(query): Query<TaskQuery>,
+) -> Result<Json<Vec<Task>>, ApiError> {
+    let filter = TaskFilter {
+        kind: query.kind,
+        state: query.state,
+        owner: query.owner,
+        limit: query.limit.map(|limit| limit.min(LIST_LIMIT)),
+    };
+    Ok(Json(state.agent.store.tasks(filter).await?))
+}
+
+async fn get_task(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Task>, ApiError> {
+    let task = state.agent.store.task(id).await?;
+    Ok(Json(task.ok_or(CancelError::Unknown(id))?))
+}
+
+async fn cancel_task(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Task>, ApiError> {
+    Ok(Json(state.runner.cancel(id).await?))
 }
 
 #[derive(serde::Serialize)]
@@ -557,7 +621,7 @@ async fn sync_settings(
 async fn sync_now(
     State(state): State<AppState>,
 ) -> Result<(StatusCode, Json<SyncStatus>), ApiError> {
-    let started = state.sync.start(SyncTrigger::Manual);
+    let started = state.sync.start(SyncTrigger::Manual).await?;
     let mut status = state.sync.status().await?;
     status.already_running = !started;
     Ok((StatusCode::ACCEPTED, Json(status)))

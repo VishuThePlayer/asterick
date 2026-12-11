@@ -1,6 +1,6 @@
-//! Learning runs. One service owns the work, so the timer and the "Learn now" button can never
-//! run two at once: each run refreshes the statistics lessons, then asks the model to review any
-//! new decisions.
+//! Learning runs. A run is a task, so the timer and the "Learn now" button can never run two at
+//! once: each run refreshes the statistics lessons, then asks the model to review any new
+//! decisions. This service keeps the status the screen shows and the history of past runs.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -9,13 +9,17 @@ use asterick_core::engine::learn;
 use asterick_core::engine::write::WriteError;
 use asterick_core::model::{CompleteError, GateSnapshot, Labelled, Lane, ModelClient};
 use asterick_core::store::{
-    OwnHandle, Store, StoreError, SyncFinish, SyncOutcome, SyncRun, SyncTrigger,
+    NewTask, OwnHandle, Pool, Store, StoreError, SyncFinish, SyncOutcome, SyncRun, SyncTrigger,
 };
+use asterick_core::tasks::{Done, Handler, Spec, TaskCtx, TaskError};
+use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
-use serde::Serialize;
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 /// Intervals the user may choose, in minutes.
+/// A queue that cannot be reached is tried again after this.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 const INTERVALS: [u64; 5] = [15, 30, 60, 180, 360];
 const DEFAULT_INTERVAL: u64 = 30;
 /// The gate label the review queues under; the service finds its own entry by it.
@@ -23,6 +27,7 @@ const REVIEW_LABEL: &str = "Learning review";
 /// After a restart an overdue run waits this long, so starting Asterick does not start generating.
 const RESTART_DELAY: TimeDelta = TimeDelta::minutes(2);
 
+const KIND: &str = "learning.sync";
 const AUTO_KEY: &str = "learning.auto";
 const EVERY_KEY: &str = "learning.every_minutes";
 
@@ -77,7 +82,6 @@ struct Inner {
     model: Arc<dyn ModelClient>,
     handle: OwnHandle,
     gate: watch::Receiver<GateSnapshot>,
-    busy: Arc<AsyncMutex<()>>,
     live: Mutex<Live>,
     /// Fires on every change a screen or the timer should look at again.
     changed: watch::Sender<()>,
@@ -114,7 +118,6 @@ impl LearningSync {
             model,
             handle,
             gate,
-            busy: Arc::new(AsyncMutex::new(())),
             live: Mutex::new(Live {
                 auto,
                 every_minutes,
@@ -185,23 +188,24 @@ impl LearningSync {
         Ok(())
     }
 
-    /// Starts a run unless one is active. Returns whether it started one.
-    pub fn start(&self, trigger: SyncTrigger) -> bool {
-        let Ok(guard) = Arc::clone(&self.0.busy).try_lock_owned() else {
-            return false;
+    /// Queues a run unless one is queued or running. Returns whether it queued one.
+    pub async fn start(&self, trigger: SyncTrigger) -> Result<bool, StoreError> {
+        let lane = match trigger {
+            SyncTrigger::Manual => Lane::User,
+            SyncTrigger::Auto => Lane::Background,
         };
-        self.live().run = Some(ActiveRun {
-            trigger,
-            started_at: Utc::now(),
-            reviewing: None,
-        });
+        let task = NewTask::new(KIND, "Learning from your decisions", lane, Pool::of(lane))
+            .payload(serde_json::json!({ "trigger": trigger }))
+            .deduped_on(KIND);
+        let (_, deduped) = self.0.store.enqueue(task).await?;
         self.notify();
-        let this = self.clone();
-        tokio::spawn(async move {
-            this.run(trigger).await;
-            drop(guard);
-        });
-        true
+        Ok(!deduped)
+    }
+
+    /// The task kind that does the work.
+    #[must_use]
+    pub fn handler(&self) -> Arc<dyn Handler> {
+        Arc::new(self.clone())
     }
 
     /// Starts a run whenever the schedule says so, until the process ends.
@@ -219,34 +223,37 @@ impl LearningSync {
             tokio::select! {
                 _ = changes.changed() => {}
                 () = due => {
-                    // A manual run holds the lock; its end wakes this loop again.
-                    if !self.start(SyncTrigger::Auto) {
-                        let _ = changes.changed().await;
+                    // A run that is already queued or running ends with a change that wakes
+                    // this loop again.
+                    match self.start(SyncTrigger::Auto).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            let _ = changes.changed().await;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not queue a learning run");
+                            tokio::time::sleep(RETRY_AFTER).await;
+                        }
                     }
                 }
             }
         }
     }
 
-    async fn run(&self, trigger: SyncTrigger) {
+    async fn record_run(&self, trigger: SyncTrigger) {
         let id = match self.0.store.begin_sync(trigger).await {
             Ok(id) => id,
             Err(error) => {
                 tracing::warn!(%error, "could not record a learning run");
-                self.end_run();
                 return;
             }
         };
-        let mut finish = SyncFinish {
-            outcome: SyncOutcome::Waiting,
-            reviewed: 0,
-            pending: 0,
-            rules_added: 0,
-            rules_promoted: 0,
-            rules_retired: 0,
-            stats_active: 0,
-            error: None,
+        let mut unfinished = Unfinished {
+            store: self.0.store.clone(),
+            id,
+            ended: false,
         };
+        let mut finish = blank(SyncOutcome::Waiting, None);
         if let Err(error) = self.learn(trigger, &mut finish).await {
             tracing::warn!(%error, "learning run failed");
             finish.outcome = SyncOutcome::Failed;
@@ -265,10 +272,20 @@ impl LearningSync {
             pending = finish.pending,
             "learning run"
         );
+        unfinished.ended = true;
         if let Err(error) = self.0.store.finish_sync(id, finish).await {
             tracing::warn!(%error, "could not record the end of a learning run");
         }
-        self.end_run();
+    }
+
+    fn begin_run(&self, trigger: SyncTrigger) -> LiveRun {
+        self.live().run = Some(ActiveRun {
+            trigger,
+            started_at: Utc::now(),
+            reviewing: None,
+        });
+        self.notify();
+        LiveRun(self.clone())
     }
 
     fn end_run(&self) {
@@ -330,6 +347,76 @@ impl LearningSync {
     }
 }
 
+fn blank(outcome: SyncOutcome, error: Option<String>) -> SyncFinish {
+    SyncFinish {
+        outcome,
+        reviewed: 0,
+        pending: 0,
+        rules_added: 0,
+        rules_promoted: 0,
+        rules_retired: 0,
+        stats_active: 0,
+        error,
+    }
+}
+
+/// The screen's "running" state, for as long as the task's work is alive, however it ends.
+struct LiveRun(LearningSync);
+
+impl Drop for LiveRun {
+    fn drop(&mut self) {
+        self.0.end_run();
+    }
+}
+
+/// A run whose task was cancelled never reaches the end of its work; this closes its history row.
+struct Unfinished {
+    store: Store,
+    id: i64,
+    ended: bool,
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        let (store, id) = (self.store.clone(), self.id);
+        tokio::spawn(async move {
+            let finish = blank(
+                SyncOutcome::Failed,
+                Some("Stopped before it finished".into()),
+            );
+            if let Err(error) = store.finish_sync(id, finish).await {
+                tracing::warn!(%error, "could not close a stopped learning run");
+            }
+        });
+    }
+}
+
+#[derive(Deserialize)]
+struct Payload {
+    trigger: SyncTrigger,
+}
+
+#[async_trait]
+impl Handler for LearningSync {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: KIND,
+            requeue: false,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let Payload { trigger } = ctx.payload()?;
+        let _live = self.begin_run(trigger);
+        self.record_run(trigger).await;
+        Done::of(&())
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 enum LearnError {
     #[error(transparent)]
@@ -370,6 +457,8 @@ mod tests {
     use asterick_core::model::{
         ChatEvent, ChatRequest, ChatStream, FinishReason, GatedModel, Message, ModelError,
     };
+    use asterick_core::store::TaskFilter;
+    use asterick_core::tasks::Runner;
     use async_trait::async_trait;
     use futures_util::stream;
 
@@ -408,9 +497,14 @@ mod tests {
 
     async fn service(store: &Store, model: Arc<dyn ModelClient>) -> LearningSync {
         let (_, gate) = watch::channel(GateSnapshot::default());
-        LearningSync::new(store.clone(), model, "me".into(), gate)
+        let sync = LearningSync::new(store.clone(), model, "me".into(), gate)
             .await
-            .unwrap()
+            .unwrap();
+        Runner::new(store.clone(), vec![sync.handler()])
+            .start()
+            .await
+            .unwrap();
+        sync
     }
 
     async fn decide(store: &Store, count: usize) {
@@ -423,10 +517,15 @@ mod tests {
         }
     }
 
-    async fn settled(sync: &LearningSync) -> SyncStatus {
-        let mut changes = sync.changes();
-        while sync.status().await.unwrap().run.is_some() {
-            changes.changed().await.unwrap();
+    /// The status once no learning task is queued or running.
+    async fn settled(store: &Store, sync: &LearningSync) -> SyncStatus {
+        let mut changes = store.subscribe_tasks();
+        let active = || TaskFilter {
+            state: Some("active".into()),
+            ..TaskFilter::default()
+        };
+        while !store.tasks(active()).await.unwrap().is_empty() {
+            let _ = changes.recv().await;
         }
         sync.status().await.unwrap()
     }
@@ -436,12 +535,12 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let sync = service(&store, model(false)).await;
         let started = [
-            sync.start(SyncTrigger::Manual),
-            sync.start(SyncTrigger::Manual),
-            sync.start(SyncTrigger::Auto),
+            sync.start(SyncTrigger::Manual).await.unwrap(),
+            sync.start(SyncTrigger::Manual).await.unwrap(),
+            sync.start(SyncTrigger::Auto).await.unwrap(),
         ];
         assert_eq!(started, [true, false, false]);
-        let status = settled(&sync).await;
+        let status = settled(&store, &sync).await;
         assert_eq!(status.last.unwrap().trigger, "manual");
     }
 
@@ -451,8 +550,8 @@ mod tests {
         decide(&store, 4).await;
         let model = model(false);
         let sync = service(&store, model.clone()).await;
-        sync.start(SyncTrigger::Manual);
-        let status = settled(&sync).await;
+        sync.start(SyncTrigger::Manual).await.unwrap();
+        let status = settled(&store, &sync).await;
         let last = status.last.unwrap();
         assert_eq!(last.outcome, "waiting");
         assert_eq!(status.pending, 4);
@@ -467,8 +566,8 @@ mod tests {
         let model = model(false);
         let sync = service(&store, model.clone()).await;
         let before = sync.status().await.unwrap().next_run_at.unwrap();
-        sync.start(SyncTrigger::Manual);
-        let status = settled(&sync).await;
+        sync.start(SyncTrigger::Manual).await.unwrap();
+        let status = settled(&store, &sync).await;
         let last = status.last.unwrap();
         assert_eq!((last.outcome.as_str(), last.reviewed), ("no_changes", 12));
         assert_eq!(status.pending, 0);
@@ -500,6 +599,10 @@ mod tests {
         let sync = LearningSync::new(store.clone(), gated.clone(), "me".into(), gated.watch())
             .await
             .unwrap();
+        Runner::new(store.clone(), vec![sync.handler()])
+            .start()
+            .await
+            .unwrap();
 
         let drafting = tokio::spawn({
             let gated = gated.clone();
@@ -523,7 +626,7 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
-        sync.start(SyncTrigger::Manual);
+        sync.start(SyncTrigger::Manual).await.unwrap();
         let mut changes = sync.changes();
         let status = loop {
             let status = sync.status().await.unwrap();

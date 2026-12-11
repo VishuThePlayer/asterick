@@ -147,7 +147,7 @@ function parseArticle(raw: string): XPost | null {
 }
 
 /** The profile header's "N Followers" link. */
-export function followersOf(html: string): number | null {
+function followersOf(html: string): number | null {
   for (const link of withoutScripts(html).matchAll(/<a\b[^>]*\bhref="\/[^"/]+\/(?:verified_)?followers"[^>]*>([\s\S]*?)<\/a>/g)) {
     const text = textOf(link[1]!);
     if (/Followers/i.test(text)) return countFrom(text);

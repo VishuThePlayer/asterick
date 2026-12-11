@@ -9,13 +9,10 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY apps/api/package.json apps/api/
 COPY apps/web/package.json apps/web/
-COPY apps/worker/package.json apps/worker/
 COPY packages/shared/package.json packages/shared/
 COPY packages/ai/package.json packages/ai/
 COPY packages/adapters/package.json packages/adapters/
 COPY packages/ui/package.json packages/ui/
-COPY packages/db/package.json packages/db/
-COPY packages/engine/package.json packages/engine/
 RUN pnpm install --frozen-lockfile --filter "@applyer/api..."
 
 COPY packages/shared packages/shared

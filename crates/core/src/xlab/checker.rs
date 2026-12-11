@@ -12,7 +12,7 @@ use super::verify::{self, Outcome};
 use super::{Timeline, record_own_page};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::store::{
-    Attempt, AttemptState, DraftId, OwnHandle, ReadPurpose, Schedule, Store, StoreError,
+    Attempt, AttemptState, DraftId, OwnHandle, Owner, ReadPurpose, Schedule, Store, StoreError,
 };
 use crate::xlab::publish::PublishMode;
 
@@ -111,7 +111,7 @@ pub async fn settle(
     for attempt in store.open_attempts().await? {
         let claim = &attempt.claim;
         let stale = attempt.state == AttemptState::Unseen && now - claim.started_at > STAYS_OPEN;
-        if stale || only.is_some_and(|draft| draft != claim.draft_id) {
+        if stale || only.is_some_and(|draft| claim.owner != Owner::Draft(draft)) {
             continue;
         }
         let found = store
@@ -295,6 +295,9 @@ pub struct Preview {
 pub async fn preview(store: &Store, handle: &OwnHandle) -> Result<Vec<Preview>, StoreError> {
     let mut rows = Vec::new();
     for claim in store.approved_claims().await? {
+        let Owner::Draft(draft_id) = claim.owner else {
+            continue;
+        };
         let found = store
             .own_candidates(handle.clone(), claim.window_start(), claim.wants_replies())
             .await?;
@@ -304,7 +307,7 @@ pub async fn preview(store: &Store, handle: &OwnHandle) -> Result<Vec<Preview>, 
             &claim.unless_declined(found),
         );
         rows.push(Preview {
-            draft_id: claim.draft_id,
+            draft_id,
             post_id: verdict.post_id,
             sim: verdict.scores.sim,
             kept: verdict.scores.kept,
@@ -367,7 +370,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::store::{DraftStatus, Stage};
+    use crate::engine::reply::tests::candidate;
+    use crate::store::{DraftStatus, FeedKind, Pool, ReplyStage, Stage, Write};
+    use crate::tasks::handlers::suggest_task;
 
     struct Script {
         replies: Mutex<VecDeque<Result<Timeline, BridgeError>>>,
@@ -654,6 +659,218 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(reader.reads(), 3);
+    }
+
+    const SUGGESTION: &str = "does it still fall over on arm64 builds?";
+
+    /// A fresh post by `xenovacom` with one stored suggestion for it, as a finished task leaves it.
+    async fn suggested(store: &Store, parent: &str) {
+        candidate(store, parent, 2).await;
+        let (task, _) = store
+            .enqueue(suggest_task(parent, "xenovacom"))
+            .await
+            .unwrap();
+        store.claim_task(Pool::User, Utc::now()).await.unwrap();
+        let write = Write::ReplySuggestions {
+            parent_id: parent.into(),
+            kept: vec![("question".into(), SUGGESTION.into())],
+        };
+        store
+            .finish_task(task.id, json!({}), Some(write))
+            .await
+            .unwrap();
+    }
+
+    /// The user's replies page: each post is `(id, handle, text)`, top to bottom.
+    fn replies_page(posts: &[(&str, &str, &str)]) -> Timeline {
+        let posts: Vec<_> = posts
+            .iter()
+            .map(|(id, handle, text)| {
+                json!({"id": id, "handle": handle, "created_at": Utc::now(), "text": text,
+                       "replies": 0, "reposts": 0, "likes": 0, "bookmarks": null, "views": 5,
+                       "media_type": "none", "has_link": false, "is_repost": false,
+                       "is_reply": false, "quoted_id": null, "is_ad": false})
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "page": "https://x.com/me/with_replies", "via": "html", "captured_at": Utc::now(),
+            "profile_followers": 28, "stopped_by_wall": false, "posts": posts,
+        }))
+        .unwrap()
+    }
+
+    async fn row<T: Send + 'static>(
+        store: &Store,
+        sql: &'static str,
+        read: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> T {
+        store
+            .call(move |conn| Ok(conn.query_row(sql, [], read)?))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_reply_sent_from_a_suggestion_is_found_under_its_own_post_and_confirmed() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .seed_authors(vec![("xenovacom", true)], "me".into())
+            .await
+            .unwrap();
+        suggested(&store, "77").await;
+        let started = Utc::now();
+        store
+            .open_reply_attempt("77".into(), SUGGESTION.into(), None, started)
+            .await
+            .unwrap();
+        let reply = format!("{SUGGESTION} asking for a pi cluster");
+        let reader = Script::new(vec![Ok(replies_page(&[
+            ("77", "xenovacom", "we shipped webgpu support"),
+            ("501", "me", &reply),
+            ("88", "someone", "an unrelated post"),
+            // The same words as the suggestion, under another author's post.
+            ("502", "me", SUGGESTION),
+        ]))]);
+
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            started + TimeDelta::seconds(20),
+        )
+        .await
+        .unwrap();
+
+        let (state, post, similarity) = row(
+            &store,
+            "SELECT state, post_id, similarity FROM post_attempts",
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, f64>(2)?,
+                ))
+            },
+        )
+        .await;
+        assert_eq!((state.as_str(), post.as_deref()), ("matched", Some("501")));
+        assert!(similarity >= 0.5, "{similarity}");
+        let parent = row(
+            &store,
+            "SELECT reply_to_id FROM posts WHERE id = '501'",
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .await;
+        assert_eq!(parent.as_deref(), Some("77"));
+        let used = row(&store, "SELECT post_id FROM reply_suggestions", |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .await;
+        assert_eq!(used.as_deref(), Some("501"));
+        let candidate = row(
+            &store,
+            "SELECT state FROM reply_candidates WHERE post_id = '77'",
+            |row| row.get::<_, String>(0),
+        )
+        .await;
+        assert_eq!(candidate, "replied");
+        assert!(store.fresh_posts("me".into()).await.unwrap().is_empty());
+        // Views are tracked: the first of the follow-up reads is 30 minutes on.
+        let next = row(&store, "SELECT next_check_at FROM post_attempts", |row| {
+            row.get::<_, DateTime<Utc>>(0)
+        })
+        .await;
+        let wait = next - Utc::now();
+        assert!(
+            wait > TimeDelta::minutes(29) && wait <= TimeDelta::minutes(30),
+            "{wait}"
+        );
+        let feed = store.feed(None, 10).await.unwrap();
+        assert!(feed.iter().any(|item| item.kind == FeedKind::Performance));
+        assert_eq!(reader.reads(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_never_shows_is_unseen_and_its_candidate_stays_in_the_list() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .seed_authors(vec![("xenovacom", true)], "me".into())
+            .await
+            .unwrap();
+        suggested(&store, "78").await;
+        let started = Utc::now();
+        store
+            .open_reply_attempt("78".into(), SUGGESTION.into(), None, started)
+            .await
+            .unwrap();
+        let reader = Script::new(vec![]);
+
+        for offset in [
+            TimeDelta::seconds(20),
+            TimeDelta::seconds(60),
+            TimeDelta::minutes(3),
+            TimeDelta::minutes(10),
+        ] {
+            check_due(&store, &reader, &"me".into(), started + offset)
+                .await
+                .unwrap();
+        }
+
+        let fresh = store.fresh_posts("me".into()).await.unwrap();
+        let reply = fresh[0].reply.as_ref().unwrap();
+        assert_eq!(reply.stage, ReplyStage::Unseen);
+        assert_eq!(reader.reads(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_other_words_under_the_post_is_a_possible_match_the_user_answers() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .seed_authors(vec![("xenovacom", true)], "me".into())
+            .await
+            .unwrap();
+        suggested(&store, "77").await;
+        let started = Utc::now();
+        // A reply sent before Asterick was watching: found from the stored suggestions.
+        let attempt = store.check_reply("77".into(), started).await.unwrap();
+        let reader = Script::new(vec![Ok(replies_page(&[
+            ("77", "xenovacom", "we shipped webgpu support"),
+            (
+                "501",
+                "me",
+                "i feel like we are just speeding up towards a cliff",
+            ),
+        ]))]);
+
+        check_due(
+            &store,
+            &reader,
+            &"me".into(),
+            started + TimeDelta::seconds(1),
+        )
+        .await
+        .unwrap();
+        let fresh = store.fresh_posts("me".into()).await.unwrap();
+        let reply = fresh[0].reply.as_ref().unwrap();
+        assert_eq!(reply.stage, ReplyStage::Possible);
+        assert_eq!(reply.candidate.as_ref().unwrap().id, "501");
+
+        store
+            .mark_reply_posted(attempt, Some("501".into()), "me".into())
+            .await
+            .unwrap();
+        let state = row(
+            &store,
+            "SELECT state FROM reply_candidates WHERE post_id = '77'",
+            |row| row.get::<_, String>(0),
+        )
+        .await;
+        assert_eq!(state, "replied");
+        let used = row(&store, "SELECT post_id FROM reply_suggestions", |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .await;
+        assert_eq!(used, None);
     }
 
     #[tokio::test]

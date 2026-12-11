@@ -16,6 +16,7 @@ mod report;
 mod sessions;
 mod stats;
 mod sync;
+mod tasks;
 mod xlab;
 
 use std::path::Path;
@@ -23,7 +24,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
 
-pub use attempts::{Attempt, AttemptState, Claim, PostRef, PublishInfo, Schedule};
+pub use attempts::{
+    Attempt, AttemptState, Claim, Owner, PostRef, PublishInfo, ReplyAttempt, ReplyStage, Schedule,
+};
 pub use authors::{
     ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshPost,
     MIN_FOLLOWERS, Pruned, ReplyResults, SuggestedAuthor,
@@ -42,6 +45,9 @@ pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use report::{DraftOutcome, KindReport, Report};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};
+pub use tasks::{
+    NewTask, Pool, RestartPolicy, STOPPED, Task, TaskEvent, TaskFilter, TaskState, Write,
+};
 pub use xlab::PostSummary;
 
 /// Feed notifications a slow listener can fall behind by before it misses some.
@@ -80,6 +86,8 @@ pub struct Store {
     feed: tokio::sync::broadcast::Sender<FeedKind>,
     /// Announces a change to a draft's decision or to its post, so open screens reload.
     drafts: tokio::sync::broadcast::Sender<()>,
+    /// Announces every change to a task, so the UI can show what is being worked on.
+    tasks: tokio::sync::broadcast::Sender<TaskEvent>,
 }
 
 impl Store {
@@ -100,6 +108,7 @@ impl Store {
             conn: Arc::new(Mutex::new(conn)),
             feed: tokio::sync::broadcast::channel(FEED_BUFFER).0,
             drafts: tokio::sync::broadcast::channel(FEED_BUFFER).0,
+            tasks: tokio::sync::broadcast::channel(FEED_BUFFER).0,
         })
     }
 
@@ -114,7 +123,7 @@ impl Store {
         let _ = self.drafts.send(());
     }
 
-    async fn call<T, F>(&self, work: F) -> Result<T, StoreError>
+    pub(crate) async fn call<T, F>(&self, work: F) -> Result<T, StoreError>
     where
         F: FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
         T: Send + 'static,

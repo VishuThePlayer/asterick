@@ -249,7 +249,6 @@ export function createApp(services: Services) {
       "navigate",
       "open_tab",
       "scroll",
-      "read_console",
       "screenshot",
       "wait",
       "x_read_timeline",

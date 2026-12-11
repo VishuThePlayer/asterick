@@ -1,7 +1,7 @@
 import { autocompleteQueries, diffPageRead, loadingNote, pickSuggestion, valueWasRejected, type BridgeRequest, type BridgeResponse } from '@applyer/shared';
 import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
-import { API_BASE, apiFetch } from './api';
+import { apiFetch } from './api';
 import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageArticle, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
 import { fastOnlyFailure, fastPathMiss, readTimelineViaHtml } from './x-html';
@@ -829,5 +829,3 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
   }
   return { kind: 'result', id: request.id, ok: result.ok, text: result.text, ...(result.image ? { image: result.image } : {}) };
 }
-
-export { API_BASE, rememberTab };

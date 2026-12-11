@@ -8,6 +8,7 @@ import { ContextPanelHost, ContextPanelProvider } from "../ui/ContextPanel";
 import { IconButton } from "../ui/IconButton";
 import { ToastViewport } from "../ui/Toast";
 import { usePostedToast } from "../x/usePostedToast";
+import { useReplyPostedToast } from "../x/useReplyPostedToast";
 import "./shell.css";
 import { useServerEvents } from "./serverEvents";
 import { ShortcutSheet } from "./ShortcutSheet";
@@ -25,6 +26,7 @@ export function Shell() {
   useServerEvents();
   useLearningToasts();
   usePostedToast();
+  useReplyPostedToast();
   useShortcuts();
 
   useEffect(() => {

@@ -40,7 +40,7 @@ type ChatMeta = { id: string; title: string; createdAt: string; updatedAt: strin
 export const isValidChatId = (id: string) => /^[a-zA-Z0-9_-]{1,64}$/.test(id);
 
 /** Fetcher for URLs chosen by the LLM / a web page: refuses localhost & private networks. */
-export const publicFetch = publicOnlyFetch();
+const publicFetch = publicOnlyFetch();
 const ago = (iso: string) => { const hours = Math.round((Date.now() - Date.parse(iso)) / 3_600_000); return hours < 1 ? 'just now' : hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`; };
 
 export class Services {

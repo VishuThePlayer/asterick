@@ -64,9 +64,9 @@ export const isToDecide = (job: Job) => job.status === "NEW" && job.fit?.verdict
 /** The job a run was started for, if the list has it. */
 export const jobOfRun = (run: Run, jobs: Job[] | undefined) => jobs?.find((job) => job.id === run.meta.jobId);
 
-export const startOfDay = (when: number) => new Date(when).setHours(0, 0, 0, 0);
+const startOfDay = (when: number) => new Date(when).setHours(0, 0, 0, 0);
 export const isToday = (iso: string) => new Date(iso).getTime() >= startOfDay(Date.now());
-export const isThisWeek = (iso: string) => Date.now() - new Date(iso).getTime() < 7 * DAY_MS;
+const isThisWeek = (iso: string) => Date.now() - new Date(iso).getTime() < 7 * DAY_MS;
 
 const STAGES_AFTER_APPLYING: Job["status"][] = ["APPLIED", "INTERVIEW", "OFFER"];
 

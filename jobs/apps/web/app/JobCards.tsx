@@ -11,7 +11,7 @@ const APPLY_GOAL = 'Apply to this job using my profile. Fill everything, upload 
 const cache = new Map<string, Job | null>();
 
 /** Ids from a ```jobs fence: one per line, tolerating bullets, quotes and stray punctuation. */
-export const parseJobIds = (source: string) => [...new Set(source.split(/[\n,]/)
+const parseJobIds = (source: string) => [...new Set(source.split(/[\n,]/)
   .map(line => line.replace(/^[\s\-*•\d.)]*\s+(?=\S)/, '').replace(/[`'"\s]/g, ''))
   .filter(id => /^[\w.:-]{1,80}$/.test(id)))];
 

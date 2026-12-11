@@ -1,15 +1,16 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
-import { api, type ReplySuggestion } from "../api";
+import { api, type ReplySuggestion, type ReplySuggestions, type Task } from "../api";
 import { ScrollPage } from "../components/ScrollPage";
 import { count } from "../format";
+import { isOpen } from "../shell/tasks";
 import { Button, buttonClass } from "../ui/Button";
 import { Input, Textarea } from "../ui/Field";
 import { Chip } from "../ui/Chip";
 import { Authors } from "./Authors";
-import { FreshPosts } from "./FreshPosts";
+import { FreshPosts, TaskLine } from "./FreshPosts";
 
 const KIND_LABEL: Record<string, string> = {
   add: "Adds a detail",
@@ -19,7 +20,16 @@ const KIND_LABEL: Record<string, string> = {
 
 export function Replies() {
   const [url, setUrl] = useState("");
-  const suggest = useMutation({ mutationFn: (link: string) => api.suggestReplies(link) });
+  const queryClient = useQueryClient();
+  // The last few links with their options, kept on the server: a link pasted before lunch still shows them.
+  const links = useQuery({ queryKey: ["suggested-links"], queryFn: api.suggestedLinks });
+  const suggest = useMutation({
+    mutationFn: (link: string) => api.suggestReplies(link),
+    onSuccess: () => {
+      setUrl("");
+      return queryClient.invalidateQueries({ queryKey: ["suggested-links"] });
+    },
+  });
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -37,24 +47,35 @@ export function Replies() {
         </Button>
       </form>
       {suggest.error && <p className="error">{suggest.error.message}</p>}
-      {suggest.data && (
-        <>
-          <div className="source-post">
-            <span className="mono">
-              @{suggest.data.post.handle} · {count(suggest.data.post.views)} views · {count(suggest.data.post.replies)} replies
-            </span>
-            <p>{suggest.data.post.text}</p>
-          </div>
-          <ul className="reply-list">
-            {suggest.data.replies.map((reply) => (
-              <ReplyRow key={reply.text} reply={reply} />
-            ))}
-          </ul>
-          {suggest.data.replies.length === 0 && <p className="quiet">Every option broke the house rules. Try again.</p>}
-        </>
-      )}
+      {(links.data ?? []).map((task) => (
+        <LinkResult key={task.id} task={task} />
+      ))}
       <Authors />
     </ScrollPage>
+  );
+}
+
+/** One pasted link: while it works its stage, when it fails why, when it is done the post and its options. */
+function LinkResult({ task }: { task: Task<ReplySuggestions> }) {
+  if (isOpen(task)) return <TaskLine progress={task.progress} state={task.state} />;
+  if (task.state === "failed") return <p className="error">{task.error ?? "That did not work."}</p>;
+  const result = task.result;
+  if (task.state !== "done" || !result) return null;
+  return (
+    <>
+      <div className="source-post">
+        <span className="mono">
+          @{result.post.handle} · {count(result.post.views)} views · {count(result.post.replies)} replies
+        </span>
+        <p>{result.post.text}</p>
+      </div>
+      <ul className="reply-list">
+        {result.replies.map((reply) => (
+          <ReplyRow key={reply.text} reply={reply} />
+        ))}
+      </ul>
+      {result.replies.length === 0 && <p className="quiet">Every option broke the house rules. Try again.</p>}
+    </>
   );
 }
 

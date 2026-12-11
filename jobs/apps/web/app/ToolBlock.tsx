@@ -56,7 +56,7 @@ function StatusMark({ status }: { status: ToolStatus }) {
 /** The human label for a call; a finished call is described in the past tense using its output. */
 export const labelOf = (call: ToolCall) => describeTool(call.name, call.args, call.output !== null && (call.status === 'ok' || call.status === 'error') ? { ok: call.status === 'ok', text: call.output } : undefined);
 
-export function ToolRow({ call }: { call: ToolCall }) {
+function ToolRow({ call }: { call: ToolCall }) {
   // Running and failed calls stay open so the reader sees what is happening or what went wrong.
   const [open, setOpen] = useState(call.status === 'running' || call.status === 'error');
   useEffect(() => { if (call.status === 'running' || call.status === 'error') setOpen(true); }, [call.status]);

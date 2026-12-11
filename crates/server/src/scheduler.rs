@@ -6,17 +6,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use asterick_core::bridge::{BridgeClient, BridgeError, XRead};
+use asterick_core::bridge::{BridgeClient, BridgeError};
 use asterick_core::engine::authors::{self, Idle, Schedule, Step};
 use asterick_core::engine::backlog::{self, Plan};
 use asterick_core::engine::news::FetchError;
 use asterick_core::engine::news::{self, Source, SourceKind};
-use asterick_core::engine::pipeline::{self, PipelineError};
-use asterick_core::model::{Labelled, Lane, ModelClient};
+use asterick_core::model::Lane;
 use asterick_core::projects;
-use asterick_core::skills::SkillLibrary;
-use asterick_core::store::{DRAFT_SHELF_LIFE, OwnHandle, ReadPurpose, Store, StoreError};
-use asterick_core::xlab::{self, checker};
+use asterick_core::store::{DRAFT_SHELF_LIFE, OwnHandle, Store, StoreError};
+use asterick_core::tasks::handlers;
+use asterick_core::xlab::checker;
 use chrono::Utc;
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -103,20 +102,13 @@ async fn ingest(
     Ok(store.record_news(fetched.items).await?)
 }
 
-/// Drafts one story per interval. One at a time on purpose: back-to-back local generation
+/// Queues one story per interval. One at a time on purpose: back-to-back local generation
 /// overheats the laptop's GPU, and a draft an hour is more than the user can review anyway.
-pub async fn engine_loop(
-    model: std::sync::Arc<dyn ModelClient>,
-    store: Store,
-    http: reqwest::Client,
-    skills: Arc<SkillLibrary>,
-    every: Duration,
-) {
+pub async fn engine_loop(store: Store, every: Duration) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     // The first tick fires immediately; skip it so a restart does not start generating at once.
     ticker.tick().await;
-    let drafting = Labelled::new(&*model, Lane::Background, "Drafting a story");
     loop {
         ticker.tick().await;
         match store.expire_and_count_waiting(DRAFT_SHELF_LIFE).await {
@@ -130,36 +122,21 @@ pub async fn engine_loop(
                 continue;
             }
         }
-        match pipeline::draft_next(&drafting, &http, &store, &skills).await {
-            Ok(report) => tracing::info!(
-                story = report.story_id,
-                drafts = report.drafts.len(),
-                skipped = report.skipped.as_deref().unwrap_or(""),
-                "engine drafted a story"
-            ),
-            Err(PipelineError::NothingToDo) => tracing::debug!("engine: no new story"),
-            Err(error) => tracing::warn!(%error, "engine run failed"),
+        // The button and the timer share one task, so a story is never drafted twice.
+        match store.enqueue(handlers::next_task(Lane::Background)).await {
+            Ok((task, deduped)) => {
+                tracing::debug!(task = task.id, deduped, "engine queued a story");
+            }
+            Err(error) => tracing::warn!(%error, "queueing the engine failed"),
         }
     }
 }
 
 /// Drafts the next build-in-public episode whenever the day's plan says one is due. It does not
 /// wait for the news engine's pause: the series goes ahead of news.
-pub async fn backlog_loop(
-    model: Arc<dyn ModelClient>,
-    store: Store,
-    http: reqwest::Client,
-    skills: Arc<SkillLibrary>,
-    plan: Plan,
-    file: PathBuf,
-) {
+pub async fn backlog_loop(store: Store, plan: Plan, file: PathBuf) {
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let drafting = Labelled::new(
-        &*model,
-        Lane::Background,
-        "Drafting a build-in-public episode",
-    );
     loop {
         ticker.tick().await;
         let now = Utc::now();
@@ -201,15 +178,12 @@ pub async fn backlog_loop(
                 continue;
             }
         };
-        match pipeline::draft_story(&drafting, &http, &store, &skills, id).await {
-            Ok(report) => tracing::info!(
-                episode = episode.seq,
-                drafts = report.drafts.len(),
-                skipped = report.skipped.as_deref().unwrap_or(""),
-                "drafted a build-in-public episode"
-            ),
+        match store.enqueue(handlers::episode_task(id)).await {
+            Ok((task, _)) => {
+                tracing::info!(episode = episode.seq, task = task.id, "queued an episode");
+            }
             Err(error) => {
-                tracing::warn!(episode = episode.seq, %error, "drafting an episode failed");
+                tracing::warn!(episode = episode.seq, %error, "queueing an episode failed");
             }
         }
     }
@@ -253,26 +227,20 @@ pub async fn projects_loop(store: Store, every: Duration) {
     }
 }
 
-/// Re-reads the user's profile on an interval so every post gets views at several ages.
-pub async fn own_posts_loop(
-    bridge: BridgeClient,
-    store: Store,
-    handle: OwnHandle,
-    every: Duration,
-) {
+/// Queues a read of the user's profile on an interval so every post gets views at several ages.
+pub async fn own_posts_loop(store: Store, every: Duration) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        match xlab::refresh_profile(&bridge, XRead::scheduled(ReadPurpose::Own), &store, &handle)
+        match store
+            .enqueue(handlers::refresh_own_task(Lane::Background))
             .await
         {
-            Ok(refreshed) => tracing::info!(
-                seen = refreshed.seen,
-                new = refreshed.new,
-                "read own profile"
-            ),
-            Err(error) => tracing::warn!(%error, "reading own profile failed"),
+            Ok((task, deduped)) => {
+                tracing::debug!(task = task.id, deduped, "queued a profile read");
+            }
+            Err(error) => tracing::warn!(%error, "queueing a profile read failed"),
         }
     }
 }

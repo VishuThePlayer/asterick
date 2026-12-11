@@ -9,6 +9,7 @@ dist/
 .turbo/
 .wxt/
 .output/
+*.tsbuildinfo
 .history/
 
 # Third-party clone (SearXNG), managed in its own repository
