@@ -28,7 +28,10 @@ export const LOCAL_PRESETS: LocalPreset[] = [
   },
   {
     id: 'glm', label: 'GLM-4.7-Flash · fast', detail: 'Best for the agent and chat. 16K context, ~42 tokens/s, text only.', vision: false, needGb: 9,
-    args: dir => ['-m', join(dir, 'llama.cpp', 'models', 'GLM-4.7-Flash-UD-Q4_K_XL.gguf'), '--alias', 'glm-4.7-flash', '-c', '16384', '-ngl', '99', '--n-cpu-moe', '21', '--no-reasoning-preserve', ...common],
+    // Measured with llama-bench on this laptop (pp2048 / tg128): 21 CPU expert layers, 24 threads,
+    // ubatch 512 gave 427 / 31.9 tok/s; 18 layers, 8 threads, ubatch 1024 gave 656 / 37.8 tok/s.
+    // 19 keeps about 1 GB of VRAM free for the 16K KV cache.
+    args: dir => ['-m', join(dir, 'llama.cpp', 'models', 'GLM-4.7-Flash-UD-Q4_K_XL.gguf'), '--alias', 'glm-4.7-flash', '-c', '16384', '-ngl', '99', '--n-cpu-moe', '19', '-t', '8', '-ub', '1024', '--no-reasoning-preserve', ...common],
   },
   {
     id: 'glm-long', label: 'GLM-4.7-Flash · long context', detail: '32K context for long chats/pages, ~35 tokens/s, text only. Needs more free RAM.', vision: false, needGb: 12,
