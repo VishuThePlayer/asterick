@@ -461,14 +461,13 @@ impl Store {
                 )?;
                 let story_id = tx.last_insert_rowid();
                 tx.execute(
-                    "INSERT INTO news_items (story_id, source, url, title, summary, fetched_at)
-                     VALUES (?1, 'build-in-public', ?2, ?3, ?4, ?5)",
+                    "INSERT INTO news_items (story_id, source, url, title, summary)
+                     VALUES (?1, 'build-in-public', ?2, ?3, ?4)",
                     params![
                         story_id,
                         format!("{EPISODE_URL_PREFIX}{seq}"),
                         title,
-                        facts.join("\n"),
-                        now
+                        facts.join("\n")
                     ],
                 )?;
                 tx.execute(

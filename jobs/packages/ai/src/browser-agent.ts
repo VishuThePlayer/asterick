@@ -1,5 +1,5 @@
 import { formReview } from './form-review.js';
-import { normalizeReadFilter, type BrowserToolName, type CandidateProfile } from '@applyer/shared';
+import { normalizeReadFilter, type BrowserToolName, type CandidateProfile } from '@asterick/shared';
 import type { GroqMessage } from './groq.js';
 import { runToolLoop, type LoopEvent, type LoopResult, type ToolDef, type ToolOutput } from './loop.js';
 import { modelFor } from './registry.js';
@@ -217,7 +217,7 @@ export function browserTools(deps: Pick<BrowserAgentDeps, 'bridge' | 'skills' | 
     },
     {
       ...(browserTool(bridge, 'fill_form', 'Batch-fill form fields.', obj({ fields: { type: 'array', items: { type: 'object', properties: { selector: { type: 'string' }, ref: { type: 'string' }, value: { type: ['string', 'boolean'] }, kind: { type: 'string', enum: ['text', 'select', 'check', 'file'] } }, required: ['value'] } } }, ['fields']))),
-      run: async args => bridge('fill_form', { fields: (Array.isArray(args.fields) ? args.fields : []).map(field => { const item = field as Record<string, unknown>; return item.selector || !item.ref ? item : { ...item, selector: `[data-applyer-ref="${String(item.ref)}"]` }; }) }),
+      run: async args => bridge('fill_form', { fields: (Array.isArray(args.fields) ? args.fields : []).map(field => { const item = field as Record<string, unknown>; return item.selector || !item.ref ? item : { ...item, selector: `[data-asterick-ref="${String(item.ref)}"]` }; }) }),
     },
     {
       name: 'greenhouse_autofill',
@@ -381,7 +381,7 @@ export function selectBrowserTools(messages: GroqMessage[], allTools: ToolDef[])
 
 export async function browserAgentSystemPrompt(deps: Pick<BrowserAgentDeps, 'profile' | 'memory' | 'mode' | 'skills'> & { goal?: string }): Promise<string> {
   const host = urlHost(deps.goal);
-  return `You are Applyer's browser agent, operating the user's Chrome. This run has its own tab.
+  return `You are Asterick's browser agent, operating the user's Chrome. This run has its own tab.
 
 - Prefer greenhouse_autofill (Greenhouse) or autofill_form (other forms) first; read_page (cheap) before manual edits; screenshot only if unclear.
 - Action results report the new value; re-read only after navigation or ✗.

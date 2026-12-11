@@ -68,9 +68,9 @@
   <!-- ============ Phone (optional) ============ -->
   <rect class="zone-opt" x="32" y="590" width="290" height="110" rx="12"/>
   <text class="zone-label" x="48" y="614">PHONE · OPTIONAL</text>
-  <text class="line" x="48" y="636">Cloudflare quick tunnel to the job engine's</text>
-  <text class="line" x="48" y="654">own web app on :3100, behind a pairing code.</text>
-  <text class="line" x="48" y="672">No vault, model, Comma or system routes.</text>
+  <text class="line" x="48" y="636">Cloudflare quick tunnel to Asterick's own UI</text>
+  <text class="line" x="48" y="654">on :8790, behind a pairing code.</text>
+  <text class="line" x="48" y="672">Queue, fresh posts, job runs only.</text>
 
   <!-- ============ Asterick ============ -->
   <rect class="zone-main" x="470" y="96" width="360" height="336" rx="12"/>
@@ -158,10 +158,10 @@
   <text class="proto" x="382" y="440">WebSocket</text>
   <text class="path" x="382" y="456">/v1/bridge</text>
 
-  <!-- Phone -> job engine -->
-  <path class="wire-opt" d="M322 660 H470" marker-end="url(#arrow-soft)"/>
-  <text class="proto" x="396" y="650" text-anchor="middle">HTTPS tunnel</text>
-  <text class="path" x="396" y="676" text-anchor="middle">/v1/*</text>
+  <!-- Phone -> Asterick -->
+  <path class="wire-opt" d="M322 660 H455 V380 H470" marker-end="url(#arrow-soft)"/>
+  <text class="proto" x="388" y="650" text-anchor="middle">HTTPS tunnel</text>
+  <text class="path" x="388" y="676" text-anchor="middle">/api/*</text>
 
   <!-- Asterick -> job engine -->
   <path class="wire" d="M560 432 V506" marker-end="url(#arrow)"/>

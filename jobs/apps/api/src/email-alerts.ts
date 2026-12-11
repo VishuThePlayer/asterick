@@ -1,6 +1,6 @@
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
-import type { RawPosting } from '@applyer/shared';
+import type { RawPosting } from '@asterick/shared';
 
 /**
  * Job-alert ingestion from the user's own mailbox (IMAP, e.g. Gmail with an App Password).

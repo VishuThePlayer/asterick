@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto';
 import {
   MemoryStore, ModelRouter, SkillLibrary, TrajectoryLog, groqBrowserSearch, parseResumeText, runBrowserAgent, runChatTurn, scoreWithLlm, summarizeIntoMemory,
   type GroqMessage, type LoopEvent, type ToolDef,
-} from '@applyer/ai';
-import { enrichBoardPosting, enrichWebPosting, fetchFundingNews, hiringPostQueries, hitToPosting, linkedinCardsToPostings, mapLimit, webJobQueries, type LinkedInCard, detectBoard, discoverJobs, fetchPageText, webSearch, detectBoardFromUrl, fetchBoard, publicOnlyFetch, ruleFit } from '@applyer/adapters';
-import { BOARD_SOURCES, DiscoveryQuerySchema, JobSourceSchema, type CompanyBoard, type DiscoveryQuery, type Job, type JobStatus, type RawPosting } from '@applyer/shared';
+} from '@asterick/ai';
+import { enrichBoardPosting, enrichWebPosting, fetchFundingNews, hiringPostQueries, hitToPosting, linkedinCardsToPostings, mapLimit, webJobQueries, type LinkedInCard, detectBoard, discoverJobs, fetchPageText, webSearch, detectBoardFromUrl, fetchBoard, publicOnlyFetch, ruleFit } from '@asterick/adapters';
+import { BOARD_SOURCES, DiscoveryQuerySchema, JobSourceSchema, type CompanyBoard, type DiscoveryQuery, type Job, type JobStatus, type RawPosting } from '@asterick/shared';
 import type { ExtensionBridge } from './bridge.js';
 import { RunQueue } from './run-queue.js';
 import { DATA_DIR, MEMORY_DIR, RESUME_DIR, SKILLS_DIR } from './paths.js';
@@ -46,7 +46,7 @@ const ago = (iso: string) => { const hours = Math.round((Date.now() - Date.parse
 export class Services {
   readonly memory = new MemoryStore(MEMORY_DIR);
   readonly skills = new SkillLibrary(SKILLS_DIR);
-  readonly remote = new RemoteAccess(join(DATA_DIR, 'remote.json'), Number(process.env.WEB_PORT ?? 3100));
+  readonly remote = new RemoteAccess(join(DATA_DIR, 'remote.json'), Number(process.env.ASTERICK_PORT ?? 8790));
   private lastViews = new Map<string, { at: number; image: string }>();
   /** A fresh screenshot of a specific run's tab (or the most recent agent tab) for live view. Not sent to any model: zero tokens. */
   async agentView(runId?: string): Promise<{ image: string; at: number } | null> {
@@ -75,7 +75,7 @@ export class Services {
   /** Per-chat turn queue: two quick messages must not both read the same history and overwrite each other. */
   private chatQueues = new Map<string, Promise<unknown>>();
   /** Board fetch cache: repeat searches within the TTL cost no network calls. */
-  private boardCache = new Map<string, { at: number; postings: import('@applyer/shared').RawPosting[] }>();
+  private boardCache = new Map<string, { at: number; postings: import('@asterick/shared').RawPosting[] }>();
   private boardErrors = new Map<string, { at: number; error: string }>();
   private readonly boardTtlMs = 45 * 60_000;
   private readonly boardStaleMs = 24 * 60 * 60_000;
@@ -84,7 +84,7 @@ export class Services {
   private staleServed = false;
   private refreshing = false;
   private cacheDirty: ReturnType<typeof setTimeout> | null = null;
-  private trimCached(postings: import('@applyer/shared').RawPosting[]) {
+  private trimCached(postings: import('@asterick/shared').RawPosting[]) {
     // Trim in RAM as well as on disk so warm-ups do not hold gigabytes of raw JD HTML.
     return postings.map(item => ({ ...item, description: item.description.slice(0, 2500), raw: undefined }));
   }
@@ -99,7 +99,7 @@ export class Services {
       if (Date.now() - hit.at > this.boardTtlMs) this.staleServed = true;
       return hit.postings;
     },
-    set: (key: string, postings: import('@applyer/shared').RawPosting[]) => {
+    set: (key: string, postings: import('@asterick/shared').RawPosting[]) => {
       this.boardErrors.delete(key);
       this.boardCache.set(key, { at: Date.now(), postings: this.trimCached(postings) });
       this.scheduleCacheSave();
@@ -130,21 +130,21 @@ export class Services {
     // Disk copy keeps only what a search can use after a restart: postings from the last 45 days.
     const cutoff = Date.now() - 45 * 24 * 60 * 60_000;
     const errorCutoff = Date.now() - this.boardErrorTtlMs;
-    const entries: Array<[string, { at: number; postings: import('@applyer/shared').RawPosting[]; error?: string }]> = [
-      ...[...this.boardCache.entries()].map(([key, value]): [string, { at: number; postings: import('@applyer/shared').RawPosting[] }] => [
+    const entries: Array<[string, { at: number; postings: import('@asterick/shared').RawPosting[]; error?: string }]> = [
+      ...[...this.boardCache.entries()].map(([key, value]): [string, { at: number; postings: import('@asterick/shared').RawPosting[] }] => [
         key,
         { at: value.at, postings: this.trimCached(value.postings.filter(item => !item.postedAt || Date.parse(item.postedAt) > cutoff)) },
       ]),
       ...[...this.boardErrors.entries()]
         .filter(([key, value]) => value.at > errorCutoff && !this.boardCache.has(key))
-        .map(([key, value]): [string, { at: number; postings: import('@applyer/shared').RawPosting[]; error: string }] => [key, { at: value.at, postings: [], error: value.error }]),
+        .map(([key, value]): [string, { at: number; postings: import('@asterick/shared').RawPosting[]; error: string }] => [key, { at: value.at, postings: [], error: value.error }]),
     ];
     const tmp = `${this.boardCacheFile}.tmp`;
     try { await writeFile(tmp, JSON.stringify(entries)); await rename(tmp, this.boardCacheFile); } catch { /* best effort */ }
   }
   async loadBoardCache(): Promise<number> {
     try {
-      const entries = JSON.parse(await readFile(this.boardCacheFile, 'utf8')) as Array<[string, { at: number; postings: import('@applyer/shared').RawPosting[]; error?: string }]>;
+      const entries = JSON.parse(await readFile(this.boardCacheFile, 'utf8')) as Array<[string, { at: number; postings: import('@asterick/shared').RawPosting[]; error?: string }]>;
       const now = Date.now();
       for (const [key, value] of entries) {
         if (value.error) {
@@ -719,7 +719,7 @@ Next: for a promising one, fetch_page its site/careers, add_company if it has an
         parameters: obj({ query: { type: 'string' } }, ['query']),
         run: async args => {
           const hits = await this.webSearch(String(args.query), run.id);
-          return { text: hits.slice(0, 8).map((hit, index) => `${index + 1}. ${hit.title}\n   ${hit.url}\n   ${hit.snippet.slice(0, 200)}`).join('\n') || 'No results from any free engine (open the Applyer side panel to enable browser search). Try search_jobs instead.' };
+          return { text: hits.slice(0, 8).map((hit, index) => `${index + 1}. ${hit.title}\n   ${hit.url}\n   ${hit.snippet.slice(0, 200)}`).join('\n') || 'No results from any free engine (open the Asterick side panel to enable browser search). Try search_jobs instead.' };
         },
       },
       {
@@ -768,7 +768,7 @@ Next: for a promising one, fetch_page its site/careers, add_company if it has an
         parameters: obj({ job_id: { type: 'string' }, url: { type: 'string' }, instructions: { type: 'string' } }),
         needsApproval: args => `Start the browser agent for ${String(args.job_id ?? args.url ?? 'this task')}`,
         run: async args => {
-          if (!this.bridge.connected) return { text: 'The Chrome extension is not connected. Ask the user to open the Applyer side panel.', isError: true };
+          if (!this.bridge.connected) return { text: 'The Chrome extension is not connected. Ask the user to open the Asterick side panel.', isError: true };
           const goal = String(args.instructions ?? 'Fill and submit the job application for this role using my profile.') + (args.url ? `\nURL: ${String(args.url)}` : '');
           const agentRun = await this.startBrowserAgent(goal, args.job_id ? { jobId: String(args.job_id) } : {});
           const position = this.queueState().queued.findIndex(item => item.id === agentRun.id) + 1;

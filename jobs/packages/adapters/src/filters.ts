@@ -1,4 +1,4 @@
-import type { CandidateProfile, Fit, RawPosting } from '@applyer/shared';
+import type { CandidateProfile, Fit, RawPosting } from '@asterick/shared';
 
 const SENIOR_TITLE = /\b(senior|sr\.?|staff|principal|lead|manager|director|head|architect|vp|iii|iv)\b/i;
 const NON_ENGINEERING = /\b(sales|account executive|recruiter|marketing|legal|finance|hr|designer|support specialist)\b/i;

@@ -1,8 +1,8 @@
 import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
-import { CandidateProfileSchema, CompanyBoardSchema, JobSchema, type CandidateProfile, type CompanyBoard, type Job, type RawPosting, type Fit } from '@applyer/shared';
-import { seedCompanies } from '@applyer/adapters';
+import { CandidateProfileSchema, CompanyBoardSchema, JobSchema, type CandidateProfile, type CompanyBoard, type Job, type RawPosting, type Fit } from '@asterick/shared';
+import { seedCompanies } from '@asterick/adapters';
 import { z } from 'zod';
 
 const StoreSchema = z.object({

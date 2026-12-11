@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { BridgeResponseSchema, type BrowserToolName } from '@applyer/shared';
-import type { ToolOutput } from '@applyer/ai';
+import { BridgeResponseSchema, type BrowserToolName } from '@asterick/shared';
+import type { ToolOutput } from '@asterick/ai';
 
 type Socket = { send(data: string): void; close(code?: number, reason?: string): void };
 type Pending = { resolve: (value: ToolOutput) => void; timer: ReturnType<typeof setTimeout> };
@@ -53,7 +53,7 @@ export class ExtensionBridge {
   }
 
   call(runId: string, tool: BrowserToolName, args: Record<string, unknown>, timeoutMs = 45_000): Promise<ToolOutput> {
-    if (!this.socket) return Promise.resolve({ text: 'The Applyer Chrome extension is not connected. Ask the user to open the Applyer side panel in Chrome.', isError: true });
+    if (!this.socket) return Promise.resolve({ text: 'The Asterick Chrome extension is not connected. Ask the user to open the Asterick side panel in Chrome.', isError: true });
     const id = randomUUID();
     return new Promise(resolve => {
       const timer = setTimeout(() => { this.pending.delete(id); resolve({ text: `Browser tool "${tool}" timed out after ${timeoutMs / 1000}s.`, isError: true }); }, timeoutMs);

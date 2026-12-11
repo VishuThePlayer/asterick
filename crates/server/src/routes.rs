@@ -8,8 +8,7 @@ use asterick_core::model::{GateSnapshot, Lane, Message};
 use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{
     Draft, DraftId, FeedItem, NewTask, OwnHandle, PostSummary, ReadMeter, Report, Rule, SessionId,
-    SessionSummary, Stage, StorySummary, SyncTrigger, Task, TaskEvent, TaskFilter, TaskState,
-    TimedMessage,
+    SessionSummary, Stage, SyncTrigger, Task, TaskEvent, TaskFilter, TaskState, TimedMessage,
 };
 use asterick_core::tasks::{CancelError, Runner, handlers};
 use asterick_core::xlab::checker::{self, Preview, Rehearsal};
@@ -69,6 +68,8 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/x/session", get(x_session))
         .route("/api/status", get(status))
         .route("/api/jobs/{*path}", any(crate::jobs_proxy::forward))
+        .route("/api/auth/session", get(crate::remote::session))
+        .route("/api/auth/login", post(crate::remote::login))
         .route("/api/x/feed", get(x_feed))
         .route("/api/events", get(events))
         .route("/api/tasks", get(list_tasks))
@@ -79,11 +80,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/learning/sync", get(sync_status).post(sync_now))
         .route("/api/learning/sync/settings", put(sync_settings))
         .route("/api/learning/rules", get(list_rules).post(add_rule))
-        .route(
-            "/api/learning/rules/{id}",
-            patch(update_rule).delete(delete_rule),
-        )
-        .route("/api/stories", get(list_stories))
+        .route("/api/learning/rules/{id}", patch(update_rule))
         .route("/api/me/posts", get(my_posts))
         .route("/api/me/refresh", post(refresh_my_posts))
         .route("/api/engine/next", post(engine_next))
@@ -97,7 +94,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
         )
-        .route("/api/drafts", get(list_drafts).post(create_draft))
+        .route("/api/drafts", get(list_drafts))
         .route("/api/drafts/{id}/approve", post(approve_draft))
         .route("/api/drafts/{id}/reject", post(reject_draft))
         .route("/api/drafts/{id}/publish", post(publish_draft))
@@ -110,6 +107,10 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .fallback_service(
             ServeDir::new(web_dir).fallback(ServeFile::new(web_dir.join("index.html"))),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::remote::guard,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -170,25 +171,6 @@ async fn send_message(
 
 async fn list_drafts(State(state): State<AppState>) -> Result<Json<Vec<Draft>>, ApiError> {
     Ok(Json(state.agent.store.open_drafts().await?))
-}
-
-#[derive(Deserialize)]
-struct NewDraft {
-    text: String,
-    hook_type: Option<String>,
-}
-
-async fn create_draft(
-    State(state): State<AppState>,
-    Json(body): Json<NewDraft>,
-) -> Result<Json<DraftId>, ApiError> {
-    Ok(Json(
-        state
-            .agent
-            .store
-            .create_draft(body.text, body.hook_type)
-            .await?,
-    ))
 }
 
 #[derive(Deserialize)]
@@ -393,10 +375,6 @@ async fn list_sessions(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<SessionSummary>>, ApiError> {
     Ok(Json(state.agent.store.recent_sessions(LIST_LIMIT).await?))
-}
-
-async fn list_stories(State(state): State<AppState>) -> Result<Json<Vec<StorySummary>>, ApiError> {
-    Ok(Json(state.agent.store.recent_stories(LIST_LIMIT).await?))
 }
 
 async fn my_posts(State(state): State<AppState>) -> Result<Json<Vec<PostSummary>>, ApiError> {
@@ -687,14 +665,6 @@ async fn update_rule(
         .store
         .update_rule(id, body.text, body.status)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn delete_rule(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<StatusCode, ApiError> {
-    state.agent.store.delete_rule(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

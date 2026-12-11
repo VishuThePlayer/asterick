@@ -1,4 +1,4 @@
-import type { CompanyBoard } from '@applyer/shared';
+import type { CompanyBoard } from '@asterick/shared';
 import type { FetchLike } from './public-feeds.js';
 
 type Detected = Omit<CompanyBoard, 'name' | 'tags'>;

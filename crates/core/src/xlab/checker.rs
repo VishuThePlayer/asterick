@@ -741,20 +741,11 @@ mod tests {
         .await
         .unwrap();
 
-        let (state, post, similarity) = row(
-            &store,
-            "SELECT state, post_id, similarity FROM post_attempts",
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, f64>(2)?,
-                ))
-            },
-        )
+        let (state, post) = row(&store, "SELECT state, post_id FROM post_attempts", |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
         .await;
         assert_eq!((state.as_str(), post.as_deref()), ("matched", Some("501")));
-        assert!(similarity >= 0.5, "{similarity}");
         let parent = row(
             &store,
             "SELECT reply_to_id FROM posts WHERE id = '501'",

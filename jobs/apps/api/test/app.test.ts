@@ -39,7 +39,7 @@ describe('API surface', () => {
   });
 
   it('forwards runId on GET /v1/agent/view and caches screenshots per run', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'applyer-view-'));
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-view-'));
     const calls: Array<{ runId: string; tool: string; args: Record<string, unknown> }> = [];
     const bridge = {
       connected: true,
@@ -70,7 +70,7 @@ describe('API surface', () => {
   });
 
   it('tracks queued chat turns with unique runIds in chatView and clears waiting messages on deleteChat', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'applyer-chat-q-'));
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-chat-q-'));
     const services = new Services(
       new JsonStore(join(dir, 'store.json')),
       new SettingsStore(dir, {}),
@@ -107,7 +107,7 @@ describe('API surface', () => {
         { status: 200, headers: { 'content-type': 'text/html' } },
       );
     });
-    const dir = await mkdtemp(join(tmpdir(), 'applyer-prov-'));
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-prov-'));
     const store = new JsonStore(join(dir, 'store.json'));
     const bridgeCalls: Array<{ tool: string; args: Record<string, unknown> }> = [];
     const now = Date.now();
@@ -154,7 +154,7 @@ describe('API surface', () => {
     // 1. LinkedIn-only search for 15 minutes (hours = 0.25): skips all boards and web search, keeps only 10m posting.
     const li15 = await customApp.request('/v1/discover', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-applyer': '1' },
+      headers: { 'content-type': 'application/json', 'x-asterick': '1' },
       body: JSON.stringify({ query: 'engineer', location: 'Bengaluru', since: new Date(now - 15 * 60_000).toISOString(), sources: ['linkedin'] }),
     });
     expect(li15.status).toBe(200);
@@ -167,14 +167,14 @@ describe('API surface', () => {
     // 2. LinkedIn-only search for 1 hour vs 10 hours windows.
     const li1h = await customApp.request('/v1/discover', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-applyer': '1' },
+      headers: { 'content-type': 'application/json', 'x-asterick': '1' },
       body: JSON.stringify({ query: 'engineer', location: 'Bengaluru', since: new Date(now - 60 * 60_000).toISOString(), sources: ['linkedin'] }),
     });
     expect(((await li1h.json()) as { jobs: unknown[] }).jobs).toHaveLength(2);
 
     const li10h = await customApp.request('/v1/discover', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-applyer': '1' },
+      headers: { 'content-type': 'application/json', 'x-asterick': '1' },
       body: JSON.stringify({ query: 'engineer', location: 'Bengaluru', since: new Date(now - 10 * 3_600_000).toISOString(), sources: ['linkedin'] }),
     });
     expect(((await li10h.json()) as { jobs: unknown[] }).jobs).toHaveLength(3);
@@ -187,7 +187,7 @@ describe('API surface', () => {
     // 4. POST /v1/jobs/:id/enrich populates full description on stored jobs.
     const enrichRes = await customApp.request(`/v1/jobs/${ws15[0]!.id}/enrich`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-applyer': '1' },
+      headers: { 'content-type': 'application/json', 'x-asterick': '1' },
       body: '{}',
     });
     expect(enrichRes.status).toBe(200);

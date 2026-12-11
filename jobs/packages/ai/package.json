@@ -1,5 +1,5 @@
 {
-  "name": "@applyer/ai",
+  "name": "@asterick/ai",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -10,7 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@applyer/shared": "workspace:*",
+    "@asterick/shared": "workspace:*",
     "zod": "4.3.6"
   },
   "devDependencies": {

@@ -6,6 +6,7 @@ mod error;
 mod jobs_proxy;
 mod knowledge;
 mod learning_sync;
+mod remote;
 mod replies;
 mod routes;
 mod scheduler;

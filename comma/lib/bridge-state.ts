@@ -3,7 +3,7 @@ import { browser } from 'wxt/browser';
 /** Kept separate from bridge-client so the side panel does not bundle WebSocket/tool code or Zod. */
 export type BridgeState = 'connecting' | 'connected' | 'offline' | 'replaced';
 export type BridgeStatus = { state: BridgeState; /** When it entered this state (ms). */ since: number };
-export const BRIDGE_KEY = 'applyerBridge';
+export const BRIDGE_KEY = 'commaBridge';
 
 const initial = (): BridgeStatus => ({ state: 'connecting', since: Date.now() });
 

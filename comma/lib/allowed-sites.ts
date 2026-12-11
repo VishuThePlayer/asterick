@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { isInternalTestOrUiUrl } from './agent-tabs';
+import { migrateOldKeys } from './migrate';
 import { closeSiteRequests } from './requests';
 
 // Sites where an outside caller (Asterick or another AI, through /v1/comma/call) may click and type. Only the side panel writes this list,
@@ -8,7 +9,7 @@ import { closeSiteRequests } from './requests';
 /** host -> expiry time in ms, or null for no expiry. */
 export type AllowedSites = Record<string, number | null>;
 
-export const SITES_KEY = 'applyerAllowedSites';
+export const SITES_KEY = 'commaAllowedSites';
 
 /** The host of an https URL, or '' for anything that can't be allowed. */
 export function hostOf(url: string): string {
@@ -19,6 +20,7 @@ export function hostOf(url: string): string {
 }
 
 export async function listAllowedSites(): Promise<AllowedSites> {
+  await migrateOldKeys();
   const sites = ((await browser.storage.local.get(SITES_KEY))[SITES_KEY] ?? {}) as AllowedSites;
   return Object.fromEntries(Object.entries(sites).filter(([, until]) => until === null || until > Date.now()));
 }

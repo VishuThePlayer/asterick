@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { LoopEvent } from '@applyer/ai';
+import type { LoopEvent } from '@asterick/ai';
 
 export type InteractionKind = 'approval' | 'question' | 'secret' | 'human';
 export type Interaction = { id: string; kind: InteractionKind; prompt: string; secretKind?: 'username' | 'password' | 'otp'; createdAt: string };

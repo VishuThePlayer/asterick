@@ -45,19 +45,15 @@ export const LOCAL_PRESETS: LocalPreset[] = [
   },
 ];
 
-/** Docker: the model server runs on the host machine, so this process must not try to start or stop it. */
-const localManagedOnHost = () => process.env.LOCAL_LLM_CONTROL === 'host';
-const HOST_MANAGED_MESSAGE = 'The local model runs on the host machine, outside Docker. Start or stop llama-server there; Applyer will detect it by itself.';
-export function localAvailable() { return !localManagedOnHost() && existsSync(LLAMA()); }
+export function localAvailable() { return existsSync(LLAMA()); }
 
 const run = (file: string, args: string[]) => new Promise<void>(resolve => { execFile(file, args, { windowsHide: true }, () => resolve()); });
 
 /** Stop any running llama-server (frees GPU/RAM). Only that one process name is touched. */
-export async function stopLocal() { if (localManagedOnHost()) throw new Error(HOST_MANAGED_MESSAGE); if (process.platform === 'win32') await run('taskkill', ['/f', '/im', 'llama-server.exe']); }
+export async function stopLocal() { if (process.platform === 'win32') await run('taskkill', ['/f', '/im', 'llama-server.exe']); }
 
 /** Start a preset in the background; logs go to data/llama-<id>.log. Loading from D: takes ~2–3 min. */
 export async function startLocal(presetId: string, logDir: string, guard?: (needGb: number) => Promise<{ ok: boolean; reason: string }>) {
-  if (localManagedOnHost()) throw new Error(HOST_MANAGED_MESSAGE);
   const preset = LOCAL_PRESETS.find(item => item.id === presetId);
   if (!preset) throw new Error('Unknown model preset.');
   if (guard) { const check = await guard(preset.needGb); if (!check.ok) throw new Error(check.reason); }

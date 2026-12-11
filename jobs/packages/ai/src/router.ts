@@ -32,7 +32,7 @@ export const LlmSettingsSchema = z.object({
     apiKey: z.string().default(''),
     /** Reasoning models (GLM, Qwen3...) think before answering: slower and can return empty JSON. Off = fast. */
     thinking: z.boolean().default(false),
-    /** Start a local model when Applyer starts. OFF by default: local models are heavy (a big one crashed the PC once). */
+    /** Start a local model when Asterick starts. OFF by default: local models are heavy (a big one crashed the PC once). */
     autoStart: z.boolean().default(false),
     autoStartPreset: z.string().default('glm'),
   }).default({ enabled: false, baseUrl: 'http://127.0.0.1:8080/v1', model: 'glm-4.7-flash', visionModel: '', apiKey: '', thinking: false, autoStart: false, autoStartPreset: 'glm' }),

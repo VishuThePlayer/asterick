@@ -28,7 +28,7 @@ const $=id=>document.getElementById(id);
 const radio=name=>(document.querySelector('input[name='+name+']:checked')||{}).value||'';
 let picked='';
 function report(){const file=$('resume').files[0];const state={legal:$('legal').value,preferred:$('preferred').value,email:$('email').value,resume:file?file.name:'',location:picked,website:$('website').value,authorized:radio('authorized'),sponsor:radio('sponsor'),follow:String($('follow').checked),submitted:String(!!window.sent)};
-fetch('/test/real-like-state',{method:'POST',headers:{'content-type':'application/json','x-applyer':'1'},body:JSON.stringify(state)}).catch(()=>{});}
+fetch('/test/real-like-state',{method:'POST',headers:{'content-type':'application/json','x-asterick':'1'},body:JSON.stringify(state)}).catch(()=>{});}
 $('location').addEventListener('input',()=>{picked='';const typed=$('location').value.toLowerCase();const hits=['Bengaluru, Karnataka, India','Austin, Texas, United States'].filter(p=>typed&&p.toLowerCase().includes(typed));
 $('places').innerHTML=hits.map(p=>'<div role="option">'+p+'</div>').join('');$('places').hidden=!hits.length;});
 $('places').addEventListener('mousedown',e=>{const option=e.target.closest('[role=option]');if(!option)return;e.preventDefault();picked=option.textContent;$('location').value=picked;$('places').hidden=true;report();});

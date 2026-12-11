@@ -1,7 +1,8 @@
 import { serve } from '@hono/node-server';
 import { createNodeWebSocket } from '@hono/node-ws';
-import { BridgeHelloSchema } from '@applyer/shared';
+import { BridgeHelloSchema } from '@asterick/shared';
 import { app, services } from './app.js';
+import { readEnv } from './env.js';
 
 const port = Number(process.env.PORT || 8787);
 
@@ -30,17 +31,16 @@ app.get('/v1/bridge', upgradeWebSocket(context => {
 }));
 
 const status = await services.router().then(router => router.status()).catch(error => ({ groq: String(error), local: '' }));
-console.log(`[applyer] LLM groq=${status.groq} local=${status.local}`);
+console.log(`[asterick] LLM groq=${status.groq} local=${status.local}`);
 
 // Loopback only: this API drives your browser and holds your vault.
-// Loopback by default. Docker sets HOST=0.0.0.0 and publishes the port on 127.0.0.1 only.
-const host = process.env.HOST ?? '127.0.0.1';
-const server = serve({ fetch: app.fetch, port, hostname: host }, info => console.log(`[applyer] API on http://${host}:${info.port}`));
+const host = '127.0.0.1';
+const server = serve({ fetch: app.fetch, port, hostname: host }, info => console.log(`[asterick] API on http://${host}:${info.port}`));
 injectWebSocket(server);
 
 // Protect the PC: watch RAM/commit/GPU and stop the local model + agent runs before memory runs out.
 services.watchdog.start();
-void services.restoreQueue().then(count => { if (count) console.log(`[applyer] restored ${count} queued agent run(s)`); });
+void services.restoreQueue().then(count => { if (count) console.log(`[asterick] restored ${count} queued agent run(s)`); });
 
 // Local model: never started automatically unless the user turned on "start on launch" in Settings.
 // Auto-DETECT is always on (the router probes :8080), so a model you start yourself is picked up.
@@ -60,9 +60,8 @@ const warm = () => services.refreshBoards()
 void services.loadBoardCache().then(count => {
   const age = services.cacheAgeMinutes();
   console.log(`[refresh] loaded ${count} cached boards from disk${age === null ? '' : ` (oldest ${age} min)`}`);
-  // APPLYER_WARM_ON_BOOT=0 (Docker default) skips the big scan at start so the health check passes at once.
-  if (process.env.APPLYER_NO_WARM === '1') return;
-  if (process.env.APPLYER_WARM_ON_BOOT === '0') { setInterval(() => void warm(), 40 * 60_000).unref(); return; }
+  // ASTERICK_NO_WARM=1 skips every scan, for a quick start while developing.
+  if (readEnv('NO_WARM') === '1') return;
   if (age === null || age > 40) void warm();
   setInterval(() => void warm(), 40 * 60_000).unref();
 });

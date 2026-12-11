@@ -1,4 +1,4 @@
-import type { GroqMessage } from '@applyer/ai';
+import type { GroqMessage } from '@asterick/ai';
 
 /**
  * Rules for the chat transcript kept on disk (data/memory/chats/<id>/messages.json).

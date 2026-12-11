@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { migrateOldKeys } from './migrate';
 
 /**
  * Persistent registry of tabs the agent works in (chrome.storage.local), so it survives
@@ -13,7 +14,7 @@ export type AgentTab = { key: string; tabId: number | null; url: string; title: 
 /** `current` maps an owner (a run id, or "default") to the key of the tab it is working in. */
 type Registry = { tabs: AgentTab[]; current: Record<string, string> };
 
-export const STORE_KEY = 'applyerAgentTabs';
+export const STORE_KEY = 'commaAgentTabs';
 const MAX_TABS = 25;
 const DEFAULT_OWNER = 'default';
 /** Outside callers arrive as "caller:<name>" and get their own tab; only internal calls share. */
@@ -25,11 +26,12 @@ const ADOPT_WINDOW_MS = 2 * 60_000;
 /** Which owner a run id belongs to: its own id, or the shared default for non-agent calls. */
 export const ownerOf = (runId: string) => (!runId || SHARED_RUNS.has(runId) ? DEFAULT_OWNER : runId);
 
-/** True for the Asterick web UI or a local practice page (never adopt or steer job applications here). */
+/** True for the Asterick UI (port 8790) or a local practice page (port 8787); never adopt or steer job applications here. */
 export const isInternalTestOrUiUrl = (url: string) =>
-  /^https?:\/\/(localhost|127\.0\.0\.1):(3100|8787)(\/test\/|\/?$)/i.test(url);
+  /^https?:\/\/(localhost|127\.0\.0\.1):(8790|8787)(\/test\/|\/?$)/i.test(url);
 
 async function read(): Promise<Registry> {
+  await migrateOldKeys();
   const stored = (await browser.storage.local.get(STORE_KEY))[STORE_KEY] as (Partial<Registry> & { current?: unknown; tabs?: Array<Partial<AgentTab>> }) | undefined;
   if (!stored) return { tabs: [], current: {} };
   // Older versions stored a single current key and tabs without a run.

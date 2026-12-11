@@ -3,6 +3,7 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { resetLive } from '../lib/activity';
 import { refreshAttention, watchRequests } from '../lib/attention';
 import { ensureBridge } from '../lib/bridge-client';
+import { migrateOldKeys } from '../lib/migrate';
 import { peek } from '../lib/tools';
 
 /**
@@ -12,14 +13,16 @@ import { peek } from '../lib/tools';
  */
 export default defineBackground(() => {
   void browser.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
+  // Settings kept under the old product name move to the new keys before anything reads them.
+  void migrateOldKeys().catch(() => undefined);
   void resetLive();
   watchRequests();
   ensureBridge();
   browser.runtime.onStartup.addListener(() => ensureBridge());
   browser.runtime.onInstalled.addListener(() => ensureBridge());
-  void browser.alarms.create('applyer-bridge', { periodInMinutes: 1 });
+  void browser.alarms.create('comma-bridge', { periodInMinutes: 1 });
   browser.alarms.onAlarm.addListener(alarm => {
-    if (alarm.name !== 'applyer-bridge') return;
+    if (alarm.name !== 'comma-bridge') return;
     ensureBridge();
     void refreshAttention().catch(() => undefined);
   });

@@ -1,4 +1,4 @@
-import type { CandidateProfile, CompanyBoard, DiscoveryQuery, Fit, RawPosting } from '@applyer/shared';
+import type { CandidateProfile, CompanyBoard, DiscoveryQuery, Fit, RawPosting } from '@asterick/shared';
 import { detectBoardFromUrl } from './detect.js';
 import { isAfter, matchesLocation, matchesQuery, minYearsRequired, ruleFit } from './filters.js';
 import { mapLimit } from './http.js';

@@ -1,4 +1,4 @@
-import type { CompanyBoard, RawPosting } from '@applyer/shared';
+import type { CompanyBoard, RawPosting } from '@asterick/shared';
 import { asArray, asRecord, asString, canonicalUrl, stripHtml, toIso, type UnknownRecord } from './http.js';
 import { enrichWebPosting, inferWorkMode } from './web-jobs.js';
 

@@ -1,4 +1,4 @@
-import { GroundedAnswerSchema, type GroundedAnswer } from '@applyer/shared';
+import { GroundedAnswerSchema, type GroundedAnswer } from '@asterick/shared';
 
 export type ResumeFact = { id: string; text: string; source: 'resume'; verified: boolean; inferred: false };
 export type ResumeKnowledgeBase = { sourceName: string; facts: ResumeFact[]; hints: { email?: string; phone?: string; linkedinUrl?: string } };

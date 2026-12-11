@@ -83,9 +83,8 @@ impl Store {
                         id
                     };
                     tx.execute(
-                        "INSERT INTO news_items (story_id, source, url, title, summary, points,
-                                             published_at, fetched_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        "INSERT INTO news_items (story_id, source, url, title, summary, points)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         params![
                             story_id,
                             item.source,
@@ -93,8 +92,6 @@ impl Store {
                             item.title,
                             item.summary,
                             item.points,
-                            item.published_at,
-                            item.fetched_at,
                         ],
                     )?;
                     new_items += 1;

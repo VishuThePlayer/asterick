@@ -29,7 +29,7 @@ const FORM_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Test 
 <button type="submit">Submit application</button><p id="done"></p></form>
 <script>
 const report=()=>{const s={};for(const el of document.querySelectorAll('#application input,#application select,#application textarea')){s[el.id]=el.type==='checkbox'?String(el.checked):el.type==='file'?(el.files&&el.files[0]?el.files[0].name:''):el.value;}
-fetch('/test/form-state',{method:'POST',headers:{'content-type':'application/json','x-applyer':'1'},body:JSON.stringify(s)}).catch(()=>{});};
+fetch('/test/form-state',{method:'POST',headers:{'content-type':'application/json','x-asterick':'1'},body:JSON.stringify(s)}).catch(()=>{});};
 document.addEventListener('input',report);document.addEventListener('change',report);setInterval(report,1500);
 </script></body></html>`;
 

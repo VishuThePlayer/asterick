@@ -64,16 +64,16 @@ describe('buildDomFormPlan', () => {
     const plan = await buildDomFormPlan(pageText, profile, llm);
     expect(llmCalls).toBe(1);
     expect(plan.fields).toEqual(expect.arrayContaining([
-      expect.objectContaining({ selector: '[data-applyer-ref="r1"]', value: 'Ada', kind: 'text' }),
-      expect.objectContaining({ selector: '[data-applyer-ref="r2"]', value: 'Lovelace', kind: 'text' }),
-      expect.objectContaining({ selector: '[data-applyer-ref="r3"]', value: 'ada@example.com', kind: 'text' }),
-      expect.objectContaining({ selector: '[data-applyer-ref="r4"]', value: '+919876543210', kind: 'text' }),
-      expect.objectContaining({ selector: '[data-applyer-ref="r5"]', value: 'resume', kind: 'file' }),
-      expect.objectContaining({ selector: '[data-applyer-ref="r6"]', value: 'https://linkedin.com/in/ada', kind: 'text' }),
-      expect.objectContaining({ selector: '[data-applyer-ref="r7"]', value: 'Yes', kind: 'text' }),
-      expect.objectContaining({ selector: '[data-applyer-ref="r8"]', value: 'No', kind: 'select' }),
-      expect.objectContaining({ selector: '[data-applyer-ref="r9"]', value: true, kind: 'check' }),
-      expect.objectContaining({ selector: '[data-applyer-ref="r13"]', value: 'I built backend Node.js services at Acme.', kind: 'text', source: 'llm' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r1"]', value: 'Ada', kind: 'text' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r2"]', value: 'Lovelace', kind: 'text' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r3"]', value: 'ada@example.com', kind: 'text' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r4"]', value: '+919876543210', kind: 'text' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r5"]', value: 'resume', kind: 'file' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r6"]', value: 'https://linkedin.com/in/ada', kind: 'text' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r7"]', value: 'Yes', kind: 'text' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r8"]', value: 'No', kind: 'select' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r9"]', value: true, kind: 'check' }),
+      expect.objectContaining({ selector: '[data-asterick-ref="r13"]', value: 'I built backend Node.js services at Acme.', kind: 'text', source: 'llm' }),
     ]));
     // Anti-overclaiming guard downgrades missing "Rust" tech to needsUser rather than filling automatically.
     expect(plan.needsUser).toEqual([
@@ -110,7 +110,7 @@ describe('selectBrowserTools', () => {
 
 describe('TrajectoryLog serialization', () => {
   it('allows immediate rating right after record without NOT_FOUND race', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'applyer-traj-'));
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-traj-'));
     const log = new TrajectoryLog(join(dir, 'trajectories.jsonl'));
     const slowRecord = log.record({ id: 'run-1', kind: 'chat', outcome: 'unknown', model: 'test', system: 'sys', messages: [], tools: [] });
     const rate = log.rate('run-1', 'good', 'clean');

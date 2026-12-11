@@ -141,12 +141,11 @@ impl Agent {
                 }
                 ChatEvent::ToolCall(call) => calls.push(call),
                 ChatEvent::Done { finish, usage } => {
-                    if let Some(usage) = usage {
-                        self.store.record_usage(session, usage).await?;
-                        if let Some(first) = first_delta {
-                            generated.tokens += usage.completion_tokens;
-                            generated.seconds += first.elapsed().as_secs_f64();
-                        }
+                    if let Some(usage) = usage
+                        && let Some(first) = first_delta
+                    {
+                        generated.tokens += usage.completion_tokens;
+                        generated.seconds += first.elapsed().as_secs_f64();
                     }
                     if finish == FinishReason::Length {
                         return Err(AgentError::OutputTruncated);

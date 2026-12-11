@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use asterick_core::bridge::BridgeClient;
@@ -56,6 +56,10 @@ struct App {
 
 /// An in-memory store with one fresh post by `xenovacom` that has 2 replies, so no thread is read.
 async fn test_app() -> App {
+    test_app_with_jobs("http://127.0.0.1:9").await
+}
+
+async fn test_app_with_jobs(jobs_url: &str) -> App {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = Config::load(&root.join("asterick.toml")).unwrap();
     let store = Store::open_in_memory().unwrap();
@@ -133,7 +137,7 @@ async fn test_app() -> App {
             bridge,
             http,
             model_url: "http://127.0.0.1:9/v1".into(),
-            jobs_url: "http://127.0.0.1:9".into(),
+            jobs_url: jobs_url.into(),
             checker,
             sync,
             monitor,
@@ -210,4 +214,213 @@ async fn a_suggestion_finishes_after_the_client_is_gone_and_is_there_when_the_pa
     let tasks = get(&app, "/api/tasks?kind=reply.suggest&owner=candidate:77").await;
     assert_eq!(tasks.as_array().unwrap().len(), 2);
     assert_eq!(app.model.calls.load(Ordering::SeqCst), 1);
+}
+
+/// A stand-in for the job engine: it knows one pairing code and one session token, and counts the
+/// calls that reach a route a phone must never reach.
+struct Engine {
+    running: AtomicBool,
+    forbidden_calls: AtomicUsize,
+}
+
+async fn engine_stub(running: bool) -> (String, Arc<Engine>) {
+    use axum::Json;
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::routing::{any, get, post};
+
+    let engine = Arc::new(Engine {
+        running: AtomicBool::new(running),
+        forbidden_calls: AtomicUsize::new(0),
+    });
+    let router = axum::Router::new()
+        .route(
+            "/remote/verify",
+            post(
+                |State(engine): State<Arc<Engine>>, Json(body): Json<Value>| async move {
+                    Json(json!({
+                        "running": engine.running.load(Ordering::SeqCst),
+                        "valid": body["token"] == "paired-phone",
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/remote/exchange",
+            post(|Json(body): Json<Value>| async move {
+                if body["code"] == "ABCD2345" {
+                    (StatusCode::OK, Json(json!({ "token": "paired-phone" })))
+                } else {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "message": "Wrong code." })),
+                    )
+                }
+            }),
+        )
+        .route("/runs", get(|| async { Json(json!({ "runs": [] })) }))
+        .route(
+            "/{*anything}",
+            any(|State(engine): State<Arc<Engine>>| async move {
+                engine.forbidden_calls.fetch_add(1, Ordering::SeqCst);
+                "reached"
+            }),
+        )
+        .with_state(engine.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (url, engine)
+}
+
+/// What the tunnel adds to every request it forwards.
+fn through_tunnel(
+    request: reqwest::RequestBuilder,
+    cookie: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let request = request
+        .header("cf-connecting-ip", "203.0.113.7")
+        .header("cf-ray", "8a1b2c3d4e5f-BOM");
+    match cookie {
+        Some(token) => request.header("cookie", format!("asterick_session={token}")),
+        None => request,
+    }
+}
+
+#[tokio::test]
+async fn a_phone_needs_the_pairing_session_and_is_kept_out_of_the_laptop_only_areas() {
+    let (jobs, engine) = engine_stub(true).await;
+    let app = test_app_with_jobs(&jobs).await;
+    let client = reqwest::Client::new();
+    let url = |path: &str| format!("{}{path}", app.base);
+
+    // From this machine nothing changes: no cookie, and the whole API is open.
+    let local = client.get(url("/api/jobs/runs")).send().await.unwrap();
+    assert_eq!(local.status(), 200);
+    let local = client.get(url("/api/jobs/vault")).send().await.unwrap();
+    assert_eq!(local.status(), 200);
+    assert_eq!(engine.forbidden_calls.swap(0, Ordering::SeqCst), 1);
+
+    // Through the tunnel without a session, or with a wrong one: not signed in.
+    for cookie in [None, Some("stolen")] {
+        let phone = through_tunnel(client.get(url("/api/jobs/runs")), cookie);
+        assert_eq!(phone.send().await.unwrap().status(), 401);
+        let phone = through_tunnel(client.get(url("/api/drafts")), cookie);
+        assert_eq!(phone.send().await.unwrap().status(), 401);
+    }
+
+    // Paired, a phone reads its runs.
+    let phone = through_tunnel(client.get(url("/api/jobs/runs")), Some("paired-phone"));
+    assert_eq!(phone.send().await.unwrap().status(), 200);
+
+    // Paired, it still cannot reach Comma, the model, the vault, system or settings writes, or
+    // the tunnel's own controls. None of these requests gets as far as the job engine.
+    for (method, path) in [
+        ("POST", "/api/jobs/comma/call"),
+        ("POST", "/api/jobs/local/start"),
+        ("POST", "/api/jobs/local/stop"),
+        ("GET", "/api/jobs/vault"),
+        ("DELETE", "/api/jobs/vault/example.com"),
+        ("GET", "/api/jobs/system/resources"),
+        ("PUT", "/api/jobs/settings"),
+        ("POST", "/api/jobs/remote/start"),
+        ("POST", "/api/jobs/remote/stop"),
+        ("POST", "/api/jobs/remote/revoke"),
+        ("GET", "/api/jobs/remote/status"),
+        ("POST", "/api/jobs/remote/exchange"),
+        ("POST", "/api/jobs/extension/reload"),
+        ("GET", "/api/jobs/test/form"),
+        ("GET", "/api/system"),
+        ("GET", "/api/system/stream"),
+        ("POST", "/api/sessions"),
+        ("GET", "/api/learning/rules"),
+    ] {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let phone = through_tunnel(
+            client.request(method.clone(), url(path)),
+            Some("paired-phone"),
+        );
+        let response = phone.send().await.unwrap();
+        assert_eq!(response.status(), 403, "{method} {path}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "LOCAL_ONLY", "{method} {path}");
+    }
+    assert_eq!(engine.forbidden_calls.load(Ordering::SeqCst), 0);
+
+    // The queue and the fresh posts are the phone's to work.
+    let phone = through_tunnel(client.get(url("/api/drafts")), Some("paired-phone"));
+    assert_eq!(phone.send().await.unwrap().status(), 200);
+    let phone = through_tunnel(
+        client.get(url("/api/replies/candidates")),
+        Some("paired-phone"),
+    );
+    assert_eq!(phone.send().await.unwrap().status(), 200);
+
+    // The app itself loads without a session, so the pairing screen can be shown.
+    let page = through_tunnel(client.get(url("/")), None)
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(page.status(), 401);
+    assert_ne!(page.status(), 403);
+
+    // Phone access turned off on the laptop: even a paired phone is shut out.
+    engine.running.store(false, Ordering::SeqCst);
+    let phone = through_tunnel(client.get(url("/api/jobs/runs")), Some("paired-phone"));
+    let response = phone.send().await.unwrap();
+    assert_eq!(response.status(), 403);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["code"],
+        "REMOTE_OFF"
+    );
+}
+
+#[tokio::test]
+async fn the_pairing_code_is_exchanged_for_a_cookie() {
+    let (jobs, _engine) = engine_stub(true).await;
+    let app = test_app_with_jobs(&jobs).await;
+    let client = reqwest::Client::new();
+    let login = |code: &str| {
+        through_tunnel(client.post(format!("{}/api/auth/login", app.base)), None)
+            .json(&json!({ "code": code }))
+    };
+
+    let wrong = login("NOPE").send().await.unwrap();
+    assert_eq!(wrong.status(), 401);
+    assert!(wrong.headers().get("set-cookie").is_none());
+
+    let right = login("ABCD2345").send().await.unwrap();
+    assert_eq!(right.status(), 200);
+    let cookie = right.headers()["set-cookie"].to_str().unwrap();
+    assert!(
+        cookie.starts_with("asterick_session=paired-phone;"),
+        "{cookie}"
+    );
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+
+    let session = |cookie: Option<&str>| {
+        through_tunnel(client.get(format!("{}/api/auth/session", app.base)), cookie)
+    };
+    let before: Value = session(None).send().await.unwrap().json().await.unwrap();
+    assert_eq!(before, json!({ "remote": true, "authed": false }));
+    let after: Value = session(Some("paired-phone"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after, json!({ "remote": true, "authed": true }));
+    let laptop = get(&app, "/api/auth/session").await;
+    assert_eq!(laptop, json!({ "remote": false, "authed": true }));
+}
+
+#[tokio::test]
+async fn phone_access_is_closed_when_the_job_engine_is_down() {
+    let app = test_app().await;
+    let phone = through_tunnel(
+        reqwest::Client::new().get(format!("{}/api/drafts", app.base)),
+        Some("paired-phone"),
+    );
+    assert_eq!(phone.send().await.unwrap().status(), 503);
 }

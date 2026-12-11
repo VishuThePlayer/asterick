@@ -1,4 +1,4 @@
-import type { CompanyBoard } from '@applyer/shared';
+import type { CompanyBoard } from '@asterick/shared';
 import indiaBoards from './companies.india.json' with { type: 'json' };
 
 /**
