@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::json;
 use url::Url;
 
-use crate::bridge::{BridgeClient, BridgeError};
+use crate::bridge::{BridgeClient, BridgeError, XRead};
+use crate::store::ReadPurpose;
 use crate::xlab::Timeline;
 
 const SUMMARY_CHARS: usize = 500;
@@ -94,12 +94,9 @@ async fn get(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, reqwest::Erro
 
 /// Original posts from an X page become news items: the post is both headline and source text.
 async fn fetch_x(bridge: &BridgeClient, source: &Source) -> Result<Vec<NewsItem>, FetchError> {
-    let timeline: Timeline = bridge
-        .call(
-            "x_read_timeline",
-            // Only the newest posts matter for news: no scrolling lets Comma read the page without a tab.
-            json!({ "url": source.url, "scrolls": 0 }),
-        )
+    // Only the newest posts matter for news: no scrolling lets Comma read the page without a tab.
+    let timeline = bridge
+        .read_timeline(XRead::scheduled(ReadPurpose::News), &source.url, 0, false)
         .await?;
     if timeline.stopped_by_wall {
         return Err(FetchError::XWall);

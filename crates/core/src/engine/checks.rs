@@ -34,6 +34,19 @@ const BANNED: &[&str] = &[
     "nope",
 ];
 
+/// Phrases that beg for engagement. Strangers mute these, so they are a hard gate in code.
+const BAIT: &[&str] = &[
+    "agree?",
+    "thoughts?",
+    "who else",
+    "rt if",
+    "like if",
+    "follow for",
+    "drop a comment",
+    "drop a like",
+    "comment below",
+];
+
 /// Speakers a "Name: …" line may use without the source naming them: the author and groups he
 /// can joke about. Anyone else must appear in the source; invented quotes are misinformation.
 const SELF_AND_GROUPS: &[&str] = &[
@@ -108,6 +121,7 @@ pub enum Rejection {
     Empty,
     TooLong(usize),
     Banned(&'static str),
+    Bait(&'static str),
     Hashtag,
     Emoji,
     Link,
@@ -125,6 +139,7 @@ impl std::fmt::Display for Rejection {
             Self::Empty => f.write_str("empty"),
             Self::TooLong(length) => write!(f, "{length} characters, limit {MAX_CHARS}"),
             Self::Banned(phrase) => write!(f, "uses the cliché \"{phrase}\""),
+            Self::Bait(phrase) => write!(f, "begs for engagement with \"{phrase}\""),
             Self::Hashtag => f.write_str("has a hashtag"),
             Self::Emoji => f.write_str("has an emoji"),
             Self::Link => f.write_str("has a link (links go in a reply)"),
@@ -200,6 +215,9 @@ pub fn check_style(text: &str) -> Result<(), Rejection> {
     let lower = trimmed.to_lowercase();
     if let Some(phrase) = BANNED.iter().find(|phrase| lower.contains(*phrase)) {
         return Err(Rejection::Banned(phrase));
+    }
+    if let Some(phrase) = BAIT.iter().find(|phrase| lower.contains(*phrase)) {
+        return Err(Rejection::Bait(phrase));
     }
     if has_hashtag(trimmed) {
         return Err(Rejection::Hashtag);
@@ -407,6 +425,25 @@ mod tests {
                     your personal brand. Stop focusing on \"building a brand\" and start focusing on \
                     \"building a community.\" The brand comes from the community. 🚀";
         assert!(check(slop, &[], SOURCE, "").is_err());
+    }
+
+    #[test]
+    fn engagement_bait_is_rejected() {
+        for post in [
+            "cursor now writes tests for you. agree?",
+            "Thoughts?\n\nclaude shipped 49.7 days of uptime",
+            "who else is still on macOS 26.2",
+            "RT if your mac died after 49.7 days",
+        ] {
+            assert!(
+                matches!(check_style(post), Err(Rejection::Bait(_))),
+                "{post}"
+            );
+        }
+        assert_eq!(
+            check_style("the tcp bug needs 49.7 days to show up"),
+            Ok(())
+        );
     }
 
     #[test]

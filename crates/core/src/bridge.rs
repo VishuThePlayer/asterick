@@ -6,8 +6,11 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio::time::Instant;
+
+use crate::store::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose, Store};
+use crate::xlab::Timeline;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BridgeError {
@@ -17,6 +20,8 @@ pub enum BridgeError {
     Tool(String),
     #[error("unexpected browser tool output: {0}")]
     Decode(#[from] serde_json::Error),
+    #[error("{0}")]
+    OverBudget(String),
 }
 
 #[derive(Deserialize)]
@@ -34,6 +39,47 @@ const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// The extension spaces X reads 30 s apart; a little slack avoids queueing there.
 const X_READ_SPACING: Duration = Duration::from_secs(32);
 
+/// Reads nobody pressed a button for stop at this many in 24 hours, so they cannot use up what
+/// the user's own reads need.
+const SCHEDULED_READS_PER_DAY: u32 = 70;
+/// No X read at all, whoever asked, past this many in 24 hours.
+pub const READS_PER_DAY: u32 = 85;
+
+/// Why an X read is made and who asked for it. Reads the user asked for go ahead of scheduled
+/// ones and may use the budget they leave.
+#[derive(Debug, Clone, Copy)]
+pub struct XRead {
+    pub purpose: ReadPurpose,
+    pub by_user: bool,
+}
+
+impl XRead {
+    #[must_use]
+    pub fn scheduled(purpose: ReadPurpose) -> Self {
+        Self {
+            purpose,
+            by_user: false,
+        }
+    }
+
+    #[must_use]
+    pub fn by_user(purpose: ReadPurpose) -> Self {
+        Self {
+            purpose,
+            by_user: true,
+        }
+    }
+}
+
+/// Counts a user read from the moment it is asked for until it is answered.
+struct WaitingUser(Arc<watch::Sender<usize>>);
+
+impl Drop for WaitingUser {
+    fn drop(&mut self) {
+        self.0.send_modify(|waiting| *waiting -= 1);
+    }
+}
+
 /// A named caller of Comma. Each name gets its own browser tab, and Comma runs one call at a
 /// time per name, so two callers never move each other's page.
 #[derive(Clone)]
@@ -43,6 +89,10 @@ pub struct BridgeClient {
     client: &'static str,
     /// When the last X read was sent. Shared by every clone, so all callers take turns.
     last_x_read: Arc<Mutex<Option<Instant>>>,
+    /// How many reads the user asked for are not answered yet.
+    waiting_users: Arc<watch::Sender<usize>>,
+    /// Where every X read is recorded and counted. Without one, reads are not limited.
+    ledger: Option<Store>,
 }
 
 impl BridgeClient {
@@ -52,6 +102,17 @@ impl BridgeClient {
             endpoint: endpoint.into(),
             client: "asterick",
             last_x_read: Arc::new(Mutex::new(None)),
+            waiting_users: Arc::new(watch::channel(0).0),
+            ledger: None,
+        }
+    }
+
+    /// Records and limits every X read made through this client and its clones.
+    #[must_use]
+    pub fn with_ledger(self, ledger: Store) -> Self {
+        Self {
+            ledger: Some(ledger),
+            ..self
         }
     }
 
@@ -80,6 +141,95 @@ impl BridgeClient {
                 .await
                 .is_ok_and(|reply| !reply.is_error),
             Err(_) => false,
+        }
+    }
+
+    /// Reads an X page. Every X read goes through here: it is counted against the daily budget
+    /// and recorded, and a scheduled read waits while one the user asked for is waiting.
+    pub async fn read_timeline(
+        &self,
+        read: XRead,
+        url: &str,
+        scrolls: u8,
+        fast_only: bool,
+    ) -> Result<Timeline, BridgeError> {
+        let _waiting = if read.by_user {
+            self.waiting_users.send_modify(|waiting| *waiting += 1);
+            Some(WaitingUser(Arc::clone(&self.waiting_users)))
+        } else {
+            self.yield_to_users().await;
+            None
+        };
+        if let Some(refusal) = self.refusal(read).await {
+            self.record(read, url, None, 0, ReadOutcome::OverBudget)
+                .await;
+            return Err(BridgeError::OverBudget(refusal));
+        }
+        let result: Result<Timeline, BridgeError> = self
+            .call(
+                "x_read_timeline",
+                json!({ "url": url, "scrolls": scrolls, "fast_only": fast_only }),
+            )
+            .await;
+        let (via, posts) = result.as_ref().map_or((None, 0), |timeline| {
+            (timeline.via.as_deref(), timeline.posts.len())
+        });
+        self.record(read, url, via, posts, outcome_of(&result, fast_only))
+            .await;
+        result
+    }
+
+    /// Returns once no read the user asked for is waiting.
+    async fn yield_to_users(&self) {
+        let mut waiting = self.waiting_users.subscribe();
+        // The sender lives in `self`, so it cannot close while this waits.
+        let _ = waiting.wait_for(|waiting| *waiting == 0).await;
+    }
+
+    /// Why this read must not be made, or `None` when the budget allows it.
+    async fn refusal(&self, read: XRead) -> Option<String> {
+        let ledger = self.ledger.as_ref()?;
+        let ReadMeter {
+            total, scheduled, ..
+        } = match ledger.x_read_meter().await {
+            Ok(meter) => meter,
+            Err(error) => {
+                tracing::warn!(%error, "cannot count X reads; reading anyway");
+                return None;
+            }
+        };
+        if total >= READS_PER_DAY {
+            Some(format!(
+                "X read limit reached: {total} reads in the last 24 hours, the most Asterick makes. Try again later."
+            ))
+        } else if !read.by_user && scheduled >= SCHEDULED_READS_PER_DAY {
+            Some(format!(
+                "scheduled X reads paused: {scheduled} in the last 24 hours; the rest is kept for reads you ask for"
+            ))
+        } else {
+            None
+        }
+    }
+
+    async fn record(
+        &self,
+        read: XRead,
+        url: &str,
+        via: Option<&str>,
+        posts: usize,
+        outcome: ReadOutcome,
+    ) {
+        let Some(ledger) = &self.ledger else { return };
+        let entry = ReadLog {
+            purpose: read.purpose,
+            by_user: read.by_user,
+            url: url.to_owned(),
+            via: via.map(str::to_owned),
+            posts,
+            outcome,
+        };
+        if let Err(error) = ledger.log_x_read(entry).await {
+            tracing::warn!(%error, "cannot record an X read");
         }
     }
 
@@ -123,5 +273,170 @@ impl BridgeClient {
             return Err(BridgeError::Tool(reply.text));
         }
         Ok(reply.text)
+    }
+}
+
+/// How a read ended, for the ledger.
+fn outcome_of(result: &Result<Timeline, BridgeError>, fast_only: bool) -> ReadOutcome {
+    match result {
+        Ok(timeline) if timeline.stopped_by_wall => ReadOutcome::Wall,
+        Ok(_) => ReadOutcome::Ok,
+        Err(BridgeError::Transport(_)) => ReadOutcome::BridgeDown,
+        Err(BridgeError::Tool(text)) if text.starts_with("Too many X reads") => ReadOutcome::Busy,
+        Err(BridgeError::Tool(text)) if text.contains("login") => ReadOutcome::Wall,
+        Err(BridgeError::Tool(_)) if fast_only => ReadOutcome::NoFastPath,
+        Err(BridgeError::Tool(_) | BridgeError::Decode(_)) => ReadOutcome::Error,
+        Err(BridgeError::OverBudget(_)) => ReadOutcome::OverBudget,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    const TIMELINE: &str = r#"{"captured_at":"2026-12-10T08:00:00Z","profile_followers":null,
+        "stopped_by_wall":false,"via":"html","posts":[]}"#;
+
+    async fn extension(text: &str, is_error: bool) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "text": text, "isError": is_error })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn log(store: &Store, by_user: bool, count: u32) {
+        for _ in 0..count {
+            store
+                .log_x_read(ReadLog {
+                    purpose: ReadPurpose::News,
+                    by_user,
+                    url: "https://x.com/a".into(),
+                    via: Some("html".into()),
+                    posts: 1,
+                    outcome: ReadOutcome::Ok,
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    fn client(server: &MockServer, store: &Store) -> BridgeClient {
+        BridgeClient::new(reqwest::Client::new(), server.uri()).with_ledger(store.clone())
+    }
+
+    #[tokio::test]
+    async fn every_read_lands_in_the_ledger() {
+        let server = extension(TIMELINE, false).await;
+        let store = Store::open_in_memory().unwrap();
+        let bridge = client(&server, &store);
+        bridge
+            .read_timeline(
+                XRead::scheduled(ReadPurpose::News),
+                "https://x.com/a",
+                0,
+                false,
+            )
+            .await
+            .unwrap();
+        let meter = store.x_read_meter().await.unwrap();
+        assert_eq!((meter.total, meter.scheduled, meter.in_tab), (1, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_login_wall_is_recorded_as_a_wall() {
+        let server = extension("X showed a login wall", true).await;
+        let store = Store::open_in_memory().unwrap();
+        let bridge = client(&server, &store);
+        let read = bridge
+            .read_timeline(
+                XRead::scheduled(ReadPurpose::News),
+                "https://x.com/a",
+                0,
+                false,
+            )
+            .await;
+        assert!(matches!(read, Err(BridgeError::Tool(_))));
+        assert_eq!(store.x_read_meter().await.unwrap().walls, 1);
+    }
+
+    #[tokio::test]
+    async fn scheduled_reads_stop_at_70_but_the_users_do_not() {
+        let server = extension(TIMELINE, false).await;
+        let store = Store::open_in_memory().unwrap();
+        log(&store, false, SCHEDULED_READS_PER_DAY).await;
+        let bridge = client(&server, &store);
+
+        let scheduled = bridge
+            .read_timeline(
+                XRead::scheduled(ReadPurpose::News),
+                "https://x.com/a",
+                0,
+                false,
+            )
+            .await;
+        assert!(matches!(scheduled, Err(BridgeError::OverBudget(_))));
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+        bridge
+            .read_timeline(
+                XRead::by_user(ReadPurpose::Verify),
+                "https://x.com/me",
+                1,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_read_past_85_in_a_day() {
+        let server = extension(TIMELINE, false).await;
+        let store = Store::open_in_memory().unwrap();
+        log(&store, false, SCHEDULED_READS_PER_DAY).await;
+        log(&store, true, READS_PER_DAY - SCHEDULED_READS_PER_DAY).await;
+        let bridge = client(&server, &store);
+        let read = bridge
+            .read_timeline(
+                XRead::by_user(ReadPurpose::ReplyThread),
+                "https://x.com/a/status/1",
+                1,
+                false,
+            )
+            .await;
+        let Err(BridgeError::OverBudget(message)) = read else {
+            panic!("the read was not refused");
+        };
+        assert!(message.contains("85"), "{message}");
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_read_steps_aside_for_a_waiting_user_read() {
+        let bridge = BridgeClient::new(reqwest::Client::new(), "http://127.0.0.1:1");
+        bridge.waiting_users.send_modify(|waiting| *waiting += 1);
+        let waiting = WaitingUser(Arc::clone(&bridge.waiting_users));
+
+        let mut scheduled = std::pin::pin!(bridge.yield_to_users());
+        let early = tokio::time::timeout(Duration::from_millis(50), &mut scheduled).await;
+        assert!(
+            early.is_err(),
+            "the scheduled read went ahead of the user's"
+        );
+
+        drop(waiting);
+        tokio::time::timeout(Duration::from_secs(1), scheduled)
+            .await
+            .unwrap();
     }
 }

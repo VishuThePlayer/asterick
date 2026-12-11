@@ -52,7 +52,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
 | X reads | one every 30 s across all callers | `comma/lib/tools.ts` |
 | Apply runs | 2 in parallel by default (1 to 4), 40 steps each | `jobs/apps/api/src/settings.ts` |
 | Watchdog | stops the model at 98 °C, under 2.5 GB free RAM, or under 3 GB commit headroom | `jobs/apps/api/src/watchdog.ts` |
-| Database | SQLite in WAL mode, 13 migrations, one connection | `crates/core/src/store` |
+| Database | SQLite in WAL mode, 15 migrations, one connection | `crates/core/src/store` |
 
 ## Architecture
 
@@ -141,7 +141,7 @@ These are enforced in code, not in settings.
 
 | Loop | Default | What it does | Code |
 |---|---|---|---|
-| News ingest | checks every 60 s; each source has its own interval | Fetches RSS and Atom, the Hacker News front page, and X pages through Comma. A failed source retries after 5 minutes | `scheduler::ingest_loop`, `crates/core/src/engine/news.rs` |
+| News ingest | checks every 60 s; each source has its own interval | Fetches RSS and Atom, the Hacker News front page, and X pages through Comma. A failed source retries after 5 minutes, except after an X wall or a spent read budget, when it waits its full interval | `scheduler::ingest_loop`, `crates/core/src/engine/news.rs` |
 | Engine | every 45 minutes | Expires stale drafts, then drafts the best unhandled story on the background lane. Skips its first tick so a restart does not start generating | `scheduler::engine_loop` |
 | Own profile | every 6 hours | Reads `x.com/<handle>` and `/with_replies` with 3 scrolls each and stores a metric snapshot per post | `scheduler::own_posts_loop`, `crates/core/src/xlab/mod.rs` |
 | Learning | every 30 minutes | Refreshes statistics lessons, then reviews new decisions | `crates/server/src/learning_sync.rs` |
@@ -163,6 +163,8 @@ Routes, all in `crates/server/src/routes.rs`:
 | `/api/drafts/{id}/publish` | POST | Returns the X intent link for an approved draft; `mode` is `post`, `reply` or `quote` |
 | `/api/engine/next` | POST | Draft the best unhandled story now (user lane) |
 | `/api/engine/stories/{id}` | POST | Draft one story now (user lane) |
+| `/api/engine/stories/{id}/quote` | POST | Draft quotes of a story that is an X post (user lane); 422 for any other story. Nothing is sent: the user picks Quote in the Queue |
+| `/api/x/report` | GET | Counts and medians of own posts' 24 h views, raw score and views pairs of posted drafts (2 h and 24 h), and the X read meter |
 | `/api/replies/suggest` | POST | Reply options for a post URL (user lane) |
 | `/api/me/posts`, `/api/me/refresh` | GET, POST | Your posts with latest metrics; re-read your profile once |
 | `/api/learning/rules`, `/api/learning/rules/{id}` | GET, POST, PATCH, DELETE | Learned rules |
@@ -324,12 +326,13 @@ Each stage, with its file under `crates/core/src/engine/`:
 | Rank | `rank.rs` | Plain arithmetic. `(3·coverage + 2·log10(points+1) + 2.5·niche + 5·tools) × freshness` | Freshness halves every 12 h; niche counts up to 3, tools up to 2 |
 | Material | `material.rs` | Up to 6 items' headlines and summaries, plus up to 3,000 characters of the first article. An X post is its own article | Article fetch timeout 15 s; paragraphs under 60 characters are dropped |
 | Write | `write.rs`, `prompts/writer.md` | One JSON call returns an angle and 4 posts, or a skip with a reason. Formats: reaction, contrast, discovery, take, recognition, question | 2,600 tokens, 2 attempts |
-| Checks | `checks.rs` | 280 characters; banned phrases; no hashtags, emoji or links; no lecture-style advice; no restated punchline; one concrete detail shared with the source; no unsourced superlative, speaker or number | No model |
-| Review | `review.rs`, `prompts/reviewer.md` | Scores hook, specificity, context, voice, replyability, grounding and media, and suggests one fix. Total is `0.25·hook + 0.25·replyability + 0.20·context + 0.15·voice + 0.15·specificity` | 900 tokens |
+| Checks | `checks.rs` | 280 characters; banned phrases; engagement bait ("agree?", "thoughts?", "who else", "rt if", "like if", "follow for", "drop a", "comment below"); no hashtags, emoji or links; no lecture-style advice; no restated punchline; one concrete detail shared with the source; no unsourced superlative, speaker or number | No model |
+| Review | `review.rs`, `prompts/reviewer.md` | Scores hook, specificity, context, voice, shareability, replyability, grounding, risk and media, and suggests one fix. Total is `0.25·hook + 0.25·max(shareability, replyability) + 0.20·context + 0.15·voice + 0.15·specificity`: a post has to be sendable or answerable, not both. Risk (higher is worse) is not in the total and drops nothing; at 6 or more the draft card shows "may read as bait". All scores are kept in `drafts.scores` | 1,000 tokens |
 | Retry | `pipeline.rs` | If nothing reaches 6.5, a second round is told exactly why the first failed | 2 rounds |
 | Revise | `write.rs`, `prompts/revise.md` | The reviewer's fix is applied once to the best draft if it scored under 8.5. A revision that breaks a house rule is discarded | 600 tokens |
 | Verify | `verify.rs`, `prompts/verify.md` | The model lists each factual claim with an exact quote. Code checks that the quote is at least 12 characters and really is in the source. A draft that cannot be verified is not stored | 900 tokens |
 | Media | `media.rs`, `prompts/media.md`, `prompts/gifs.tsv` | A GIF is possible only for a setup of 120 characters or fewer that ends in a colon. It must be on the curated list and rated 8 or more; if none fits, the draft is dropped, because the setup is half a joke | 200 tokens |
+| Copies | `dedupe.rs` | A draft that shares 6 consecutive words with a stored post from the last 30 days, or with the X post it answers, is dropped and the post is logged | No model |
 | Store | `../store/engine.rs` | Saved as `proposed` with score, review note and media; a `draft` item joins the stream | Best 2 per story |
 
 Each model call's result is stored before the next one starts, so a crash loses at most the call in flight. A story whose output the model cannot get right is marked processed with the error, so it is not picked again on every run.
@@ -369,7 +372,13 @@ The routes behind these transitions are `POST /api/drafts/{id}/approve`, `/rejec
 4. One model call (700 tokens, `prompts/reply.md`) returns suggestions. Each passes `check_style`, the same house rules without the source checks.
 5. Each kept suggestion gets a prefilled `https://x.com/intent/post?in_reply_to=…` link and is saved to `reply_suggestions`.
 
+A suggestion that shares 6 consecutive words with a stored post or with the post it answers is rejected before the style check.
+
 When your profile is read later, a reply whose first 40 characters match a suggestion under the same parent is linked to it, so replies get measured against their suggestions.
+
+### X read budget
+
+Every X read goes through `BridgeClient::read_timeline` and is a row in `x_reads` (purpose, who asked, URL, `html` or `page`, posts, outcome). Reads nobody asked for (news, own profile) stop at 70 in a rolling 24 hours; nothing is read past 85, and a refused read says so instead of queueing. A scheduled read waits while one the user asked for (Suggest replies, post verification, Refresh, the chat tool) is waiting. The 30 s spacing itself cannot be jumped. Comma's own spacing and limits are unchanged.
 
 ### Learning
 
@@ -627,7 +636,7 @@ stateDiagram-v2
 
 ## Data
 
-Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 13 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
+Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 15 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
 
 ```mermaid
 erDiagram
@@ -878,7 +887,7 @@ crates/
     src/engine/          news, rank, material, write, checks, review, verify, media, reply, learn
     src/xlab/            profile reads, state brief, publish intent
     src/store/           SQLite: sessions, news, drafts, feed, learning, stats, sync
-    migrations/          0001 to 0013
+    migrations/          0001 to 0015
     prompts/             writer, reviewer, revise, verify, media, reply, learn, x_manager, profile, gifs.tsv
   server/
     src/main.rs          wiring: config, store, loops, agents, router

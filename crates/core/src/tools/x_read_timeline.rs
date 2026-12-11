@@ -3,10 +3,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Tool, ToolError, ToolOutput};
-use crate::bridge::BridgeClient;
+use crate::bridge::{BridgeClient, XRead};
 use crate::model::ToolSpec;
-use crate::store::Store;
-use crate::xlab::Timeline;
+use crate::store::{ReadPurpose, Store};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,11 +47,13 @@ impl Tool for XReadTimeline {
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {
         let Arguments { url, scrolls } = serde_json::from_value(arguments)?;
-        let timeline: Timeline = self
+        let timeline = self
             .bridge
-            .call(
-                "x_read_timeline",
-                json!({ "url": url, "scrolls": scrolls.clamp(1, 10) }),
+            .read_timeline(
+                XRead::by_user(ReadPurpose::Chat),
+                &url,
+                scrolls.clamp(1, 10),
+                false,
             )
             .await?;
         let seen = timeline.posts.len();

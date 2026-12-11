@@ -2,13 +2,13 @@
 
 use std::fmt::Write as _;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::write::{Version, WriteError, complete_json};
 use crate::model::{self, Message, ModelClient};
 
 const REVIEWER: &str = include_str!("../../prompts/reviewer.md");
-const REVIEWER_TOKENS: u32 = 900;
+const REVIEWER_TOKENS: u32 = 1_000;
 /// Below this a draft is dropped whatever its other scores: invented facts are never worth it.
 const GROUNDING_GATE: u8 = 7;
 const SPECIFICITY_GATE: u8 = 5;
@@ -17,22 +17,34 @@ const CONTEXT_GATE: u8 = 6;
 /// Media is kept only when the reviewer calls it a banger; otherwise the post goes out as text.
 pub const MEDIA_GATE: u8 = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// A draft at or above this risk is flagged on its card as likely to read as bait. It is advice:
+/// a local model scoring its own output is not calibrated enough to delete drafts.
+pub const RISK_FLAG: u8 = 6;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scores {
     pub hook: u8,
     pub specificity: u8,
     pub context: u8,
     pub voice: u8,
+    /// Would a developer send it to one specific person.
+    #[serde(default)]
+    pub shareability: u8,
+    /// Is there something to answer or argue with.
     pub replyability: u8,
+    /// Would a stranger mute it; higher is worse. Not part of the total.
+    #[serde(default)]
+    pub risk: u8,
     pub grounding: u8,
     #[serde(default)]
     pub media: u8,
 }
 
 impl Scores {
-    /// Weighted 0–10, or `None` when a gate fails. Hook and replyability weigh most because X
-    /// ranks on predicted replies, quotes and shares. A reply or quote shows its source post right
-    /// next to it, so `standalone` posts alone must explain themselves.
+    /// Weighted 0–10, or `None` when a gate fails. Hook weighs most, then whichever of
+    /// shareability and replyability is higher: X ranks on predicted shares, replies and quotes,
+    /// and a post only has to be sendable or answerable. A reply or quote shows its source post
+    /// right next to it, so `standalone` posts alone must explain themselves.
     #[must_use]
     pub fn total(self, standalone: bool) -> Option<f64> {
         if self.grounding < GROUNDING_GATE
@@ -43,11 +55,17 @@ impl Scores {
         }
         Some(
             0.25 * f64::from(self.hook)
-                + 0.25 * f64::from(self.replyability)
+                + 0.25 * f64::from(self.shareability.max(self.replyability))
                 + 0.20 * f64::from(self.context)
                 + 0.15 * f64::from(self.voice)
                 + 0.15 * f64::from(self.specificity),
         )
+    }
+
+    /// The reviewer thinks strangers would mute this.
+    #[must_use]
+    pub fn risky(self) -> bool {
+        self.risk >= RISK_FLAG
     }
 
     fn in_range(self) -> bool {
@@ -56,7 +74,9 @@ impl Scores {
             self.specificity,
             self.context,
             self.voice,
+            self.shareability,
             self.replyability,
+            self.risk,
             self.grounding,
             self.media,
         ]
@@ -69,11 +89,12 @@ impl std::fmt::Display for Scores {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "hook {} specificity {} context {} voice {} replyability {} grounding {}",
+            "hook {} specificity {} context {} voice {} shareability {} replyability {} grounding {}",
             self.hook,
             self.specificity,
             self.context,
             self.voice,
+            self.shareability,
             self.replyability,
             self.grounding
         )
@@ -171,7 +192,9 @@ mod tests {
             hook: 8,
             specificity,
             voice: 8,
+            shareability: 8,
             replyability: 8,
+            risk: 0,
             grounding,
             media: 0,
         }
@@ -189,6 +212,33 @@ mod tests {
         };
         assert_eq!(lost.total(true), None);
         assert!(lost.total(false).is_some());
+    }
+
+    #[test]
+    fn sendable_and_answerable_posts_total_the_same() {
+        let sendable = Scores {
+            shareability: 9,
+            replyability: 2,
+            ..scores(9, 9)
+        };
+        let answerable = Scores {
+            shareability: 2,
+            replyability: 9,
+            ..scores(9, 9)
+        };
+        assert_eq!(sendable.total(true), answerable.total(true));
+        assert!((sendable.total(true).unwrap() - 8.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn risk_flags_a_draft_without_changing_its_total() {
+        let risky = Scores {
+            risk: 9,
+            ..scores(9, 9)
+        };
+        assert!(risky.risky());
+        assert!(!scores(9, 9).risky());
+        assert_eq!(risky.total(true), scores(9, 9).total(true));
     }
 
     #[test]

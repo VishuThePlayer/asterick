@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attempts::{PublishInfo, attach_publish};
 use super::{Store, StoreError};
+use crate::engine::review::Scores;
 use crate::xlab::publish::ApprovedDraft;
 
 /// A proposed draft nobody decided on is stale news after this long.
@@ -58,7 +59,7 @@ impl fmt::Display for DraftStatus {
 pub(super) const DRAFT_SELECT: &str =
     "SELECT d.id, d.text, d.hook_type, d.status, d.created_at, d.score,
             d.review_note, d.media_kind, d.media_query, s.title,
-            (SELECT url FROM news_items WHERE story_id = s.id ORDER BY id LIMIT 1)
+            (SELECT url FROM news_items WHERE story_id = s.id ORDER BY id LIMIT 1), d.scores
      FROM drafts d LEFT JOIN stories s ON s.id = d.story_id";
 
 pub(super) fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Draft> {
@@ -79,6 +80,9 @@ pub(super) fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Draft>
         media_query: row.get(8)?,
         story_title: row.get(9)?,
         story_url: row.get(10)?,
+        scores: row
+            .get::<_, Option<String>>(11)?
+            .and_then(|json| serde_json::from_str(&json).ok()),
     })
 }
 
@@ -136,6 +140,8 @@ pub struct Draft {
     pub media_query: Option<String>,
     pub story_title: Option<String>,
     pub story_url: Option<String>,
+    /// Every score the reviewer gave, for drafts written since they were kept.
+    pub scores: Option<Scores>,
 }
 
 impl Store {

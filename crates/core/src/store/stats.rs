@@ -143,7 +143,7 @@ fn lessons(outcomes: &[Outcome]) -> Vec<String> {
     lessons
 }
 
-fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
+pub(super) fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     let mut values: Vec<f64> = values.collect();
     if values.is_empty() {
         return None;

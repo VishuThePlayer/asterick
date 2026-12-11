@@ -6,6 +6,7 @@
 use serde::Serialize;
 
 use super::checks;
+use super::dedupe::Corpus;
 use super::material;
 use super::media;
 use super::rank;
@@ -15,6 +16,7 @@ use super::write::{self, Media, MediaKind, Version, WriteError, Written};
 use crate::model::{CompleteError, ModelClient};
 use crate::store::{DraftId, EngineDraft, Store, StoreError};
 use crate::xlab::verify::tokens;
+use chrono::TimeDelta;
 
 /// Drafts kept per story: the best (revised) version and the runner-up.
 const KEPT: usize = 2;
@@ -26,6 +28,8 @@ const MIN_SCORE: f64 = 6.5;
 const ROUNDS: u32 = 2;
 const GIF_MAX_CHARS: usize = 120;
 const STORY_CANDIDATES: usize = 100;
+/// Stored posts a draft is compared with for copied wording.
+const COPY_WINDOW: TimeDelta = TimeDelta::days(30);
 
 #[derive(Debug, Serialize)]
 pub struct Report {
@@ -54,6 +58,8 @@ pub enum PipelineError {
     NothingToDo,
     #[error("story {0} has no news items")]
     EmptyStory(i64),
+    #[error("story {0} is not an X post, so there is nothing to quote")]
+    NotAnXPost(i64),
 }
 
 /// Drafts the highest-ranked story the engine has not handled yet.
@@ -69,6 +75,24 @@ pub async fn draft_next(
         .max_by(|left, right| rank::score(left).total_cmp(&rank::score(right)))
         .ok_or(PipelineError::NothingToDo)?;
     draft_story(model, http, store, best.id).await
+}
+
+/// Drafts posts that quote a story's X post. The same pipeline as any story from an X source,
+/// which already writes for a reply or quote beside the post: the user picks Quote when sending.
+pub async fn draft_quote(
+    model: &dyn ModelClient,
+    http: &reqwest::Client,
+    store: &Store,
+    story_id: i64,
+) -> Result<Report, PipelineError> {
+    let items = store.story_items(story_id).await?;
+    if !items
+        .first()
+        .is_some_and(|item| material::is_x_post(&item.url))
+    {
+        return Err(PipelineError::NotAnXPost(story_id));
+    }
+    draft_story(model, http, store, story_id).await
 }
 
 pub async fn draft_story(
@@ -95,7 +119,9 @@ impl PipelineError {
         let write = match self {
             Self::Write(error) | Self::Review(ReviewError::Write(error)) => error,
             Self::Review(ReviewError::WrongDrafts | ReviewError::OutOfRange) => return true,
-            Self::Store(_) | Self::NothingToDo | Self::EmptyStory(_) => return false,
+            Self::Store(_) | Self::NothingToDo | Self::EmptyStory(_) | Self::NotAnXPost(_) => {
+                return false;
+            }
         };
         !matches!(write, WriteError::Model(CompleteError::Model(_)))
     }
@@ -126,6 +152,15 @@ async fn run(
         });
     }
     let standalone = !material.from_x;
+    let mut known = store.recent_post_texts(COPY_WINDOW).await?;
+    if let Some(post) = items.first().filter(|_| material.from_x) {
+        known.push(("the source post".to_owned(), post.summary.clone()));
+    }
+    let corpus = Corpus::new(
+        known
+            .iter()
+            .map(|(label, text)| (label.as_str(), text.as_str())),
+    );
     let learned = store.learned_prompt().await?;
     let source = material.text;
     let mut report = Report {
@@ -166,6 +201,7 @@ async fn run(
             if let Some(id) = keep(
                 model,
                 store,
+                &corpus,
                 &source,
                 story_id,
                 rank,
@@ -267,6 +303,7 @@ fn retry_feedback(ranked: &[(Version, Review, f64)], rejected: &[Rejected]) -> S
 async fn keep(
     model: &dyn ModelClient,
     store: &Store,
+    corpus: &Corpus,
     source: &str,
     story_id: i64,
     rank: usize,
@@ -279,6 +316,10 @@ async fn keep(
     } else {
         (version, false)
     };
+    if let Some(post) = corpus.copied_from(&version.text) {
+        tracing::info!(post, "dropped a draft that copies a stored post");
+        return Ok(None);
+    }
     // The card shows the reviewer's suggestion only when it is still a suggestion.
     let note = if applied || already_said(&version.text, &review.fix) {
         String::new()
@@ -332,6 +373,7 @@ async fn keep(
                 text: version.text,
                 format: version.format,
                 score: total,
+                scores: review.scores,
                 review_note: note,
                 media,
             })
@@ -408,7 +450,106 @@ async fn improve(
 
 #[cfg(test)]
 mod tests {
+    use async_trait::async_trait;
+    use chrono::Utc;
+    use futures_util::stream;
+
     use super::*;
+    use crate::engine::news::NewsItem;
+    use crate::model::{ChatEvent, ChatRequest, ChatStream, FinishReason, ModelError};
+
+    const POST: &str = "Anthropic (@AnthropicAI) posted:\nClaude 6 ships with a 1M token context window and writes Rust";
+
+    /// Plays the writer, the reviewer and the fact check, telling them apart by their prompts.
+    struct Script {
+        draft: &'static str,
+    }
+
+    #[async_trait]
+    impl ModelClient for Script {
+        async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            let system = request.messages[0].text();
+            let reply = if system.starts_with("You ghost-write") {
+                serde_json::json!({
+                    "angle": "context window",
+                    "posts": [{"format": "take", "text": self.draft,
+                               "specifics": ["1M token context window"]}]
+                })
+            } else if system.starts_with("You are a blunt X editor") {
+                serde_json::json!({"reviews": [{
+                    "index": 0, "hook": 8, "specificity": 8, "context": 8, "voice": 8,
+                    "shareability": 8, "replyability": 6, "risk": 9, "grounding": 9, "fix": ""
+                }]})
+            } else {
+                serde_json::json!({"claims": []})
+            };
+            let events = [
+                Ok(ChatEvent::TextDelta(reply.to_string())),
+                Ok(ChatEvent::Done {
+                    finish: FinishReason::Stop,
+                    usage: None,
+                }),
+            ];
+            Ok(Box::pin(stream::iter(events)))
+        }
+    }
+
+    async fn story_for(store: &Store, url: &str) -> i64 {
+        let item = NewsItem {
+            source: "x".into(),
+            url: url.into(),
+            title: "@AnthropicAI: Claude 6".into(),
+            summary: POST.into(),
+            points: None,
+            published_at: None,
+            fetched_at: Utc::now(),
+        };
+        store.record_news(vec![item]).await.unwrap();
+        store.recent_stories(1).await.unwrap()[0].id
+    }
+
+    #[tokio::test]
+    async fn a_risky_draft_is_kept_with_all_its_scores_and_a_flag() {
+        let store = Store::open_in_memory().unwrap();
+        let story_id = story_for(&store, "https://x.com/AnthropicAI/status/42").await;
+        let model = Script {
+            draft: "claude 6 has 1M token context window now and i still can't finish a login page",
+        };
+        let report = draft_quote(&model, &reqwest::Client::new(), &store, story_id)
+            .await
+            .unwrap();
+        assert_eq!(report.drafts.len(), 1, "{:?}", report.rejected);
+        let drafts = store.open_drafts().await.unwrap();
+        let scores = drafts[0].scores.unwrap();
+        assert_eq!(
+            (scores.shareability, scores.replyability, scores.risk),
+            (8, 6, 9)
+        );
+        assert!(scores.risky());
+    }
+
+    #[tokio::test]
+    async fn a_draft_that_repeats_six_words_of_the_post_is_dropped() {
+        let store = Store::open_in_memory().unwrap();
+        let story_id = story_for(&store, "https://x.com/AnthropicAI/status/42").await;
+        let model = Script {
+            draft: "claude 6 ships with a 1M token context window and nobody asked",
+        };
+        let report = draft_quote(&model, &reqwest::Client::new(), &store, story_id)
+            .await
+            .unwrap();
+        assert_eq!(report.drafts.len(), 0);
+        assert!(store.open_drafts().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_an_x_post_can_be_quoted() {
+        let store = Store::open_in_memory().unwrap();
+        let story_id = story_for(&store, "https://example.com/claude-6").await;
+        let model = Script { draft: "unused" };
+        let result = draft_quote(&model, &reqwest::Client::new(), &store, story_id).await;
+        assert!(matches!(result, Err(PipelineError::NotAnXPost(_))));
+    }
 
     fn version(text: &str) -> Version {
         Version {

@@ -106,3 +106,8 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 .post-details .stat-row { width: 100%; }
 .post-text { font: var(--t-body); white-space: pre-wrap; overflow-wrap: anywhere; }
 .post-chips { display: flex; gap: var(--s-2); }
+.report { display: grid; gap: var(--s-3); padding: var(--s-4); border-bottom: 1px solid var(--line); }
+.report h2 { display: flex; justify-content: space-between; align-items: baseline; }
+.report-rows { display: grid; gap: var(--s-1); }
+.report-rows > div { display: flex; justify-content: space-between; gap: var(--s-3); }
+.report-pairs { display: grid; gap: var(--s-1); }

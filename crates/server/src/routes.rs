@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use asterick_core::agent::{Agent, AgentError, AgentEvent};
-use asterick_core::bridge::BridgeClient;
-use asterick_core::engine::pipeline::{self, Report};
+use asterick_core::bridge::{BridgeClient, READS_PER_DAY, XRead};
+use asterick_core::engine::pipeline::{self, Report as EngineReport};
 use asterick_core::engine::reply::{self, Suggestions};
 use asterick_core::model::{GateSnapshot, Labelled, Lane, Message};
 use asterick_core::store::{
-    Draft, DraftId, FeedItem, PostSummary, PublishInfo, Rule, SessionId, SessionSummary, Stage,
-    StorySummary, SyncTrigger, TimedMessage,
+    Draft, DraftId, FeedItem, PostSummary, PublishInfo, ReadMeter, ReadPurpose, Report, Rule,
+    SessionId, SessionSummary, Stage, StorySummary, SyncTrigger, TimedMessage,
 };
 use asterick_core::xlab::checker::{self, Preview, Rehearsal};
 use asterick_core::xlab::publish::{PublishMode, Published, Publisher};
@@ -76,6 +76,8 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/engine/next", post(engine_next))
         .route("/api/replies/suggest", post(suggest_replies))
         .route("/api/engine/stories/{id}", post(engine_story))
+        .route("/api/engine/stories/{id}/quote", post(engine_quote))
+        .route("/api/x/report", get(x_report))
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
@@ -369,12 +371,18 @@ async fn my_posts(State(state): State<AppState>) -> Result<Json<Vec<PostSummary>
 /// Reads the user's own profile once through the browser extension and stores the snapshot.
 async fn refresh_my_posts(State(state): State<AppState>) -> Result<Json<Refreshed>, ApiError> {
     Ok(Json(
-        xlab::refresh_profile(&state.bridge, &state.agent.store, &state.handle).await?,
+        xlab::refresh_profile(
+            &state.bridge,
+            XRead::by_user(ReadPurpose::Own),
+            &state.agent.store,
+            &state.handle,
+        )
+        .await?,
     ))
 }
 
 /// Drafts the best story the engine has not handled yet. Takes a minute or two on a local model.
-async fn engine_next(State(state): State<AppState>) -> Result<Json<Report>, ApiError> {
+async fn engine_next(State(state): State<AppState>) -> Result<Json<EngineReport>, ApiError> {
     let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a story");
     let report = pipeline::draft_next(&model, &state.http, &state.agent.store).await?;
     Ok(Json(report))
@@ -383,10 +391,39 @@ async fn engine_next(State(state): State<AppState>) -> Result<Json<Report>, ApiE
 async fn engine_story(
     State(state): State<AppState>,
     Path(story_id): Path<i64>,
-) -> Result<Json<Report>, ApiError> {
+) -> Result<Json<EngineReport>, ApiError> {
     let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a story");
     let report = pipeline::draft_story(&model, &state.http, &state.agent.store, story_id).await?;
     Ok(Json(report))
+}
+
+/// Drafts quotes of a story that is an X post. Nothing is sent: the drafts land in the Queue and
+/// the user presses Quote and then Post there.
+async fn engine_quote(
+    State(state): State<AppState>,
+    Path(story_id): Path<i64>,
+) -> Result<Json<EngineReport>, ApiError> {
+    let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a quote");
+    let report = pipeline::draft_quote(&model, &state.http, &state.agent.store, story_id).await?;
+    Ok(Json(report))
+}
+
+#[derive(serde::Serialize)]
+struct XReport {
+    #[serde(flatten)]
+    report: Report,
+    reads: ReadMeter,
+    read_limit: u32,
+}
+
+/// What the user's posts earned, with plain counts and medians, and how many X reads were made.
+async fn x_report(State(state): State<AppState>) -> Result<Json<XReport>, ApiError> {
+    let store = &state.agent.store;
+    Ok(Json(XReport {
+        report: store.report(state.handle.to_string()).await?,
+        reads: store.x_read_meter().await?,
+        read_limit: READS_PER_DAY,
+    }))
 }
 
 #[derive(Deserialize)]

@@ -123,6 +123,22 @@ pub struct PostSummary {
 }
 
 impl Store {
+    /// `(id, text)` of the posts stored in the last `window`, to compare drafts against.
+    pub async fn recent_post_texts(
+        &self,
+        window: chrono::TimeDelta,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        self.call(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id, text FROM posts WHERE first_seen_at >= ?1 AND is_repost = 0",
+            )?;
+            let rows =
+                statement.query_map([Utc::now() - window], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     /// A handle's posts, newest first, each with its most recent metric snapshot.
     pub async fn posts_by_handle(
         &self,

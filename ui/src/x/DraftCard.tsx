@@ -21,6 +21,8 @@ const EXIT_X = 480;
 /** A draft says when it will expire only once it is close. */
 const EXPIRY_WARNING_MS = 6 * 3_600_000;
 const REVISED = "Revised:";
+/** The reviewer's risk at which a draft is flagged; the server uses the same number. */
+const RISK_FLAG = 6;
 
 type Props = {
   draft: Draft;
@@ -50,6 +52,7 @@ export function DraftCard({ draft, expanded, dimmed, autoFocus, showSource = tru
   const length = [...text].length;
   const overLimit = length > MAX_CHARS;
   const canQuote = isXStatus(draft.story_url);
+  const scores = draft.scores;
 
   const suggestion = draft.review_note?.trim() ?? "";
   const replacement = suggestion.startsWith(REVISED) ? suggestion.slice(REVISED.length).trim() : null;
@@ -160,6 +163,16 @@ export function DraftCard({ draft, expanded, dimmed, autoFocus, showSource = tru
               <span className="draft-meta">
                 {draft.hook_type && <Chip title={`Format: ${draft.hook_type}`}>{draft.hook_type}</Chip>}
                 {draft.score != null && <Score value={draft.score} scale="draft" />}
+                {scores && (
+                  <Chip title="Would a developer send this to one person, and is there something to answer or argue with. Either is enough.">
+                    send {scores.shareability} · answer {scores.replyability}
+                  </Chip>
+                )}
+                {scores && scores.risk >= RISK_FLAG && (
+                  <Chip tone="attention" title={`The reviewer thinks a stranger might mute this (risk ${scores.risk} of 10). It was kept; the call is yours.`}>
+                    may read as bait
+                  </Chip>
+                )}
                 <span className={overLimit ? "mono over" : "mono"}>{length}/{MAX_CHARS}</span>
                 {draft.media_query && <MediaIcon kind={draft.media_kind} />}
                 {text !== draft.text && <Chip tone="accent-soft" title="Your changes are kept here until you send or discard this draft">Edited</Chip>}

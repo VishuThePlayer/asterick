@@ -11,9 +11,8 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-use crate::bridge::{BridgeClient, BridgeError};
+use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::store::{Store, StoreError};
 
 /// One read of an X page, as returned by the extension's `x_read_timeline` tool.
@@ -109,6 +108,7 @@ pub enum RefreshError {
 /// post on it. Run on a schedule, this builds each post's view curve.
 pub async fn refresh_profile(
     bridge: &BridgeClient,
+    read: XRead,
     store: &Store,
     handle: &str,
 ) -> Result<Refreshed, RefreshError> {
@@ -118,9 +118,7 @@ pub async fn refresh_profile(
         format!("https://x.com/{handle}"),
         format!("https://x.com/{handle}/with_replies"),
     ] {
-        let timeline: Timeline = bridge
-            .call("x_read_timeline", json!({ "url": page, "scrolls": 3 }))
-            .await?;
+        let timeline = bridge.read_timeline(read, &page, 3, false).await?;
         refreshed.seen += timeline.posts.len();
         refreshed.new += record_own_page(store, timeline, handle).await?;
     }
