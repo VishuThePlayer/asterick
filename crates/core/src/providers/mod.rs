@@ -1,0 +1,20 @@
+//! Model providers beyond the local one, and the router that chooses between them.
+//!
+//! The local model (GLM through llama.cpp) is free and sees everything. Gemini and Groq are
+//! free-tier cloud services: they see only public X posts, web pages and images (see [`guard`]),
+//! they have rate and daily limits, and they take over when the local model is down or when a
+//! route says they should.
+
+mod config;
+mod day;
+mod gemini;
+pub mod guard;
+mod router;
+
+pub use config::{
+    CloudConfig, HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RoutingConfig,
+    RoutingError,
+};
+pub use day::{day_start, next_reset};
+pub use gemini::{GeminiClient, GeminiModel};
+pub use router::{Keys, ModelUsage, Only, Route, Router, Setup, Usage};

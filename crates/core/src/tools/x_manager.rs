@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{Tool, ToolError, ToolOutput};
 use crate::engine::{pipeline, rank};
-use crate::model::{Labelled, Lane, ModelClient, ToolSpec};
+use crate::model::{Labelled, Lane, ModelClient, Purpose, ToolSpec};
 use crate::skills::SkillLibrary;
 use crate::store::{DraftStatus, OwnHandle, Store};
 
@@ -123,7 +123,7 @@ impl Tool for DraftStory {
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {
         let StoryArguments { story_id } = serde_json::from_value(arguments)?;
         let report = pipeline::draft_story(
-            &Labelled::new(&*self.model, Lane::User, "Drafting a story"),
+            &Labelled::new(&*self.model, Lane::User, "Drafting a story").task(Purpose::Post),
             &self.http,
             &self.store,
             &self.skills,

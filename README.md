@@ -19,6 +19,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
   - [Server and background loops](#server-and-background-loops)
   - [Agent loop and context rendering](#agent-loop-and-context-rendering)
   - [GPU gate](#gpu-gate)
+  - [Model providers](#model-providers)
   - [X Manager pipeline](#x-manager-pipeline)
   - [Replies](#replies)
   - [Durable tasks](#durable-tasks)
@@ -45,6 +46,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
 | Fact | Value | Where |
 |---|---|---|
 | Model | `glm-4.7-flash`, 16,384-token window, 2,048 output, 12 agent steps, thinking off | `asterick.toml` `[model]` |
+| Cloud providers | Gemini first, then Groq, for public posts, pictures and as a fallback; keys from `GEMINI_API_KEY` and `GROQ_API_KEY`; usage in Settings | `crates/core/src/providers`, `[providers]` and `[routing]` |
 | Generations at once | 1, in three lanes: interactive, user, background | `crates/core/src/model/gate.rs` |
 | News sources | 1 Hacker News, 13 feeds, 4 X accounts; every 30 to 240 minutes | `asterick.toml` `[[engine.sources]]` |
 | Drafting | one story every 45 minutes; paused while 6 drafts wait; drafts expire after 48 h | `crates/server/src/scheduler.rs` |
@@ -53,7 +55,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
 | X reads | one every 30 s across all callers | `comma/lib/tools.ts` |
 | Apply runs | 2 in parallel by default (1 to 4), 40 steps each | `jobs/apps/api/src/settings.ts` |
 | Watchdog | stops the model at 98 °C, under 2.5 GB free RAM, or under 3 GB commit headroom | `jobs/apps/api/src/watchdog.ts` |
-| Database | SQLite in WAL mode, 20 migrations, one connection | `crates/core/src/store` |
+| Database | SQLite in WAL mode, 21 migrations, one connection | `crates/core/src/store` |
 
 ## Architecture
 
@@ -310,6 +312,31 @@ The pause before a generation depends on the lane and the GPU temperature (`paus
 - The gate publishes a snapshot (running, waiting in start order, `cooling_until`) on every change. `/api/events` forwards it, and the chat shows what it is waiting behind.
 - The gate also measures speed: stream chunks per second while generating, and `completion_tokens` over elapsed time when a reply finishes.
 
+### Model providers
+
+Every model call goes to a router (`crates/core/src/providers/`) that is the one `ModelClient` the rest of the code sees. Behind it are three providers:
+
+| Provider | Models | Role |
+|---|---|---|
+| GLM-4.7-Flash, local | the model in `[model]`, behind the GPU gate | Free and unlimited. First stop for everything, and the only one that sees private work |
+| Gemini | `gemini-3.5-flash`, `gemini-3.5-flash-lite` (vision), `gemini-3.1-flash-lite`, `gemini-embedding-2` | The preferred cloud provider: pictures, replies and quotes when the route says so, embeddings |
+| Groq | `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b` | Fast text fallback; no vision |
+
+Each request carries a `Purpose` (`chat`, `post`, `learn`, `reply`, `quote`, `vision`, `embed`, `scene`, `job_read`, `job_private`, `other`), and `[routing]` in `asterick.toml` gives each purpose its providers in order. The router tries them in turn and moves on at a 429, a 5xx, a timeout, a refused key or model, or a local model that is down or loading. Replies and quotes go GLM, then Gemini 3.5 Flash, then Groq; pictures go to Gemini 3.5 Flash-Lite, then 3.5 Flash, then 3.1 Flash-Lite.
+
+**Privacy rule, in code** (`providers/guard.rs`, tested). The free tiers may use what they receive to improve the provider's products, so only public X posts, web pages and images may leave the machine.
+
+- A purpose is public or it is not (`Purpose::is_public`): reply, quote, vision, embed, scene and job_read are; chat, post, learn, job_private and anything unlabelled are not, except job_private under the exception below. A route that names a cloud provider for a private purpose stops Asterick from starting.
+- Inside a public purpose, text wrapped by `guard::private` (the profile, and what the user taught the writer) goes to the local model and is cut before anything is sent to the cloud, so a quote written by Gemini is written without the profile.
+- **One named exception.** `[providers.privacy] job_data_to_cloud = true` in `asterick.toml` (the user's decision of 2026-12-12) lets job-application data (resume, profile, form answers and screenshots, purpose `job_private`) go to Gemini and Groq, so the job engine keeps using Groq and can use Gemini for pictures. It is off in the code's defaults and listed in the file with a comment; setting it to `false` puts job data back under the rule. It opens nothing else: chat, post and learn stay local, and the checks below still apply.
+- Last, anything bound for the cloud is checked: a term on the never-mention list, a secret, an e-mail address or a local path keeps it on the local model.
+
+**Limits.** The cloud providers keep their own limits, set per model under `[providers.*.limits]` (requests a minute, tokens a minute, requests a day; 0 is none). They are cautious guesses, because Google shows the real per-project numbers only behind a sign-in, so raise them to what aistudio.google.com/rate-limit says. A model at its limit is skipped before it is called, and one that answered 429 is left alone for a minute. The daily count resets at midnight US Pacific time, 13:30 IST in winter. Cloud calls never wait in the GPU gate's lanes or for its cooldown.
+
+**Usage.** Every call that reaches a provider is a row in `provider_calls` (migration 0021): provider, model, purpose, outcome, tokens, time. Settings, Providers shows each model's requests today (against its limit), tokens, errors, last 429, time to the daily reset, who served each purpose, and the routes. `GET /api/providers/usage` is the same data. Local calls are listed as free.
+
+**Comparing providers.** `asterick bench providers --db <copy of the database>` runs the same stored posts and stories on GLM, Gemini 3.5 Flash, Gemini 3.5 Flash-Lite and Groq gpt-oss-120b, scores them with the existing reviewer prompt run blind by Gemini 3.5 Flash, and writes `docs/benchmarks/providers-<date>.md`. It refuses to run without `--db`, so it never touches the live database; run it on a copy.
+
 ### X Manager pipeline
 
 ```mermaid
@@ -388,9 +415,13 @@ The routes behind these transitions are `POST /api/drafts/{id}/approve`, `/rejec
 
 1. Reads the post and up to 8 existing replies through Comma (`x_read_timeline`, 1 scroll).
 2. Searches the web for the post's first 12 words and keeps 4 results as context. A failed search is not an error.
+   Pictures and a quoted post are put into words first (see below).
 3. Adds your 3 best replies by views and any reply lessons from the learning loop.
 4. One model call (700 tokens, `prompts/reply.md`) returns suggestions. Each passes `check_style`, the same house rules without the source checks.
-5. Each kept suggestion gets a prefilled `https://x.com/intent/post?in_reply_to=…` link. The kept options, with the rejected ones and their reasons, are the task's result; the kept ones are also saved to `reply_suggestions`, in the same transaction that ends the task.
+5. A claim check (`prompts/verify_replies.md`, one call for all options) lists what each option asserts and needs the exact words from the post, its quote, the picture description or the context to back each claim; a reply asserting what none of them says is dropped with its reason.
+6. Each kept suggestion gets a prefilled `https://x.com/intent/post?in_reply_to=…` link. The kept options, with the rejected ones and their reasons, are the task's result; the kept ones are also saved to `reply_suggestions`, in the same transaction that ends the task.
+
+**Pictures and quoted posts** (`engine/seen.rs`). The writer sees only text, so a post of "👀👀" and a picture got invented replies. Comma's reader now returns each post's image URLs (`pbs.twimg.com/media`) and the quoted post's author, text and pictures from the embedded copy, with no extra X read; they are stored on `posts`. A vision model (Gemini 3.5 Flash-Lite first) describes each picture, including any text in it, once; the description is kept in `image_notes` and goes into the reply and quote prompts as `IMAGE ...` and `QUOTED POST ...` lines. Only `pbs.twimg.com` is ever fetched. What still cannot be seen is said out loud: the prompt gets a `NOTE` line telling the writer to make no claim about it, and the card says "has an image I can't see" or "quotes a post I couldn't read". Posts with a video or GIF are owned up to the same way.
 
 A suggestion that shares 6 consecutive words with a stored post or with the post it answers is rejected before the style check.
 
@@ -589,6 +620,7 @@ flowchart TD
   Scroll --> Result["Return posts, via page"]
 ```
 
+- Since Comma 0.5.1 each post also carries `images` (its own `pbs.twimg.com/media` URLs) and, for a quote, `quoted_handle`, `quoted_text` and `quoted_images`, read from the embedded copy by both the HTML path and the page reader, so a quote costs no extra read.
 - The fast path covers `x.com/<handle>` and `x.com/<handle>/with_replies`. News ingest asks for `scrolls: 0`, so scheduled reads of watched accounts open no tab.
 - Reply suggestions (a status URL) and the own-profile refresh (3 scrolls) use the page reader.
 - A login wall or rate-limit notice comes back as `stopped_by_wall`; ingest treats it as a failed source and retries later.
@@ -692,7 +724,7 @@ stateDiagram-v2
 
 ## Data
 
-Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 20 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
+Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 21 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
 
 ```mermaid
 erDiagram
@@ -849,7 +881,7 @@ Comma keeps its state in `chrome.storage.local`: agent tabs, callers, allowed si
 
 ## Model and GPU
 
-Asterick talks to any OpenAI-compatible endpoint (`[model]` in `asterick.toml`). With `thinking = false` the client sends `chat_template_kwargs: {enable_thinking: false}`, because GLM and Qwen otherwise spend output tokens on hidden reasoning. For Groq, set `base_url = "https://api.groq.com/openai/v1"`, `api_key_env = "GROQ_API_KEY"` and `thinking = true`. Secrets are never in the file; it names the environment variable.
+Asterick talks to any OpenAI-compatible endpoint (`[model]` in `asterick.toml`). With `thinking = false` the client sends `chat_template_kwargs: {enable_thinking: false}`, because GLM and Qwen otherwise spend output tokens on hidden reasoning. `[model]` is the local model. Gemini and Groq are set up under `[providers]` and `[routing]` (see [Model providers](#model-providers)). Secrets are never in the file; it names the environment variable, and a provider without its variable is simply left out of every route.
 
 **llama.cpp presets** (`jobs/apps/api/src/local-llm.ts`). The measured numbers are from the comments in that file, taken with llama-bench on this laptop:
 
@@ -941,18 +973,20 @@ crates/
     src/context.rs       context rendering from the append-only log
     src/bridge.rs        client for Comma through /v1/comma/call
     src/model/           chat types, OpenAI client, GPU gate
+    src/providers/       Gemini client, the router, the privacy guard, limits and the provider's day
     src/tools/           tools the model can call
-    src/engine/          news, rank, material, write, checks, review, verify, media, reply, learn, authors, backlog, dedupe, pipeline
+    src/engine/          news, rank, material, write, checks, review, verify, media, reply, learn, authors, backlog, dedupe, pipeline, seen
     src/xlab/            profile reads, state brief, publish, the post checker and matcher
     src/tasks/           the task runner, its three workers, and the handlers X Manager registers
     src/store/           SQLite: sessions, news, drafts, attempts, tasks, authors, projects, feed, learning, stats, sync
     src/ability.rs       what an ability provides: tools, prompt, loops, task handlers
     src/projects.rs      reading a repository's commit subjects
     src/skills.rs        the skill library
-    migrations/          0001 to 0020
-    prompts/             writer, reviewer, revise, verify, media, reply, learn, x_manager, profile, gifs.tsv
+    migrations/          0001 to 0021
+    prompts/             writer, reviewer, revise, verify, verify_replies, media, reply, learn, x_manager, profile, gifs.tsv
   server/
-    src/main.rs          wiring: config, store, loops, agents, router
+    src/main.rs          wiring: config, store, loops, agents, router; `asterick bench providers`
+    src/bench.rs         the provider comparison
     src/routes.rs        chat, draft, engine, learning, task and system routes, and SSE
     src/replies.rs       reply loop, watched accounts, fresh posts, reply attempts
     src/knowledge.rs     skills, projects, Now building, never-mention, backlog

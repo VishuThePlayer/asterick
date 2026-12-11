@@ -12,5 +12,6 @@ pub mod pipeline;
 pub mod rank;
 pub mod reply;
 pub mod review;
+pub mod seen;
 pub mod verify;
 pub mod write;

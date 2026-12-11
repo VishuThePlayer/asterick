@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { describe, expect, it, vi } from 'vitest';
-import { countFrom, createdAtFromId, decodeEntities, fastOnlyFailure, parseProfileHtml, profileTarget, readTimelineViaHtml, fastPathMiss } from './x-html';
+import { mediaImages, countFrom, createdAtFromId, decodeEntities, fastOnlyFailure, parseProfileHtml, profileTarget, readTimelineViaHtml, fastPathMiss } from './x-html';
 import fixture from './fixtures/x-profile-logged-out.html?raw';
 
 const timeline = parseProfileHtml(fixture, 'https://x.com/vishubissa1');
@@ -34,6 +34,29 @@ describe('profile fixture', () => {
 
   it('reads the follower count from the header', () => {
     expect(timeline.profile_followers).toBe(28);
+  });
+});
+
+describe('pictures and quoted posts', () => {
+  it('reads the quoted post author and text, and leaves them out of the quoting post', () => {
+    expect(timeline.posts[0]).toMatchObject({ quoted_handle: 'TalPeretz13', quoted_images: [], images: [] });
+    expect(timeline.posts[0]!.quoted_text).toMatch(/^When Instinct came out, I was obsessed\./);
+    expect(timeline.posts[0]!.quoted_text).toContain('Ember catches both');
+    expect(timeline.posts[1]).toMatchObject({ quoted_handle: null, quoted_text: null, quoted_images: [] });
+  });
+
+  it('collects the post pictures from X media only, decoded and without repeats', () => {
+    const html = '<img src="https://pbs.twimg.com/media/A?format=jpg&amp;name=large"/><img src="https://pbs.twimg.com/profile_images/1/a_normal.jpg"/>'
+      + '<img src="https://pbs.twimg.com/media/A?format=jpg&amp;name=large"/><img src="https://example.com/x.png"/>';
+    expect(mediaImages(html)).toEqual(['https://pbs.twimg.com/media/A?format=jpg&name=large']);
+  });
+
+  it('puts a picture of the post itself in images and a picture of its quote in quoted_images', () => {
+    const quote = '<div data-slot="embedded-tweet-frame" id="Q" role="link" data-href="/bob/status/9"><article><div lang="en">the bet</div>'
+      + '<img src="https://pbs.twimg.com/media/Q?format=jpg"/></article></div>';
+    const extra = `<div id="P-attachments"><img src="https://pbs.twimg.com/media/P?format=jpg"/></div>${quote}`;
+    const [post] = parseProfileHtml(article('', '', extra), 'x').posts;
+    expect(post).toMatchObject({ images: ['https://pbs.twimg.com/media/P?format=jpg'], quoted_id: '9', quoted_handle: 'bob', quoted_text: 'the bet', quoted_images: ['https://pbs.twimg.com/media/Q?format=jpg'] });
   });
 });
 

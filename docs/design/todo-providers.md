@@ -13,6 +13,8 @@ Keys live only in user env vars; never write them to files.
 
 The user wants Gemini used most among the cloud options.
 
+**Decided 2026-12-12:** job-application data (résumé, profile and form screenshots) MAY go to cloud providers. The user said: "let it send to anyone, I don't care". Implement it as a named exception in config (`job_data_to_cloud = true`), not by deleting the rule.
+
 ## Router
 - Each task kind gets a provider chain:
   - Vision: Gemini 3.5 Flash Lite, then 3.5 Flash, then 3.1 Flash Lite.

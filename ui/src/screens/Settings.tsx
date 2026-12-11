@@ -5,10 +5,12 @@ import { ScrollPage } from "../components/ScrollPage";
 import "./settings.css";
 import { ModelControls } from "./ModelControls";
 import { PhoneAccess } from "./PhoneAccess";
+import { Providers } from "./Providers";
 import { System } from "./System";
 
 const SETTINGS: { id: string; name: string; table: string; detail: string }[] = [
   { id: "models", name: "Model", table: "[model]", detail: "base_url, name, window, output, max_steps and thinking for any OpenAI-compatible endpoint." },
+  { id: "providers", name: "Providers and routing", table: "[providers], [routing]", detail: "Gemini and Groq take over from the local model on a 429, a 5xx, a timeout or when it is down; per-model limits and each kind of work's route. Chats, notes, your profile and the never-mention list never leave the local model." },
   { id: "x", name: "X handle", table: "[x]", detail: "handle and refresh_every_minutes decide whose posts are read and how often." },
   { id: "bridge", name: "Comma", table: "[comma]", detail: "where the job engine relays calls to Comma, the extension that reads and acts in your browser." },
   { id: "engine", name: "Story engine", table: "[engine]", detail: "draft_every_minutes and the [[engine.sources]] the news feed watches." },
@@ -20,6 +22,7 @@ const SETTINGS: { id: string; name: string; table: string; detail: string }[] = 
 const SECTIONS = [
   { hash: "", label: "Configuration" },
   { hash: "#model", label: "Local model" },
+  { hash: "#providers", label: "Providers" },
   { hash: "#phone", label: "Phone access" },
   { hash: "#never-mention", label: "Never mention" },
   { hash: "#system", label: "System" },
@@ -49,6 +52,12 @@ export function Settings() {
               <h2 className="section-title">Local model</h2>
               <p className="quiet">The models the job engine launches from the local drive.</p>
               <ModelControls />
+            </>
+          ) : current === "#providers" ? (
+            <>
+              <h2 className="section-title">Providers</h2>
+              <p className="quiet">Gemini and Groq are free tiers the provider may learn from, so they only see public X posts, web pages and images. Keys come from the GEMINI_API_KEY and GROQ_API_KEY environment variables.</p>
+              <Providers />
             </>
           ) : current === "#phone" ? (
             <>

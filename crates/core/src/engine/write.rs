@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{self, CompleteError, Message, ModelClient};
+use crate::providers::guard;
 
 const WRITER: &str = include_str!("../../prompts/writer.md");
 /// Reaction GIFs the writer may pick, one `name<TAB>meaning` per line. The same list is the
@@ -96,11 +97,36 @@ pub async fn write(
     learned: &str,
     feedback: &str,
 ) -> Result<Written, WriteError> {
+    write_for(model, material, playbook, learned, feedback, true).await
+}
+
+/// The writer as a cloud provider sees it: no profile and nothing he has taught it. For comparing
+/// providers on the same prompt, since the cloud never gets the profile.
+pub async fn write_public(
+    model: &dyn ModelClient,
+    material: &str,
+    playbook: &str,
+) -> Result<Written, WriteError> {
+    write_for(model, material, playbook, "", "", false).await
+}
+
+async fn write_for(
+    model: &dyn ModelClient,
+    material: &str,
+    playbook: &str,
+    learned: &str,
+    feedback: &str,
+    with_profile: bool,
+) -> Result<Written, WriteError> {
     let mut system = writer_prompt();
+    if !with_profile {
+        system = guard::without_private(&system);
+    }
     system.push_str(playbook);
     if !learned.is_empty() {
+        // What he has taught the writer comes from his own decisions: it stays on his machine.
         system.push_str("\n\n## What he has taught you\n");
-        system.push_str(learned);
+        system.push_str(&guard::private(learned));
     }
     let messages = [
         Message::System { content: system },
@@ -148,8 +174,10 @@ fn gifs() -> impl Iterator<Item = (&'static str, &'static str)> {
     GIFS.lines().filter_map(|line| line.split_once('\t'))
 }
 
+/// The profile is marked private: the local model reads it, and a cloud provider asked to write
+/// a quote in its place does not.
 fn writer_prompt() -> String {
-    with_gif_list(WRITER).replace("{{PROFILE}}", PROFILE.trim_end())
+    with_gif_list(WRITER).replace("{{PROFILE}}", &guard::private(PROFILE.trim_end()))
 }
 
 /// Fills the `{{GIFS}}` placeholder of a prompt with the curated list.
@@ -169,7 +197,7 @@ pub fn known_gif(query: &str) -> bool {
 
 /// Asks for JSON and parses it, sampling again once when the reply is malformed or cut off.
 /// Transport errors are not retried: the server is down, not the sample bad.
-pub(super) async fn complete_json<T: serde::de::DeserializeOwned>(
+pub async fn complete_json<T: serde::de::DeserializeOwned>(
     model: &dyn ModelClient,
     messages: &[Message],
     max_tokens: u32,
@@ -214,5 +242,15 @@ mod tests {
         assert!(prompt.contains("\"surprised pikachu\": a consequence everyone saw coming"));
         assert!(known_gif("Surprised Pikachu"));
         assert!(!known_gif("kirk shrug movie quote"));
+    }
+
+    #[test]
+    fn the_profile_is_for_the_local_model_only() {
+        let prompt = writer_prompt();
+        assert!(prompt.contains("Backend/full-stack TypeScript developer"));
+        let cloud = guard::without_private(&prompt);
+        assert!(!cloud.contains("Backend/full-stack TypeScript developer"));
+        assert!(!cloud.contains("Chai aur Code"));
+        assert!(cloud.contains("You ghost-write X posts"));
     }
 }

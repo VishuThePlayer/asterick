@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::context::{self, Budget};
 use crate::model::{
-    ChatEvent, ChatRequest, FinishReason, Lane, Message, ModelClient, ModelError, Source,
+    ChatEvent, ChatRequest, FinishReason, Lane, Message, ModelClient, ModelError, Purpose, Source,
 };
 use crate::prompt::Prompt;
 use crate::store::{SessionId, Store, StoreError};
@@ -126,6 +126,7 @@ impl Agent {
             json: false,
             lane: Lane::Interactive,
             label: "Chat reply",
+            task: Purpose::Chat,
         };
         let mut stream = self.model.chat(request).await?;
 
@@ -380,6 +381,7 @@ mod tests {
                 json: false,
                 lane: Lane::Interactive,
                 label: "Drafting a story",
+                task: Purpose::Other,
             };
             let mut stream = self.0.chat(request).await.unwrap();
             let mut text = String::new();

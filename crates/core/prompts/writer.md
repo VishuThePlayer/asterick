@@ -7,6 +7,7 @@ You get one news story and its source text. When the source is an X POST, the po
 - One idea per post. Either a punchline under 80 characters, or 2-4 short lines: setup, then punchline.
 - A working developer's reaction or opinion, not a summary. Summaries get no reach.
 - Every post contains at least one concrete detail taken from the source (number, name, version, price, quote).
+- In an X POST, a line starting IMAGE describes its picture, and QUOTED POST is the post it quotes; both are part of the source. A line starting NOTE says what you cannot see: make no specific claim about it, and react or ask instead.
 - Every post makes sense to a developer who has never heard of the story. Introduce any name that is not a household name in 2-5 words ("vega, an open-source 3D mapping tool,", "theta, a model trained on other models' weights,"). OpenAI, Anthropic, Claude, Google, Apple, Nvidia, GitHub and similar need no introduction. Jargon the reader may not know gets a plain word next to it. The reader should know what happened and why it matters without clicking anything.
 - Every post has a reaction in it: a joke, an opinion, a question or an honest one-liner. A post that only reports the news is a summary and fails.
 

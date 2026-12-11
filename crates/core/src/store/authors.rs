@@ -134,6 +134,34 @@ impl CandidateState {
     }
 }
 
+/// A stored post from a row of the columns `candidate_post` selects, in that order.
+fn stored_post(row: &rusqlite::Row<'_>) -> rusqlite::Result<Post> {
+    let handle: String = row.get(1)?;
+    Ok(Post {
+        id: row.get(0)?,
+        author: handle.clone(),
+        handle,
+        text: row.get(2)?,
+        created_at: row.get(3)?,
+        media_type: row
+            .get::<_, Option<String>>(4)?
+            .unwrap_or_else(|| "none".into()),
+        has_link: row.get(5)?,
+        views: row.get(6)?,
+        replies: row.get(7)?,
+        likes: row.get(8)?,
+        reposts: None,
+        is_repost: false,
+        is_reply: false,
+        quoted_id: row.get(9)?,
+        is_ad: false,
+        images: super::xlab::urls(&row.get::<_, String>(10)?),
+        quoted_handle: row.get(11)?,
+        quoted_text: row.get(12)?,
+        quoted_images: super::xlab::urls(&row.get::<_, String>(13)?),
+    })
+}
+
 /// A post that is still young enough to answer.
 #[derive(Debug, Clone, Serialize)]
 pub struct FreshPost {
@@ -157,6 +185,12 @@ pub struct FreshPost {
     pub quote: Option<Task>,
     /// The reply sent from here that Asterick is looking for on X, while it is open.
     pub reply: Option<ReplyAttempt>,
+    /// How many pictures the post has, which the reply writer cannot see until they are described.
+    pub images: usize,
+    /// The post it quotes, when it quotes one; `quoted_text` is empty when the page did not show it.
+    pub quoted_id: Option<String>,
+    pub quoted_handle: Option<String>,
+    pub quoted_text: Option<String>,
 }
 
 /// What a retention pass removed.
@@ -605,7 +639,8 @@ impl Store {
             let mut posts = conn
                 .prepare_cached(
                     "SELECT p.id, p.handle, p.text, p.created_at, c.expires_at, c.views,
-                            c.replies, c.followers, c.state = 'suggested'
+                            c.replies, c.followers, c.state = 'suggested',
+                            p.images, p.quoted_id, p.quoted_handle, p.quoted_text
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
                      WHERE c.state IN ('open', 'suggested')
                        AND (c.expires_at > ?1 OR EXISTS (SELECT 1 FROM post_attempts a
@@ -644,6 +679,10 @@ impl Store {
                         replies_sent: results.count,
                         median_views: results.median_views,
                         max_views: results.max_views,
+                        images: super::xlab::urls(&row.get::<_, String>(9)?).len(),
+                        quoted_id: row.get(10)?,
+                        quoted_handle: row.get(11)?,
+                        quoted_text: row.get(12)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -670,34 +709,44 @@ impl Store {
                     "SELECT p.id, p.handle, p.text, p.created_at, p.media_type, p.has_link,
                             c.views, c.replies,
                             (SELECT likes FROM metric_snapshots WHERE post_id = p.id
-                             ORDER BY captured_at DESC LIMIT 1)
+                             ORDER BY captured_at DESC LIMIT 1),
+                            p.quoted_id, p.images, p.quoted_handle, p.quoted_text, p.quoted_images
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
                      WHERE c.post_id = ?1 AND c.state <> 'dismissed'",
                     [id],
-                    |row| {
-                        let handle: String = row.get(1)?;
-                        Ok(Post {
-                            id: row.get(0)?,
-                            author: handle.clone(),
-                            handle,
-                            text: row.get(2)?,
-                            created_at: row.get(3)?,
-                            media_type: row
-                                .get::<_, Option<String>>(4)?
-                                .unwrap_or_else(|| "none".into()),
-                            has_link: row.get(5)?,
-                            views: row.get(6)?,
-                            replies: row.get(7)?,
-                            likes: row.get(8)?,
-                            reposts: None,
-                            is_repost: false,
-                            is_reply: false,
-                            quoted_id: None,
-                            is_ad: false,
-                        })
-                    },
+                    stored_post,
                 )
                 .optional()?)
+        })
+        .await
+    }
+
+    /// Stored posts by other people, for trying the reply writer on real ones: the posts the
+    /// reply loop found first, then the newest.
+    pub async fn sample_posts(
+        &self,
+        own: OwnHandle,
+        limit: usize,
+    ) -> Result<Vec<Post>, StoreError> {
+        self.call(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT p.id, p.handle, p.text, p.created_at, p.media_type, p.has_link,
+                        (SELECT views FROM metric_snapshots WHERE post_id = p.id
+                         ORDER BY captured_at DESC LIMIT 1),
+                        (SELECT replies FROM metric_snapshots WHERE post_id = p.id
+                         ORDER BY captured_at DESC LIMIT 1),
+                        (SELECT likes FROM metric_snapshots WHERE post_id = p.id
+                         ORDER BY captured_at DESC LIMIT 1),
+                        p.quoted_id, p.images, p.quoted_handle, p.quoted_text, p.quoted_images
+                 FROM posts p
+                 WHERE p.handle <> ?1 COLLATE NOCASE AND p.is_reply = 0 AND p.is_repost = 0
+                   AND length(p.text) >= 40
+                 ORDER BY EXISTS (SELECT 1 FROM reply_candidates c WHERE c.post_id = p.id) DESC,
+                          p.created_at DESC
+                 LIMIT ?2",
+            )?;
+            let rows = statement.query_map(params![own.as_str(), limit], stored_post)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await
     }

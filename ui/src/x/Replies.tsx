@@ -10,7 +10,7 @@ import { Button, buttonClass } from "../ui/Button";
 import { Input, Textarea } from "../ui/Field";
 import { Chip } from "../ui/Chip";
 import { Authors } from "./Authors";
-import { FreshPosts, TaskLine } from "./FreshPosts";
+import { Blindness, FreshPosts, TaskLine } from "./FreshPosts";
 
 const KIND_LABEL: Record<string, string> = {
   add: "Adds a detail",
@@ -75,6 +75,7 @@ function LinkResult({ task }: { task: Task<ReplySuggestions> }) {
         ))}
       </ul>
       {result.replies.length === 0 && <p className="quiet">Every option broke the house rules. Try again.</p>}
+      <Blindness notes={result.notes} />
     </>
   );
 }

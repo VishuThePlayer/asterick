@@ -49,13 +49,17 @@ impl Scores {
         {
             return None;
         }
-        Some(
-            0.25 * f64::from(self.hook)
-                + 0.25 * f64::from(self.shareability.max(self.replyability))
-                + 0.20 * f64::from(self.context)
-                + 0.15 * f64::from(self.voice)
-                + 0.15 * f64::from(self.specificity),
-        )
+        Some(self.weighted())
+    }
+
+    /// The weighted score without the gates, for comparing drafts that a gate would drop.
+    #[must_use]
+    pub fn weighted(self) -> f64 {
+        0.25 * f64::from(self.hook)
+            + 0.25 * f64::from(self.shareability.max(self.replyability))
+            + 0.20 * f64::from(self.context)
+            + 0.15 * f64::from(self.voice)
+            + 0.15 * f64::from(self.specificity)
     }
 
     fn in_range(self) -> bool {
@@ -127,6 +131,16 @@ pub async fn review(
     material: &str,
     versions: &[Version],
 ) -> Result<Vec<Review>, ReviewError> {
+    review_with(model, material, versions, REVIEWER_TOKENS).await
+}
+
+/// The same, with room for more drafts than the engine ever sends at once.
+pub async fn review_with(
+    model: &dyn ModelClient,
+    material: &str,
+    versions: &[Version],
+    max_tokens: u32,
+) -> Result<Vec<Review>, ReviewError> {
     let mut prompt = format!("SOURCE\n{material}\n");
     for (index, version) in versions.iter().enumerate() {
         let media = match version.media.kind {
@@ -148,7 +162,7 @@ pub async fn review(
         },
         Message::User { content: prompt },
     ];
-    let reply: Reply = complete_json(model, &messages, REVIEWER_TOKENS).await?;
+    let reply: Reply = complete_json(model, &messages, max_tokens).await?;
     validate(reply.reviews, versions.len())
 }
 

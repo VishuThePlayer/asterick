@@ -57,6 +57,7 @@ pub(super) fn write_timeline(
             if inserted > 0 {
                 new_posts.push(post.id.clone());
             }
+            keep_context(conn, post)?;
             insert_snapshot.execute(params![
                 post.id,
                 timeline.captured_at,
@@ -70,6 +71,31 @@ pub(super) fn write_timeline(
     }
     link_replies(conn, timeline)?;
     Ok(new_posts)
+}
+
+/// Stores what a post shows beyond its text. A post stored before pictures and quotes were read
+/// gains them the next time it is seen; a read that found none leaves what is there.
+fn keep_context(conn: &rusqlite::Connection, post: &crate::xlab::Post) -> rusqlite::Result<()> {
+    if post.images.is_empty() && post.quoted_text.is_none() && post.quoted_images.is_empty() {
+        return Ok(());
+    }
+    conn.prepare_cached(
+        "UPDATE posts SET images = ?2, quoted_handle = ?3, quoted_text = ?4, quoted_images = ?5
+         WHERE id = ?1",
+    )?
+    .execute(params![
+        post.id,
+        serde_json::to_string(&post.images).unwrap_or_else(|_| "[]".to_owned()),
+        post.quoted_handle,
+        post.quoted_text,
+        serde_json::to_string(&post.quoted_images).unwrap_or_else(|_| "[]".to_owned()),
+    ])?;
+    Ok(())
+}
+
+/// The URLs in a stored JSON array; anything unreadable is no pictures.
+pub(super) fn urls(json: &str) -> Vec<String> {
+    serde_json::from_str(json).unwrap_or_default()
 }
 
 pub(super) const POST_SELECT: &str = "SELECT p.id, p.created_at, p.text, p.media_type, p.is_reply,

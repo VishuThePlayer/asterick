@@ -5,6 +5,7 @@ use asterick_core::bridge::{BridgeClient, READS_PER_DAY};
 use asterick_core::engine::authors::Schedule;
 use asterick_core::engine::pipeline;
 use asterick_core::model::{GateSnapshot, Lane, Message};
+use asterick_core::providers::{Router as ModelRouter, Usage};
 use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{
     Draft, DraftId, FeedItem, NewTask, OwnHandle, PostSummary, ReadMeter, Report, Rule, SessionId,
@@ -57,6 +58,8 @@ pub struct AppState {
     pub monitor: SystemMonitor,
     pub gate: watch::Receiver<GateSnapshot>,
     pub reply_schedule: Schedule,
+    /// Chooses the model provider for each request, and keeps the usage counters.
+    pub router: Arc<ModelRouter>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -77,6 +80,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/tasks/{id}/cancel", post(cancel_task))
         .route("/api/system", get(system))
         .route("/api/system/stream", get(system_stream))
+        .route("/api/providers/usage", get(provider_usage))
         .route("/api/learning/sync", get(sync_status).post(sync_now))
         .route("/api/learning/sync/settings", put(sync_settings))
         .route("/api/learning/rules", get(list_rules).post(add_rule))
@@ -607,6 +611,11 @@ async fn sync_now(
 
 async fn system(State(state): State<AppState>) -> Json<SystemSnapshot> {
     Json(state.monitor.snapshot())
+}
+
+/// What each model did today, who served each kind of work, and the routes.
+async fn provider_usage(State(state): State<AppState>) -> Result<Json<Usage>, ApiError> {
+    Ok(Json(state.router.usage().await?))
 }
 
 const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);

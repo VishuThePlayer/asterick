@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
 chrono.workspace = true
 eventsource-stream.workspace = true
 feed-rs.workspace = true
