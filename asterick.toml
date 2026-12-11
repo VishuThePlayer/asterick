@@ -109,8 +109,9 @@ skills_dir = "jobs/skills"
 endpoint = "http://127.0.0.1:8787/v1/comma/call"
 
 [engine]
-# One story per run keeps the GPU cool; drafts wait in Studio for approval.
-draft_every_minutes = 45
+# One story per run. Writing runs on cloud models now (GLM only as a fallback), so the GPU no
+# longer sets the pace; drafts wait in the queue for approval.
+draft_every_minutes = 15
 
 # News the engine watches. More sources come from research/round2/sources.md.
 [[engine.sources]]
