@@ -10,9 +10,8 @@ use super::{Store, StoreError};
 use crate::engine::checks::{Mode, Style};
 use crate::engine::voice::Derived;
 
-/// A new profile is built when this many more of his posts have settled, or after this long.
-const NEW_POSTS: usize = 10;
-const STALE_AFTER: TimeDelta = TimeDelta::days(30);
+/// An automatic pass builds a profile at most this often; a person asking for one is not held to it.
+const MIN_AGE: TimeDelta = TimeDelta::days(7);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Voice {
@@ -90,8 +89,7 @@ impl Store {
         .await
     }
 
-    /// Whether a new profile should be built: none exists, 10 more of his posts have settled, or
-    /// the last one is 30 days old.
+    /// Whether an automatic pass should build a profile: none exists, or the last is a week old.
     pub async fn voice_due(&self) -> Result<bool, StoreError> {
         let (_, settled) = self.own_counts().await?;
         self.call(move |conn| {
@@ -104,10 +102,7 @@ impl Store {
                 .optional()?;
             Ok(match latest {
                 None => settled > 0,
-                Some((built_from, at)) => {
-                    usize::try_from(built_from).is_ok_and(|from| settled >= from + NEW_POSTS)
-                        || Utc::now() - at >= STALE_AFTER
-                }
+                Some((_, at)) => Utc::now() - at >= MIN_AGE,
             })
         })
         .await

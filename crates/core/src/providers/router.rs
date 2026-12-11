@@ -13,10 +13,11 @@ use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::StreamExt;
 use serde::Serialize;
 
-use super::config::{HopSpec, Limit, Provider, ProvidersConfig};
+use super::config::{HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig};
 use super::day;
-use super::gemini::{GeminiClient, GeminiModel};
+use super::gemini::{GeminiClient, GeminiModel, Generated};
 use super::guard;
+use super::relay::RelayClient;
 use crate::model::{
     ChatEvent, ChatRequest, ChatStream, Image, Message, ModelClient, ModelError, OpenAiClient,
     Purpose,
@@ -52,6 +53,8 @@ pub struct Hop {
     model: String,
     /// `None` when the provider has no key.
     client: Option<Arc<dyn ModelClient>>,
+    /// Set for a Relay hop: the same client, kept so the answer's serving target can be read.
+    relay: Option<Arc<RelayClient>>,
     /// `None` for the local model, which is as slow as the GPU is.
     timeout: Option<Duration>,
     limit: Limit,
@@ -59,7 +62,9 @@ pub struct Hop {
 
 pub struct Router {
     store: Store,
-    job_data_to_cloud: bool,
+    http: reqwest::Client,
+    relay: RelayConfig,
+    privacy: PrivacyConfig,
     routes: HashMap<Purpose, Vec<Arc<Hop>>>,
     gemini: Option<Arc<GeminiClient>>,
 }
@@ -147,11 +152,22 @@ impl Router {
                 .entry((spec.provider, model.clone()))
                 .or_insert_with(|| {
                     let cloud = config.cloud(spec.provider);
+                    let relay = (spec.provider == Provider::Relay).then(|| {
+                        Arc::new(RelayClient::new(
+                            http.clone(),
+                            &config.relay.base_url,
+                            &config.relay.caller,
+                            &model,
+                        ))
+                    });
                     let client: Option<Arc<dyn ModelClient>> = match spec.provider {
                         Provider::Glm => Some(local.clone()),
                         Provider::Gemini => gemini.clone().map(|client| {
                             Arc::new(GeminiModel::new(client, &model)) as Arc<dyn ModelClient>
                         }),
+                        Provider::Relay => {
+                            relay.clone().map(|client| client as Arc<dyn ModelClient>)
+                        }
                         Provider::Groq => groq_key.as_ref().zip(cloud).map(|(key, cloud)| {
                             let client = OpenAiClient::new(
                                 http.clone(),
@@ -174,9 +190,15 @@ impl Router {
                             .and_then(|cloud| cloud.limits.get(&model))
                             .copied()
                             .unwrap_or_default(),
-                        timeout: cloud.map(|cloud| Duration::from_secs(cloud.timeout_seconds)),
+                        timeout: match spec.provider {
+                            Provider::Relay => {
+                                Some(Duration::from_secs(config.relay.timeout_seconds))
+                            }
+                            _ => cloud.map(|cloud| Duration::from_secs(cloud.timeout_seconds)),
+                        },
                         model: model.clone(),
                         client,
+                        relay,
                     })
                 });
             Arc::clone(hop)
@@ -187,7 +209,9 @@ impl Router {
             .collect();
         Self {
             store,
-            job_data_to_cloud: config.privacy.job_data_to_cloud,
+            http,
+            relay: config.relay.clone(),
+            privacy: config.privacy,
             routes,
             gemini,
         }
@@ -231,8 +255,7 @@ impl Router {
             Ok(never) => never,
             Err(error) => return Some(format!("cannot read the never-mention list: {error}")),
         };
-        if let Err(refusal) = guard::for_cloud_with(task, messages, &never, self.job_data_to_cloud)
-        {
+        if let Err(refusal) = guard::for_cloud_with(task, messages, &never, self.privacy) {
             return Some(refusal.to_string());
         }
         let now = Utc::now();
@@ -280,6 +303,14 @@ impl Router {
         }
     }
 
+    /// Writes who Relay says answered onto the call's ledger row, without making the caller wait.
+    fn note_served(&self, id: i64, served: String) {
+        let store = self.store.clone();
+        tokio::spawn(async move {
+            let _ = store.set_call_served_by(id, served).await;
+        });
+    }
+
     /// Adds the tokens a streamed answer used to its ledger row when the stream ends.
     fn count_tokens(&self, stream: ChatStream, id: Option<i64>) -> ChatStream {
         let store = self.store.clone();
@@ -317,13 +348,8 @@ impl Router {
         };
         let messages = if hop.provider.is_cloud() {
             let never = self.store.never_mention().await.unwrap_or_default();
-            guard::for_cloud_with(
-                request.task,
-                request.messages,
-                &never,
-                self.job_data_to_cloud,
-            )
-            .map_err(|refusal| Miss::Skipped(refusal.to_string()))?
+            guard::for_cloud_with(request.task, request.messages, &never, self.privacy)
+                .map_err(|refusal| Miss::Skipped(refusal.to_string()))?
         } else {
             guard::for_local(request.messages)
         };
@@ -337,14 +363,29 @@ impl Router {
             task: request.task,
         };
         let started = Instant::now();
+        let call = async {
+            match &hop.relay {
+                Some(relay) => relay
+                    .chat_served(sent)
+                    .await
+                    .map(|(stream, served)| (stream, Some(served))),
+                None => client.chat(sent).await.map(|stream| (stream, None)),
+            }
+        };
         let result = match hop.timeout {
-            Some(limit) => tokio::time::timeout(limit, client.chat(sent))
+            Some(limit) => tokio::time::timeout(limit, call)
                 .await
                 .unwrap_or(Err(ModelError::Timeout(limit.as_secs()))),
-            None => client.chat(sent).await,
+            None => call.await,
         };
         let outcome = result.as_ref().map_or_else(outcome_of, |_| Outcome::Ok);
         let id = self.note(hop, request.task, started, outcome).await;
+        let result = result.map(|(stream, served)| {
+            if let (Some(id), Some(served)) = (id, served) {
+                self.note_served(id, served);
+            }
+            stream
+        });
         match result {
             Ok(stream) => Ok(self.count_tokens(stream, id)),
             Err(error) => Err(Miss::Failed(error)),
@@ -358,19 +399,39 @@ impl Router {
         if let Some(reason) = self.why_not(hop, Purpose::Vision, &messages, 1_500).await {
             return Err(Miss::Skipped(reason));
         }
-        let Some(gemini) = &self.gemini else {
-            return Err(Miss::Skipped("gemini has no API key".to_owned()));
-        };
-        let started = Instant::now();
         let limit = hop.timeout.unwrap_or(Duration::from_secs(60));
-        let result = tokio::time::timeout(
-            limit,
-            gemini.generate(&hop.model, &messages, DESCRIBE_TOKENS, false, Some(image)),
-        )
-        .await
-        .unwrap_or(Err(ModelError::Timeout(limit.as_secs())));
+        let started = Instant::now();
+        let (result, served) = if let Some(relay) = &hop.relay {
+            let asked = relay.describe_served(image, prompt, DESCRIBE_TOKENS);
+            let result = tokio::time::timeout(limit, asked)
+                .await
+                .unwrap_or(Err(ModelError::Timeout(limit.as_secs())));
+            match result {
+                Ok((text, served)) => (
+                    Ok(Generated {
+                        text,
+                        usage: None,
+                        cut_off: false,
+                    }),
+                    Some(served),
+                ),
+                Err(error) => (Err(error), None),
+            }
+        } else {
+            let Some(gemini) = &self.gemini else {
+                return Err(Miss::Skipped("gemini has no API key".to_owned()));
+            };
+            let asked = gemini.generate(&hop.model, &messages, DESCRIBE_TOKENS, false, Some(image));
+            let result = tokio::time::timeout(limit, asked)
+                .await
+                .unwrap_or(Err(ModelError::Timeout(limit.as_secs())));
+            (result, None)
+        };
         let outcome = result.as_ref().map_or_else(outcome_of, |_| Outcome::Ok);
         let id = self.note(hop, Purpose::Vision, started, outcome).await;
+        if let (Some(id), Some(served)) = (id, served) {
+            self.note_served(id, served);
+        }
         let reply = result.map_err(Miss::Failed)?;
         if let (Some(id), Some(usage)) = (id, reply.usage) {
             let _ = self
@@ -421,6 +482,29 @@ impl Router {
             router: Arc::clone(self),
             hop: Arc::clone(hop),
         })
+    }
+
+    /// One Relay route or target asked on its own, whether or not a route names it, with no
+    /// fallback. It keeps to the privacy rule and the ledger like any hop.
+    #[must_use]
+    pub fn relay_only(self: &Arc<Self>, target: &str) -> Only {
+        let client = Arc::new(RelayClient::new(
+            self.http.clone(),
+            &self.relay.base_url,
+            &self.relay.caller,
+            target,
+        ));
+        Only {
+            router: Arc::clone(self),
+            hop: Arc::new(Hop {
+                provider: Provider::Relay,
+                model: target.to_owned(),
+                client: Some(client.clone()),
+                relay: Some(client),
+                timeout: Some(Duration::from_secs(self.relay.timeout_seconds)),
+                limit: Limit::default(),
+            }),
+        }
     }
 
     /// What the usage tracker shows: every model on a route, with what it did today.
@@ -483,7 +567,7 @@ impl Router {
                 .into_iter()
                 .map(|(task, steps)| Route {
                     task: task.as_str().to_owned(),
-                    public: task.may_leave(self.job_data_to_cloud),
+                    public: task.may_leave(self.privacy),
                     steps,
                 })
                 .collect(),
@@ -1010,6 +1094,135 @@ mod tests {
         assert!(matches!(error, ModelError::Status { status: 503, .. }));
         assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
         assert!(router.only(Provider::Gemini, "no-such-model").is_none());
+    }
+
+    fn relay_router(store: &Store, glm: &Arc<Local>, base_url: &str, step: &str) -> Arc<Router> {
+        let mut config = ProvidersConfig::default();
+        config.relay.base_url = base_url.to_owned();
+        let routes = RoutingConfig::from_steps(Purpose::Reply, &[step, "glm"])
+            .resolve()
+            .unwrap();
+        Arc::new(Router::new(Setup {
+            http: reqwest::Client::new(),
+            store: store.clone(),
+            local: glm.clone(),
+            local_name: "glm-test".into(),
+            config: &config,
+            routes,
+            keys: Keys::default(),
+        }))
+    }
+
+    #[tokio::test]
+    async fn relay_answers_and_the_ledger_names_who_served_it() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(wiremock::matchers::header("x-caller", "asterick"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({ "model": "claude:sonnet" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "from relay" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 4, "completion_tokens": 2 },
+                "provider": "claude:sonnet"
+            })))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = relay_router(
+            &store,
+            &glm,
+            &format!("{}/v1", server.uri()),
+            "relay:claude:sonnet",
+        );
+        assert_eq!(
+            ask(&router, Purpose::Reply, "hi").await.unwrap(),
+            "from relay"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let by_task = store.task_totals(day::day_start(Utc::now())).await.unwrap();
+        assert_eq!(
+            (by_task[0].provider.as_str(), by_task[0].model.as_str()),
+            ("relay", "claude:sonnet > claude:sonnet")
+        );
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn relay_not_running_fails_fast_and_the_next_provider_answers() {
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        // Nothing listens on port 9.
+        let router = relay_router(&store, &glm, "http://127.0.0.1:9/v1", "relay:fast");
+        let started = Instant::now();
+        assert_eq!(ask(&router, Purpose::Reply, "hi").await.unwrap(), "local");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_post_goes_to_the_cloud_only_by_exception_and_a_never_mention_term_keeps_it_home() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "from relay" }, "finish_reason": "stop" }],
+                "provider": "gemini:gemini-3.5-flash"
+            })))
+            .mount(&server)
+            .await;
+        let mut config = ProvidersConfig::default();
+        config.relay.base_url = format!("{}/v1", server.uri());
+        config.privacy.posts_to_cloud = true;
+        let post_routes = RoutingConfig::from_steps(Purpose::Post, &["relay:smart", "glm"])
+            .resolve_with(config.privacy)
+            .unwrap();
+        let store = Store::open_in_memory().unwrap();
+        store.add_never_term("Acme Corp", "").await.unwrap();
+        let glm = local(true);
+        let router = Arc::new(Router::new(Setup {
+            http: reqwest::Client::new(),
+            store: store.clone(),
+            local: glm.clone(),
+            local_name: "glm-test".into(),
+            config: &config,
+            routes: post_routes,
+            keys: Keys::default(),
+        }));
+        let secret = guard::private("PROFILE-SECRET");
+        let prompt = format!("Write a post. {secret}");
+        assert_eq!(
+            ask(&router, Purpose::Post, &prompt).await.unwrap(),
+            "from relay"
+        );
+        let sent = String::from_utf8_lossy(&server.received_requests().await.unwrap()[0].body)
+            .into_owned();
+        assert!(sent.contains("Write a post.") && !sent.contains("PROFILE-SECRET"));
+        // A never-mention term keeps the request on the local model.
+        assert_eq!(
+            ask(&router, Purpose::Post, "Acme Corp shipped it")
+                .await
+                .unwrap(),
+            "local"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn relay_never_sees_a_never_mention_term() {
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        store.add_never_term("Acme Corp", "").await.unwrap();
+        let glm = local(true);
+        let router = relay_router(&store, &glm, &format!("{}/v1", server.uri()), "relay:fast");
+        assert_eq!(
+            ask(&router, Purpose::Reply, "Acme Corp shipped it")
+                .await
+                .unwrap(),
+            "local"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[test]

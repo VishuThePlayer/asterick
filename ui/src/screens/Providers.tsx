@@ -6,7 +6,7 @@ import { useNow } from "../jobs/hooks";
 import { Chip } from "../ui/Chip";
 import { DataTable, type Column } from "../ui/DataTable";
 
-const PROVIDER_NAME = { glm: "GLM, local", gemini: "Gemini", groq: "Groq" } as const;
+const PROVIDER_NAME = { glm: "GLM, local", gemini: "Gemini", groq: "Groq", relay: "Relay" } as const;
 
 type TaskRow = ProviderUsage["by_task"][number];
 

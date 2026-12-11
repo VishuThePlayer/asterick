@@ -466,3 +466,11 @@ Acceptance:
 - GLM's quality as the writer in eval arms against its quality as the micro-reflector; both are assumed adequate at today's prompt sizes.
 - Whether `skill_versions` and `propose_skill` will have landed by phase 5.
 - The current text of X's automation rules (decision 3).
+
+## Phase 2 as built (2026-12-12)
+
+- **Models.** Drafts in the eval come from the `reply` and `quote` routes (Relay first, Gemini behind it), `post` cases stay on GLM. The voice profile's lines are written by `relay:claude:sonnet` (then `relay:smart`), at most once a week, plus on demand (`asterick eval --new-voice`, or a manual learning sync when no candidate waits). Judges are `relay:claude:haiku` and `relay:gemini:gemini-3.5-flash`, each with `relay:smart` behind it; never GLM.
+- **Judging.** Each judge sees what the writer saw, his real post, and the two drafts in a shuffled order (flipped for the second judge), and says which reads more like him. A win counts only when both agree; a split is a tie. Agreement is reported per run.
+- **Eval set 2.** Set 1 (24 cases) stays for the record. Set 2 is every reaction of his with a stored parent plus every draft he accepted. The reader no longer stores a post as quoting itself (`comma/lib/page-scripts-extra.ts`, `store/xlab.rs`, migration 0025), so his quotes need a fresh profile read to appear.
+- **Reviewer.** The calibration is three pairs, each one of his best posts beside a rejected draft on the same topic. The check scores his real post and the drafts written for the same post in one call and counts how often his scores higher; the bar is 70%. Autopilot does not read this number yet.
+

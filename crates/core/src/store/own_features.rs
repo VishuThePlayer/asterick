@@ -18,10 +18,8 @@ const PERCENTILE_WINDOW: TimeDelta = TimeDelta::days(365);
 const TOP_EXEMPLARS: usize = 4;
 const OLD_EXEMPLARS: usize = 1;
 const ORDINARY_EXEMPLARS: usize = 2;
-/// The reviewer sees up to ten of his best posts and four weak examples.
-const TOP_POSTS: usize = 10;
-const BOTTOM_POSTS: usize = 2;
-const BOTTOM_DRAFTS: usize = 2;
+/// The reviewer is shown this many pairs of one of his best posts and a draft he rejected.
+const CALIBRATION_PAIRS: usize = 3;
 /// The post an exemplar answered is cut to this many characters.
 const ANSWERED_CHARS: usize = 200;
 
@@ -106,10 +104,8 @@ fn line(exemplar: &Exemplar) -> String {
 /// Posts and drafts the reviewer is calibrated against.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Calibration {
-    /// His best posts with their views: what 8 to 10 looks like.
-    pub top: Vec<(String, Option<i64>)>,
-    /// His weakest posts, and the drafts he rejected as boring: what 2 to 4 looks like.
-    pub bottom: Vec<(String, Option<i64>)>,
+    /// One of his best posts with its views, and a draft he rejected on the same topic.
+    pub pairs: Vec<(String, Option<i64>, String)>,
 }
 
 /// What a read of his profile changed.
@@ -176,7 +172,8 @@ impl Store {
         .await
     }
 
-    /// His best and weakest settled posts, and drafts he rejected as boring, for the reviewer.
+    /// A few pairs for the reviewer: one of his best posts beside a draft he rejected on the same
+    /// topic (any rejected draft when none matches). A post in `exclude` is never an example.
     pub async fn calibration(&self, exclude: &[String]) -> Result<Calibration, StoreError> {
         let exclude = exclude.to_vec();
         self.call(move |conn| {
@@ -195,38 +192,28 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<(String, String, Option<i64>)>>>()?;
             let mut statement = conn.prepare_cached(
-                "SELECT f.post_id, p.text, f.settled_views FROM own_post_features f
-                 JOIN posts p ON p.id = f.post_id
-                 WHERE f.pct IS NOT NULL AND f.pct <= ?1 ORDER BY f.settled_views",
+                "SELECT DISTINCT original_text FROM draft_events
+                 WHERE kind = 'rejected' AND original_text IS NOT NULL ORDER BY id DESC",
             )?;
-            let weak = statement
-                .query_map([100.0 - voice::TOP_PCT], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get(2)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<(String, String, Option<i64>)>>>()?;
-            let keep = |rows: Vec<(String, String, Option<i64>)>, count: usize| {
-                rows.into_iter()
-                    .filter(|(id, ..)| !exclude.contains(id))
-                    .take(count)
-                    .map(|(_, text, views)| (text, views))
-                    .collect::<Vec<_>>()
-            };
-            let mut bottom = keep(weak, BOTTOM_POSTS);
-            let mut statement = conn.prepare_cached(
-                "SELECT original_text FROM draft_events
-                 WHERE kind = 'rejected' AND reason = 'boring' ORDER BY id DESC LIMIT ?1",
-            )?;
-            for text in statement.query_map([BOTTOM_DRAFTS], |row| row.get::<_, String>(0))? {
-                bottom.push((text?, None));
+            let mut rejected = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut pairs = Vec::new();
+            for (id, text, views) in top {
+                if pairs.len() == CALIBRATION_PAIRS {
+                    break;
+                }
+                if exclude.contains(&id) || rejected.is_empty() {
+                    continue;
+                }
+                let topic = voice::topic_of(&text);
+                let at = rejected
+                    .iter()
+                    .position(|draft| voice::topic_of(draft) == topic)
+                    .unwrap_or(0);
+                pairs.push((text, views, rejected.remove(at)));
             }
-            Ok(Calibration {
-                top: keep(top, TOP_POSTS),
-                bottom,
-            })
+            Ok(Calibration { pairs })
         })
         .await
     }
@@ -568,6 +555,39 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn the_calibration_pairs_his_best_posts_with_rejected_drafts_and_skips_the_excluded() {
+        let store = Store::open_in_memory().unwrap();
+        seed_replies(&store, 8).await;
+        store
+            .call(|conn| {
+                conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+                for text in ["a generic draft", "another generic draft"] {
+                    conn.execute(
+                        "INSERT INTO draft_events (draft_id, kind, original_text, reason, created_at)
+                         VALUES (1, 'rejected', ?1, 'boring', '2026-12-01T00:00:00Z')",
+                        [text],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // His two best replies make two pairs with different rejected drafts.
+        let all = store.calibration(&[]).await.unwrap();
+        assert_eq!(all.pairs.len(), 2);
+        assert_ne!(all.pairs[0].2, all.pairs[1].2);
+        // The excluded post is never an example.
+        let held_out = store.calibration(&["r7".to_owned()]).await.unwrap();
+        assert!(
+            held_out
+                .pairs
+                .iter()
+                .all(|(real, _, _)| real != "My reply number 7")
+        );
+        assert_eq!(held_out.pairs.len(), 1);
+    }
     use crate::xlab::Timeline;
 
     const ME: &str = "me";

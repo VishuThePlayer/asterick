@@ -14,18 +14,19 @@ use super::reply;
 use super::review;
 use super::voice;
 use super::write::{self, Media, Version, WriteError, Written, complete_json};
-use crate::model::{CompleteError, Message, ModelClient, ModelError};
+use crate::model::{CompleteError, Labelled, Lane, Message, ModelClient, ModelError, Purpose};
 use crate::skills::SkillLibrary;
 use crate::store::{EvalCase, Finished, OwnHandle, SET_VERSION, Store, StoreError};
 
 const JUDGE: &str = include_str!("../../prompts/judge.md");
-const JUDGE_TOKENS: u32 = 300;
-const REVIEW_TOKENS: u32 = 1_000;
+const JUDGE_TOKENS: u32 = 1_200;
+const REVIEW_TOKENS: u32 = 1_500;
 /// Fewer decided pairs than this prove nothing.
 pub const MIN_DECIDED: usize = 20;
 /// B must win this share of the decided pairs: 14 of 20.
 const WIN_PERCENT: usize = 70;
-/// Gold must outrank the rejected drafts at least this often for the reviewer to be trusted.
+/// His real post must outrank a draft written for the same post at least this often for the
+/// reviewer to be trusted.
 const REVIEWER_BAR: f64 = 0.70;
 /// How long to wait for a provider that is at its own limit, and how many times.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -51,12 +52,15 @@ pub struct Setup<'a> {
     pub store: &'a Store,
     pub skills: &'a SkillLibrary,
     pub handle: &'a OwnHandle,
-    /// Writes both arms.
+    /// Writes both arms, asked under the purpose the case has live: `reply` and `quote` reach the
+    /// cloud first, `post` stays local.
     pub generator: &'a dyn ModelClient,
+    pub lane: Lane,
     pub generator_name: String,
-    /// The live reviewer, for the reviewer check.
+    /// The reviewer, for the reviewer check.
     pub reviewer: &'a dyn ModelClient,
-    /// Cloud models tried in order; when none answers the run waits.
+    /// Cloud models that each judge every pair. A win needs all of them to agree; when one
+    /// cannot answer the run waits.
     pub judges: &'a [Judge<'a>],
 }
 
@@ -94,17 +98,21 @@ struct CaseResult {
     gold: String,
     a: ArmResult,
     b: ArmResult,
-    /// Which arm the judge saw first: the order is shuffled by case.
+    /// Which arm the first judge saw first: the order is shuffled by case, and flipped for the
+    /// second judge.
     first: Arm,
+    /// The decision: an arm when every judge picked it, `tie` otherwise.
     closer: Option<String>,
+    /// What each judge said on its own: `a`, `b` or `tie`.
+    picks: Vec<String>,
     why: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
 struct ReviewerCheck {
-    /// Share of gold-and-rejected pairs where gold scored higher; a tie counts half.
-    live_prompt: Option<f64>,
-    candidate_prompt: Option<f64>,
+    /// Share of pairs (his real post against a draft written for the same post) where his post
+    /// scored higher; a tie counts half.
+    rate: Option<f64>,
     pairs: usize,
 }
 
@@ -122,8 +130,9 @@ pub struct Outcome {
     pub fixed_b: f64,
     pub distance_a: f64,
     pub distance_b: f64,
-    pub reviewer_live: Option<f64>,
-    pub reviewer_candidate: Option<f64>,
+    /// Share of cases where every judge gave the same answer, ties included.
+    pub agreement: Option<f64>,
+    pub reviewer: Option<f64>,
     /// Why it passed or failed, one line each.
     pub reasons: Vec<String>,
 }
@@ -147,7 +156,7 @@ pub async fn run(
         .ok_or(EvalError::NoCandidate)?;
     store.freeze_eval_set().await?;
     let cases = store.eval_cases(SET_VERSION).await?;
-    let (negatives, positives): (Vec<_>, Vec<_>) = cases.iter().partition(|case| case.negative);
+    let positives: Vec<&EvalCase> = cases.iter().filter(|case| !case.negative).collect();
     if positives.len() < MIN_DECIDED {
         return Err(EvalError::TooFewCases(positives.len()));
     }
@@ -172,23 +181,17 @@ pub async fn run(
         let mut result = play(setup, case).await?;
         if let (Some(a), Some(b)) = (&result.a.text, &result.b.text) {
             progress(format!("case {}/{total}: judging", index + 1));
-            let (one, two) = match result.first {
-                Arm::A => (a, b),
-                Arm::B => (b, a),
-            };
-            let Some((choice, why)) = judge(setup.judges, case, one, two).await else {
+            let Some(verdict) = judge(setup.judges, case, a, b).await else {
                 no_judge = true;
                 break;
             };
-            result.closer = Some(
-                match choice {
-                    Choice::Tie => "tie",
-                    Choice::Arm(Arm::A) => "a",
-                    Choice::Arm(Arm::B) => "b",
-                }
-                .to_owned(),
-            );
-            result.why = Some(why);
+            result.closer = Some(name_of(verdict.choice).to_owned());
+            result.picks = verdict
+                .picks
+                .iter()
+                .map(|pick| name_of(*pick).to_owned())
+                .collect();
+            result.why = Some(verdict.why);
         }
         results.push(result);
     }
@@ -197,12 +200,12 @@ pub async fn run(
         None
     } else {
         progress("reviewer check".to_owned());
-        Some(reviewer_check(setup, &voice_exclusions(&cases), &positives, &negatives).await?)
+        Some(reviewer_check(setup, &positives, &results).await?)
     };
     let outcome = conclude(run, &results, reviewer.as_ref(), no_judge);
     let summary = json!({
         "wins_a": outcome.wins_a, "wins_b": outcome.wins_b, "ties": outcome.ties,
-        "p_value": outcome.p_value, "fixed_a": outcome.fixed_a, "fixed_b": outcome.fixed_b,
+        "p_value": outcome.p_value, "agreement": outcome.agreement, "fixed_a": outcome.fixed_a, "fixed_b": outcome.fixed_b,
         "distance_a": outcome.distance_a, "distance_b": outcome.distance_b,
         "reasons": outcome.reasons, "voice": voice.id,
     });
@@ -224,14 +227,6 @@ pub async fn run(
     Ok(outcome)
 }
 
-/// Posts of his that must not calibrate the reviewer in the reviewer check: the gold itself.
-fn voice_exclusions(cases: &[EvalCase]) -> Vec<String> {
-    cases
-        .iter()
-        .filter_map(|case| case.source_post_id.clone())
-        .collect()
-}
-
 /// Both arms write one case.
 async fn play(setup: &Setup<'_>, case: &EvalCase) -> Result<CaseResult, StoreError> {
     let exclude: Vec<String> = case.source_post_id.iter().cloned().collect();
@@ -239,9 +234,10 @@ async fn play(setup: &Setup<'_>, case: &EvalCase) -> Result<CaseResult, StoreErr
     let baseline = Guidance::baseline();
     let candidate = Guidance::load(setup.store, Which::Candidate, kind, topic, &exclude).await?;
     let gold = voice::features(&case.gold_text, None);
+    let writer = Labelled::new(setup.generator, setup.lane, "Offline test").task(purpose_of(case));
     let mut arms = [ArmResult::default(), ArmResult::default()];
     for (arm, guidance) in arms.iter_mut().zip([&baseline, &candidate]) {
-        match generate(setup, case, guidance, &exclude).await {
+        match generate(&writer, setup, case, guidance, &exclude).await {
             Ok(text) => {
                 let mine = voice::features(&text, None);
                 arm.fixed = checks::check_fixed(&text).is_ok();
@@ -261,8 +257,18 @@ async fn play(setup: &Setup<'_>, case: &EvalCase) -> Result<CaseResult, StoreErr
         b,
         first: first_arm(case),
         closer: None,
+        picks: Vec::new(),
         why: None,
     })
+}
+
+/// The purpose a case's draft is written under live, so the same route answers here.
+fn purpose_of(case: &EvalCase) -> Purpose {
+    match (case.origin.as_str(), case.input.kind.as_str()) {
+        (_, "quote") => Purpose::Quote,
+        ("own", _) => Purpose::Reply,
+        _ => Purpose::Post,
+    }
 }
 
 fn guidance_scope(case: &EvalCase) -> (&str, &'static str) {
@@ -278,6 +284,7 @@ fn guidance_scope(case: &EvalCase) -> (&str, &'static str) {
 }
 
 async fn generate(
+    writer: &dyn ModelClient,
     setup: &Setup<'_>,
     case: &EvalCase,
     guidance: &Guidance,
@@ -291,7 +298,7 @@ async fn generate(
             .map_err(|error| error.to_string())?;
         let system = reply::system_prompt(setup.skills, guidance, &learned);
         let prompt = reply::user_prompt(&input.handle, &input.text, &input.extra, &[], &[]);
-        let options = reply::ask(setup.generator, system, &prompt)
+        let options = reply::ask(writer, system, &prompt)
             .await
             .map_err(|error| error.to_string())?;
         let chosen = options
@@ -302,7 +309,7 @@ async fn generate(
             .map(|option| option.text.clone())
             .ok_or_else(|| "the writer returned no options".to_owned());
     }
-    match write::write(setup.generator, &input.source, "", "", "", guidance).await {
+    match write::write(writer, &input.source, "", "", "", guidance).await {
         Ok(Written::Versions { versions, .. }) => versions
             .iter()
             .find(|version| input.format.as_deref() == Some(version.format.as_str()))
@@ -362,120 +369,163 @@ fn shown(case: &EvalCase) -> String {
     }
 }
 
-/// Asks the judges in turn, waiting for one at its own limit. `None` when no judge can answer.
-async fn judge(
-    judges: &[Judge<'_>],
-    case: &EvalCase,
-    one: &str,
-    two: &str,
-) -> Option<(Choice, String)> {
-    let messages = [
-        Message::System {
-            content: JUDGE.to_owned(),
-        },
-        Message::User {
-            content: format!(
-                "WHAT THE WRITER WAS SHOWN\n{}\n\nHIS POST\n{}\n\nOUTPUT 1\n{one}\n\nOUTPUT 2\n{two}",
-                shown(case),
-                case.gold_text
-            ),
-        },
-    ];
-    for judge in judges {
-        for _ in 0..PATIENCE_TRIES {
-            match complete_json::<Judged>(&*judge.model, &messages, JUDGE_TOKENS).await {
-                Ok(answer) => {
-                    let choice = match answer.closer.trim() {
-                        "1" => Choice::Arm(first_arm(case)),
-                        "2" => Choice::Arm(second_arm(case)),
-                        _ => Choice::Tie,
-                    };
-                    return Some((choice, answer.why));
-                }
-                Err(WriteError::Model(CompleteError::Model(ModelError::Unavailable(reason))))
-                    if reason.contains("limit") =>
-                {
-                    tokio::time::sleep(PATIENCE).await;
-                }
-                Err(error) => {
-                    tracing::warn!(judge = judge.name, %error, "the eval judge failed");
-                    break;
-                }
+/// What the judges decided on one pair.
+struct Verdict {
+    /// An arm when every judge picked it, a tie otherwise.
+    choice: Choice,
+    /// Each judge's own pick, in panel order.
+    picks: Vec<Choice>,
+    why: String,
+}
+
+fn name_of(choice: Choice) -> &'static str {
+    match choice {
+        Choice::Tie => "tie",
+        Choice::Arm(Arm::A) => "a",
+        Choice::Arm(Arm::B) => "b",
+    }
+}
+
+/// Every judge reads his real post and the two drafts, each in its own order, and says which
+/// reads more like him. A win needs them all to agree; any disagreement is a tie. `None` when a
+/// judge cannot answer: the run waits rather than count a half panel.
+async fn judge(judges: &[Judge<'_>], case: &EvalCase, a: &str, b: &str) -> Option<Verdict> {
+    let mut picks = Vec::new();
+    let mut why = String::new();
+    for (turn, judge) in judges.iter().enumerate() {
+        let (first, second) = order(case, turn);
+        let (one, two) = if first == Arm::A { (a, b) } else { (b, a) };
+        let messages = [
+            Message::System {
+                content: JUDGE.to_owned(),
+            },
+            Message::User {
+                content: format!(
+                    "WHAT THE WRITER WAS SHOWN\n{}\n\nTHE REAL POST, BY THE AUTHOR\n{}\n\nOUTPUT 1\n{one}\n\nOUTPUT 2\n{two}",
+                    shown(case),
+                    case.gold_text
+                ),
+            },
+        ];
+        let pick = ask_judge(judge, &messages).await?;
+        let choice = match pick.0.trim() {
+            "1" => Choice::Arm(first),
+            "2" => Choice::Arm(second),
+            _ => Choice::Tie,
+        };
+        if why.is_empty() {
+            why = pick.1;
+        }
+        picks.push(choice);
+    }
+    let choice = match picks.first() {
+        Some(first) if picks.iter().all(|pick| pick == first) => *first,
+        _ => Choice::Tie,
+    };
+    Some(Verdict { choice, picks, why })
+}
+
+/// One judge's answer, waiting for a provider that is at its own limit.
+async fn ask_judge(judge: &Judge<'_>, messages: &[Message]) -> Option<(String, String)> {
+    for _ in 0..PATIENCE_TRIES {
+        match complete_json::<Judged>(&*judge.model, messages, JUDGE_TOKENS).await {
+            Ok(answer) => return Some((answer.closer, answer.why)),
+            Err(WriteError::Model(CompleteError::Model(ModelError::Unavailable(reason))))
+                if reason.contains("limit") =>
+            {
+                tokio::time::sleep(PATIENCE).await;
+            }
+            Err(error) => {
+                tracing::warn!(judge = judge.name, %error, "the eval judge failed");
+                return None;
             }
         }
     }
     None
 }
 
+/// The order the `turn`-th judge sees the arms in: shuffled by case, and the other way round for
+/// every second judge so that a lean toward the first position cancels out.
+fn order(case: &EvalCase, turn: usize) -> (Arm, Arm) {
+    if (case.id % 2 == 0) == turn.is_multiple_of(2) {
+        (Arm::A, Arm::B)
+    } else {
+        (Arm::B, Arm::A)
+    }
+}
+
 fn first_arm(case: &EvalCase) -> Arm {
     if case.id % 2 == 0 { Arm::A } else { Arm::B }
 }
 
-fn second_arm(case: &EvalCase) -> Arm {
-    if case.id % 2 == 0 { Arm::B } else { Arm::A }
-}
-
-/// Gold must outrank the rejected drafts, under the live reviewer prompt and the candidate's.
+/// His real post must outrank each draft the arms wrote for the same post. The reviewer scores
+/// his post and both drafts in one call, in a shuffled order, with a calibration that leaves his
+/// post out. A tie counts half.
 async fn reviewer_check(
     setup: &Setup<'_>,
-    exclude: &[String],
-    positives: &[&EvalCase],
-    negatives: &[&EvalCase],
+    cases: &[&EvalCase],
+    results: &[CaseResult],
 ) -> Result<ReviewerCheck, StoreError> {
-    let live = Guidance::baseline();
-    let candidate =
-        Guidance::load(setup.store, Which::Candidate, "reply", "other", exclude).await?;
-    let mut rates = [None, None];
-    for (rate, guidance) in rates.iter_mut().zip([&live, &candidate]) {
-        let mut gold = Vec::new();
-        for case in positives {
-            gold.extend(score(setup, case, guidance).await);
+    let (mut wins, mut pairs) = (0.0_f64, 0_usize);
+    for result in results {
+        let Some(case) = cases.iter().find(|case| case.id == result.case) else {
+            continue;
+        };
+        let drafts: Vec<&String> = [&result.a.text, &result.b.text]
+            .into_iter()
+            .flatten()
+            .collect();
+        if drafts.is_empty() {
+            continue;
         }
-        let mut bad = Vec::new();
-        for case in negatives {
-            bad.extend(score(setup, case, guidance).await);
-        }
-        let pairs = gold.len() * bad.len();
-        if pairs > 0 {
-            let wins: f64 = gold
+        let exclude: Vec<String> = case.source_post_id.iter().cloned().collect();
+        let guidance =
+            Guidance::load(setup.store, Which::Candidate, "reply", "other", &exclude).await?;
+        // His post sits first or last, by case.
+        let gold_at = if case.id % 2 == 0 { 0 } else { drafts.len() };
+        let mut texts: Vec<&str> = drafts.iter().map(|text| text.as_str()).collect();
+        texts.insert(gold_at, &case.gold_text);
+        let versions: Vec<Version> = texts
+            .iter()
+            .map(|text| Version {
+                format: case.input.kind.clone(),
+                text: (*text).to_owned(),
+                specifics: Vec::new(),
+                media: Media::NONE,
+            })
+            .collect();
+        let Ok(reviews) = review::review_with(
+            setup.reviewer,
+            &shown(case),
+            &versions,
+            REVIEW_TOKENS,
+            &guidance,
+        )
+        .await
+        else {
+            continue;
+        };
+        let score = |index: usize| {
+            reviews
                 .iter()
-                .flat_map(|g| bad.iter().map(move |n| (g, n)))
-                .map(|(g, n)| match g.total_cmp(n) {
+                .find(|review| review.index == index)
+                .map(|review| review.scores.weighted())
+        };
+        let Some(gold) = score(gold_at) else { continue };
+        for index in (0..versions.len()).filter(|index| *index != gold_at) {
+            if let Some(draft) = score(index) {
+                pairs += 1;
+                wins += match gold.total_cmp(&draft) {
                     std::cmp::Ordering::Greater => 1.0,
                     std::cmp::Ordering::Equal => 0.5,
                     std::cmp::Ordering::Less => 0.0,
-                })
-                .sum();
-            #[allow(clippy::cast_precision_loss, reason = "a few hundred pairs")]
-            {
-                *rate = Some(wins / pairs as f64);
+                };
             }
         }
     }
-    Ok(ReviewerCheck {
-        live_prompt: rates[0],
-        candidate_prompt: rates[1],
-        pairs: positives.len() * negatives.len(),
-    })
-}
-
-async fn score(setup: &Setup<'_>, case: &EvalCase, guidance: &Guidance) -> Option<f64> {
-    let version = Version {
-        format: case.input.kind.clone(),
-        text: case.gold_text.clone(),
-        specifics: Vec::new(),
-        media: Media::NONE,
-    };
-    let reviews = review::review_with(
-        setup.reviewer,
-        &shown(case),
-        std::slice::from_ref(&version),
-        REVIEW_TOKENS,
-        guidance,
-    )
-    .await
-    .ok()?;
-    reviews.first().map(|review| review.scores.weighted())
+    #[allow(clippy::cast_precision_loss, reason = "a few dozen pairs")]
+    let rate = (pairs > 0).then(|| wins / pairs as f64);
+    Ok(ReviewerCheck { rate, pairs })
 }
 
 /// The gate, in plain arithmetic over the results.
@@ -523,6 +573,7 @@ fn conclude(
         mean(|r| &r.b, |arm| arm.distance),
     );
     let p_value = sign_test(wins_b, decided);
+    let agreement = agreement(results);
     let mut reasons = Vec::new();
     let enough = decided >= MIN_DECIDED;
     let won = enough && wins_b * 100 >= decided * WIN_PERCENT;
@@ -543,14 +594,19 @@ fn conclude(
     reasons.push(format!(
         "feature distance to his posts: A {distance_a:.3}, B {distance_b:.3} (lower is closer)"
     ));
-    if let Some(check) = reviewer {
-        let line = |rate: Option<f64>| {
-            rate.map_or("n/a".to_owned(), |rate| format!("{:.0}%", rate * 100.0))
-        };
+    if let Some(rate) = agreement {
         reasons.push(format!(
-            "reviewer check, gold above rejected drafts: live prompt {}, candidate prompt {} (bar {:.0}%)",
-            line(check.live_prompt),
-            line(check.candidate_prompt),
+            "the judges gave the same answer on {:.0}% of cases",
+            rate * 100.0
+        ));
+    }
+    if let Some(check) = reviewer {
+        reasons.push(format!(
+            "reviewer check, his post above a draft written for it: {} of {} pairs (bar {:.0}%)",
+            check
+                .rate
+                .map_or("n/a".to_owned(), |rate| format!("{:.0}%", rate * 100.0)),
+            check.pairs,
             REVIEWER_BAR * 100.0
         ));
     }
@@ -573,10 +629,21 @@ fn conclude(
         fixed_b,
         distance_a,
         distance_b,
-        reviewer_live: reviewer.and_then(|check| check.live_prompt),
-        reviewer_candidate: reviewer.and_then(|check| check.candidate_prompt),
+        agreement,
+        reviewer: reviewer.and_then(|check| check.rate),
         reasons,
     }
+}
+
+/// The share of judged cases where every judge gave the same answer, ties included.
+fn agreement(results: &[CaseResult]) -> Option<f64> {
+    let judged: Vec<&CaseResult> = results.iter().filter(|r| r.picks.len() > 1).collect();
+    let same = judged
+        .iter()
+        .filter(|r| r.picks.iter().all(|pick| *pick == r.picks[0]))
+        .count();
+    #[allow(clippy::cast_precision_loss, reason = "a few dozen cases")]
+    (!judged.is_empty()).then(|| same as f64 / judged.len() as f64)
 }
 
 /// The chance of `wins` or more out of `n` by luck alone, if each pair were a coin flip.
@@ -681,7 +748,7 @@ mod tests {
                     conn.execute(
                         "INSERT INTO eval_cases (set_version, kind, origin, prompt_input, gold_text,
                              negative, source_post_id, frozen_at)
-                         VALUES (1, 'reply', 'own', ?1, ?2, 0, NULL, '2026-12-01T00:00:00Z')",
+                         VALUES (2, 'reply', 'own', ?1, ?2, 0, NULL, '2026-12-01T00:00:00Z')",
                         rusqlite::params![
                             json!({"kind": "reply", "handle": "big", "text": format!("we shipped {i}"),
                                    "extra": ""})
@@ -694,7 +761,7 @@ mod tests {
                     conn.execute(
                         "INSERT INTO eval_cases (set_version, kind, origin, prompt_input, gold_text,
                              negative, reason, frozen_at)
-                         VALUES (1, 'original', 'draft', ?1, 'generic draft', 1, 'boring',
+                         VALUES (2, 'original', 'draft', ?1, 'generic draft', 1, 'boring',
                                  '2026-12-01T00:00:00Z')",
                         rusqlite::params![json!({"kind": "original", "source": format!("s{i}")}).to_string()],
                     )?;
@@ -723,6 +790,7 @@ mod tests {
             skills: &skills,
             handle: &"me".into(),
             generator: &Writer,
+            lane: Lane::Background,
             generator_name: "writer".into(),
             reviewer: &Scoring,
             judges: &[judge],
@@ -763,6 +831,7 @@ mod tests {
             skills: &skills,
             handle: &"me".into(),
             generator: &Same,
+            lane: Lane::Background,
             generator_name: "same".into(),
             reviewer: &Scoring,
             judges: &[judge],
@@ -784,6 +853,48 @@ mod tests {
         let outcome = run(&setup, &|_| {}).await.unwrap();
         assert_eq!(outcome.verdict, "waiting");
         assert!(store.live_voice().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_win_needs_both_judges_and_a_split_is_a_tie() {
+        let store = store_with_cases(22).await;
+        let skills = SkillLibrary::empty();
+        let judge = |name: &str, model: Box<dyn ModelClient>| Judge {
+            name: name.into(),
+            model,
+        };
+        // One judge always picks the output written like him; the other always says "1", whatever
+        // it sees first. They see opposite orders, so they agree on his wording in half the cases.
+        let judges = [
+            judge("sharp", Box::new(Judging)),
+            judge("lean", Box::new(First)),
+        ];
+        let setup = Setup {
+            store: &store,
+            skills: &skills,
+            handle: &"me".into(),
+            generator: &Writer,
+            lane: Lane::Background,
+            generator_name: "writer".into(),
+            reviewer: &Scoring,
+            judges: &judges,
+        };
+        let outcome = run(&setup, &|_| {}).await.unwrap();
+        assert_eq!((outcome.wins_a, outcome.wins_b, outcome.ties), (0, 11, 11));
+        assert!((outcome.agreement.unwrap() - 0.5).abs() < 1e-9);
+        // Eleven decided pairs are too few to promote anything.
+        assert_eq!(outcome.verdict, "fail");
+        assert!(store.live_voice().await.unwrap().is_none());
+    }
+
+    /// A judge that always says the output it saw first is closer.
+    struct First;
+
+    #[async_trait]
+    impl ModelClient for First {
+        async fn chat(&self, _: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            Ok(done(json!({"closer": "1", "why": "first"}).to_string()))
+        }
     }
 
     /// Writes the same thing whatever it is asked.
@@ -839,6 +950,7 @@ mod tests {
             skills: &skills,
             handle: &"me".into(),
             generator: &recording,
+            lane: Lane::Background,
             generator_name: "recording".into(),
             reviewer: &recording,
             judges: &[],
@@ -846,7 +958,7 @@ mod tests {
         // The best reply of his is the gold of one case.
         let case = EvalCase {
             id: 1,
-            set_version: 1,
+            set_version: 2,
             origin: "own".into(),
             input: Input {
                 kind: "reply".into(),
@@ -909,6 +1021,7 @@ mod tests {
             b: ArmResult::default(),
             first: Arm::A,
             closer: None,
+            picks: Vec::new(),
             why: None,
         }];
         let outcome = conclude(1, &results, None, true);

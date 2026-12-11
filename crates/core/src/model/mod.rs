@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 pub use gate::{GateEntry, GateSnapshot, GatedModel, Lane, Speed, SpeedState};
 pub use openai::OpenAiClient;
 
+use crate::providers::PrivacyConfig;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
 pub enum Message {
@@ -132,10 +134,13 @@ impl Purpose {
     }
 
     /// [`Self::is_public`], plus job-application data when the user has allowed it: the one
-    /// named exception to the privacy rule (`[providers.privacy] job_data_to_cloud`).
+    /// named exceptions to the privacy rule (`[providers.privacy]`): job data, and original posts.
     #[must_use]
-    pub fn may_leave(self, job_data_to_cloud: bool) -> bool {
-        self.is_public() || (job_data_to_cloud && self == Self::JobPrivate)
+    pub fn may_leave(self, privacy: PrivacyConfig) -> bool {
+        self.is_public()
+            || (privacy.job_data_to_cloud && self == Self::JobPrivate)
+            || (privacy.posts_to_cloud && self == Self::Post)
+            || (privacy.learning_to_cloud && self == Self::Learn)
     }
 
     #[must_use]

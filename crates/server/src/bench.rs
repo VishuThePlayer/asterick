@@ -278,7 +278,7 @@ async fn providers(options: Options) -> anyhow::Result<()> {
         config: &config.providers,
         routes: config
             .routing
-            .resolve_with(config.providers.privacy.job_data_to_cloud)
+            .resolve_with(config.providers.privacy)
             .context("[routing]")?,
         keys: Keys {
             gemini: keys.gemini,

@@ -11,7 +11,7 @@ use asterick_core::engine::profile;
 use asterick_core::model::{
     ChatRequest, ChatStream, Labelled, Lane, ModelClient, ModelError, OpenAiClient, Purpose,
 };
-use asterick_core::providers::{Only, Provider, Router, Setup as RouterSetup};
+use asterick_core::providers::{Only, Router, Setup as RouterSetup};
 use asterick_core::skills::{SkillLibrary, SkillRoot};
 use asterick_core::store::{
     EvalRunRow, NewTask, OwnHandle, Pool, Rule, Store, StoreError, TaskFilter, Voice,
@@ -23,12 +23,79 @@ use serde::Serialize;
 use crate::config::Config;
 
 pub const KIND: &str = "learning.eval";
-/// Judges, in order: the first that answers decides each pair. Never the local writer.
-const JUDGES: [(Provider, &str); 3] = [
-    (Provider::Gemini, "gemini-3.5-flash-lite"),
-    (Provider::Gemini, "gemini-3.5-flash"),
-    (Provider::Groq, "openai/gpt-oss-120b"),
+/// Each model is a free Relay target first and Claude second: Claude shares the user's plan, so it
+/// answers only when the free one fails (the user's rule, 2026-12-12). Never GLM.
+/// The two judges come from different families; every pair goes to both and a win needs them to agree.
+const JUDGES: [[&str; 2]; 2] = [
+    ["gemini:gemini-3.5-flash", "claude:haiku"],
+    ["openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "claude:haiku"],
 ];
+/// Writes the voice profile's lines.
+const VOICE_WRITER: [&str; 2] = ["gemini:gemini-3.5-flash", "claude:sonnet"];
+/// Scores drafts in the reviewer check.
+const REVIEWER: [&str; 2] = ["gemini:gemini-3.5-flash-lite", "claude:haiku"];
+
+/// Relay targets tried in order: the first that answers. Each is asked on its own through
+/// Relay, so the answer never comes from the writer's own model.
+pub struct FirstOf(Vec<Only>);
+
+impl FirstOf {
+    /// Each Relay target in turn.
+    #[must_use]
+    pub fn relay(router: &Arc<Router>, targets: &[&str]) -> Self {
+        Self(targets.iter().map(|target| router.relay_only(target)).collect())
+    }
+}
+
+#[async_trait]
+impl ModelClient for FirstOf {
+    async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        let mut last = ModelError::Unavailable("no model to ask".to_owned());
+        for model in &self.0 {
+            let again = ChatRequest {
+                messages: request.messages,
+                tools: request.tools,
+                ..request
+            };
+            match model.chat(again).await {
+                Ok(stream) => return Ok(stream),
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
+    }
+}
+
+/// The model that writes the voice profile's lines: Sonnet through Relay, `relay:smart` if it
+/// cannot. It reads public posts only, so it is `Study` work.
+#[must_use]
+pub fn voice_writer(router: &Arc<Router>, lane: Lane) -> Box<dyn ModelClient> {
+    let model = FirstOf::relay(router, &VOICE_WRITER);
+    Box::new(OwnedLabelled::new(model, lane, "Writing his voice profile"))
+}
+
+/// A [`Labelled`] that owns its model.
+struct OwnedLabelled {
+    inner: FirstOf,
+    lane: Lane,
+    label: &'static str,
+}
+
+impl OwnedLabelled {
+    fn new(inner: FirstOf, lane: Lane, label: &'static str) -> Self {
+        Self { inner, lane, label }
+    }
+}
+
+#[async_trait]
+impl ModelClient for OwnedLabelled {
+    async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        Labelled::new(&self.inner, self.lane, self.label)
+            .task(Purpose::Study)
+            .chat(request)
+            .await
+    }
+}
 
 /// Queues the offline test. A second ask while one waits or runs is the same task.
 #[must_use]
@@ -43,37 +110,20 @@ pub struct EvalTask {
     pub handle: OwnHandle,
 }
 
-/// The cloud models that may judge, each asked alone: never the local model that wrote.
-struct Panel {
-    lane: Lane,
-    pinned: Vec<(String, Only)>,
-}
-
-impl Panel {
-    fn new(router: &Arc<Router>, lane: Lane) -> Self {
-        let pinned = JUDGES
-            .iter()
-            .filter_map(|(provider, model)| {
-                router
-                    .only(*provider, model)
-                    .map(|only| (format!("{}:{model}", provider.as_str()), only))
-            })
-            .collect();
-        Self { lane, pinned }
-    }
-
-    /// They read public posts only, so they are `Study` work and may be in the cloud.
-    fn judges(&self) -> Vec<Judge<'_>> {
-        self.pinned
-            .iter()
-            .map(|(name, only)| Judge {
-                name: name.clone(),
-                model: Box::new(
-                    Labelled::new(only, self.lane, "Offline test judge").task(Purpose::Study),
-                ),
-            })
-            .collect()
-    }
+/// The judges: cloud models that read public posts only, so `Study` work, never the local model
+/// that wrote.
+fn judges(router: &Arc<Router>, lane: Lane) -> Vec<Judge<'static>> {
+    JUDGES
+        .iter()
+        .map(|targets| Judge {
+            name: format!("relay:{}", targets[0]),
+            model: Box::new(OwnedLabelled {
+                inner: FirstOf::relay(router, targets),
+                lane,
+                label: "Offline test judge",
+            }),
+        })
+        .collect()
 }
 
 impl EvalTask {
@@ -84,9 +134,12 @@ impl EvalTask {
         lane: Lane,
         progress: &(dyn Fn(String) + Sync),
     ) -> Result<eval::Outcome, EvalError> {
-        let writer = Labelled::new(&*self.router, lane, "Offline test").task(Purpose::Post);
-        let panel = Panel::new(&self.router, lane);
-        let judges = panel.judges();
+        let judges = judges(&self.router, lane);
+        let reviewer = OwnedLabelled {
+            inner: FirstOf::relay(&self.router, &REVIEWER),
+            lane,
+            label: "Offline test reviewer",
+        };
         println!(
             "judges: {}",
             judges
@@ -99,9 +152,10 @@ impl EvalTask {
             store: &self.store,
             skills: &self.skills,
             handle: &self.handle,
-            generator: &writer,
-            generator_name: "glm".to_owned(),
-            reviewer: &writer,
+            generator: &*self.router,
+            lane,
+            generator_name: "reply and quote routes".to_owned(),
+            reviewer: &reviewer,
             judges: &judges,
         };
         eval::run(&setup, progress).await
@@ -205,10 +259,21 @@ impl ModelClient for Paced {
 }
 
 /// `--config` and `--db` of `asterick eval`.
-fn options(args: &[OsString]) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let (mut config, mut db) = (PathBuf::from("asterick.toml"), None);
+struct Options {
+    config: PathBuf,
+    db: PathBuf,
+    /// Write a new voice profile now, whatever the weekly limit says.
+    new_voice: bool,
+}
+
+fn options(args: &[OsString]) -> anyhow::Result<Options> {
+    let (mut config, mut db, mut new_voice) = (PathBuf::from("asterick.toml"), None, false);
     let mut args = args.iter();
     while let Some(flag) = args.next() {
+        if flag == "--new-voice" {
+            new_voice = true;
+            continue;
+        }
         let value = args.next().context("each option needs a value")?;
         match flag.to_string_lossy().as_ref() {
             "--config" => config = value.into(),
@@ -218,7 +283,11 @@ fn options(args: &[OsString]) -> anyhow::Result<(PathBuf, PathBuf)> {
     }
     let db =
         db.context("--db <copy of the database> is required: the test never uses the live one")?;
-    Ok((config, db))
+    Ok(Options {
+        config,
+        db,
+        new_voice,
+    })
 }
 
 /// The test's own stack: a copy of the database, the local model paced, and the router over
@@ -230,12 +299,6 @@ fn connect(config: &Config, db: &Path) -> anyhow::Result<EvalTask> {
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()?;
     let keys = config.provider_keys();
-    anyhow::ensure!(
-        keys.gemini.is_some() || keys.groq.is_some(),
-        "set {} or {} so a cloud model can judge",
-        config.providers.gemini.key_env,
-        config.providers.groq.key_env
-    );
     let local = OpenAiClient::new(
         http.clone(),
         &config.model.base_url,
@@ -255,7 +318,7 @@ fn connect(config: &Config, db: &Path) -> anyhow::Result<EvalTask> {
         config: &config.providers,
         routes: config
             .routing
-            .resolve_with(config.providers.privacy.job_data_to_cloud)
+            .resolve_with(config.providers.privacy)
             .context("[routing]")?,
         keys,
     }));
@@ -276,13 +339,20 @@ fn connect(config: &Config, db: &Path) -> anyhow::Result<EvalTask> {
 /// profile if none waits, and runs the offline test once. Like the benchmark, it never touches
 /// the live database.
 pub async fn cli(args: &[OsString]) -> anyhow::Result<()> {
-    let (config_path, db) = options(args)?;
-    let config = Config::load(&config_path)?;
-    let task = connect(&config, &db)?;
+    let options = options(args)?;
+    let config = Config::load(&options.config)?;
+    let task = connect(&config, &options.db)?;
 
-    let study = Labelled::new(&*task.router, Lane::User, "Studying his posts").task(Purpose::Study);
+    let writer = voice_writer(&task.router, Lane::User);
     let never = task.store.never_mention().await?;
-    let prepared = profile::prepare(&study, &task.store, &task.handle, &never).await?;
+    let prepared = profile::prepare(
+        &*writer,
+        &task.store,
+        &task.handle,
+        &never,
+        options.new_voice,
+    )
+    .await?;
     println!("measured {} of his posts; {prepared:?}", prepared.posts);
     if let Some(voice) = task.store.candidate_voice().await? {
         println!("candidate voice profile {}:\n{}\n", voice.id, voice.text);

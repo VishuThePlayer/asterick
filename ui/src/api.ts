@@ -194,7 +194,7 @@ export type FreshPost = {
 };
 
 export type ModelUsage = {
-  provider: "glm" | "gemini" | "groq";
+  provider: "glm" | "gemini" | "groq" | "relay";
   model: string;
   /** Free and unlimited, on this machine. */
   local: boolean;

@@ -30,8 +30,8 @@ const LIMITS = {
   // This laptop has cut its own power under sustained CPU+GPU load (heat or power protection, not
   // memory). Memory checks cannot see that coming, but the GPU temperature can: stop the model
   // well before the hardware's own limit.
-  gpuTempWarnC: num(process.env.WATCHDOG_GPU_TEMP_WARN_C, 93),
-  gpuTempDangerC: num(process.env.WATCHDOG_GPU_TEMP_DANGER_C, 98),
+  gpuTempWarnC: num(process.env.WATCHDOG_GPU_TEMP_WARN_C, 90),
+  gpuTempDangerC: num(process.env.WATCHDOG_GPU_TEMP_DANGER_C, 95),
   intervalMs: num(process.env.WATCHDOG_INTERVAL_MS, 3000),
 };
 

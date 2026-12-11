@@ -40,6 +40,21 @@ timeout_seconds = 60
 # term still keeps any request at home. Set to false to put job data back under the rule.
 [providers.privacy]
 job_data_to_cloud = true
+# Original posts (the writer, reviewer and reviser) may go to the cloud only if this is true. It is
+# off until the user confirms it; the code strips what he taught the writer and the personal profile
+# from a cloud request, and a never-mention term keeps any request at home.
+posts_to_cloud = true
+# Learning runs (turning his decisions on drafts into rules) may go to the cloud too. Chosen by the
+# user on 2026-12-12; a never-mention term still keeps a request at home.
+learning_to_cloud = true
+
+# Relay (C:\coding\relay), the local endpoint in front of Gemini, Groq and Claude. It holds the keys,
+# so there is none here. Route steps read "relay:<route or target>", e.g. "relay:smart" or
+# "relay:claude:sonnet". It counts as cloud for the privacy rule. If Relay is not running the call
+# fails at once and the next step is tried; Asterick never starts it.
+[providers.relay]
+base_url = "http://127.0.0.1:8799/v1"
+caller = "asterick"
 
 [providers.groq]
 key_env = "GROQ_API_KEY"
@@ -57,21 +72,25 @@ timeout_seconds = 30
 # The privacy rule is enforced in code, not here. Only study, reply, quote, vision, embed, scene and
 # job_read work may name a cloud provider, and what they send is public X content, web pages and
 # images: chats, notes, the profile and the never-mention list stay on glm. job_private (resume,
-# profile, form answers) may name one only because of [providers.privacy] above. Naming a cloud
-# provider for chat, post or learn stops Asterick from starting. A kind left out keeps its default.
+# profile, form answers) and post (original posts) may name one only because of an exception in
+# [providers.privacy] above (job_data_to_cloud, posts_to_cloud, learning_to_cloud; all off unless set). Naming a cloud
+# provider for chat, or for post, learn or job_private without its exception, stops Asterick from
+# starting. A kind left out keeps its default.
 [routing]
 chat = ["glm"]
-post = ["glm"]
-learn = ["glm"]
+# Free cloud models first (relay:cloud has no GLM in it); Claude only when they all fail, since it
+# shares the user's plan; GLM last.
+post = ["relay:cloud", "relay:claude:sonnet", "glm"]
+learn = ["relay:cloud", "relay:claude:sonnet", "glm"]
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
-reply = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"]
-quote = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"]
+reply = ["relay:fast", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
+quote = ["relay:fast", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
 # Public posts only: the voice profile, the offline test's judge and, later, the autopilot's second reader.
-study = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
+study = ["relay:smart", "gemini:gemini-3.5-flash", "glm"]
 # Job engine kinds, used only when the job engine sends its model traffic through Asterick.
 job_read = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
 job_private = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
-vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite"]
+vision = ["relay:vision", "gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite"]
 embed = ["gemini:gemini-embedding-2"]
 
 [x]

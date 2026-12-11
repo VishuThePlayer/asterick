@@ -54,18 +54,19 @@ pub struct Prepared {
 }
 
 /// Measures his posts, files the style defaults his data supports and builds a profile when one
-/// is due. All of it waits as candidates for the offline test.
+/// is due, or when `on_demand` asks for one. All of it waits as candidates for the offline test.
 pub async fn prepare(
     model: &dyn ModelClient,
     store: &Store,
     handle: &OwnHandle,
     never: &NeverMention,
+    on_demand: bool,
 ) -> Result<Prepared, ProfileError> {
     let refreshed = store.refresh_own_features(handle.clone()).await?;
     let defaults = store
         .file_style_defaults(voice::derive(&store.own_samples().await?))
         .await?;
-    let voice = if store.voice_due().await? {
+    let voice = if on_demand || store.voice_due().await? {
         match build(model, store, never).await {
             Ok(id) => Some(id),
             // Too few posts or unusable lines are not an error of this pass; it tries again later.

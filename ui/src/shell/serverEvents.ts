@@ -45,7 +45,13 @@ export function useServerEvents() {
   useEffect(() => {
     const source = new EventSource("/api/events");
     // Changes made while the stream was down were missed, so every connection starts from what is open now.
-    source.onopen = () => void api.activeTasks().then(resetTasks, () => undefined);
+    // A reconnect (server restart, sleep, a frozen tab) also reloads every screen's data.
+    let opened = false;
+    source.onopen = () => {
+      void api.activeTasks().then(resetTasks, () => undefined);
+      if (opened) void queryClient.invalidateQueries();
+      opened = true;
+    };
     source.onmessage = (message: MessageEvent<string>) => {
       let event: ServerEvent;
       try {

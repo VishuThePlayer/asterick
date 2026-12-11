@@ -9,11 +9,12 @@ mod config;
 mod day;
 mod gemini;
 pub mod guard;
+mod relay;
 mod router;
 
 pub use config::{
-    CloudConfig, HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RoutingConfig,
-    RoutingError,
+    CloudConfig, HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig,
+    RoutingConfig, RoutingError,
 };
 pub use day::{day_start, next_reset};
 pub use gemini::{GeminiClient, GeminiModel};

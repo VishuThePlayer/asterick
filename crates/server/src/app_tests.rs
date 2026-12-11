@@ -127,7 +127,8 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
         },
     )
     .unwrap();
-    let sync = LearningSync::new(store.clone(), gated.clone(), handle.clone(), gated.watch())
+    let watch = gated.watch();
+    let sync = LearningSync::new(store.clone(), gated.clone(), None, handle.clone(), watch)
         .await
         .unwrap();
     let mut handlers = abilities.task_handlers();

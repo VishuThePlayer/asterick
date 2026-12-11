@@ -8,6 +8,7 @@ use std::time::Duration;
 use asterick_core::engine::write::WriteError;
 use asterick_core::engine::{learn, profile};
 use asterick_core::model::{CompleteError, GateSnapshot, Labelled, Lane, ModelClient, Purpose};
+use asterick_core::providers::Router;
 use asterick_core::store::{
     NewTask, OwnHandle, Pool, Store, StoreError, SyncFinish, SyncOutcome, SyncRun, SyncTrigger,
 };
@@ -82,6 +83,8 @@ struct Live {
 struct Inner {
     store: Store,
     model: Arc<dyn ModelClient>,
+    /// The router, when there is one: the voice profile is written through Relay's Claude.
+    router: Option<Arc<Router>>,
     handle: OwnHandle,
     gate: watch::Receiver<GateSnapshot>,
     live: Mutex<Live>,
@@ -96,6 +99,7 @@ impl LearningSync {
     pub async fn new(
         store: Store,
         model: Arc<dyn ModelClient>,
+        router: Option<Arc<Router>>,
         handle: OwnHandle,
         gate: watch::Receiver<GateSnapshot>,
     ) -> Result<Self, StoreError> {
@@ -118,6 +122,7 @@ impl LearningSync {
         Ok(Self(Arc::new(Inner {
             store,
             model,
+            router,
             handle,
             gate,
             live: Mutex::new(Live {
@@ -230,6 +235,9 @@ impl LearningSync {
                     match self.start(SyncTrigger::Auto).await {
                         Ok(true) => {}
                         Ok(false) => {
+                            // `start` just announced a change itself; wait for the next one (the
+                            // queued run ending), or this spins while that run cannot start.
+                            changes.borrow_and_update();
                             let _ = changes.changed().await;
                         }
                         Err(error) => {
@@ -357,8 +365,15 @@ impl LearningSync {
     async fn study_his_posts(&self, trigger: SyncTrigger) {
         let (store, lane) = (&self.0.store, lane_of(trigger));
         let study = Labelled::new(&*self.0.model, lane, "Studying his posts").task(Purpose::Study);
+        let writer: Box<dyn ModelClient + '_> = match &self.0.router {
+            Some(router) => learning_eval::voice_writer(router, lane),
+            None => Box::new(study),
+        };
+        // A manual sync asks for a new profile unless one already waits for its test.
+        let on_demand =
+            trigger == SyncTrigger::Manual && !store.eval_waiting().await.unwrap_or(true);
         let prepared = match store.never_mention().await {
-            Ok(never) => profile::prepare(&study, store, &self.0.handle, &never)
+            Ok(never) => profile::prepare(&*writer, store, &self.0.handle, &never, on_demand)
                 .await
                 .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
@@ -542,7 +557,7 @@ mod tests {
 
     async fn service(store: &Store, model: Arc<dyn ModelClient>) -> LearningSync {
         let (_, gate) = watch::channel(GateSnapshot::default());
-        let sync = LearningSync::new(store.clone(), model, "me".into(), gate)
+        let sync = LearningSync::new(store.clone(), model, None, "me".into(), gate)
             .await
             .unwrap();
         Runner::new(store.clone(), vec![sync.handler()])
@@ -641,9 +656,15 @@ mod tests {
         let inner = model(true);
         let (_, temperature) = watch::channel(Some(70));
         let gated = Arc::new(GatedModel::new(inner.clone(), temperature));
-        let sync = LearningSync::new(store.clone(), gated.clone(), "me".into(), gated.watch())
-            .await
-            .unwrap();
+        let sync = LearningSync::new(
+            store.clone(),
+            gated.clone(),
+            None,
+            "me".into(),
+            gated.watch(),
+        )
+        .await
+        .unwrap();
         Runner::new(store.clone(), vec![sync.handler()])
             .start()
             .await
