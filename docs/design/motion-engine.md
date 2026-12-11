@@ -1,4 +1,4 @@
-# Motion engine: Tilde
+# Motion engine: Vider
 
 Design only. Nothing here is built. Code facts were read from the working trees of `C:\coding\portfolio` and `C:\coding\asterick` on 2026-12-11.
 
@@ -42,27 +42,27 @@ Five kinds. Each has one test that tells it from the others.
 | **Connector** | A signed-in link to an outside account. It holds credentials and exposes read and act calls. It has no agent and no goal of its own. | Does it need the user's login to someone else's service? | later: `crates/core/src/connectors/` | Gmail, Calendar, GitHub. Comma is the connector to the user's browser. |
 | **Tool** | One function the agent can call in a single step. | Is it one call with typed arguments and one result? | `Tool` trait in `asterick-core` | `web_search`, `read_skill`, `render_media` |
 | **Skill** | A Markdown playbook the agent reads when the task matches. No code. | Is it knowledge about how to do something? | `skills/`, `jobs/skills/` | "writing an X thread" |
-| **Studio** | A separate product in its own repo with its own UI. It works without Asterick. Asterick drives it through a narrow local contract. | Would the user open it on its own, and could it be released alone? | `C:\coding\<name>` | Tilde (motion), later a video editor |
+| **Studio** | A separate product in its own repo with its own UI. It works without Asterick. Asterick drives it through a narrow local contract. | Would the user open it on its own, and could it be released alone? | `C:\coding\<name>` | Vider (motion), later a video editor |
 
 "Plugin" is not used as a name for any kind. What the user called plugins are **Connectors**.
 
-"Studio" is chosen over "engine" because "engine" already means three things in this repo. Tilde is still described as a motion engine; Studio is only the name of its kind in the harness.
+"Studio" is chosen over "engine" because "engine" already means three things in this repo. Vider is still described as a motion engine; Studio is only the name of its kind in the harness.
 
-**Where this project fits.** Tilde is a Studio. Asterick does not link its code. One Tool, `render_media`, is the whole surface: it hands Tilde a template name and params and gets a file back. Abilities use that tool; the X ability's media step is the first caller.
+**Where this project fits.** Vider is a Studio. Asterick does not link its code. One Tool, `render_media`, is the whole surface: it hands Vider a template name and params and gets a file back. Abilities use that tool; the X ability's media step is the first caller.
 
 **How Asterick talks to a Studio.** A spawned command with JSON in and JSON out, the same pattern as the long-lived `nvidia-smi` child:
 
 ```
-node <tilde>/dist/cli.js render --spec <file.json> --out <file.gif>
+node <vider>/dist/cli.js render --spec <file.json> --out <file.gif>
 stdout: {"ok":true,"file":"...","bytes":412233,"frames":80,"size":[960,540],"ms":2140}
 stdout: {"ok":false,"error":"params.to: expected number"}        exit code 1
 ```
 
-`tilde serve` exposes the same contract over HTTP on `127.0.0.1:8791` (`POST /render`, `POST /check`, `GET /templates`). The web preview uses it. Asterick uses the command, so nothing extra runs while no clip is being rendered. Config:
+`vider serve` exposes the same contract over HTTP on `127.0.0.1:8791` (`POST /render`, `POST /check`, `GET /templates`). The web preview uses it. Asterick uses the command, so nothing extra runs while no clip is being rendered. Config:
 
 ```toml
-[studios.tilde]
-dir = "C:/coding/tilde"     # absent = the studio is off and the media step offers Tenor only
+[studios.vider]
+dir = "C:/coding/vider"     # absent = the studio is off and the media step offers Tenor only
 ```
 
 ## 3. The project
@@ -71,16 +71,16 @@ dir = "C:/coding/tilde"     # absent = the studio is off and the media step offe
 
 | Name | Mark | For | Against |
 |---|---|---|---|
-| **Tilde** | `~` | A wave: the one punctuation mark that already looks like motion. Five letters, easy to say, a ready logo. | Common word in computing (home directory). |
+| **Vider** | `~` | A wave: the one punctuation mark that already looks like motion. Five letters, easy to say, a ready logo. | Common word in computing (home directory). |
 | Caret | `^` and the text cursor | The caret is the editor's cursor, which suits a timeline playhead. | Reads as a text-editor name; weak for GIFs today. |
 | Ditto | `〃` | "The same again" suits frames and loops. | A known clipboard app and a Pokémon. |
 
-**Chosen: Tilde.** `C:\coding\tilde` does not exist. Whether `tilde` is free as an npm name or a domain was not checked; the packages are private workspace packages, so it does not block v0.
+**Chosen: Vider.** `C:\coding\vider` does not exist. Whether `vider` is free as an npm name or a domain was not checked; the packages are private workspace packages, so it does not block v0.
 
-**Repo.** `C:\coding\tilde`, pnpm workspace, TypeScript, Vitest, zod (the portfolio already uses zod 4 and Vitest).
+**Repo.** `C:\coding\vider`, pnpm workspace, TypeScript, Vitest, zod (the portfolio already uses zod 4 and Vitest).
 
 ```
-tilde/
+vider/
   packages/
     core/        document types, zod schema, presets, easing, evaluate(doc, frame) -> DisplayList. No DOM, no canvas.
     paint/       paint(ctx, displayList) on the Canvas 2D API. Same code in the browser and in Node.
@@ -88,7 +88,7 @@ tilde/
     templates/   template(params) -> document, one file each, with a params schema and an example.
     export/      frames -> GIF now, frames -> MP4 later.
   apps/
-    cli/         tilde render | check | templates | serve   (Node, @napi-rs/canvas)
+    cli/         vider render | check | templates | serve   (Node, @napi-rs/canvas)
     web/         Vite app: pick a template, edit params as JSON, play, scrub, download.
   fonts/         the bundled font files, used by both renderers.
 ```
@@ -187,10 +187,10 @@ GLM never writes a document. It fills a template's params: a flat object of at m
 
 - Pure JavaScript, no binary to install, a few kilobytes. `ffmpeg` is not installed on this machine and a GIF does not justify adding it.
 - The same encoder runs in the web app's Download button and in the CLI, so both give the same file.
-- It exposes quantising and palette mapping as separate steps. Tilde's pictures are flat colour, so one palette is built from sampled frames and shared by all frames. That is faster than a palette per frame, removes colour flicker between frames, and makes files smaller.
+- It exposes quantising and palette mapping as separate steps. Vider's pictures are flat colour, so one palette is built from sampled frames and shared by all frames. That is faster than a palette per frame, removes colour flicker between frames, and makes files smaller.
 - Frames that equal the previous frame are merged into one longer delay. A counter that holds for a second costs one frame.
 
-GIF delays are whole hundredths of a second, so only frame rates that divide 100 are exact. Tilde allows 10, 20, 25 and 50 fps for GIF and defaults to 20.
+GIF delays are whole hundredths of a second, so only frame rates that divide 100 are exact. Vider allows 10, 20, 25 and 50 fps for GIF and defaults to 20.
 
 ### MP4, later
 
@@ -202,7 +202,7 @@ GIF delays are whole hundredths of a second, so only frame rates that divide 100
 
 From X's media best-practices page, read on 2026-12-11:
 
-| | X's limit | Tilde's budget |
+| | X's limit | Vider's budget |
 |---|---|---|
 | GIF size | 15 MB with chunked upload; 5 MB for a simple upload | 5 MB hard cap, 2 MB target |
 | GIF dimensions | at most 1280 × 1080 | `wide` 960 × 540, `square` 720 × 720 |
@@ -212,7 +212,7 @@ From X's media best-practices page, read on 2026-12-11:
 | Video dimensions | 32 × 32 to 1280 × 1024; 1280 × 720, 720 × 1280, 720 × 720 recommended | 1280 × 720, 720 × 720, 720 × 1280 |
 | Video format | H.264 High, YUV 4:2:0, at most 60 fps, aspect 1:3 to 3:1, AAC LC audio | 30 fps |
 
-The page describes the API. The web composer's own GIF cap was not checked in this session; the 5 MB cap is chosen to be safe under either. `tilde render` refuses to write a file over the budget: it first drops to 10 fps, then to a 720-wide frame, then fails with the measured size.
+The page describes the API. The web composer's own GIF cap was not checked in this session; the 5 MB cap is chosen to be safe under either. `vider render` refuses to write a file over the budget: it first drops to 10 fps, then to a 720-wide frame, then fails with the measured size.
 
 ## 6. Reuse of the portfolio code
 
@@ -234,7 +234,7 @@ The rewrite of the player:
 **How the portfolio keeps working: copy, then converge.**
 
 1. v0 copies. The portfolio is not touched and has no new dependency. Each copied file's header names the portfolio commit it came from.
-2. v2 converges. The portfolio's `player.ts` becomes a thin DOM painter over Tilde's `flowState`, and `scene.ts` and `layout.ts` are imported from `packages/diagram`. It keeps its SVG and CSS; only the clock and the arithmetic are shared.
+2. v2 converges. The portfolio's `player.ts` becomes a thin DOM painter over Vider's `flowState`, and `scene.ts` and `layout.ts` are imported from `packages/diagram`. It keeps its SVG and CSS; only the clock and the arithmetic are shared.
 3. Until then, a fix to the scene or layout arithmetic is made in both places. The files are small and stable, so this is cheaper than wiring a cross-repo package into the portfolio's Cloudflare build this week.
 
 ## 7. Templates
@@ -294,12 +294,12 @@ Notes:
 Motion is a **Tool** backed by a Studio, not an Ability: it has no workspace, no agent and no goal.
 
 ```rust
-// crates/core/src/studio/tilde.rs
+// crates/core/src/studio/vider.rs
 pub struct MediaSpec { pub template: String, pub params: serde_json::Value }
 pub struct Rendered { pub file: String, pub bytes: u64, pub frames: u32, pub size: (u32, u32) }
 
-pub async fn render(studio: &Tilde, spec: &MediaSpec) -> Result<Rendered, RenderError>;
-pub async fn check(studio: &Tilde, spec: &MediaSpec) -> Result<(), RenderError>;   // schema only, no pixels
+pub async fn render(studio: &Vider, spec: &MediaSpec) -> Result<Rendered, RenderError>;
+pub async fn check(studio: &Vider, spec: &MediaSpec) -> Result<(), RenderError>;   // schema only, no pixels
 ```
 
 `render_media(template, params)` is the agent-facing tool over `render`, in the Core set, so Chat and X Manager both get it. Its description lists template names only; the params schema for one template is returned by `check` errors and by a `motion` skill the agent reads on demand. That keeps the 16K window free.
@@ -318,7 +318,7 @@ Rules that follow from the rest of the system:
 
 - A build-in-public episode may carry `"media": {"template": ..., "params": ...}` in `backlog.json`, written with the episode. It is used as it is and skips both calls. The free-text `media_hint` stays for screenshots.
 - Rendering does not use the model, so it does not take the GPU gate. One render at a time, 60 s timeout, below-normal process priority.
-- If `[studios.tilde]` is absent or `tilde check` fails at start-up, step 1 is today's prompt unchanged.
+- If `[studios.vider]` is absent or `vider check` fails at start-up, step 1 is today's prompt unchanged.
 
 Storage, one migration at the next free number: `drafts.media_kind` accepts `'clip'`; new columns `media_spec` (the JSON) and `media_file` (the file name). `media_query` stays for GIFs.
 
@@ -328,7 +328,7 @@ Storage, one migration at the next free number: `drafts.media_kind` accepts `'cl
 |---|---|
 | Headless Chrome | No. A second browser for a canvas drawing: about 300 MB and seconds to start, on a laptop whose watchdog stops the model under 2.5 GB free RAM. |
 | Inside the job engine | No. It would tie a separate product to the Job Manager's process. |
-| A Tilde server that is always on | No for Asterick. It exists as `tilde serve` for the web preview only. |
+| A Vider server that is always on | No for Asterick. It exists as `vider serve` for the web preview only. |
 | **A Node command per render, with `@napi-rs/canvas`** | **Yes.** Skia with prebuilt Windows binaries, no browser, no GPU, no VRAM. It exits when the file is written. |
 
 Expected cost, to be measured in v0 and not yet measured: a 4 s clip at 960 × 540 and 20 fps is 80 frames, a few seconds on one CPU core, and a few hundred megabytes of memory at the peak. The acceptance check in v0 sets the real numbers.
@@ -350,7 +350,7 @@ The user still presses Post. Nothing here touches a send control.
 
 - `GET /api/media/{file}` serves from `data/media/`.
 - `DraftCard` shows the clip looping under the text, at the composer's width, with its size and length ("1.2 MB · 4.0 s").
-- Actions on the media: **Remove**, **Use a GIF instead**, **Try again** (re-runs step 2), **Edit** (a form made from the template's schema, re-rendered on save), **Open in Tilde** (the web app with the spec in the URL).
+- Actions on the media: **Remove**, **Use a GIF instead**, **Try again** (re-runs step 2), **Edit** (a form made from the template's schema, re-rendered on save), **Open in Vider** (the web app with the spec in the URL).
 - Approving the draft approves the media shown. Editing params after approval returns the draft to waiting. Publish refuses a clip whose `media_file` does not match its current `media_spec`.
 
 ## 9. Phases
@@ -363,18 +363,18 @@ Templates: `counter`, `flow`, `terminal`. Between them they exercise counters, t
 |---|---|
 | `core`: schema, `expand`, `evaluate`, easing, keyframes | `evaluate(doc, n)` called twice gives deep-equal display lists; a test fails if `core` imports a clock or `Math.random`. |
 | `diagram`: copied files, `flowState`, `pointAlong` | The portfolio's scene and layout tests pass unchanged. `flowState` at 0, 700 and 2,800 ms matches the old player's travel and dwell. |
-| `paint` and `export` with gifenc | `tilde render` of the same spec twice gives byte-identical files. |
-| `apps/cli`: `render`, `check`, `templates`, `serve` | `tilde render` of `counter` 427 to 656 writes a GIF under 2 MB at 960 × 540 that loops in Chrome. Wall time and peak memory are printed and recorded here. |
+| `paint` and `export` with gifenc | `vider render` of the same spec twice gives byte-identical files. |
+| `apps/cli`: `render`, `check`, `templates`, `serve` | `vider render` of `counter` 427 to 656 writes a GIF under 2 MB at 960 × 540 that loops in Chrome. Wall time and peak memory are printed and recorded here. |
 | Three templates | Each example in section 7 passes `check`; a `label` of 200 characters fails with the field path; a 64-character terminal line fits its box. |
 | `apps/web` | Paste params, see it play, scrub to any frame, download the same bytes the CLI writes. |
-| One real post | A GIF made by Tilde is attached by hand to one build-in-public post. |
+| One real post | A GIF made by Vider is attached by hand to one build-in-public post. |
 
 ### v1: Asterick integration and upload
 
 | Build | Acceptance check |
 |---|---|
-| Spike: file on X's composer input | A Tilde GIF appears as an attachment in the composer through `DOM.setFileInputFiles`, or the fallback is chosen and written down. |
-| `studio/tilde.rs`, `render_media`, `[studios.tilde]` | With the section removed from `asterick.toml`, the media step behaves exactly as today (existing tests pass). |
+| Spike: file on X's composer input | A Vider GIF appears as an attachment in the composer through `DOM.setFileInputFiles`, or the fallback is chosen and written down. |
+| `studio/vider.rs`, `render_media`, `[studios.vider]` | With the section removed from `asterick.toml`, the media step behaves exactly as today (existing tests pass). |
 | Two-call media step, fact check | A clip whose params contain a number absent from the material is dropped (unit test). A backlog episode with `media` renders without a model call. |
 | Migration, `/api/media`, Queue preview and actions | A draft with a clip shows it looping; **Edit** re-renders; **Remove** posts text only. |
 | `x_compose` with `media_file` | Post opens the composer with text and clip, and no send control is touched (existing rule tests plus one for the name pattern). |
@@ -385,7 +385,7 @@ Templates: `counter`, `flow`, `terminal`. Between them they exercise counters, t
 | Build | Acceptance check |
 |---|---|
 | Timeline UI in `apps/web`: tracks, clips, drag, trim, a keyframe lane, a property panel | A template's output opens as a document; moving a clip changes only `start`; the saved file renders headlessly to the same frames the editor showed. |
-| Undo, save and load of `.tilde.json` | A document survives save, load and render with equal display lists. |
+| Undo, save and load of `.vider.json` | A document survives save, load and render with equal display lists. |
 | Portfolio converges on `packages/diagram` | The portfolio's diagram tests pass with the shared files; its page looks the same. |
 
 ### v3: video and editing
@@ -398,10 +398,10 @@ Templates: `counter`, `flow`, `terminal`. Between them they exercise counters, t
 
 ## 10. Decisions for the user
 
-1. **Name.** Tilde is chosen. Say if Caret or another name is preferred before the repo is created.
+1. **Name.** Vider is chosen. Say if Caret or another name is preferred before the repo is created.
 2. **The kind's name.** "Studio" is chosen for separate products Asterick drives, and "Connector" for what you called plugins. "Engine" was avoided because it already has three meanings here.
 3. **v0 templates.** `counter`, `flow`, `terminal`. Swap one for `before_after` if that is the post you want to make first.
 4. **Look.** Should clips use the portfolio's fonts and colours (Fraunces, Geist Mono) so posts and the site match?
-5. **Handle in the footer.** Should every clip carry your X handle or "Tilde" in a corner by default?
+5. **Handle in the footer.** Should every clip carry your X handle or "Vider" in a corner by default?
 6. **Portfolio.** Copy now and converge in v2 is chosen. The alternative is to move the portfolio onto the shared package this week, which costs time on its build.
 7. **MP4 timing.** X converts GIFs to video on upload. If quality matters sooner, MP4 export can move from v3 to v1.
