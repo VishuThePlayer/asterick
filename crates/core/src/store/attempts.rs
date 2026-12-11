@@ -228,7 +228,7 @@ pub struct Schedule {
 }
 
 enum Finish<'a> {
-    Matched { post_id: &'a str, similarity: f64 },
+    Matched { post_id: &'a str },
     Manual { post_id: Option<&'a str> },
 }
 
@@ -489,10 +489,7 @@ impl Store {
             return Ok(false);
         };
         match verdict.outcome {
-            Outcome::Confirmed => {
-                self.confirm_post(attempt, post_id, verdict.scores.sim)
-                    .await
-            }
+            Outcome::Confirmed => self.confirm_post(attempt, post_id).await,
             Outcome::Possible => {
                 self.call(move |conn| {
                     conn.execute(
@@ -512,19 +509,11 @@ impl Store {
 
     /// Ties the attempt's draft to the post it became. Does nothing, and returns false, when the
     /// attempt is already settled or another draft owns the post, so two checks cannot both win.
-    pub async fn confirm_post(
-        &self,
-        attempt: i64,
-        post_id: String,
-        similarity: f64,
-    ) -> Result<bool, StoreError> {
+    pub async fn confirm_post(&self, attempt: i64, post_id: String) -> Result<bool, StoreError> {
         let (confirmed, post_id) = self
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                let how = Finish::Matched {
-                    post_id: &post_id,
-                    similarity,
-                };
+                let how = Finish::Matched { post_id: &post_id };
                 let done = finish(&tx, attempt, &how)?;
                 if done {
                     tx.commit()?;
@@ -768,20 +757,17 @@ fn finish(tx: &Transaction<'_>, attempt: i64, how: &Finish<'_>) -> Result<bool, 
     else {
         return Ok(false);
     };
-    let (state, post_id, similarity) = match how {
-        Finish::Matched {
-            post_id,
-            similarity,
-        } => (AttemptState::Matched, Some(*post_id), Some(*similarity)),
-        Finish::Manual { post_id } => (AttemptState::Manual, *post_id, None),
+    let (state, post_id) = match how {
+        Finish::Matched { post_id } => (AttemptState::Matched, Some(*post_id)),
+        Finish::Manual { post_id } => (AttemptState::Manual, *post_id),
     };
     // For a found post this counts the follow-up reads that build its early view curve.
     let follow_up = post_id.map(|_| now + FOLLOW_UP_GAPS[0]);
     tx.execute(
-        "UPDATE post_attempts SET state = ?2, post_id = ?3, similarity = ?4, candidate_id = NULL,
-             finished_at = ?5, checks = 0, next_check_at = ?6, last_error = NULL
+        "UPDATE post_attempts SET state = ?2, post_id = ?3, candidate_id = NULL,
+             finished_at = ?4, checks = 0, next_check_at = ?5, last_error = NULL
          WHERE id = ?1",
-        params![attempt, state.as_str(), post_id, similarity, now, follow_up],
+        params![attempt, state.as_str(), post_id, now, follow_up],
     )?;
     match (draft, parent) {
         (Some(draft), _) => finish_draft(tx, draft, &sent, how, post_id, now),
@@ -973,8 +959,8 @@ fn known_post(
 ) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO posts (id, handle, created_at, created_precision, text, has_link,
-                                      is_reply, is_repost, source, first_seen_at)
-         VALUES (?1, ?2, ?3, 'exact', ?4, 0, 0, 0, 'manual', ?5)",
+                                      is_reply, is_repost, first_seen_at)
+         VALUES (?1, ?2, ?3, 'exact', ?4, 0, 0, 0, ?5)",
         params![
             post_id,
             handle.as_str(),
@@ -1259,7 +1245,7 @@ mod tests {
             .unwrap();
         let attempt = first_attempt(&store).await;
 
-        assert!(store.confirm_post(attempt, "99".into(), 1.0).await.unwrap());
+        assert!(store.confirm_post(attempt, "99".into()).await.unwrap());
 
         let draft = store.draft(ids[0]).await.unwrap();
         assert_eq!(draft.status, DraftStatus::Posted);
@@ -1309,8 +1295,8 @@ mod tests {
             .await
             .unwrap();
         let attempt = first_attempt(&store).await;
-        assert!(store.confirm_post(attempt, "99".into(), 1.0).await.unwrap());
-        assert!(!store.confirm_post(attempt, "99".into(), 1.0).await.unwrap());
+        assert!(store.confirm_post(attempt, "99".into()).await.unwrap());
+        assert!(!store.confirm_post(attempt, "99".into()).await.unwrap());
         assert_eq!(
             count(
                 &store,
@@ -1330,7 +1316,7 @@ mod tests {
             .await
             .unwrap();
         let second = first_attempt(&store).await;
-        assert!(!store.confirm_post(second, "99".into(), 1.0).await.unwrap());
+        assert!(!store.confirm_post(second, "99".into()).await.unwrap());
         assert_eq!(store.draft(ids[1]).await.unwrap().stage, Stage::Posting);
     }
 
@@ -1343,7 +1329,7 @@ mod tests {
             .await
             .unwrap();
         let attempt = first_attempt(&store).await;
-        store.confirm_post(attempt, "99".into(), 1.0).await.unwrap();
+        store.confirm_post(attempt, "99".into()).await.unwrap();
 
         assert_eq!(store.restore_siblings(ids[0]).await.unwrap(), 2);
         let open = store.open_drafts().await.unwrap();

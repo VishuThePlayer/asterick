@@ -393,14 +393,18 @@ export type Backlog = {
   episodes: Episode[];
 };
 
+/** Fired when the server says this browser is not signed in (a phone without a valid pairing). */
+export const LOCKED_EVENT = "asterick:locked";
+
 export class ApiError extends Error {}
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: { "content-type": "application/json", ...init.headers },
-  });
+  // A file upload sets its own content type, with the form's boundary.
+  const headers = init.body instanceof FormData ? init.headers : { "content-type": "application/json", ...init.headers };
+  const response = await fetch(path, { ...init, headers });
   const body = await response.text();
+  // A phone whose pairing was revoked: the phone app asks for the code again.
+  if (response.status === 401) window.dispatchEvent(new Event(LOCKED_EVENT));
   if (!response.ok) throw new ApiError(errorMessage(body) ?? `${response.status} ${response.statusText}`);
   if (!body) return null as T;
   try {
@@ -439,6 +443,8 @@ export type ComposeResult = { kind: "awaiting_user"; intent_url: string } | { ki
 export type Publication = { attempt: PublishInfo | null } & ComposeResult;
 
 export type ReplyOpened = { attempt: ReplyAttempt | null } & ComposeResult;
+
+export type AuthSession = { remote: boolean; authed: boolean };
 
 export const api = {
   sessions: () => request<SessionSummary[]>("/api/sessions"),
@@ -503,6 +509,9 @@ export const api = {
   learnNow: () => post<SyncStatus>("/api/learning/sync"),
   setLearningSchedule: (schedule: { auto: boolean; every_minutes: number }) =>
     request<SyncStatus>("/api/learning/sync/settings", { method: "PUT", body: JSON.stringify(schedule) }),
+  /** Whether this browser is the laptop or a phone on the tunnel, and if a phone, whether it is paired. */
+  authSession: () => request<AuthSession>("/api/auth/session"),
+  login: (code: string) => post<{ ok: boolean }>("/api/auth/login", { code }),
   system: () => request<SystemSnapshot>("/api/system"),
   skills: () => request<SkillList>("/api/skills"),
   skill: (name: string, file?: string) =>

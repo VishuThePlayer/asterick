@@ -32,7 +32,7 @@ pub async fn forward(
         .http
         .request(parts.method, url)
         // The job API treats state-changing calls without this header as cross-site requests.
-        .header("x-applyer", "1")
+        .header("x-asterick", "1")
         .body(body);
     if let Some(content_type) = parts.headers.get(header::CONTENT_TYPE) {
         upstream = upstream.header(header::CONTENT_TYPE, content_type);

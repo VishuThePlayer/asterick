@@ -112,15 +112,6 @@ impl Store {
         .await
     }
 
-    pub async fn delete_rule(&self, id: i64) -> Result<(), StoreError> {
-        self.call(move |conn| {
-            require_rule(conn, id)?;
-            conn.execute("DELETE FROM rules WHERE id = ?1", [id])?;
-            Ok(())
-        })
-        .await
-    }
-
     /// The learned context for the writer: active rules and a few real decisions as examples.
     /// Empty until the user has taught it something.
     pub async fn learned_prompt(&self) -> Result<String, StoreError> {
@@ -321,8 +312,8 @@ impl Store {
                     params![now, MAX_ACTIVE_STYLE],
                 )?;
                 tx.execute(
-                    "INSERT INTO learning_runs (last_event_id, ran_at) VALUES (?1, ?2)",
-                    params![last_event_id, now],
+                    "INSERT INTO learning_runs (last_event_id) VALUES (?1)",
+                    params![last_event_id],
                 )?;
                 tx.commit()?;
                 applied.promoted = promoted.len();

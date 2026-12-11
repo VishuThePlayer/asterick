@@ -26,14 +26,14 @@ pub(super) fn write_timeline(
     {
         let mut insert_post = conn.prepare_cached(
             "INSERT INTO posts (id, handle, created_at, created_precision, text, media_type,
-                                has_link, is_reply, is_repost, quoted_id, source, first_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'bridge', ?11)
+                                has_link, is_reply, is_repost, quoted_id, first_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT (id) DO NOTHING",
         )?;
         let mut insert_snapshot = conn.prepare_cached(
             "INSERT INTO metric_snapshots (post_id, captured_at, replies, reposts, likes,
-                                           bookmarks, views, followers_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                           views, followers_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         for post in timeline.posts.iter().filter(|post| !post.is_ad) {
             let precision = if post.created_at.is_some() {
@@ -63,7 +63,6 @@ pub(super) fn write_timeline(
                 post.replies,
                 post.reposts,
                 post.likes,
-                post.bookmarks,
                 post.views,
                 timeline.profile_followers,
             ])?;

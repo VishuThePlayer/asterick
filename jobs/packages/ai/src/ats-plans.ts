@@ -1,4 +1,4 @@
-import type { CandidateProfile } from '@applyer/shared';
+import type { CandidateProfile } from '@asterick/shared';
 import type { RoleLlm } from './router.js';
 import { modelFor } from './registry.js';
 
@@ -299,7 +299,7 @@ export async function buildDomFormPlan(
     }
     const rule = ruleAnswer(question, choices.map(choice => choice.label), profile, company, jobInIndia);
     const chosen = rule ? choices.find(choice => choice.label === rule) : undefined;
-    if (chosen) fields.push({ selector: `[data-applyer-ref="${chosen.ref}"]`, kind: 'check', value: true, label: `${question} -> ${chosen.label}`, source: 'rule' });
+    if (chosen) fields.push({ selector: `[data-asterick-ref="${chosen.ref}"]`, kind: 'check', value: true, label: `${question} -> ${chosen.label}`, source: 'rule' });
     else needsUser.push({ label: question, reason: `Required choice (${choices.map(choice => `${choice.ref} ${choice.label}`).join(', ')}).` });
   }
 
@@ -313,7 +313,7 @@ export async function buildDomFormPlan(
     if (/^(button|a|input\[(?:submit|button|reset|password)\])|\[button\]|\[link\]/.test(kind)) continue;
     if (/\bdisabled\b/.test(tail!)) continue;
 
-    const selector = `[data-applyer-ref="${ref}"]`;
+    const selector = `[data-asterick-ref="${ref}"]`;
     const required = /\brequired\b/.test(tail!);
     const checked = /\[checked\]/.test(tail!);
     const currentValue = tail!.match(/^\s*=\s*"([^"]*)"/)?.[1]?.trim() ?? '';
@@ -390,7 +390,7 @@ export async function buildDomFormPlan(
   // Some sites (Lever) show only an "Attach resume" link or button; the real file input is hidden behind it.
   const attach = lines.map(line => line.match(/^(r\d+)\s+(?:a|button)\s+"([^"]*(?:attach|upload) (?:your )?(?:resume|cv)[^"]*)"/i)).find(Boolean);
   if (attach && !fields.some(item => item.kind === 'file')) {
-    fields.push({ selector: `[data-applyer-ref="${attach[1]}"]`, kind: 'file', value: 'resume', label: attach[2]!, source: 'profile' });
+    fields.push({ selector: `[data-asterick-ref="${attach[1]}"]`, kind: 'file', value: 'resume', label: attach[2]!, source: 'profile' });
   }
 
   const resolved = await answerPendingQuestions(pending, company, profile, llm, jobInIndia);

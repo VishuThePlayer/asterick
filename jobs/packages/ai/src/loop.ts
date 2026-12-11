@@ -1,5 +1,5 @@
 import type { GroqFunctionTool, GroqMessage, GroqRequest, GroqToolCall } from './groq.js';
-import { PAGE_DIFF_PREFIX } from '@applyer/shared';
+import { PAGE_DIFF_PREFIX } from '@asterick/shared';
 import type { RoleLlm } from './router.js';
 
 export type ToolOutput = { text: string; image?: string; isError?: boolean };

@@ -1,4 +1,4 @@
-import type { FillPlan, FormSchema, RawPosting, SubmissionEvidence } from '@applyer/shared';
+import type { FillPlan, FormSchema, RawPosting, SubmissionEvidence } from '@asterick/shared';
 import type { AdapterContext, AdapterHealth, MachineSubmitAdapter, SubmissionRef } from './index.js';
 import { discoverBoard } from './public-feeds.js';
 

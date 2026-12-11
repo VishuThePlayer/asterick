@@ -1,16 +1,15 @@
 import { Hono, type MiddlewareHandler } from "hono";
 import { cors } from "hono/cors";
-import { getCookie, setCookie } from "hono/cookie";
-import { isRemote, REMOTE_DENIED } from "./remote.js";
+import { isRemote } from "./remote.js";
 import { streamSSE } from "hono/streaming";
-import { buildResumeKnowledgeBase, modelRegistry } from "@applyer/ai";
+import { buildResumeKnowledgeBase, modelRegistry } from "@asterick/ai";
 import {
   CandidateProfileSchema,
   ResumeTextImportSchema,
   StartRunSchema,
   JobStatusSchema,
-} from "@applyer/shared";
-import { detectBoard } from "@applyer/adapters";
+} from "@asterick/shared";
+import { detectBoard } from "@asterick/adapters";
 import { z } from "zod";
 import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
@@ -34,11 +33,9 @@ import { mountTestRealLike } from "./test-real-like.js";
 
 type Variables = { traceId: string };
 
-// Only the Applyer web app (port 3100, override with WEB_PORT) and Chrome/Edge extensions — not every localhost dev server.
-const WEB_PORT = process.env.WEB_PORT ?? "3100";
-const ALLOWED_ORIGIN = new RegExp(
-  `^(https?://(localhost|127\.0\.0\.1):${WEB_PORT}|(chrome-)?extension://[a-p]{32})$`,
-);
+// Browsers only call this API from Chrome/Edge extensions. Asterick's own pages reach it through
+// Asterick's server, which forwards /api/jobs/* here, so no web origin is allowed.
+const ALLOWED_ORIGIN = /^(chrome-)?extension:\/\/[a-p]{32}$/;
 
 export function createServices(
   env: Record<string, string | undefined> = process.env,
@@ -59,7 +56,7 @@ export function createApp(services: Services) {
     "*",
     cors({
       origin: (origin) => (ALLOWED_ORIGIN.test(origin) ? origin : null),
-      allowHeaders: ["content-type", "x-applyer"],
+      allowHeaders: ["content-type", "x-asterick", "x-applyer"],
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     }),
   );
@@ -69,11 +66,13 @@ export function createApp(services: Services) {
     // forces a CORS preflight that only our own web app / extension can pass.
     if (
       !["GET", "HEAD", "OPTIONS"].includes(context.req.method) &&
+      // The old name, x-applyer, is accepted for one release so a stale Comma or Asterick still works.
+      context.req.header("x-asterick") !== "1" &&
       context.req.header("x-applyer") !== "1" &&
       context.req.path !== "/v1/profile/resume/text"
     ) {
       return context.json(
-        { code: "MISSING_HEADER", message: "Send x-applyer: 1" },
+        { code: "MISSING_HEADER", message: "Send x-asterick: 1" },
         403,
       );
     }
@@ -81,50 +80,20 @@ export function createApp(services: Services) {
     context.header("x-trace-id", context.get("traceId"));
   });
 
-  // Phone access: everything that did not originate on this machine needs a paired session.
+  // Phone access is handled by Asterick, which the tunnel points at and which forwards to this
+  // API from the laptop. A request that still looks like it came from outside is refused.
   app.use("*", async (context, next) => {
     if (!isRemote(context)) return next();
-    const path = context.req.path;
-    if (!(await services.remote.status()).running)
-      return context.json(
-        {
-          code: "REMOTE_OFF",
-          message: "Phone access is turned off on the laptop.",
-        },
-        403,
-      );
-    if (path === "/v1/remote/login" || path === "/v1/remote/session")
-      return next();
-    if (
-      REMOTE_DENIED.test(path) ||
-      (path === "/v1/settings" && context.req.method !== "GET")
-    )
-      return context.json(
-        { code: "LOCAL_ONLY", message: "This can only be done on the laptop." },
-        403,
-      );
-    if (!(await services.remote.valid(getCookie(context, "applyer_session"))))
-      return context.json(
-        { code: "UNAUTHENTICATED", message: "Enter the pairing code." },
-        401,
-      );
-    return next();
+    return context.json(
+      { code: "LOCAL_ONLY", message: "This can only be done on the laptop." },
+      403,
+    );
   });
 
   const bad = (message: string) => ({ code: "BAD_REQUEST", message });
-  app.get("/v1/remote/session", async (context) =>
-    context.json(
-      isRemote(context)
-        ? {
-            remote: true,
-            authed: await services.remote.valid(
-              getCookie(context, "applyer_session"),
-            ),
-          }
-        : { remote: false, authed: true },
-    ),
-  );
-  app.post("/v1/remote/login", async (context) => {
+  // Asterick (port 8790) is what the tunnel points at. It asks here to turn a pairing code into a
+  // session token and to check a token, and keeps the cookie and the deny list itself.
+  app.post("/v1/remote/exchange", async (context) => {
     const body = (await context.req.json().catch(() => ({}))) as {
       code?: unknown;
     };
@@ -132,14 +101,7 @@ export function createApp(services: Services) {
       const token = await services.remote.login(
         typeof body.code === "string" ? body.code : "",
       );
-      setCookie(context, "applyer_session", token, {
-        httpOnly: true,
-        secure: true,
-        sameSite: "Strict",
-        path: "/",
-        maxAge: 60 * 60 * 24 * 30,
-      });
-      return context.json({ ok: true });
+      return context.json({ token });
     } catch (error) {
       return context.json(
         {
@@ -149,6 +111,16 @@ export function createApp(services: Services) {
         401,
       );
     }
+  });
+  app.post("/v1/remote/verify", async (context) => {
+    const body = (await context.req.json().catch(() => ({}))) as {
+      token?: unknown;
+    };
+    const token = typeof body.token === "string" ? body.token : undefined;
+    return context.json({
+      running: (await services.remote.status()).running,
+      valid: await services.remote.valid(token),
+    });
   });
   app.get("/v1/remote/status", async (context) =>
     context.json(await services.remote.status()),
@@ -187,7 +159,7 @@ export function createApp(services: Services) {
   app.get("/health", (context) =>
     context.json({
       ok: true,
-      service: "applyer-api",
+      service: "asterick-api",
       traceId: context.get("traceId"),
       extensionConnected: services.bridge.connected,
     }),
@@ -836,15 +808,18 @@ export function createApp(services: Services) {
   app.get("/v1/trajectories/export", async (context) =>
     context.body(await services.trajectories.exportForTraining(), 200, {
       "content-type": "application/jsonl",
-      "content-disposition": 'attachment; filename="applyer-train.jsonl"',
+      "content-disposition": 'attachment; filename="asterick-train.jsonl"',
     }),
   );
 
-  // Local benchmark form (served same-origin; used by scripts/compare-models.mts).
-  mountTestForm(app);
-  mountTestEasyApply(app);
-  mountTestLeverLike(app);
-  mountTestRealLike(app);
+  // Practice application forms for trying the browser agent without touching a real one. They are
+  // only mounted when ASTERICK_TEST_PAGES=1, so the running engine serves none of them.
+  if (process.env.ASTERICK_TEST_PAGES === "1") {
+    mountTestForm(app);
+    mountTestEasyApply(app);
+    mountTestLeverLike(app);
+    mountTestRealLike(app);
+  }
 
   app.notFound((context) =>
     context.json(

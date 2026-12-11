@@ -1,5 +1,5 @@
 {
-  "name": "applyer",
+  "name": "asterick-jobs",
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "engines": {
@@ -10,13 +10,9 @@
     "dev": "turbo run dev --parallel",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
-    "api": "pnpm --filter @applyer/api dev",
-    "web": "pnpm --filter @applyer/web dev",
+    "api": "pnpm --filter @asterick/api dev",
     "boards:crawl": "tsx scripts/crawl-boards.mts",
-    "boards:import": "tsx scripts/import-boards.mts",
-    "docker:up": "docker compose up --build -d",
-    "docker:down": "docker compose down",
-    "docker:tunnel": "docker compose --profile tunnel up -d"
+    "boards:import": "tsx scripts/import-boards.mts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.3.10",

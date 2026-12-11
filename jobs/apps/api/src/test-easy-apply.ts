@@ -55,7 +55,7 @@ input,select,textarea{width:100%;padding:8px;font:inherit;box-sizing:border-box}
 let step=0;let rerenders=0;let preselected=true;const steps=[...document.querySelectorAll('.step')];const $=id=>document.getElementById(id);
 const state=()=>{const s={step:String(step),opened:String($('backdrop').classList.contains('open')),submitted:$('done').textContent?'true':'false',rerenders:String(rerenders)};
   for(const el of document.querySelectorAll('#flow input,#flow select'))s[el.id]=el.type==='checkbox'?String(el.checked):el.type==='file'?(el.files&&el.files[0]?el.files[0].name:preselected?'practice_resume.pdf (pre-selected)':''):el.value;return s;};
-const report=()=>fetch('/test/easy-apply-state',{method:'POST',headers:{'content-type':'application/json','x-applyer':'1'},body:JSON.stringify(state())}).catch(()=>{});
+const report=()=>fetch('/test/easy-apply-state',{method:'POST',headers:{'content-type':'application/json','x-asterick':'1'},body:JSON.stringify(state())}).catch(()=>{});
 const show=()=>{steps.forEach((el,i)=>el.classList.toggle('on',i===step));$('progress').textContent='Step '+(step+1)+' of '+steps.length;
   $('back').style.display=step?'':'none';$('next').style.display=step<2?'':'none';$('review').style.display=step===2?'':'none';$('submit').style.display=step===3?'':'none';
   if(step===3)$('summary').textContent=Object.entries(state()).filter(([k])=>!['step','opened','submitted','follow'].includes(k)).map(([k,v])=>k+': '+v).join(' | ');report();};
@@ -68,7 +68,7 @@ const valid=()=>{if(step===1&&!preselected&&!($('resume').files&&$('resume').fil
 const loadThen=(ms,after)=>{$('loader').style.display='block';$('flow').style.display='none';$('progress').textContent='';
   setTimeout(()=>{$('loader').style.display='none';$('flow').style.display='';after();},ms);};
 // Re-render the questions: fresh nodes with the same values, as React does. Old refs stop existing.
-const rerenderQuestions=()=>{for(const el of [...steps[2].querySelectorAll('input,select')]){const fresh=el.cloneNode(true);fresh.removeAttribute('data-applyer-ref');fresh.value=el.value;el.replaceWith(fresh);}rerenders++;report();};
+const rerenderQuestions=()=>{for(const el of [...steps[2].querySelectorAll('input,select')]){const fresh=el.cloneNode(true);fresh.removeAttribute('data-asterick-ref');fresh.value=el.value;el.replaceWith(fresh);}rerenders++;report();};
 $('easy').onclick=()=>{step=0;$('backdrop').classList.add('open');loadThen(2500,show);};
 $('next').onclick=$('review').onclick=()=>{if(valid())loadThen(1000,()=>{step++;show();if(step===2)setTimeout(rerenderQuestions,1500);});};
 $('back').onclick=()=>{step--;$('error').textContent='';show();};

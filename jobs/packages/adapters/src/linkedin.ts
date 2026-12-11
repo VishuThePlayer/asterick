@@ -1,4 +1,4 @@
-import type { FillPlan, FormSchema, RawPosting, SubmissionEvidence } from '@applyer/shared';
+import type { FillPlan, FormSchema, RawPosting, SubmissionEvidence } from '@asterick/shared';
 import type { AdapterContext, AdapterHealth, HumanSubmitAdapter, SubmissionRef } from './index.js';
 
 /**

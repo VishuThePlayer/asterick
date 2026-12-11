@@ -1,4 +1,4 @@
-import { BridgeRequestSchema } from '@applyer/shared';
+import { BridgeRequestSchema } from '@asterick/shared';
 import { browser } from 'wxt/browser';
 import { refreshAttention } from './attention';
 import { publishBridge as publish } from './bridge-state';
@@ -23,7 +23,7 @@ export function ensureBridge() {
   socket = ws;
   ws.onopen = () => {
     retry = 1000;
-    ws.send(JSON.stringify({ kind: 'hello', client: 'applyer-extension', version: browser.runtime.getManifest().version }));
+    ws.send(JSON.stringify({ kind: 'hello', client: 'comma-extension', version: browser.runtime.getManifest().version }));
     void publish('connected');
     if (pingTimer) clearInterval(pingTimer);
     pingTimer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'ping' })); }, 20_000);

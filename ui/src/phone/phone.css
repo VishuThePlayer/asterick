@@ -1,0 +1,14 @@
+/* The phone app: the laptop's pages in one column with a tab bar at the thumb. */
+.phone { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+.phone-main { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.phone .column { padding: var(--s-4) var(--s-3) var(--s-5); }
+.phone-tabs { display: grid; grid-template-columns: repeat(4, 1fr); flex: none; border-top: 1px solid var(--line); background: var(--surface-2); padding-bottom: env(safe-area-inset-bottom); }
+.phone-tab { position: relative; display: grid; justify-items: center; gap: 2px; padding: var(--s-2) var(--s-1); color: var(--text-2); font: var(--t-caption); }
+.phone-tab svg { width: 20px; height: 20px; }
+.phone-tab.active { color: var(--accent); }
+.phone-tab .badge { position: absolute; top: 4px; left: calc(50% + 6px); }
+
+.pairing { display: grid; place-items: center; min-height: 100dvh; padding: var(--s-4); }
+.pairing-card { display: grid; gap: var(--s-4); width: min(100%, 24rem); }
+.pairing-code { font: var(--t-stat); text-align: center; letter-spacing: 0.2em; }
+.phone-connecting { display: grid; place-items: center; min-height: 100dvh; }

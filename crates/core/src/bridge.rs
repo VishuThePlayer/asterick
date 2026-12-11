@@ -131,7 +131,7 @@ impl BridgeClient {
             .http
             .post(&*self.endpoint)
             .timeout(PING_TIMEOUT)
-            .header("x-applyer", "1")
+            .header("x-asterick", "1")
             .json(&json!({ "tool": "tabs_list", "args": {}, "client": self.client }))
             .send()
             .await;
@@ -259,7 +259,7 @@ impl BridgeClient {
             .http
             .post(&*self.endpoint)
             .timeout(CALL_TIMEOUT)
-            .header("x-applyer", "1")
+            .header("x-asterick", "1")
             .json(&json!({ "tool": tool, "args": args, "client": self.client }))
             .send()
             .await?

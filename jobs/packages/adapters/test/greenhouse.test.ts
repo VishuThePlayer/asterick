@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { FillPlan } from '@applyer/shared';
+import type { FillPlan } from '@asterick/shared';
 import { GreenhouseAdapter } from '../src/greenhouse.js';
 
 const context = (allowed = true) => ({ userId: 'user', campaignId: 'campaign', authorize: async () => { if (!allowed) throw new Error('Denied by policy'); } });

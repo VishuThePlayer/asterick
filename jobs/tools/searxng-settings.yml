@@ -1,7 +1,7 @@
-# Local SearXNG for Applyer: free meta-search (Google, Bing, DuckDuckGo, Brave, Startpage...).
+# Local SearXNG for Asterick: free meta-search (Google, Bing, DuckDuckGo, Brave, Startpage...).
 use_default_settings: true
 general:
-  instance_name: "applyer-search"
+  instance_name: "asterick-search"
 server:
   bind_address: "127.0.0.1"
   port: 8888

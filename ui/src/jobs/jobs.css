@@ -110,3 +110,11 @@ details[open] > summary .step-chevron { transform: rotate(90deg); }
 .experience { display: grid; gap: var(--s-2); }
 .memory { margin: 0; max-height: 20rem; overflow: auto; padding: var(--s-3); border-radius: var(--r-md); background: var(--surface-2); font: var(--t-meta); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .row-controls .select { min-width: 8rem; }
+
+/* profile form */
+.profile-form { display: grid; gap: var(--s-4); }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); }
+.form-field { display: grid; gap: var(--s-1); font: var(--t-caption); color: var(--text-2); }
+.form-field.wide { grid-column: 1 / -1; }
+.form-actions { display: flex; justify-content: flex-end; }
+@media (max-width: 639px) { .form-grid { grid-template-columns: minmax(0, 1fr); } }

@@ -18,7 +18,7 @@
       "seq": 2,
       "title": "It started as a job-hunting agent",
       "facts": [
-        "Before the harness there was Applyer: an agent that finds jobs on company career boards and fills applications in my own browser.",
+        "Before the harness there was a job-hunting agent: it finds jobs on company career boards and fills applications in my own browser.",
         "It never submits on its own; it stops and asks before every submit.",
         "That job agent became one ability inside the harness, called Job Manager."
       ],

@@ -690,7 +690,6 @@ impl Store {
                             replies: row.get(7)?,
                             likes: row.get(8)?,
                             reposts: None,
-                            bookmarks: None,
                             is_repost: false,
                             is_reply: false,
                             quoted_id: None,

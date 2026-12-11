@@ -27,3 +27,13 @@
 .meter-bar > span { display: block; height: 100%; border-radius: 1px; background: var(--text-3); transition: width var(--dur-panel) var(--ease); }
 .meter-bar[data-highest] > span { background: var(--info); }
 .data-table tr.row-split td { border-top: 1px solid var(--text-3); }
+
+/* local model and phone access */
+.model-controls, .phone-access { display: grid; gap: var(--s-3); }
+.preset-list { display: grid; }
+.preset { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) 0; border-top: 1px solid var(--line); }
+.preset-name { font-weight: 500; }
+.preset[data-active] .preset-name { color: var(--accent); }
+.settings-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.pairing-code-shown { font: var(--t-stat); letter-spacing: 0.15em; }
+@media (max-width: 720px) { .settings-nav { flex-wrap: wrap; } }

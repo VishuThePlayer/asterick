@@ -8,7 +8,7 @@ importers:
 
   .:
     dependencies:
-      '@applyer/shared':
+      '@asterick/shared':
         specifier: link:../jobs/packages/shared
         version: link:../jobs/packages/shared
       lucide-react:

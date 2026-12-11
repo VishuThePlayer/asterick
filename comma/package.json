@@ -1,7 +1,7 @@
 {
   "name": "comma",
   "private": true,
-  "version": "0.4.4",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "wxt build",
@@ -13,7 +13,7 @@
     "shoot": "node preview/shoot.mjs"
   },
   "dependencies": {
-    "@applyer/shared": "link:../jobs/packages/shared",
+    "@asterick/shared": "link:../jobs/packages/shared",
     "lucide-react": "1.89.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

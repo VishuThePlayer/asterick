@@ -1,4 +1,4 @@
-import { autocompleteQueries, diffPageRead, loadingNote, pickSuggestion, valueWasRejected, type BridgeRequest, type BridgeResponse } from '@applyer/shared';
+import { autocompleteQueries, diffPageRead, loadingNote, pickSuggestion, valueWasRejected, type BridgeRequest, type BridgeResponse } from '@asterick/shared';
 import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
@@ -140,7 +140,7 @@ async function screenshot(context: RunContext, passive = false, targetRunId = ''
 
 type FormField = { selector?: string; ref?: string; value: string | boolean; kind?: 'text' | 'select' | 'check' | 'file' };
 
-const refSelector = (ref: string) => `[data-applyer-ref="${ref}"]`;
+const refSelector = (ref: string) => `[data-asterick-ref="${ref}"]`;
 
 type FieldState = { plainText: boolean; value: string };
 /** Is each selector a plain text input, and what does it show? With `blur`, the field first loses focus (autocompletes react to that). */
@@ -252,8 +252,8 @@ async function selectOption(context: RunContext, ref: string | null, selector: s
 async function fillForm(context: RunContext, fields: FormField[]): Promise<PageResult> {
   const lines: string[] = [];
   let ok = true;
-  // Fields may come by CSS selector or by read_page ref ("r12"): refs become [data-applyer-ref] selectors.
-  const toSelector = (field: FormField) => field.selector ?? (field.ref ? `[data-applyer-ref="${field.ref}"]` : '');
+  // Fields may come by CSS selector or by read_page ref ("r12"): refs become [data-asterick-ref] selectors.
+  const toSelector = (field: FormField) => field.selector ?? (field.ref ? `[data-asterick-ref="${field.ref}"]` : '');
   const plain = fields.filter(field => (field.kind ?? 'text') === 'text' || field.kind === 'check').filter(field => toSelector(field));
   if (plain.length) {
     const batch = await inPage(context, pageFillMany, [plain.map(field => ({ selector: toSelector(field), value: field.value }))]);

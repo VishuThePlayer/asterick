@@ -1,4 +1,4 @@
-import type { ComplianceTier, FillPlan, FormSchema, RawPosting, SubmissionEvidence } from '@applyer/shared';
+import type { ComplianceTier, FillPlan, FormSchema, RawPosting, SubmissionEvidence } from '@asterick/shared';
 
 export interface AdapterContext {
   userId: string;

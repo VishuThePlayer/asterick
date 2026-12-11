@@ -3,6 +3,8 @@ import { NavLink, useLocation } from "react-router";
 import { NeverMention } from "../components/NeverMention";
 import { ScrollPage } from "../components/ScrollPage";
 import "./settings.css";
+import { ModelControls } from "./ModelControls";
+import { PhoneAccess } from "./PhoneAccess";
 import { System } from "./System";
 
 const SETTINGS: { id: string; name: string; table: string; detail: string }[] = [
@@ -17,6 +19,8 @@ const SETTINGS: { id: string; name: string; table: string; detail: string }[] = 
 
 const SECTIONS = [
   { hash: "", label: "Configuration" },
+  { hash: "#model", label: "Local model" },
+  { hash: "#phone", label: "Phone access" },
   { hash: "#never-mention", label: "Never mention" },
   { hash: "#system", label: "System" },
 ];
@@ -24,9 +28,7 @@ const SECTIONS = [
 /** Settings: a section list on the left. Configuration lives in asterick.toml; System is live. */
 export function Settings() {
   const { hash } = useLocation();
-  const system = hash === "#system";
-  const never = hash === "#never-mention";
-  const current = never ? "#never-mention" : system ? "#system" : "";
+  const current = SECTIONS.some((section) => section.hash === hash) ? hash : "";
 
   return (
     <ScrollPage wide>
@@ -40,9 +42,21 @@ export function Settings() {
           ))}
         </nav>
         <div className="settings-body">
-          {never ? (
+          {current === "#never-mention" ? (
             <NeverMention />
-          ) : system ? (
+          ) : current === "#model" ? (
+            <>
+              <h2 className="section-title">Local model</h2>
+              <p className="quiet">The models the job engine launches from the local drive.</p>
+              <ModelControls />
+            </>
+          ) : current === "#phone" ? (
+            <>
+              <h2 className="section-title">Phone access</h2>
+              <p className="quiet">Approve and post from your phone while Asterick works on this laptop. It uses a free Cloudflare tunnel and stays off until you turn it on here.</p>
+              <PhoneAccess />
+            </>
+          ) : current === "#system" ? (
             <>
               <h2 className="section-title">System</h2>
               <p className="quiet">What the GPU, memory and the model are doing right now.</p>

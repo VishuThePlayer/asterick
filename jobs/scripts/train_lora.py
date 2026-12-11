@@ -1,8 +1,8 @@
-"""LoRA fine-tune an open model on Applyer's exported runs (OpenAI chat format with tools).
+"""LoRA fine-tune an open model on Asterick's exported runs (OpenAI chat format with tools).
 
 Usage (on a GPU box / Colab):
   pip install unsloth trl datasets
-  python scripts/train_lora.py --data applyer-train.jsonl --base unsloth/Qwen2.5-7B-Instruct --out applyer-lora
+  python scripts/train_lora.py --data asterick-train.jsonl --base unsloth/Qwen2.5-7B-Instruct --out asterick-lora
 
 Writes a LoRA adapter to --out and a q4_k_m GGUF + Ollama Modelfile to --out-gguf.
 """
@@ -35,8 +35,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True)
     parser.add_argument("--base", default="unsloth/Qwen2.5-7B-Instruct")
-    parser.add_argument("--out", default="applyer-lora")
-    parser.add_argument("--out-gguf", default="applyer-lora-gguf")
+    parser.add_argument("--out", default="asterick-lora")
+    parser.add_argument("--out-gguf", default="asterick-lora-gguf")
     parser.add_argument("--epochs", type=float, default=2)
     parser.add_argument("--max-seq", type=int, default=8192)
     parser.add_argument("--rank", type=int, default=16)
@@ -67,7 +67,7 @@ def main():
     model.save_pretrained(args.out)
     tokenizer.save_pretrained(args.out)
     model.save_pretrained_gguf(args.out_gguf, tokenizer, quantization_method="q4_k_m")
-    print(f"Adapter: {args.out}\nGGUF + Modelfile: {args.out_gguf} (then: ollama create applyer -f {args.out_gguf}/Modelfile)")
+    print(f"Adapter: {args.out}\nGGUF + Modelfile: {args.out_gguf} (then: ollama create asterick -f {args.out_gguf}/Modelfile)")
 
 
 if __name__ == "__main__":

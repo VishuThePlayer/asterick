@@ -47,8 +47,8 @@ function build(now: number, o: {
   }));
   const requests: CommaRequest[] = (o.requests ?? []).map(({ ago, count, ...r }) => ({ id: `req${++id}`, count: count ?? 1, ...r, at: now - ago }));
   return {
-    local: { commaCallers: callers, commaActivity: history, commaRequests: requests, applyerAllowedSites: o.sites ?? { 'boards.greenhouse.io': null }, applyerAgentTabs: { tabs, current: Object.fromEntries(tabs.map(t => [t.runId, t.key])) } },
-    session: { applyerBridge: { state: bridge, since: now - 12 * MIN }, commaNow: live, commaSeen: o.seen ?? {} },
+    local: { commaCallers: callers, commaActivity: history, commaRequests: requests, commaAllowedSites: o.sites ?? { 'boards.greenhouse.io': null }, commaAgentTabs: { tabs, current: Object.fromEntries(tabs.map(t => [t.runId, t.key])) } },
+    session: { commaBridge: { state: bridge, since: now - 12 * MIN }, commaNow: live, commaSeen: o.seen ?? {} },
     activeUrl,
     activeTitle: new URL(activeUrl).hostname,
     ...(o.click ? { click: o.click } : {}),

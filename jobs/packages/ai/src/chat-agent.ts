@@ -1,4 +1,4 @@
-import type { CandidateProfile } from '@applyer/shared';
+import type { CandidateProfile } from '@asterick/shared';
 import { profileBrief } from './browser-agent.js';
 import type { GroqMessage } from './groq.js';
 import { runToolLoop, type LoopEvent, type LoopResult, type ToolDef } from './loop.js';
@@ -55,7 +55,7 @@ export function coreChatTools(deps: Pick<ChatDeps, 'chatId' | 'memory' | 'skills
 export async function chatSystemPrompt(deps: Pick<ChatDeps, 'chatId' | 'memory' | 'skills' | 'profile' | 'today' | 'resumeFileName'>): Promise<string> {
   const [globalMemory, chatMemory, skillIndex] = await Promise.all([deps.memory.readGlobal(), deps.memory.readChat(deps.chatId), deps.skills.index()]);
   const today = (deps.today ?? new Date()).toISOString().slice(0, 10);
-  return `You are Applyer, the user's job-search copilot. Today is ${today}.
+  return `You are Asterick, the user's job-search copilot. Today is ${today}.
 You can find fresh jobs from company career APIs, search the web, score fit, track applications, draft messages, and launch the browser agent to fill applications in the user's Chrome.
 
 WORKING STYLE

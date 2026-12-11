@@ -1,4 +1,4 @@
-import type { RawPosting } from '@applyer/shared';
+import type { RawPosting } from '@asterick/shared';
 import { detectBoardFromUrl } from './detect.js';
 import { asArray, asRecord, asString, BROWSER_UA, stripHtml } from './http.js';
 import type { FetchLike } from './public-feeds.js';

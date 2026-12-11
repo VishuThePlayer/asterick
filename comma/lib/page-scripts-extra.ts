@@ -6,10 +6,10 @@ import type { PageResult } from './page-scripts';
 
 /** Visible animated cursor (like Claude in Chrome) so the user can see where the agent acts. */
 export function pageShowCursor(x: number, y: number, label: string, clicking: boolean): PageResult {
-  let cursor = document.getElementById('__applyer_cursor') as HTMLDivElement | null;
+  let cursor = document.getElementById('__asterick_cursor') as HTMLDivElement | null;
   if (!cursor) {
     cursor = document.createElement('div');
-    cursor.id = '__applyer_cursor';
+    cursor.id = '__asterick_cursor';
     cursor.setAttribute('aria-hidden', 'true');
     cursor.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;transition:transform 380ms cubic-bezier(.2,.8,.2,1);will-change:transform;';
     const svgNs = 'http://www.w3.org/2000/svg';
@@ -42,7 +42,7 @@ export function pageShowCursor(x: number, y: number, label: string, clicking: bo
 
 /** Scroll an element into view and return its centre in CSS viewport pixels. */
 export function pageLocate(ref: string | null, selector: string | null): PageResult & { x?: number; y?: number } {
-  const el = ref ? document.querySelector(`[data-applyer-ref="${ref}"]`) : selector ? document.querySelector(selector) : null;
+  const el = ref ? document.querySelector(`[data-asterick-ref="${ref}"]`) : selector ? document.querySelector(selector) : null;
   if (!el) return { ok: false, text: `No element for ${ref ?? selector}. Call read_page again.` };
   // React-Select and similar: the clickable part is the control around the input.
   const target = (el.closest('.select__control, [class*="-control"]') as Element | null) ?? el;
@@ -350,7 +350,7 @@ export function pageFieldStates(selectors: string[], blur: boolean): PageResult 
 
 /** Focus a text input and empty it, ready for real (trusted) typing. */
 export function pageFocusAndClear(ref: string): PageResult {
-  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  const el = document.querySelector(`[data-asterick-ref="${ref}"]`);
   if (!(el instanceof HTMLInputElement)) return { ok: false, text: `${ref} is not a text input.` };
   el.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
   el.focus();
@@ -365,7 +365,7 @@ export function pageFocusAndClear(ref: string): PageResult {
  * text is a JSON array of { ref, text }.
  */
 export function pageSuggestions(ref: string): PageResult {
-  const input = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  const input = document.querySelector(`[data-asterick-ref="${ref}"]`);
   if (!input) return { ok: false, text: '[]' };
   const visible = (el: Element) => {
     const rect = el.getBoundingClientRect();
@@ -391,11 +391,11 @@ export function pageSuggestions(ref: string): PageResult {
     const list = lists.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
     if (list) options = [...list.children].filter(child => visible(child) && (child.textContent ?? '').trim() !== '');
   }
-  const w = window as unknown as { __applyerRef?: number };
-  w.__applyerRef = w.__applyerRef ?? 0;
+  const w = window as unknown as { __asterickRef?: number };
+  w.__asterickRef = w.__asterickRef ?? 0;
   const found = options.slice(0, 15).map(el => {
-    let optionRef = el.getAttribute('data-applyer-ref');
-    if (!optionRef) { optionRef = `r${++w.__applyerRef!}`; el.setAttribute('data-applyer-ref', optionRef); }
+    let optionRef = el.getAttribute('data-asterick-ref');
+    if (!optionRef) { optionRef = `r${++w.__asterickRef!}`; el.setAttribute('data-asterick-ref', optionRef); }
     return { ref: optionRef, text: ((el as HTMLElement).innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100) };
   }).filter(option => !/no (results|location|matches) found|loading|searching/i.test(option.text));
   return { ok: found.length > 0, text: JSON.stringify(found) };
@@ -406,7 +406,7 @@ export function pageSuggestions(ref: string): PageResult {
  * A page in a background tab is not allowed to open tabs, so the extension opens such links itself.
  */
 export function pageNewTabLink(ref: string): PageResult {
-  const element = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  const element = document.querySelector(`[data-asterick-ref="${ref}"]`);
   const link = element?.closest('a[href]') as HTMLAnchorElement | null;
   if (!link) return { ok: false, text: '' };
   const target = (link.target || document.querySelector('base')?.target || '').toLowerCase();

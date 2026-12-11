@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { LlmSettingsSchema, settingsFromEnv, type LlmSettings } from '@applyer/ai';
+import { LlmSettingsSchema, settingsFromEnv, type LlmSettings } from '@asterick/ai';
 import { z } from 'zod';
 
 const AppSettingsSchema = z.object({
@@ -84,14 +84,14 @@ export class SettingsStore {
   }
 
   /**
-   * LLM settings as they should be used right now. In Docker the local model lives on the host,
-   * so LOCAL_LLM_BASE_URL replaces the saved address for this process only (never written to disk).
+   * LLM settings as they should be used right now. LOCAL_LLM_BASE_URL, when set, replaces the saved
+   * address of the local model for this process only (never written to disk).
    */
   llm(): Promise<LlmSettings> {
     return this.get().then(settings => this.env.LOCAL_LLM_BASE_URL
       ? { ...settings.llm, local: { ...settings.llm.local, baseUrl: this.env.LOCAL_LLM_BASE_URL } }
       : settings.llm);
   }
-  /** Where web search goes. In Docker, SEARXNG_INTERNAL_URL points at the searxng container. */
-  searxngUrl(): Promise<string> { return this.get().then(settings => this.env.SEARXNG_INTERNAL_URL ?? settings.search.searxngUrl); }
+  /** Where web search goes. */
+  searxngUrl(): Promise<string> { return this.get().then(settings => settings.search.searxngUrl); }
 }

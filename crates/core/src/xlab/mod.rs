@@ -45,7 +45,6 @@ pub struct Post {
     pub replies: Option<u64>,
     pub reposts: Option<u64>,
     pub likes: Option<u64>,
-    pub bookmarks: Option<u64>,
     pub views: Option<u64>,
     pub media_type: String,
     pub has_link: bool,

@@ -52,14 +52,14 @@ describe('Run', () => {
 
 describe('JsonStore', () => {
   it('concurrent first loads share one object (no lost update)', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'applyer-store-'));
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-store-'));
     const store = new JsonStore(join(dir, 'store.json'));
     const [a, b] = await Promise.all([store.load(), store.load()]);
     expect(a).toBe(b);
   });
 
   it('a failed write does not poison later writes', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'applyer-store-'));
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-store-'));
     const file = join(dir, 'store.json');
     await mkdir(`${file}.tmp`); // writeFile(tmp) fails with EISDIR
     const store = new JsonStore(file);
@@ -70,7 +70,7 @@ describe('JsonStore', () => {
   });
 
   it('backs up an unreadable store instead of silently overwriting it', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'applyer-store-'));
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-store-'));
     const file = join(dir, 'store.json');
     await writeFile(file, '{ not json');
     const store = new JsonStore(file);
@@ -83,7 +83,7 @@ describe('JsonStore', () => {
 
 describe('CredentialVault', () => {
   it('does not hand a subdomain login to a parent-domain request', async () => {
-    const vault = new CredentialVault(await mkdtemp(join(tmpdir(), 'applyer-vault-')));
+    const vault = new CredentialVault(await mkdtemp(join(tmpdir(), 'asterick-vault-')));
     await vault.save('acme.wd5.myworkdayjobs.com', 'u', 'p');
     expect(await vault.get('myworkdayjobs.com')).toBeNull();
     expect(await vault.get('evil.wd5.myworkdayjobs.com')).toBeNull();
@@ -91,7 +91,7 @@ describe('CredentialVault', () => {
   });
 
   it('concurrent first use generates a single key', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'applyer-vault-'));
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-vault-'));
     const vault = new CredentialVault(dir);
     await Promise.all([vault.save('a.com', 'u1', 'p1'), vault.save('a.com', 'u1', 'p1')]);
     const fresh = new CredentialVault(dir);
@@ -103,7 +103,7 @@ describe('chat id guard', () => {
   it('rejects path-traversal chat ids', async () => {
     const response = await app.request('/v1/chats/..%2F..%2Fsecret');
     expect(response.status).toBe(400);
-    const post = await app.request('/v1/chats/..%5Cx/messages', { method: 'POST', headers: { 'x-applyer': '1', 'content-type': 'application/json' }, body: JSON.stringify({ text: 'hi' }) });
+    const post = await app.request('/v1/chats/..%5Cx/messages', { method: 'POST', headers: { 'x-asterick': '1', 'content-type': 'application/json' }, body: JSON.stringify({ text: 'hi' }) });
     expect(post.status).toBe(400);
   });
 });

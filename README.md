@@ -53,7 +53,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
 | X reads | one every 30 s across all callers | `comma/lib/tools.ts` |
 | Apply runs | 2 in parallel by default (1 to 4), 40 steps each | `jobs/apps/api/src/settings.ts` |
 | Watchdog | stops the model at 98 °C, under 2.5 GB free RAM, or under 3 GB commit headroom | `jobs/apps/api/src/watchdog.ts` |
-| Database | SQLite in WAL mode, 19 migrations, one connection | `crates/core/src/store` |
+| Database | SQLite in WAL mode, 20 migrations, one connection | `crates/core/src/store` |
 
 ## Architecture
 
@@ -103,7 +103,7 @@ How the pieces talk:
 | From | To | Protocol | Detail |
 |---|---|---|---|
 | UI | Asterick | HTTP, SSE | `fetch` on `/api/*`; `EventSource` on `/api/events`, `/api/system/stream` and the chat reply |
-| UI | Job engine | HTTP, SSE through Asterick | `/api/jobs/<path>` is forwarded to `<jobs.endpoint>/<path>` by `crates/server/src/jobs_proxy.rs`, body cap 20 MB, with `x-applyer: 1` added |
+| UI | Job engine | HTTP, SSE through Asterick | `/api/jobs/<path>` is forwarded to `<jobs.endpoint>/<path>` by `crates/server/src/jobs_proxy.rs`, body cap 20 MB, with `x-asterick: 1` added |
 | Asterick | llama-server | OpenAI chat completions, streamed | `POST {base_url}/chat/completions` from `crates/core/src/model/openai.rs`, always through the gate |
 | Asterick | Comma | HTTP, then WebSocket | `POST /v1/comma/call` on the job engine, which relays over the socket Comma opened to `/v1/bridge` |
 | Comma | Job engine | WebSocket | `ws://127.0.0.1:8787/v1/bridge`; hello, a ping every 20 s, tool requests and results |
@@ -132,7 +132,7 @@ These are enforced in code, not in settings.
    - The allow list, the pause switch and the approvals live in extension storage. Only the side panel writes them, so no API caller can grant itself access.
 3. **Apply runs ask before submitting.** The job engine's own runs default to `SUPERVISED`: a click or key with intent `submit` raises an approval that shows what the form holds, and you answer it in the UI or the panel. Buttons that only open or advance a form (Easy Apply, Next, Review) need none. `ASSISTED` behaves the same in the browser agent today. `AUTONOMOUS` skips the approval and exists only as a mode you choose yourself.
 4. **Secrets stay out of the model.** Logins sit AES-256-GCM encrypted in `jobs/data/vault.json`; they are decrypted only to fill one form and never enter events, logs or prompts (`jobs/apps/api/src/vault.ts`).
-5. **Loopback only.** All three processes bind `127.0.0.1`. State-changing calls to the job engine need `x-applyer: 1`, and `/v1/bridge` accepts only a Chrome or Edge extension origin.
+5. **Loopback only.** All three processes bind `127.0.0.1`. State-changing calls to the job engine need `x-asterick: 1` (the old `x-applyer` is accepted for one more release), and `/v1/bridge` accepts only a Chrome or Edge extension origin.
 
 ## Subsystems
 
@@ -161,8 +161,7 @@ Routes live in three files: `routes.rs` (chat, drafts, engine, learning, system,
 | `/api/sessions/{id}/messages` | GET, POST | Read the log; POST appends the message and streams the run as SSE |
 | `/api/x/session` | GET | The one permanent X Manager session |
 | `/api/x/feed` | GET | The X Manager stream, 50 per page, `before` cursor |
-| `/api/stories` | GET | Recent stories with coverage and engine notes |
-| `/api/drafts` | GET, POST | Open drafts; create one by hand |
+| `/api/drafts` | GET | Open drafts |
 | `/api/drafts/{id}/approve` | POST | Your approval, with your final text |
 | `/api/drafts/{id}/reject` | POST | Rejection with an optional reason |
 | `/api/drafts/{id}/publish` | POST | Opens X's composer for an approved draft, or answers with the intent link; `mode` is `post`, `reply` or `quote`. Runs as a `draft.publish` task and answers when it ends, so the attempt is opened even if the page leaves |
@@ -187,13 +186,14 @@ Routes live in three files: `routes.rs` (chat, drafts, engine, learning, system,
 | `/api/projects`, `/api/projects/{id}`, `/api/projects/{id}/refresh`, `/api/projects/{id}/activity` | GET, POST, PATCH, DELETE | Projects the series and chat may draw on, their settings, a git log read, and recent commits |
 | `/api/now-building`, `/api/never-mention`, `/api/never-mention/{id}` | GET, PUT, POST, DELETE | The one-line Now building note; terms no draft may mention |
 | `/api/backlog`, `/api/backlog/{seq}/posted` | GET, POST | The build-in-public episodes and their progress; mark one as posted |
-| `/api/learning/rules`, `/api/learning/rules/{id}` | GET, POST, PATCH, DELETE | Learned rules |
+| `/api/learning/rules`, `/api/learning/rules/{id}` | GET, POST, PATCH | Learned rules |
 | `/api/learning/sync` | GET, POST | Status; POST queues a `learning.sync` task and returns 202 |
 | `/api/learning/sync/settings` | PUT | `auto` and `every_minutes` (15, 30, 60, 180 or 360) |
 | `/api/system`, `/api/system/stream` | GET | One snapshot; a snapshot every 2 s as SSE |
 | `/api/events` | GET | SSE: `feed`, `drafts`, `learning`, `gate` and `task` events |
 | `/api/status` | GET | Whether the model server and Comma answer |
 | `/api/jobs/{*path}` | any | Proxy to the job engine |
+| `/api/auth/session`, `/api/auth/login` | GET, POST | Phone access: whether this browser is the laptop or a phone on the tunnel and is paired; trade the pairing code for the session cookie |
 
 Anything else serves the single-page app from `web/dist`, with `index.html` as the fallback.
 
@@ -361,7 +361,7 @@ Draft lifecycle:
 
 ```mermaid
 stateDiagram-v2
-  [*] --> proposed: engine, save_draft tool, or POST /api/drafts
+  [*] --> proposed: engine or the save_draft tool
   proposed --> approved: you approve, with your final text
   proposed --> rejected: you reject, with an optional reason
   proposed --> expired: 48 h without a decision
@@ -683,9 +683,8 @@ stateDiagram-v2
 | `/x/queue`, `/x/replies`, `/x/performance`, `/x/learned` | Draft queue, reply suggestions with the state of each reply, your posts, rules and learning sync | `ui/src/x` |
 | `/skills`, `/projects` | The skill library; projects, the Now building note and the build-in-public series | `ui/src/skills`, `ui/src/projects` |
 | `/jobs` | Job Manager stream | `ui/src/jobs/StreamPage.tsx` |
-| `/jobs/queue`, `/jobs/jobs`, `/jobs/tracker`, `/jobs/runs`, `/jobs/profile`, `/jobs/learned` | Apply queue, jobs, tracker, runs, profile, learned (empty for now) | `ui/src/jobs` |
-| `/settings`, `/settings#system` | Configuration reference; System | `ui/src/screens` |
-| `/dev/ui` | A component gallery, reachable by URL and linked from nowhere | `ui/src/dev` |
+| `/jobs/queue`, `/jobs/jobs`, `/jobs/tracker`, `/jobs/runs`, `/jobs/profile`, `/jobs/learned` | Apply queue, jobs, tracker, runs, profile (editable, with resume upload), learned (empty for now) | `ui/src/jobs` |
+| `/settings`, `#model`, `#phone`, `#never-mention`, `#system` | Configuration reference; local model start and stop; phone access; never-mention terms; System | `ui/src/screens` |
 
 - `useServerEvents` (`ui/src/shell/serverEvents.ts`) holds one `EventSource` on `/api/events`. A `feed` event invalidates the matching queries, a `learning` event refreshes rules and sync status, a `gate` event updates the queue that chat and System show, and a `task` event updates the open tasks. `WorkingOn` (`ui/src/shell/WorkingOn.tsx`) shows them in the sidebar footer, with "Checking X…" for posts and replies being looked for.
 - Ctrl+K opens the command palette. G then X, J or I jumps to X Manager, Job Manager or the inbox.
@@ -693,12 +692,11 @@ stateDiagram-v2
 
 ## Data
 
-Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 19 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
+Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 20 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
 
 ```mermaid
 erDiagram
   sessions ||--o{ messages : "has"
-  sessions ||--o{ usage : "records"
   stories ||--o{ news_items : "covered by"
   stories ||--o{ drafts : "drafted as"
   drafts ||--o{ draft_events : "decided in"
@@ -719,12 +717,6 @@ erDiagram
     TEXT body "one message as JSON, append-only"
     TEXT created_at
   }
-  usage {
-    INTEGER session_id FK
-    INTEGER prompt_tokens
-    INTEGER completion_tokens
-    TEXT recorded_at
-  }
   stories {
     INTEGER id PK
     TEXT title
@@ -740,7 +732,6 @@ erDiagram
     TEXT title
     TEXT summary
     INTEGER points "Hacker News only"
-    TEXT published_at
   }
   drafts {
     INTEGER id PK
@@ -905,7 +896,7 @@ Requirements: Rust (stable, edition 2024), Node 22 or newer with pnpm, Chrome or
 
 1. **Job engine**, on `:8787`:
    ```sh
-   cd jobs && pnpm install && pnpm --filter @applyer/api dev
+   cd jobs && pnpm install && pnpm --filter @asterick/api dev
    ```
 2. **Comma**:
    ```sh
@@ -914,9 +905,9 @@ Requirements: Rust (stable, edition 2024), Node 22 or newer with pnpm, Chrome or
    In `chrome://extensions`, turn on Developer mode and load `comma/.output/chrome-mv3` unpacked. The service worker connects to `ws://127.0.0.1:8787/v1/bridge` on its own and retries every minute.
 3. **Model**, on `:8080`:
    ```sh
-   curl -X POST http://127.0.0.1:8787/v1/local/start -H "x-applyer: 1" -H "content-type: application/json" -d '{"preset":"glm"}'
+   curl -X POST http://127.0.0.1:8787/v1/local/start -H "x-asterick: 1" -H "content-type: application/json" -d '{"preset":"glm"}'
    ```
-   Loading takes two to three minutes. Stop it with `POST /v1/local/stop`.
+   Loading takes two to three minutes. Stop it with `POST /v1/local/stop`. Both are also buttons under Settings, Local model.
 4. **Asterick**, on `:8790`:
    ```sh
    cd ui && npm install && npm run build   # builds the UI into web/dist
@@ -928,7 +919,16 @@ For UI work, run `npm run dev` in `ui/` next to a running server; Vite proxies `
 
 The two status dots in the sidebar come from `GET /api/status`: the model answers `GET {base_url}/models`, and Comma answers a `tabs_list` call.
 
-**Phone access** exists only in the job engine. `POST /v1/remote/start` opens a Cloudflare quick tunnel to the job engine's own web app on `:3100` (`jobs/apps/web`), behind an 8-character pairing code (`jobs/apps/api/src/remote.ts`). Remote requests can never reach `/v1/vault`, `/v1/comma`, `/v1/local`, `/v1/extension`, `/v1/system` or the tunnel controls. Asterick's own UI on `:8790` is not tunnelled.
+**Phone access** is Asterick's own UI on `:8790` behind a Cloudflare quick tunnel. Turn it on under Settings, Phone access: the job engine (`jobs/apps/api/src/remote.ts`) starts `cloudflared` pointed at `http://127.0.0.1:8790` and shows the link and an 8-character pairing code. Install the client once with `winget install Cloudflare.cloudflared`.
+
+- A request is a phone's when it carries Cloudflare's headers or a host that is not loopback (`crates/server/src/remote.rs`). Requests from this machine are not touched.
+- A phone loads the app, enters the code on the pairing page, and gets an `asterick_session` cookie (HttpOnly, Secure, SameSite Strict, 30 days). Asterick asks the job engine whether the token is good on every request, so turning phone access off or choosing "New code, sign phones out" takes effect at once. Eight wrong codes in ten minutes lock the form.
+- A paired phone sees the X queue, fresh posts, job approvals and runs (`ui/src/phone`). It can call only `/api/drafts`, `/api/replies/candidates`, `/api/replies/attempts`, `/api/replies/compose`, `/api/engine/next`, `/api/events`, `/api/status`, `GET /api/tasks`, and `/api/jobs/*` except `vault`, `comma`, `local`, `extension`, `bridge`, `system`, `remote`, `test` and writes to `settings`. Everything else answers 403 `LOCAL_ONLY`, including model start and stop, Comma calls, the system view and the tunnel's own controls.
+- If the job engine is down, phone requests answer 503: access fails closed.
+
+**Practice forms.** Set `ASTERICK_TEST_PAGES=1` before starting the job engine to serve the four practice application forms under `/test/`. They are off otherwise.
+
+**Environment names.** The job engine reads `ASTERICK_DATA_DIR` and `ASTERICK_NO_WARM`. The old `APPLYER_` forms still work for one release and log a deprecation.
 
 ## Repository layout
 
@@ -949,7 +949,7 @@ crates/
     src/ability.rs       what an ability provides: tools, prompt, loops, task handlers
     src/projects.rs      reading a repository's commit subjects
     src/skills.rs        the skill library
-    migrations/          0001 to 0019
+    migrations/          0001 to 0020
     prompts/             writer, reviewer, revise, verify, media, reply, learn, x_manager, profile, gifs.tsv
   server/
     src/main.rs          wiring: config, store, loops, agents, router
@@ -964,11 +964,10 @@ crates/
     src/config.rs        asterick.toml, unknown fields rejected
 ui/                      React 19 + Vite, built into web/dist
   src/chat  src/x  src/jobs  src/screens  src/shell  src/ui
-  src/components  src/projects  src/skills  src/dev
+  src/components  src/projects  src/skills  src/phone
 jobs/                    the job engine, a pnpm workspace (TypeScript)
   apps/api/              Hono API on :8787
-  apps/web/              the job engine's own Next.js app on :3100
-  packages/              adapters, ai, shared, ui
+  packages/              adapters, ai, shared (published as @asterick/*)
   skills/                site playbooks
 comma/                   the Chrome MV3 extension (WXT)
   entrypoints/           background.ts, sidepanel
@@ -1025,9 +1024,8 @@ These are open items visible in the code and the design docs, not promises.
 | Route the job engine's model traffic through the gate | A job run can hold the model while a chat waits | `docs/design/learning-and-system.md` |
 | Watchdog without a process per tick | It starts `nvidia-smi` and PowerShell every 3 s | `docs/design/learning-and-system.md`, build step 9 |
 | Job learning | `/jobs/learned` is an empty state | `ui/src/jobs/JobsLearned.tsx` |
-| Phone layout in Asterick's UI | Specified; the tunnel still points at the job engine's own web app | `docs/design/ui-spec.md`, section 6 |
 | Chat run survives its listener | A chat run ends when the page that streams it leaves; its messages so far are in the log | `docs/design/jobs.md`, build step 10 |
-| Model controls in Asterick's Settings | Settings lists the config tables; presets are started through the job engine's API | `ui/src/screens/Settings.tsx` |
+| Job engine chat, saved logins and email alerts | The routes exist (`/v1/chats`, `/v1/vault`, `/v1/alerts`) and nothing in Asterick's UI calls them since the old web app was removed | `jobs/apps/api/src/app.ts` |
 | Desktop shell | Core is already free of HTTP and config for this | `crates/core/src/lib.rs` |
 | A database for the job engine | A JSON file with atomic writes, written to be swapped without touching callers | `jobs/apps/api/src/store.ts` |
-| Finish the rename | The job engine's packages, header (`x-applyer`) and README still say Applyer | `jobs/package.json`, `jobs/README.md` |
+| Drop the old names | `x-applyer` and the `APPLYER_` variables are read for one release | `jobs/apps/api/src/app.ts`, `jobs/apps/api/src/env.ts` |

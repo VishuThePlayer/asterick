@@ -5,10 +5,10 @@ import { describe, expect, it } from 'vitest';
 
 describe('PUT /v1/profile', () => {
   it('merges only the fields sent and never wipes the rest', async () => {
-    process.env.APPLYER_DATA_DIR = await mkdtemp(join(tmpdir(), 'applyer-'));
+    process.env.ASTERICK_DATA_DIR = await mkdtemp(join(tmpdir(), 'asterick-'));
     const { createApp, createServices } = await import('../src/app.js');
     const app = createApp(createServices({}));
-    const put = (body: unknown) => app.request('/v1/profile', { method: 'PUT', headers: { 'content-type': 'application/json', 'x-applyer': '1' }, body: JSON.stringify(body) });
+    const put = (body: unknown) => app.request('/v1/profile', { method: 'PUT', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify(body) });
     await put({ fullName: 'Ada', skills: ['TypeScript'], answers: { 'Notice period': '30 days' } });
     await put({});
     await put({ headline: 'Engineer' });

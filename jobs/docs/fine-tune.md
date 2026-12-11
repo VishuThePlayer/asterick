@@ -18,17 +18,17 @@ Groq only *hosts* LoRA adapters, only on Enterprise plans, and only for `llama-3
 ## 2. Train (GPU machine or free Colab/Kaggle T4)
 ```bash
 pip install unsloth trl datasets
-python scripts/train_lora.py --data applyer-train.jsonl --base unsloth/Qwen2.5-7B-Instruct --out applyer-lora
+python scripts/train_lora.py --data asterick-train.jsonl --base unsloth/Qwen2.5-7B-Instruct --out asterick-lora
 ```
 - Base model: pick one with native tool calling (Qwen2.5/Qwen3 Instruct, Llama 3.1 Instruct). 7–8B fits a 16 GB GPU in 4-bit; 3B for 8 GB.
 - Start with 1–3 epochs, LoRA r=16. More epochs on a few hundred examples overfits.
 
 ## 3. Serve locally
-The script also writes `applyer-lora-gguf/` (q4_k_m). With Ollama:
+The script also writes `asterick-lora-gguf/` (q4_k_m). With Ollama:
 ```bash
-ollama create applyer -f applyer-lora-gguf/Modelfile
+ollama create asterick -f asterick-lora-gguf/Modelfile
 ```
-Then Settings → Local model → `applyer`, base URL `http://localhost:11434/v1`, and route e.g. `browser_agent` or `chat` to *local → Groq*.
+Then Settings → Local model → `asterick`, base URL `http://localhost:11434/v1`, and route e.g. `browser_agent` or `chat` to *local → Groq*.
 
 ## 4. Check it actually improved
 Keep 20 👍 runs out of training. Replay their user goals against the old and new model and compare: tool-call validity, steps to completion, and whether it asked before submitting. Only switch routing if the new model wins.

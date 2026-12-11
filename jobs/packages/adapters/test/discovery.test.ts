@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CompanyBoard, RawPosting } from '@applyer/shared';
+import type { CompanyBoard, RawPosting } from '@asterick/shared';
 import { discoverJobs, type BoardCache } from '../src/discovery.js';
 
 const profile = { skills: ['TypeScript'], yearsExperience: 2, targetRoles: ['Software Engineer'] };

@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError};
-use crate::model::{Message, Usage};
+use crate::model::Message;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -87,23 +87,6 @@ impl Store {
         })
         .await
     }
-
-    pub async fn record_usage(&self, session: SessionId, usage: Usage) -> Result<(), StoreError> {
-        self.call(move |conn| {
-            conn.execute(
-                "INSERT INTO usage (session_id, prompt_tokens, completion_tokens, recorded_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    session.0,
-                    usage.prompt_tokens,
-                    usage.completion_tokens,
-                    Utc::now()
-                ],
-            )?;
-            Ok(())
-        })
-        .await
-    }
 }
 
 impl Store {
@@ -154,7 +137,6 @@ impl Store {
             }
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM messages WHERE session_id = ?1", [session.0])?;
-            tx.execute("DELETE FROM usage WHERE session_id = ?1", [session.0])?;
             tx.execute("DELETE FROM sessions WHERE id = ?1", [session.0])?;
             tx.commit()?;
             Ok(())

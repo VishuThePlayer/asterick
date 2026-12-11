@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PAGE_DIFF_PREFIX } from '@applyer/shared';
+import { PAGE_DIFF_PREFIX } from '@asterick/shared';
 import { compactHistory, describeMissing, runToolLoop, type GroqMessage, type GroqResponse, type RoleLlm } from '../src/index.js';
 
 const pageRead = (url: string, count: number): GroqMessage => ({ role: 'tool', tool_call_id: url, name: 'read_page', content: [`URL: ${url}`, 'Title: T', ...Array.from({ length: count }, (_, index) => `r${index + 1} input "Field ${index + 1}" ${'x'.repeat(40)}`)].join('\n') });

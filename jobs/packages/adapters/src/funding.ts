@@ -45,7 +45,7 @@ export async function fetchFundingNews(request: FetchLike = fetch, options: { si
   const errors: string[] = [];
   const lists = await Promise.all(feeds.map(async feed => {
     try {
-      const response = await request(feed.url, { headers: { 'user-agent': 'Mozilla/5.0 (Applyer job assistant)', accept: 'application/rss+xml, application/xml, text/xml' } });
+      const response = await request(feed.url, { headers: { 'user-agent': 'Mozilla/5.0 (Asterick job assistant)', accept: 'application/rss+xml, application/xml, text/xml' } });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return parseRss(await response.text()).flatMap(item => {
         const parsed = parseFundingTitle(item.title);

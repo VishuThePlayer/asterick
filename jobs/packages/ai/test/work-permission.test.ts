@@ -22,7 +22,7 @@ describe('work permission', () => {
 
   it('leaves a foreign question to the user', async () => {
     const plan = await buildDomFormPlan(page('the United States'), profile, null);
-    expect(plan.fields.map(field => field.selector)).toEqual(['[data-applyer-ref="r1"]']);
+    expect(plan.fields.map(field => field.selector)).toEqual(['[data-asterick-ref="r1"]']);
     expect(plan.needsUser[0]?.label).toContain('United States');
   });
 
@@ -33,6 +33,6 @@ describe('work permission', () => {
 
   it('answers an India question from the saved answer', async () => {
     const plan = await buildDomFormPlan(page('India'), profile, null);
-    expect(plan.fields.some(field => field.selector === '[data-applyer-ref="r2"]' && field.value === true)).toBe(true);
+    expect(plan.fields.some(field => field.selector === '[data-asterick-ref="r2"]' && field.value === true)).toBe(true);
   });
 });

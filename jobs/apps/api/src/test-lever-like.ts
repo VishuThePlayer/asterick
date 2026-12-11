@@ -89,7 +89,7 @@ const state=()=>{const s={};for(const el of document.querySelectorAll('#applicat
   if(el.type==='radio'){if(el.checked)s[el.name]=el.value;}else if(el.type==='checkbox'){if(el.checked)s[el.name]=(s[el.name]?s[el.name]+',':'')+el.value;}
   else if(el.type==='file')s[el.name]=el.files&&el.files[0]?el.files[0].name:'';else s[el.name]=el.value;}
   s.submitted=$('done').textContent?'true':'false';return s;};
-const report=()=>fetch('/test/lever-like-state',{method:'POST',headers:{'content-type':'application/json','x-applyer':'1'},body:JSON.stringify(state())}).catch(()=>{});
+const report=()=>fetch('/test/lever-like-state',{method:'POST',headers:{'content-type':'application/json','x-asterick':'1'},body:JSON.stringify(state())}).catch(()=>{});
 document.addEventListener('input',report);document.addEventListener('change',report);
 $('application').addEventListener('submit',event=>{event.preventDefault();
   const s=state();const missing=['name','email','phone','location','selectedLocation','company','q1','q2','q3','ctc'].filter(key=>!s[key]);

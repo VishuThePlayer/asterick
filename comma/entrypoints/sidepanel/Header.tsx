@@ -39,7 +39,7 @@ function useReconnect(state: BridgeStatus['state'] | undefined) {
   return [busy, () => { setBusy(true); void browser.runtime.sendMessage({ type: 'BRIDGE_RECONNECT' }).catch(() => undefined); }] as const;
 }
 
-const START_COMMAND = 'pnpm --filter @applyer/api dev';
+const START_COMMAND = 'pnpm --filter @asterick/api dev';
 
 function CopyCommand() {
   const [copied, setCopied] = useState(false);

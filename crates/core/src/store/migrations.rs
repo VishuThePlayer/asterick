@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0017_projects.sql"),
     include_str!("../../migrations/0018_tasks.sql"),
     include_str!("../../migrations/0019_reply_attempts.sql"),
+    include_str!("../../migrations/0020_drop_write_only.sql"),
 ];
 
 pub(super) fn apply(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -87,9 +88,9 @@ mod tests {
         conn
     }
 
-    fn attempts(conn: &Connection) -> Vec<(i64, i64, String, String, i64, String, f64)> {
+    fn attempts(conn: &Connection) -> Vec<(i64, i64, String, String, i64, String)> {
         conn.prepare(
-            "SELECT id, draft_id, mode, state, checks, declined, similarity FROM post_attempts ORDER BY id",
+            "SELECT id, draft_id, mode, state, checks, declined FROM post_attempts ORDER BY id",
         )
         .unwrap()
         .query_map([], |row| {
@@ -100,7 +101,6 @@ mod tests {
                 row.get(3)?,
                 row.get(4)?,
                 row.get(5)?,
-                row.get(6)?,
             ))
         })
         .unwrap()
@@ -142,5 +142,100 @@ mod tests {
         // The candidate survived and may now be marked replied.
         conn.execute("UPDATE reply_candidates SET state = 'replied'", [])
             .unwrap();
+    }
+
+    fn columns(conn: &Connection, table: &str) -> Vec<String> {
+        conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn dropping_what_nothing_reads_keeps_every_row_and_every_other_column() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (index, sql) in MIGRATIONS[..19].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", index + 1).unwrap();
+        }
+        let at = "'2026-12-01T10:00:00Z'";
+        for sql in [
+            format!("INSERT INTO sessions (id, created_at) VALUES (1, {at})"),
+            format!("INSERT INTO usage VALUES (1, 10, 20, {at})"),
+            format!(
+                "INSERT INTO posts (id, handle, created_precision, text, has_link, is_reply, is_repost,
+                                    source, first_seen_at)
+                 VALUES ('42', 'big', 'exact', 'hi', 0, 0, 0, 'bridge', {at})"
+            ),
+            format!(
+                "INSERT INTO metric_snapshots (post_id, captured_at, replies, bookmarks, views)
+                 VALUES ('42', {at}, 3, 9, 500)"
+            ),
+            format!("INSERT INTO stories (id, title, first_seen_at) VALUES (1, 'a story', {at})"),
+            format!(
+                "INSERT INTO news_items (story_id, source, url, title, summary, points,
+                                        published_at, fetched_at)
+                 VALUES (1, 'hn', 'https://example.com/a', 'a story', 'facts', 7, {at}, {at})"
+            ),
+            format!("INSERT INTO learning_runs (last_event_id, ran_at) VALUES (12, {at})"),
+            format!("INSERT INTO drafts (id, text, status, created_at) VALUES (1, 'text', 'approved', {at})"),
+            format!(
+                "INSERT INTO post_attempts (draft_id, mode, text, started_at, state, similarity)
+                 VALUES (1, 'post', 'text', {at}, 'matched', 0.9)"
+            ),
+        ] {
+            conn.execute(&sql, []).unwrap();
+        }
+
+        apply(&mut conn).unwrap();
+
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len());
+        let usage_tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'usage'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(usage_tables, 0);
+        for (table, gone) in [
+            ("posts", vec!["source"]),
+            ("metric_snapshots", vec!["bookmarks"]),
+            ("news_items", vec!["published_at", "fetched_at"]),
+            ("learning_runs", vec!["ran_at"]),
+            ("post_attempts", vec!["similarity"]),
+        ] {
+            let kept = columns(&conn, table);
+            assert!(
+                gone.iter().all(|name| !kept.iter().any(|k| k == name)),
+                "{table}: {kept:?}"
+            );
+        }
+        // Everything else is where it was.
+        let one = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            one("SELECT views FROM metric_snapshots WHERE post_id = '42'"),
+            500
+        );
+        assert_eq!(
+            one("SELECT points FROM news_items WHERE url = 'https://example.com/a'"),
+            7
+        );
+        assert_eq!(one("SELECT last_event_id FROM learning_runs"), 12);
+        assert_eq!(
+            one("SELECT COUNT(*) FROM post_attempts WHERE state = 'matched'"),
+            1
+        );
+        assert_eq!(one("SELECT COUNT(*) FROM posts WHERE handle = 'big'"), 1);
+        // The unique index on a post attempt's open draft survived the column dropping.
+        let indexes =
+            one("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'post_attempts_open%'");
+        assert_eq!(indexes, 2);
     }
 }

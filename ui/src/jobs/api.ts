@@ -118,6 +118,18 @@ export type AgentView = { image: string; at: number };
 const send = <T>(path: string, method: string, body?: unknown) =>
   request<T>(`${BASE}${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 
+/** The job engine's view of its model providers; `localInfo` is set while a local model answers. */
+export type LlmStatus = {
+  groq: string;
+  local: string;
+  localInfo?: { model: string; nCtx: number; vision: boolean; ok: boolean };
+};
+
+export type LocalPreset = { id: string; label: string; detail: string; vision: boolean; needGb: number };
+
+/** Phone access: the tunnel, its link and the pairing code. The code is empty while it is off. */
+export type RemoteStatus = { installed: boolean; running: boolean; url: string | null; code: string; devices: number };
+
 export type Watchdog = {
   now: { pressure: "ok" | "warn" | "danger"; reason: string };
   events: { at: string; action: string; reason: string }[];
@@ -143,6 +155,21 @@ export const jobsApi = {
   /** The picture of the run's browser tab; the engine answers 409 when no tab is open. */
   agentView: (runId: string) => request<AgentView>(`${BASE}/agent/view?runId=${encodeURIComponent(runId)}`),
   profile: () => request<ProfileResponse>(`${BASE}/profile`),
+  saveProfile: (profile: Profile) => send<{ profile: Profile }>("/profile", "PUT", profile),
+  /** The engine reads the file, extracts the profile from it and keeps the file for applications. */
+  uploadResume: (file: File) => {
+    const form = new FormData();
+    form.append("resume", file);
+    return request<{ profile: Profile }>(`${BASE}/profile/resume`, { method: "POST", body: form });
+  },
+  llmStatus: () => request<LlmStatus>(`${BASE}/llm/status?refresh=1`),
+  localPresets: () => request<{ available: boolean; presets: LocalPreset[] }>(`${BASE}/local/presets`),
+  startLocal: (preset: string) => send<{ started: string }>("/local/start", "POST", { preset }),
+  stopLocal: () => send<{ ok: boolean }>("/local/stop", "POST", {}),
+  remoteStatus: () => request<RemoteStatus>(`${BASE}/remote/status`),
+  startRemote: () => send<RemoteStatus>("/remote/start", "POST", {}),
+  stopRemote: () => send<RemoteStatus>("/remote/stop", "POST", {}),
+  revokeRemote: () => send<RemoteStatus>("/remote/revoke", "POST", {}),
   globalMemory: async () => (await request<{ content: string }>(`${BASE}/memory/global`)).content,
   resumeFileUrl: `${BASE}/profile/resume/file`,
   eventsUrl: (runId: string, from: number) => `${BASE}/runs/${runId}/events?from=${from}`,

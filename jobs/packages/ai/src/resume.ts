@@ -1,4 +1,4 @@
-import type { CandidateProfile } from '@applyer/shared';
+import type { CandidateProfile } from '@asterick/shared';
 import type { RoleLlm } from './router.js';
 import { modelFor } from './registry.js';
 

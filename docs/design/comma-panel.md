@@ -137,7 +137,7 @@ At most one, the first that applies. Full bleed, 12 × 16 padding, 2 px left rul
 | Paused (all) | attention | "Paused. No agent can use this browser." | Resume |
 | Extension lacks site permission | attention | "Comma can't read pages yet. Chrome needs your permission." | Allow on all sites |
 
-Offline also has a `details` line under the copy: "How to start it" revealing `pnpm --filter @applyer/api dev` in mono with a copy button. "Retry" and "Use this browser" both send `BRIDGE_RECONNECT`; the button shows a spinner until the state changes or 5 s pass. "Connecting" is shown only in the header chip, never as a strip.
+Offline also has a `details` line under the copy: "How to start it" revealing `pnpm --filter @asterick/api dev` in mono with a copy button. "Retry" and "Use this browser" both send `BRIDGE_RECONNECT`; the button shows a spinner until the state changes or 5 s pass. "Connecting" is shown only in the header chip, never as a strip.
 
 ### 3.3 Needs you
 
@@ -250,7 +250,7 @@ Empty: the section is absent.
 
 Hairline above, 12 px top padding, caption size, `--text-3`.
 
-- Left: "Open Asterick" text button with `ExternalLink` (opens `http://localhost:3100`).
+- Left: "Open Asterick" text button with `ExternalLink` (opens `http://127.0.0.1:8790`).
 - Right: version in mono ("0.3.0").
 - Above both: disclosure "Tabs ({n})", the existing agent-tab list regrouped under caller names. Row 36 px: title (ellipsis), "closed" in `--text-3` when closed, Go or Reopen, and an icon button "Forget tab".
 
@@ -258,7 +258,7 @@ The "Bridge activity" log is removed; the activity log replaces it.
 
 ## 4. New data
 
-All new keys use the `comma` prefix. Existing `applyer*` keys keep their names so nothing stored is lost. Every module below serialises its writes through one promise chain, as `agent-tabs.ts` does.
+All new keys use the `comma` prefix. The keys that carried the old product name (agent tabs, allowed sites, the bridge state) became `commaAgentTabs`, `commaAllowedSites` and `commaBridge` in 0.5.0, and `lib/migrate.ts` moves the stored values on start so nothing is lost. Every module below serialises its writes through one promise chain, as `agent-tabs.ts` does.
 
 ### 4.1 `lib/activity.ts`: per-owner activity log
 
@@ -298,7 +298,7 @@ export type ActivityEntry = {
 - Live: `storage.session` key `commaNow`, `Record<owner, ActivityEntry[]>` (running first, then queued). Cleared when the service worker starts, since no call survives a restart.
 - History: `storage.local` key `commaActivity`, newest first. Keep 400 entries and 7 days, whichever is smaller; never more than 60 per owner.
 - The panel subscribes with `storage.onChanged`; it does not poll.
-- `applyerActionLog` and `readActionLog`/`logAction` are removed once the panel reads `commaActivity`.
+- The old action log and `readActionLog`/`logAction` are removed once the panel reads `commaActivity`; `lib/migrate.ts` deletes the old log key.
 
 **Verb, target and redaction.** `summarise(tool, args)` is the only place args are read, and it reads only the keys named here.
 
@@ -429,7 +429,7 @@ The rule: **the panel reads the extension's own records; nothing is added to a t
    *Check:* stop the engine → "Offline" strip within 2 s and Retry reconnects after restart; connect a second browser → first shows "Another browser is connected" and "Use this browser" reconnects in under 2 s.
 3. **Activity log.** `lib/activity.ts`, the `summarise` table, hooks in `executeTool` and `xReadTurn`, vitest for redaction.
    *Check:* after `type` with value `hunter2secret`, that string appears nowhere in `storage.local` or `storage.session`; a navigate to `https://a.com/p?token=abc` is stored as `a.com/p`; two X reads in a row leave the second with a `waitUntil` about 30 s out; history never exceeds 400 entries.
-4. **Callers and Active.** `lib/callers.ts`, `CallerRow`, `StepRow`, empty state, the 60 s linger, Recent, removal of the composer, SSE code, "Bridge activity" and `applyerActionLog`.
+4. **Callers and Active.** `lib/callers.ts`, `CallerRow`, `StepRow`, empty state, the 60 s linger, Recent, removal of the composer, SSE code, "Bridge activity" and the old action log.
    *Check:* calls from `asterick`, `asterick-auto` and an agent run at the same time show three rows with correct names, chips and live lines; with one caller the row opens by itself; the live line updates within 300 ms of a call starting, without polling; a finished run shows its result under Recent.
 5. **Pause.** `lib/control.ts`, per-caller Pause, header pause, strip.
    *Check:* with one caller paused its next call returns the paused text in under 50 ms while another caller keeps working; "Pause all" turns away every call except `reload_extension`; state survives a browser restart.

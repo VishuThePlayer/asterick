@@ -6,13 +6,13 @@
 export type PageResult = { ok: boolean; text: string };
 
 /**
- * Build a compact element list with stable refs (data-applyer-ref).
+ * Build a compact element list with stable refs (data-asterick-ref).
  * Filters: interactive (default), all (adds link targets), form (controls only, for long forms),
  * auto (form when the page has 5+ visible form controls, else interactive).
  */
 export function pageReadPage(requested: 'interactive' | 'all' | 'form' | 'auto'): PageResult {
-  const w = window as unknown as { __applyerRef?: number };
-  w.__applyerRef = w.__applyerRef ?? 0;
+  const w = window as unknown as { __asterickRef?: number };
+  w.__asterickRef = w.__asterickRef ?? 0;
   const clean = (value: string | null | undefined, max = 60) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
   // Text a person can see: skips hidden nodes (hidden helper text like "No location found…" used to leak into labels)
   // and puts a space between text blocks. `until` stops at that element; `skip` leaves out those subtrees (option labels).
@@ -166,8 +166,8 @@ export function pageReadPage(requested: 'interactive' | 'all' | 'form' | 'auto')
   };
 
   // Remember what each ref stood for, so pageReviveRef can find the element again after a re-render.
-  const refWindow = window as unknown as { __applyerRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> };
-  const meta = (refWindow.__applyerRefMeta = refWindow.__applyerRefMeta ?? {});
+  const refWindow = window as unknown as { __asterickRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> };
+  const meta = (refWindow.__asterickRefMeta = refWindow.__asterickRefMeta ?? {});
   let count = 0;
   let openGroup: ChoiceGroup | null = null;
   if (dialog) lines.push('! A dialog is open: only its contents are listed. Close it to reach the page behind.');
@@ -176,8 +176,8 @@ export function pageReadPage(requested: 'interactive' | 'all' | 'form' | 'auto')
     if (!visible(el)) continue;
     if (filter !== 'all' && el.matches('[data-automation-id]') && !el.matches('a, button, input, select, textarea, [role], [contenteditable]')) continue;
     if (filter === 'form' && !el.matches(controlSelector) && !isFormButton(el)) continue;
-    let ref = el.getAttribute('data-applyer-ref');
-    if (!ref) { ref = `r${++w.__applyerRef}`; el.setAttribute('data-applyer-ref', ref); }
+    let ref = el.getAttribute('data-asterick-ref');
+    if (!ref) { ref = `r${++w.__asterickRef}`; el.setAttribute('data-asterick-ref', ref); }
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role');
     const type = el instanceof HTMLInputElement ? el.type : '';
@@ -225,9 +225,9 @@ export function pageReadPage(requested: 'interactive' | 'all' | 'form' | 'auto')
 export function pageFind(query: string): PageResult {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const results: Array<{ score: number; line: string }> = [];
-  const w = window as unknown as { __applyerRef?: number; __applyerRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> };
-  w.__applyerRef = w.__applyerRef ?? 0;
-  const meta = (w.__applyerRefMeta = w.__applyerRefMeta ?? {});
+  const w = window as unknown as { __asterickRef?: number; __asterickRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> };
+  w.__asterickRef = w.__asterickRef ?? 0;
+  const meta = (w.__asterickRefMeta = w.__asterickRefMeta ?? {});
   // Same label and question rules as read_page (self-contained copy: injected functions cannot share code).
   const clean = (value: string | null | undefined, max = 60) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
   // Text a person can see: skips hidden nodes (hidden helper text like "No location found…" used to leak into labels)
@@ -347,8 +347,8 @@ export function pageFind(query: string): PageResult {
     if (!score) continue;
     let target: Element = el;
     if (el.tagName === 'LABEL') { const forId = el.getAttribute('for'); const control = forId ? document.getElementById(forId) : el.querySelector('input, select, textarea'); if (control) target = control; }
-    let ref = target.getAttribute('data-applyer-ref');
-    if (!ref) { ref = `r${++w.__applyerRef}`; target.setAttribute('data-applyer-ref', ref); }
+    let ref = target.getAttribute('data-asterick-ref');
+    if (!ref) { ref = `r${++w.__asterickRef}`; target.setAttribute('data-asterick-ref', ref); }
     const tag = target.tagName.toLowerCase();
     const targetType = target instanceof HTMLInputElement ? target.type : '';
     meta[ref] = { label: labelOf(target), tag, type: targetType, ...(targetType === 'radio' || targetType === 'checkbox' ? { name: target.getAttribute('name') ?? '', value: target.getAttribute('value') ?? '' } : {}) };
@@ -376,9 +376,9 @@ export function pageText(): PageResult {
  */
 export async function pageChat(): Promise<PageResult> {
   type State = { url: string; phase: 'up' | 'down'; still: number; seen: string; messages: Map<string, string> };
-  const w = window as unknown as { __applyerChat?: State };
-  if (!w.__applyerChat || w.__applyerChat.url !== location.pathname) w.__applyerChat = { url: location.pathname, phase: 'up', still: 0, seen: '', messages: new Map() };
-  const state = w.__applyerChat;
+  const w = window as unknown as { __asterickChat?: State };
+  if (!w.__asterickChat || w.__asterickChat.url !== location.pathname) w.__asterickChat = { url: location.pathname, phase: 'up', still: 0, seen: '', messages: new Map() };
+  const state = w.__asterickChat;
   const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
   // Each message follows a screen-reader heading: "You said:" or "ChatGPT said:".
   const said = () => [...document.querySelectorAll<HTMLElement>('main h4')].filter(h => /said:/.test(h.textContent ?? ''));
@@ -431,7 +431,7 @@ export async function pageChat(): Promise<PageResult> {
       if (box.scrollTop + box.clientHeight >= box.scrollHeight - 5) {
         const text = [...state.messages.values()].join('\n\n');
         const count = state.messages.size;
-        delete w.__applyerChat;
+        delete w.__asterickChat;
         return { ok: true, text: `DONE ${count}\n${text}` };
       }
       box.scrollTop += Math.max(200, box.clientHeight * 0.7);
@@ -442,8 +442,8 @@ export async function pageChat(): Promise<PageResult> {
 
 /** List the chats in ChatGPT's sidebar as "url<tab>title" lines (read-only: it only scrolls). Call again while "MORE". */
 export async function pageChatList(): Promise<PageResult> {
-  const w = window as unknown as { __applyerList?: { chats: Map<string, string>; still: number } };
-  const state = (w.__applyerList = w.__applyerList ?? { chats: new Map(), still: 0 });
+  const w = window as unknown as { __asterickList?: { chats: Map<string, string>; still: number } };
+  const state = (w.__asterickList = w.__asterickList ?? { chats: new Map(), still: 0 });
   const links = () => [...document.querySelectorAll<HTMLAnchorElement>('a[href*="/c/"]')];
   for (let i = 0; i < 20 && !links().length; i++) await new Promise(done => setTimeout(done, 500));
   const end = Date.now() + 18_000;
@@ -455,7 +455,7 @@ export async function pageChatList(): Promise<PageResult> {
     state.still = state.chats.size === before ? state.still + 1 : 0;
     if (state.still >= 6) {
       const lines = [...state.chats].map(([url, title]) => `${url}\t${title}`);
-      delete w.__applyerList;
+      delete w.__asterickList;
       return { ok: true, text: [`DONE ${lines.length}`, ...lines].join('\n') };
     }
   }
@@ -464,7 +464,7 @@ export async function pageChatList(): Promise<PageResult> {
 
 /** Click via a full pointer/mouse sequence (React apps listen to pointerdown/mousedown). */
 export function pageClick(ref: string | null, x: number | null, y: number | null): PageResult {
-  const el = ref ? document.querySelector(`[data-applyer-ref="${ref}"]`) : x !== null && y !== null ? document.elementFromPoint(x, y) : null;
+  const el = ref ? document.querySelector(`[data-asterick-ref="${ref}"]`) : x !== null && y !== null ? document.elementFromPoint(x, y) : null;
   if (!el) return { ok: false, text: `No element for ${ref ?? `${x},${y}`}. Call read_page again (refs change after navigation).` };
   (el as HTMLElement).scrollIntoView({ block: 'center', inline: 'center' });
   const rect = el.getBoundingClientRect();
@@ -481,7 +481,7 @@ export function pageClick(ref: string | null, x: number | null, y: number | null
 
 /** Set a value React/Vue will notice (native setter + input/change events). */
 export function pageSetValue(ref: string, value: string | boolean, mode: 'type' | 'form', secret: boolean, clear: boolean, expectHost = '', secretKind = ''): PageResult {
-  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  const el = document.querySelector(`[data-asterick-ref="${ref}"]`);
   if (!el) return { ok: false, text: `No element ${ref}. Call read_page again.` };
   if (el instanceof HTMLInputElement && el.type === 'password' && !secret) return { ok: false, text: 'Refused: password fields can only be filled with fill_credential.' };
   if (secret) {
@@ -520,7 +520,7 @@ export function pageSetValue(ref: string, value: string | boolean, mode: 'type' 
       // "false" sent to a radio means "not this one". A radio cannot be unticked, and choosing it
       // (as an earlier version did) silently reversed the model's answer. Do nothing and explain.
       const others = el.name ? [...document.querySelectorAll<HTMLInputElement>(`input[type=radio][name="${CSS.escape(el.name)}"]`)].filter(option => option !== el)
-        .map(option => `${option.getAttribute('data-applyer-ref') ?? '?'} "${((option.labels?.[0] as HTMLElement | undefined)?.innerText ?? option.value).replace(/\s+/g, ' ').trim()}"${option.checked ? ' (chosen now)' : ''}`) : [];
+        .map(option => `${option.getAttribute('data-asterick-ref') ?? '?'} "${((option.labels?.[0] as HTMLElement | undefined)?.innerText ?? option.value).replace(/\s+/g, ' ').trim()}"${option.checked ? ' (chosen now)' : ''}`) : [];
       return { ok: true, text: `Nothing changed: "${optionName}" (${ref}) is ${el.checked ? 'still chosen; to change the answer choose another option' : 'not chosen'}. A radio option cannot be unticked.${others.length ? ` Other options: ${others.join(', ')}.` : ''}` };
     }
     const want = el.type === 'radio' ? true
@@ -582,7 +582,7 @@ export function pageScroll(direction: 'up' | 'down', amount: number): PageResult
 
 /** Attach a file to <input type=file> via DataTransfer (works on Greenhouse/Lever/Ashby/Workday). */
 export function pageUpload(ref: string, base64: string, fileName: string, mime: string): PageResult {
-  let el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  let el = document.querySelector(`[data-asterick-ref="${ref}"]`);
   if (el && !(el instanceof HTMLInputElement && el.type === 'file')) el = el.querySelector('input[type=file]') ?? el.closest('form, div')?.querySelector('input[type=file]') ?? null;
   if (!(el instanceof HTMLInputElement) || el.type !== 'file') {
     const any = document.querySelector('input[type=file]');
@@ -619,7 +619,7 @@ export function pageSearchResults(): PageResult {
 
 /** id of the element behind a ref (for dropdown listbox lookup). */
 export function pageIdOf(ref: string): PageResult {
-  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  const el = document.querySelector(`[data-asterick-ref="${ref}"]`);
   return { ok: Boolean(el), text: el?.id ?? '' };
 }
 
@@ -627,21 +627,21 @@ export function pageIdOf(ref: string): PageResult {
 export function pageRefFor(selector: string): PageResult {
   const el = document.querySelector(selector);
   if (!el) return { ok: false, text: '' };
-  const w = window as unknown as { __applyerRef?: number };
-  w.__applyerRef = w.__applyerRef ?? 0;
-  let ref = el.getAttribute('data-applyer-ref');
-  if (!ref) { ref = `r${++w.__applyerRef}`; el.setAttribute('data-applyer-ref', ref); }
+  const w = window as unknown as { __asterickRef?: number };
+  w.__asterickRef = w.__asterickRef ?? 0;
+  let ref = el.getAttribute('data-asterick-ref');
+  if (!ref) { ref = `r${++w.__asterickRef}`; el.setAttribute('data-asterick-ref', ref); }
   return { ok: true, text: ref };
 }
 
 export function pageRoleOf(ref: string): PageResult {
-  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  const el = document.querySelector(`[data-asterick-ref="${ref}"]`);
   return { ok: Boolean(el), text: el?.getAttribute('role') ?? '' };
 }
 
 /** May an outside caller type here? ok=false for password and card fields, frames, and refs that no longer exist. */
 export function pageSensitiveField(ref: string | null): PageResult {
-  const el = ref ? document.querySelector(`[data-applyer-ref="${ref}"]`) : document.activeElement;
+  const el = ref ? document.querySelector(`[data-asterick-ref="${ref}"]`) : document.activeElement;
   if (!el || el instanceof HTMLIFrameElement) return { ok: false, text: '' };
   const hints = ['type', 'autocomplete', 'name', 'id', 'aria-label', 'placeholder'].map(name => el.getAttribute(name) ?? '').join(' ');
   return { ok: !/password|\bcc-|card.?(number|holder)|cvv|cvc|one-time-code|\botp\b/i.test(hints), text: '' };
@@ -649,7 +649,7 @@ export function pageSensitiveField(ref: string | null): PageResult {
 
 /** Is the click target a control that submits/sends/pays? (ok=true means yes; text = its label) */
 export function pageSubmitLike(ref: string | null, x: number | null, y: number | null): PageResult {
-  const hit = ref ? document.querySelector(`[data-applyer-ref="${ref}"]`) : x !== null && y !== null ? document.elementFromPoint(x, y) : null;
+  const hit = ref ? document.querySelector(`[data-asterick-ref="${ref}"]`) : x !== null && y !== null ? document.elementFromPoint(x, y) : null;
   const el = hit?.closest('button, input[type=submit], input[type=button], a, [role=button]') ?? hit;
   if (!el) return { ok: false, text: '' };
   const label = ((el as HTMLElement).innerText || (el as HTMLInputElement).value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -667,7 +667,7 @@ export function pageEnterSubmits(): PageResult {
 
 /**
  * What is loading right now? text is "idle", "dialog" or "overlay". Only strong evidence counts
- * (same rules as loadingEvidence in @applyer/shared, copied because injected code is self-contained):
+ * (same rules as loadingEvidence in @asterick/shared, copied because injected code is self-contained):
  * a loading indicator inside an open dialog, one covering a large part of the viewport, or an open
  * dialog that has no usable controls yet. A small spinner elsewhere (a field's own "searching" icon) is ignored.
  */
@@ -715,7 +715,7 @@ export function pageSnapshot(): PageResult {
  * opening the OS file picker. selectedName is a file already shown as selected near it, if any.
  */
 export function pageFileInputFor(ref: string): PageResult & { selectedName?: string } {
-  const el = document.querySelector(`[data-applyer-ref="${ref}"]`);
+  const el = document.querySelector(`[data-asterick-ref="${ref}"]`);
   if (!el) return { ok: false, text: '' };
   let input: HTMLInputElement | null = null;
   let container: Element | null = null;
@@ -742,10 +742,10 @@ export function pageFileInputFor(ref: string): PageResult & { selectedName?: str
     }
   }
   if (!input) return { ok: false, text: '' };
-  const w = window as unknown as { __applyerRef?: number };
-  w.__applyerRef = w.__applyerRef ?? 0;
-  let inputRef = input.getAttribute('data-applyer-ref');
-  if (!inputRef) { inputRef = `r${++w.__applyerRef}`; input.setAttribute('data-applyer-ref', inputRef); }
+  const w = window as unknown as { __asterickRef?: number };
+  w.__asterickRef = w.__asterickRef ?? 0;
+  let inputRef = input.getAttribute('data-asterick-ref');
+  if (!inputRef) { inputRef = `r${++w.__asterickRef}`; input.setAttribute('data-asterick-ref', inputRef); }
   // A file already chosen: the input holds it, or a nearby row shows its name (e.g. "PDF resume.pdf 11/30/2026").
   let selectedName = input.files?.[0]?.name ?? '';
   let node: Element | null = container ?? input.parentElement;
@@ -757,13 +757,13 @@ export function pageFileInputFor(ref: string): PageResult & { selectedName?: str
 }
 
 /**
- * If [data-applyer-ref=ref] vanished in a re-render, find the one visible element with the same
+ * If [data-asterick-ref=ref] vanished in a re-render, find the one visible element with the same
  * tag, type and label (inside the open dialog first) and give it the ref again.
  * ok=true means the ref is usable; text "stale" means it could not be recovered.
  */
 export function pageReviveRef(ref: string): PageResult {
-  if (document.querySelector(`[data-applyer-ref="${ref}"]`)) return { ok: true, text: 'present' };
-  const wanted = (window as unknown as { __applyerRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> }).__applyerRefMeta?.[ref];
+  if (document.querySelector(`[data-asterick-ref="${ref}"]`)) return { ok: true, text: 'present' };
+  const wanted = (window as unknown as { __asterickRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> }).__asterickRefMeta?.[ref];
   if (!wanted) return { ok: false, text: 'stale' };
   const clean = (value: string | null | undefined, max = 60) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
   // Text a person can see: skips hidden nodes (hidden helper text like "No location found…" used to leak into labels)
@@ -826,7 +826,7 @@ export function pageReviveRef(ref: string): PageResult {
   const scopes: ParentNode[] = dialogs.length ? [dialogs[dialogs.length - 1]!, document] : [document];
   for (const scope of scopes) {
     const matches = [...scope.querySelectorAll(wanted.tag)].filter(el => visible(el) && (el instanceof HTMLInputElement ? el.type : '') === wanted.type && labelOf(el) === wanted.label && (wanted.name === undefined || el.getAttribute('name') === wanted.name) && (wanted.value === undefined || el.getAttribute('value') === wanted.value));
-    if (matches.length === 1) { matches[0]!.setAttribute('data-applyer-ref', ref); return { ok: true, text: 'revived' }; }
+    if (matches.length === 1) { matches[0]!.setAttribute('data-asterick-ref', ref); return { ok: true, text: 'revived' }; }
     if (matches.length > 1) break; // ambiguous: do not guess
   }
   return { ok: false, text: 'stale' };
