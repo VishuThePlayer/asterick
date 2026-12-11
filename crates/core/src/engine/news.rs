@@ -97,7 +97,8 @@ async fn fetch_x(bridge: &BridgeClient, source: &Source) -> Result<Vec<NewsItem>
     let timeline: Timeline = bridge
         .call(
             "x_read_timeline",
-            json!({ "url": source.url, "scrolls": 2 }),
+            // Only the newest posts matter for news: no scrolling lets Comma read the page without a tab.
+            json!({ "url": source.url, "scrolls": 0 }),
         )
         .await?;
     if timeline.stopped_by_wall {

@@ -1,0 +1,88 @@
+/// <reference types="vite/client" />
+import { describe, expect, it } from 'vitest';
+import { countFrom, createdAtFromId, decodeEntities, parseProfileHtml, profileTarget } from './x-html';
+import fixture from './fixtures/x-profile-logged-out.html?raw';
+
+const timeline = parseProfileHtml(fixture, 'https://x.com/vishubissa1');
+
+describe('profile fixture', () => {
+  it('finds the five posts in page order', () => {
+    expect(timeline.posts.map(p => p.id)).toEqual([
+      '2131334889979175351', '2131038395342409907', '2130973059620409426', '2130947587436147051', '2130908621345288620',
+    ]);
+  });
+
+  it('reads the first post in full', () => {
+    const [first] = timeline.posts;
+    expect(first).toMatchObject({
+      handle: 'vishubissa1', author: 'High Sylvie', replies: 1, reposts: 1, likes: 4, views: 120, bookmarks: null,
+      media_type: 'gif', quoted_id: '2131067930200686592', is_pinned: false, is_repost: false, is_ad: false,
+      created_at: '2026-12-11T10:26:50.000Z', url: 'https://x.com/vishubissa1/status/2131334889979175351',
+    });
+    expect(first!.text.startsWith('Sales teams now')).toBe(true);
+  });
+
+  it('keeps a quoted post out of the quoting post', () => {
+    expect(timeline.posts[0]!.text).not.toMatch(/Ember/);
+    expect(timeline.posts[1]).toMatchObject({ text: expect.stringContaining('this is math'), media_type: 'none', quoted_id: null, views: 35, likes: 0 });
+  });
+
+  it('decodes entities and detects links to other posts', () => {
+    expect(timeline.posts[3]!.text).toBe('my agent after reading 400 dubai chocolate tiktoks: "bro have you tried pistachio"');
+    expect(timeline.posts[4]!.text).toContain('(stat via @TradedVC)');
+  });
+
+  it('reads the follower count from the header', () => {
+    expect(timeline.profile_followers).toBe(28);
+  });
+});
+
+describe('counts', () => {
+  it('reads abbreviated and separated numbers', () => {
+    expect(countFrom('1.2K Likes. Like')).toBe(1200);
+    expect(countFrom('3M views')).toBe(3_000_000);
+    expect(countFrom('12,345 views. View post analytics')).toBe(12345);
+    expect(countFrom('Bookmark')).toBeNull();
+  });
+});
+
+const article = (counts: string, social = '', extra = '') => `<div id="r1" role="article" data-href="/ann/status/2131334889979175351">
+  ${social ? `<div id="P-social">${social}</div>` : ''}<div id="P-author"><a href="/ann"><div dir="auto">Ann</div></a><span dir="ltr">@ann</span></div>
+  <a id="P-time" href="/ann/status/2131334889979175351">1h</a>
+  <div lang="en"><span id="P-text"><span>hi <a href="https://t.co/x">link</a></span></span></div>${extra}
+  <div role="group" id="P-counts">${counts}</div></div>`;
+
+describe('inline posts', () => {
+  it('handles abbreviated counts and a missing views label', () => {
+    const html = article('<button aria-label="1.2K Likes. Like"></button><button aria-label="3 reposts. Repost"></button><button aria-label="Bookmark"></button>');
+    const [post] = parseProfileHtml(html, 'x').posts;
+    expect(post).toMatchObject({ likes: 1200, reposts: 3, views: null, replies: null, bookmarks: null, has_link: true });
+    expect(post!.created_at).toBe(createdAtFromId('2131334889979175351'));
+  });
+
+  it('reads pinned and reposted context, and an ad is dropped', () => {
+    expect(parseProfileHtml(article('', 'Pinned'), 'x').posts[0]!.is_pinned).toBe(true);
+    expect(parseProfileHtml(article('', 'Ann reposted'), 'x').posts[0]).toMatchObject({ is_repost: true, reposted_by: 'Ann' });
+    expect(parseProfileHtml(article('', '', '<div id="P-promoted">Ad</div>'), 'x').posts).toEqual([]);
+  });
+
+  it('returns no posts for a page without articles', () => {
+    expect(parseProfileHtml('<html><body>Sign in to X</body></html>', 'x').posts).toEqual([]);
+  });
+
+  it('reads a follower count of 1.2K', () => {
+    expect(parseProfileHtml('<a href="/ann/verified_followers"><span>1.2K</span> <span>Followers</span></a>', 'x').profile_followers).toBe(1200);
+  });
+});
+
+describe('helpers', () => {
+  it('decodes entities', () => {
+    expect(decodeEntities('a &amp; b &#x27;c&#39; &quot;d&quot; &unknown;')).toBe('a & b \'c\' "d" &unknown;');
+  });
+  it('accepts only profile urls', () => {
+    expect(profileTarget('https://x.com/ann')).toEqual({ handle: 'ann', withReplies: false });
+    expect(profileTarget('https://x.com/ann/with_replies')).toEqual({ handle: 'ann', withReplies: true });
+    expect(profileTarget('https://x.com/search?q=a')).toBeNull();
+    expect(profileTarget('https://x.com/ann/status/1')).toBeNull();
+  });
+});
