@@ -256,7 +256,9 @@ export function createApp(services: Services) {
       "web_search",
     ];
     const acting = ["click", "type", "key", "form_input"];
-    if (!body.tool || ![...readOnly, ...acting].includes(body.tool))
+    // Fills X's composer for the user and never sends; the user presses Post.
+    const composing = ["x_compose"];
+    if (!body.tool || ![...readOnly, ...acting, ...composing].includes(body.tool))
       return context.json({ error: "That tool is not available here." }, 400);
     return context.json(
       await services.bridge.call(
@@ -264,7 +266,7 @@ export function createApp(services: Services) {
         body.tool as never,
         body.args ?? {},
         // An X read may wait for its turn (one every 30 s) before it scrolls.
-        body.tool === "x_read_timeline" ? 150_000 : 45_000,
+        body.tool === "x_read_timeline" ? 150_000 : body.tool === "x_compose" ? 60_000 : 45_000,
       ),
     );
   });

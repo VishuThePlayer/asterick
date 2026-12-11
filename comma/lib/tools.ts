@@ -9,7 +9,9 @@ import { begin, finish, start, waiting, type Refusal } from './activity';
 import { canActOn, hostOf } from './allowed-sites';
 import { isPaused, PAUSED_TEXT, readControl } from './control';
 import { approveSubmit as awaitSubmitApproval, raise } from './requests';
-import { requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
+import { closeTab, requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
+import { isComposerUrl, parseComposeArgs } from './x-compose-rules';
+import { fillComposer, type ComposeOutcome } from './x-compose';
 import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits, pageSensitiveField } from './page-scripts';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -67,6 +69,28 @@ async function waitForLoad(tabId: number, timeoutMs = 20_000) {
     if (tab.status === 'complete') { await sleep(600); return; } // let SPA frameworks render
     await sleep(250);
   }
+}
+
+/**
+ * Opens `url` in a new tab and closes the run's current one. A composer holding a post asks "Leave site?"
+ * when navigated away, and that prompt would hang every call, so such a tab is replaced, never reused.
+ */
+async function replaceTab(context: RunContext, url: string, purpose: string): Promise<number | null> {
+  const stale = (await listTabs(context.runId)).find(tab => tab.current && tab.open)?.tabId;
+  const { tabId } = await openTab(context.runId, url, purpose, context.runTitle);
+  if (stale !== undefined && stale !== null && stale !== tabId) await closeTab(stale).catch(() => undefined);
+  return tabId;
+}
+
+/** Opens X's composer in the front with the post written in it; see fillComposer. */
+async function composeOnX(context: RunContext, raw: Record<string, unknown>): Promise<ComposeOutcome> {
+  const args = parseComposeArgs(raw);
+  if (typeof args === 'string') return { ok: false, gif_attached: false, note: args };
+  const tabId = await replaceTab(context, args.url, 'X composer');
+  if (tabId === null) return { ok: false, gif_attached: false, note: 'Could not open a tab.' };
+  await waitForLoad(tabId, 20_000);
+  if (!await focusRunTab(context.runId)) return { ok: false, gif_attached: false, note: 'The composer tab could not be brought to the front.' };
+  return fillComposer(tabId, args);
 }
 
 async function inPage<A extends unknown[]>(context: RunContext, func: (...args: A) => PageResult, args: A): Promise<PageResult> {
@@ -508,7 +532,7 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         break;
       }
       case 'navigate': {
-        const tabId = await ensureTab(context);
+        let tabId = await ensureTab(context);
         const url = str('url');
         if (url === 'back') await browser.tabs.goBack(tabId);
         else if (url === 'forward') await browser.tabs.goForward(tabId);
@@ -519,8 +543,11 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
             break;
           }
           const before = (await browser.tabs.get(tabId)).url;
-          await browser.tabs.update(tabId, { url });
-          await waitForChange(tabId, before);
+          if (isComposerUrl(before ?? '')) tabId = await replaceTab(context, url, 'navigated') ?? tabId;
+          else {
+            await browser.tabs.update(tabId, { url });
+            await waitForChange(tabId, before);
+          }
         }
         await waitForLoad(tabId);
         await touchTab(tabId);
@@ -755,6 +782,14 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         result = failure ?? (last
           ? { ok: true, text: JSON.stringify({ ...last, via: 'page', ...(url && fastPathMiss() ? { fast_path_miss: fastPathMiss() } : {}), posts: [...posts.values()] }) }
           : { ok: false, text: 'Nothing could be read from this page.' });
+        break;
+      }
+      case 'x_compose': {
+        // Not routed through click/type, so it needs no allowed-sites grant or Allow once: it is the user's own
+        // Post press, it only fills X's composer (never pressing a send control, which the page script refuses)
+        // and leaves the tab in front, so the user reads the post and presses Post themselves.
+        const outcome = await composeOnX(context, a);
+        result = { ok: true, text: JSON.stringify(outcome) };
         break;
       }
       case 'linkedin_search': {

@@ -21,7 +21,7 @@ use asterick_core::tools::{
     WebSearch, XReadTimeline,
 };
 use asterick_core::xlab::X_MANAGER_PROMPT;
-use asterick_core::xlab::publish::IntentPublisher;
+use asterick_core::xlab::publish::ComposerPublisher;
 use tokio::sync::{Notify, watch};
 use tracing_subscriber::EnvFilter;
 
@@ -109,7 +109,7 @@ async fn main() -> anyhow::Result<()> {
         AppState {
             agent: Arc::new(agent),
             x_agent: Arc::new(x_agent),
-            publisher: Arc::new(IntentPublisher),
+            publisher: Arc::new(ComposerPublisher::new(bridge.clone())),
             handle: config.x.handle.as_str().into(),
             bridge,
             http,

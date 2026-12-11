@@ -100,6 +100,19 @@ export async function trustedKey(tabId: number, key: string) {
   await send(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
+/**
+ * Closes a tab even when its page asks "Leave site?" (a composer holding a post does). Closing waits
+ * for the user's answer to that prompt, so the debugger answers it: the tab is being thrown away.
+ */
+export async function closeTab(tabId: number) {
+  await ensureAttached(tabId);
+  const leave = (source: chrome.debugger.Debuggee, method: string) => {
+    if (source.tabId === tabId && method === 'Page.javascriptDialogOpening') void send(tabId, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => undefined);
+  };
+  chrome.debugger.onEvent.addListener(leave);
+  try { await chrome.tabs.remove(tabId); } finally { chrome.debugger.onEvent.removeListener(leave); }
+}
+
 export function cdpAvailable() { return typeof chrome !== 'undefined' && Boolean(chrome.debugger); }
 
 /**
