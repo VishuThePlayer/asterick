@@ -40,6 +40,10 @@ timeout_seconds = 60
 # term still keeps any request at home. Set to false to put job data back under the rule.
 [providers.privacy]
 job_data_to_cloud = true
+# Original posts (the writer, reviewer and reviser) may go to the cloud only if this is true. It is
+# off until the user confirms it; the code strips what he taught the writer and the personal profile
+# from a cloud request, and a never-mention term keeps any request at home.
+# posts_to_cloud = true
 
 # Relay (C:\coding\relay), the local endpoint in front of Gemini, Groq and Claude. It holds the keys,
 # so there is none here. Route steps read "relay:<route or target>", e.g. "relay:smart" or
@@ -65,8 +69,10 @@ timeout_seconds = 30
 # The privacy rule is enforced in code, not here. Only study, reply, quote, vision, embed, scene and
 # job_read work may name a cloud provider, and what they send is public X content, web pages and
 # images: chats, notes, the profile and the never-mention list stay on glm. job_private (resume,
-# profile, form answers) may name one only because of [providers.privacy] above. Naming a cloud
-# provider for chat, post or learn stops Asterick from starting. A kind left out keeps its default.
+# profile, form answers) and post (original posts) may name one only because of an exception in
+# [providers.privacy] above (job_data_to_cloud, posts_to_cloud; both off unless set). Naming a cloud
+# provider for chat or learn, or for post or job_private without its exception, stops Asterick from
+# starting. A kind left out keeps its default.
 [routing]
 chat = ["glm"]
 post = ["glm"]

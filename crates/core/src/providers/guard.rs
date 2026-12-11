@@ -7,6 +7,7 @@
 //! writer) is wrapped with [`private`]: the local model reads it, a cloud provider never sees it.
 //! Last, text a cloud provider would receive is checked for secrets and never-mention terms.
 
+use super::PrivacyConfig;
 use crate::model::{Message, Purpose};
 use crate::privacy::{self, NeverMention};
 
@@ -94,7 +95,7 @@ pub fn for_cloud(
     messages: &[Message],
     never: &NeverMention,
 ) -> Result<Vec<Message>, Refusal> {
-    for_cloud_with(task, messages, never, false)
+    for_cloud_with(task, messages, never, PrivacyConfig::default())
 }
 
 /// The same, where the user has (or has not) allowed job-application data to go to the cloud.
@@ -103,9 +104,9 @@ pub fn for_cloud_with(
     task: Purpose,
     messages: &[Message],
     never: &NeverMention,
-    job_data_to_cloud: bool,
+    privacy: PrivacyConfig,
 ) -> Result<Vec<Message>, Refusal> {
-    if !task.may_leave(job_data_to_cloud) {
+    if !task.may_leave(privacy) {
         return Err(Refusal::PrivateTask(task));
     }
     let visible = map_text(messages, without_private);
@@ -136,6 +137,13 @@ pub fn text_for_cloud(task: Purpose, text: &str, never: &NeverMention) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn job_data() -> PrivacyConfig {
+        PrivacyConfig {
+            job_data_to_cloud: true,
+            ..PrivacyConfig::default()
+        }
+    }
 
     fn system(text: &str) -> Message {
         Message::System {
@@ -195,18 +203,18 @@ mod tests {
         let never = NeverMention::new(["Acme Corp".to_owned()]);
         let form = [system("resume and form answers")];
         assert_eq!(
-            for_cloud_with(Purpose::JobPrivate, &form, &never, false),
+            for_cloud_with(Purpose::JobPrivate, &form, &never, PrivacyConfig::default()),
             Err(Refusal::PrivateTask(Purpose::JobPrivate))
         );
-        assert!(for_cloud_with(Purpose::JobPrivate, &form, &never, true).is_ok());
+        assert!(for_cloud_with(Purpose::JobPrivate, &form, &never, job_data()).is_ok());
         for task in [Purpose::Chat, Purpose::Post, Purpose::Learn, Purpose::Other] {
             assert!(
-                for_cloud_with(task, &form, &never, true).is_err(),
+                for_cloud_with(task, &form, &never, job_data()).is_err(),
                 "{task:?}"
             );
         }
         let listed = [system("applying at acme corp")];
-        assert!(for_cloud_with(Purpose::JobPrivate, &listed, &never, true).is_err());
+        assert!(for_cloud_with(Purpose::JobPrivate, &listed, &never, job_data()).is_err());
     }
 
     #[test]

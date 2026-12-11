@@ -146,6 +146,10 @@ pub struct PrivacyConfig {
     /// Lets job-application data (resume, profile, form answers and screenshots) go to Gemini and
     /// Groq. Chats, notes, learning and the never-mention list stay on the local model.
     pub job_data_to_cloud: bool,
+    /// Lets original posts (`post` work: the writer, the reviewer and the reviser, which read
+    /// public news, his public posts and his voice profile) go to the cloud. What he taught the
+    /// writer and the profile stay on the local model, and the never-mention list still applies.
+    pub posts_to_cloud: bool,
 }
 
 fn limits(rows: &[(&str, u32, u32, u32)]) -> HashMap<String, Limit> {
@@ -256,13 +260,13 @@ impl RoutingConfig {
     /// Every task's route, checked: private work stays on `glm`, and a picture or a vector can
     /// only come from Gemini.
     pub fn resolve(&self) -> Result<HashMap<Purpose, Vec<HopSpec>>, RoutingError> {
-        self.resolve_with(false)
+        self.resolve_with(PrivacyConfig::default())
     }
 
     /// The same, where job-application data may (or may not) go to the cloud.
     pub fn resolve_with(
         &self,
-        job_data_to_cloud: bool,
+        privacy: PrivacyConfig,
     ) -> Result<HashMap<Purpose, Vec<HopSpec>>, RoutingError> {
         Purpose::ALL
             .into_iter()
@@ -279,7 +283,7 @@ impl RoutingConfig {
                     .iter()
                     .map(|step| {
                         let hop: HopSpec = step.parse()?;
-                        if hop.provider.is_cloud() && !task.may_leave(job_data_to_cloud) {
+                        if hop.provider.is_cloud() && !task.may_leave(privacy) {
                             return Err(RoutingError::PrivateOnCloud {
                                 task,
                                 step: step.clone(),
@@ -422,6 +426,32 @@ mod tests {
         assert!(routing(&[(Purpose::Study, &["glm"])]).resolve().is_ok());
     }
 
+    fn job_data() -> PrivacyConfig {
+        PrivacyConfig {
+            job_data_to_cloud: true,
+            ..PrivacyConfig::default()
+        }
+    }
+
+    #[test]
+    fn original_posts_may_be_routed_to_the_cloud_only_with_their_exception() {
+        let config = routing(&[(Purpose::Post, &["relay:smart", "glm"])]);
+        assert!(matches!(
+            config.resolve(),
+            Err(RoutingError::PrivateOnCloud { .. })
+        ));
+        let posts = PrivacyConfig {
+            posts_to_cloud: true,
+            ..PrivacyConfig::default()
+        };
+        assert!(config.resolve_with(posts).is_ok());
+        // The exception is for posts only.
+        for task in [Purpose::Chat, Purpose::Learn] {
+            let other = routing(&[(task, &["relay:smart"])]);
+            assert!(other.resolve_with(posts).is_err(), "{task:?}");
+        }
+    }
+
     #[test]
     fn job_data_may_be_routed_to_the_cloud_only_with_the_exception() {
         let config = routing(&[(Purpose::JobPrivate, &["glm", "groq:openai/gpt-oss-120b"])]);
@@ -429,9 +459,9 @@ mod tests {
             config.resolve(),
             Err(RoutingError::PrivateOnCloud { .. })
         ));
-        assert!(config.resolve_with(true).is_ok());
+        assert!(config.resolve_with(job_data()).is_ok());
         let chat = routing(&[(Purpose::Chat, &["gemini:gemini-3.5-flash"])]);
-        assert!(chat.resolve_with(true).is_err());
+        assert!(chat.resolve_with(job_data()).is_err());
     }
 
     #[test]

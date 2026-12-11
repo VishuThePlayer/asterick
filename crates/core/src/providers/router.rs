@@ -13,7 +13,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::StreamExt;
 use serde::Serialize;
 
-use super::config::{HopSpec, Limit, Provider, ProvidersConfig};
+use super::config::{HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig};
 use super::day;
 use super::gemini::{GeminiClient, GeminiModel, Generated};
 use super::guard;
@@ -62,7 +62,9 @@ pub struct Hop {
 
 pub struct Router {
     store: Store,
-    job_data_to_cloud: bool,
+    http: reqwest::Client,
+    relay: RelayConfig,
+    privacy: PrivacyConfig,
     routes: HashMap<Purpose, Vec<Arc<Hop>>>,
     gemini: Option<Arc<GeminiClient>>,
 }
@@ -207,7 +209,9 @@ impl Router {
             .collect();
         Self {
             store,
-            job_data_to_cloud: config.privacy.job_data_to_cloud,
+            http,
+            relay: config.relay.clone(),
+            privacy: config.privacy,
             routes,
             gemini,
         }
@@ -251,8 +255,7 @@ impl Router {
             Ok(never) => never,
             Err(error) => return Some(format!("cannot read the never-mention list: {error}")),
         };
-        if let Err(refusal) = guard::for_cloud_with(task, messages, &never, self.job_data_to_cloud)
-        {
+        if let Err(refusal) = guard::for_cloud_with(task, messages, &never, self.privacy) {
             return Some(refusal.to_string());
         }
         let now = Utc::now();
@@ -345,13 +348,8 @@ impl Router {
         };
         let messages = if hop.provider.is_cloud() {
             let never = self.store.never_mention().await.unwrap_or_default();
-            guard::for_cloud_with(
-                request.task,
-                request.messages,
-                &never,
-                self.job_data_to_cloud,
-            )
-            .map_err(|refusal| Miss::Skipped(refusal.to_string()))?
+            guard::for_cloud_with(request.task, request.messages, &never, self.privacy)
+                .map_err(|refusal| Miss::Skipped(refusal.to_string()))?
         } else {
             guard::for_local(request.messages)
         };
@@ -486,6 +484,29 @@ impl Router {
         })
     }
 
+    /// One Relay route or target asked on its own, whether or not a route names it, with no
+    /// fallback. It keeps to the privacy rule and the ledger like any hop.
+    #[must_use]
+    pub fn relay_only(self: &Arc<Self>, target: &str) -> Only {
+        let client = Arc::new(RelayClient::new(
+            self.http.clone(),
+            &self.relay.base_url,
+            &self.relay.caller,
+            target,
+        ));
+        Only {
+            router: Arc::clone(self),
+            hop: Arc::new(Hop {
+                provider: Provider::Relay,
+                model: target.to_owned(),
+                client: Some(client.clone()),
+                relay: Some(client),
+                timeout: Some(Duration::from_secs(self.relay.timeout_seconds)),
+                limit: Limit::default(),
+            }),
+        }
+    }
+
     /// What the usage tracker shows: every model on a route, with what it did today.
     pub async fn usage(&self) -> Result<Usage, StoreError> {
         let now = Utc::now();
@@ -546,7 +567,7 @@ impl Router {
                 .into_iter()
                 .map(|(task, steps)| Route {
                     task: task.as_str().to_owned(),
-                    public: task.may_leave(self.job_data_to_cloud),
+                    public: task.may_leave(self.privacy),
                     steps,
                 })
                 .collect(),
@@ -1138,6 +1159,54 @@ mod tests {
         let started = Instant::now();
         assert_eq!(ask(&router, Purpose::Reply, "hi").await.unwrap(), "local");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_post_goes_to_the_cloud_only_by_exception_and_a_never_mention_term_keeps_it_home() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "from relay" }, "finish_reason": "stop" }],
+                "provider": "gemini:gemini-3.5-flash"
+            })))
+            .mount(&server)
+            .await;
+        let mut config = ProvidersConfig::default();
+        config.relay.base_url = format!("{}/v1", server.uri());
+        config.privacy.posts_to_cloud = true;
+        let post_routes = RoutingConfig::from_steps(Purpose::Post, &["relay:smart", "glm"])
+            .resolve_with(config.privacy)
+            .unwrap();
+        let store = Store::open_in_memory().unwrap();
+        store.add_never_term("Acme Corp", "").await.unwrap();
+        let glm = local(true);
+        let router = Arc::new(Router::new(Setup {
+            http: reqwest::Client::new(),
+            store: store.clone(),
+            local: glm.clone(),
+            local_name: "glm-test".into(),
+            config: &config,
+            routes: post_routes,
+            keys: Keys::default(),
+        }));
+        let secret = guard::private("PROFILE-SECRET");
+        let prompt = format!("Write a post. {secret}");
+        assert_eq!(
+            ask(&router, Purpose::Post, &prompt).await.unwrap(),
+            "from relay"
+        );
+        let sent = String::from_utf8_lossy(&server.received_requests().await.unwrap()[0].body)
+            .into_owned();
+        assert!(sent.contains("Write a post.") && !sent.contains("PROFILE-SECRET"));
+        // A never-mention term keeps the request on the local model.
+        assert_eq!(
+            ask(&router, Purpose::Post, "Acme Corp shipped it")
+                .await
+                .unwrap(),
+            "local"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
