@@ -4,10 +4,10 @@ use asterick_core::agent::{Agent, AgentError, AgentEvent};
 use asterick_core::bridge::BridgeClient;
 use asterick_core::engine::pipeline::{self, Report};
 use asterick_core::engine::reply::{self, Suggestions};
-use asterick_core::model::Message;
+use asterick_core::model::{GateSnapshot, Labelled, Lane, Message};
 use asterick_core::store::{
     Draft, DraftId, FeedItem, PostSummary, Rule, SessionId, SessionSummary, StorySummary,
-    TimedMessage,
+    SyncTrigger, TimedMessage,
 };
 use asterick_core::xlab::publish::{PublishMode, Published, Publisher};
 use asterick_core::xlab::{self, Refreshed};
@@ -15,18 +15,19 @@ use axum::extract::Query;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::routing::{any, delete, get, patch, post};
+use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::wrappers::ReceiverStream;
+use tokio::sync::{mpsc, watch};
+use tokio_stream::wrappers::{BroadcastStream, IntervalStream, ReceiverStream, WatchStream};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::error::ApiError;
+use crate::learning_sync::{LearningSync, SyncStatus};
+use crate::system::{SystemMonitor, SystemSnapshot};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -41,6 +42,9 @@ pub struct AppState {
     pub model_url: Arc<str>,
     /// The job engine sidecar's API root.
     pub jobs_url: Arc<str>,
+    pub sync: LearningSync,
+    pub monitor: SystemMonitor,
+    pub gate: watch::Receiver<GateSnapshot>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -54,6 +58,10 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/jobs/{*path}", any(crate::jobs_proxy::forward))
         .route("/api/x/feed", get(x_feed))
         .route("/api/events", get(events))
+        .route("/api/system", get(system))
+        .route("/api/system/stream", get(system_stream))
+        .route("/api/learning/sync", get(sync_status).post(sync_now))
+        .route("/api/learning/sync/settings", put(sync_settings))
         .route("/api/learning/rules", get(list_rules).post(add_rule))
         .route(
             "/api/learning/rules/{id}",
@@ -236,7 +244,8 @@ async fn refresh_my_posts(State(state): State<AppState>) -> Result<Json<Refreshe
 
 /// Drafts the best story the engine has not handled yet. Takes a minute or two on a local model.
 async fn engine_next(State(state): State<AppState>) -> Result<Json<Report>, ApiError> {
-    let report = pipeline::draft_next(&*state.agent.model, &state.http, &state.agent.store).await?;
+    let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a story");
+    let report = pipeline::draft_next(&model, &state.http, &state.agent.store).await?;
     Ok(Json(report))
 }
 
@@ -244,13 +253,8 @@ async fn engine_story(
     State(state): State<AppState>,
     Path(story_id): Path<i64>,
 ) -> Result<Json<Report>, ApiError> {
-    let report = pipeline::draft_story(
-        &*state.agent.model,
-        &state.http,
-        &state.agent.store,
-        story_id,
-    )
-    .await?;
+    let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a story");
+    let report = pipeline::draft_story(&model, &state.http, &state.agent.store, story_id).await?;
     Ok(Json(report))
 }
 
@@ -264,9 +268,10 @@ async fn suggest_replies(
     State(state): State<AppState>,
     Json(body): Json<ReplyRequest>,
 ) -> Result<Json<Suggestions>, ApiError> {
+    let model = Labelled::new(&*state.agent.model, Lane::User, "Suggesting replies");
     Ok(Json(
         reply::suggest(
-            &*state.agent.model,
+            &model,
             &state.bridge,
             &state.agent.store,
             &state.handle,
@@ -304,17 +309,89 @@ async fn x_feed(
     Ok(Json(state.agent.store.feed(query.before, limit).await?))
 }
 
-/// Announces new X Manager feed items so open screens refresh without polling.
+/// What screens refresh from: new X Manager feed items, learning runs and the GPU queue.
 async fn events(
     State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, axum::Error>>> {
-    let stream =
+    let feed =
         BroadcastStream::new(state.agent.store.subscribe_feed()).filter_map(|kind| async move {
             // A lagged receiver skipped some notices; the next one still triggers a full reload.
             kind.ok().map(|kind| {
                 Event::default().json_data(serde_json::json!({ "type": "feed", "kind": kind }))
             })
         });
+    let learning = WatchStream::new(state.sync.changes())
+        .map(|()| Event::default().json_data(serde_json::json!({ "type": "learning" })));
+    let gate = WatchStream::new(state.gate).map(|gate| {
+        Event::default().json_data(GateEvent {
+            kind: "gate",
+            gate: &gate,
+        })
+    });
+    Sse::new(futures_util::stream::select(
+        feed,
+        futures_util::stream::select(learning, gate),
+    ))
+    .keep_alive(KeepAlive::default())
+}
+
+#[derive(serde::Serialize)]
+struct GateEvent<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    gate: &'a GateSnapshot,
+}
+
+async fn sync_status(State(state): State<AppState>) -> Result<Json<SyncStatus>, ApiError> {
+    Ok(Json(state.sync.status().await?))
+}
+
+#[derive(Deserialize)]
+struct SyncSettings {
+    auto: bool,
+    every_minutes: u64,
+}
+
+async fn sync_settings(
+    State(state): State<AppState>,
+    Json(body): Json<SyncSettings>,
+) -> Result<Json<SyncStatus>, ApiError> {
+    state
+        .sync
+        .set_schedule(body.auto, body.every_minutes)
+        .await?;
+    Ok(Json(state.sync.status().await?))
+}
+
+/// Starts a learning run and returns at once; the run's progress arrives as events.
+async fn sync_now(
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<SyncStatus>), ApiError> {
+    let started = state.sync.start(SyncTrigger::Manual);
+    let mut status = state.sync.status().await?;
+    status.already_running = !started;
+    Ok((StatusCode::ACCEPTED, Json(status)))
+}
+
+async fn system(State(state): State<AppState>) -> Json<SystemSnapshot> {
+    Json(state.monitor.snapshot())
+}
+
+const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A snapshot every two seconds. While this stream is open the monitor samples programs, memory
+/// and the model; it stops shortly after the last stream closes.
+async fn system_stream(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, axum::Error>>> {
+    let watching = state.monitor.watch();
+    let monitor = state.monitor;
+    let ticks = IntervalStream::new(tokio::time::interval(SYSTEM_EVERY));
+    let stream = ticks.map(move |_| {
+        let _ = &watching;
+        Event::default().json_data(monitor.snapshot())
+    });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 

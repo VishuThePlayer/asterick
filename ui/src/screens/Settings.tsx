@@ -1,5 +1,8 @@
+import { NavLink, useLocation } from "react-router";
+
 import { ScrollPage } from "../components/ScrollPage";
 import "./settings.css";
+import { System } from "./System";
 
 const SETTINGS: { id: string; name: string; table: string; detail: string }[] = [
   { id: "models", name: "Model", table: "[model]", detail: "base_url, name, window, output, max_steps and thinking for any OpenAI-compatible endpoint." },
@@ -8,25 +11,53 @@ const SETTINGS: { id: string; name: string; table: string; detail: string }[] = 
   { id: "engine", name: "Story engine", table: "[engine]", detail: "draft_every_minutes and the [[engine.sources]] the news feed watches." },
 ];
 
-/** Settings live in asterick.toml; this page says where each one is. */
+const SECTIONS = [
+  { hash: "", label: "Configuration" },
+  { hash: "#system", label: "System" },
+];
+
+/** Settings: a section list on the left. Configuration lives in asterick.toml; System is live. */
 export function Settings() {
+  const { hash } = useLocation();
+  const system = hash === "#system";
+
   return (
-    <ScrollPage>
+    <ScrollPage wide>
       <h1 className="page-title">Settings</h1>
-      <p className="quiet">Asterick reads everything from asterick.toml next to the server. Each table below controls one part of the app.</p>
-      <dl className="settings-list">
-        {SETTINGS.map((item) => (
-          <div key={item.name} id={item.id} className="settings-row">
-            <dt>
-              {item.name} <code>{item.table}</code>
-            </dt>
-            <dd>{item.detail}</dd>
-          </div>
-        ))}
-      </dl>
-      <p className="quiet">
-        Examples for Groq and local llama.cpp are in the comments of asterick.toml.
-      </p>
+      <div className="settings">
+        <nav className="settings-nav" aria-label="Settings sections">
+          {SECTIONS.map((section) => (
+            <NavLink key={section.label} to={{ hash: section.hash }} className="settings-link" aria-current={section.hash === (system ? "#system" : "") ? "page" : undefined}>
+              {section.label}
+            </NavLink>
+          ))}
+        </nav>
+        <div className="settings-body">
+          {system ? (
+            <>
+              <h2 className="section-title">System</h2>
+              <p className="quiet">What the GPU, memory and the model are doing right now.</p>
+              <System />
+            </>
+          ) : (
+            <>
+              <h2 className="section-title">Configuration</h2>
+              <p className="quiet">Asterick reads everything from asterick.toml next to the server. Each table below controls one part of the app.</p>
+              <dl className="settings-list">
+                {SETTINGS.map((item) => (
+                  <div key={item.name} id={item.id} className="settings-row">
+                    <dt>
+                      {item.name} <code>{item.table}</code>
+                    </dt>
+                    <dd>{item.detail}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="quiet">Examples for Groq and local llama.cpp are in the comments of asterick.toml.</p>
+            </>
+          )}
+        </div>
+      </div>
     </ScrollPage>
   );
 }

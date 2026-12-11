@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{Tool, ToolError, ToolOutput};
 use crate::engine::{pipeline, rank};
-use crate::model::{ModelClient, ToolSpec};
+use crate::model::{Labelled, Lane, ModelClient, ToolSpec};
 use crate::store::{DraftStatus, Store};
 
 const LISTED: usize = 8;
@@ -110,7 +110,13 @@ impl Tool for DraftStory {
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {
         let StoryArguments { story_id } = serde_json::from_value(arguments)?;
-        let report = pipeline::draft_story(&*self.model, &self.http, &self.store, story_id).await?;
+        let report = pipeline::draft_story(
+            &Labelled::new(&*self.model, Lane::User, "Drafting a story"),
+            &self.http,
+            &self.store,
+            story_id,
+        )
+        .await?;
         Ok(match report.skipped {
             Some(reason) if report.drafts.is_empty() => format!("no drafts: {reason}"),
             _ => format!(

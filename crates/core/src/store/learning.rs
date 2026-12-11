@@ -205,7 +205,29 @@ pub const PROMOTE_AT: i64 = 3;
 /// Most active style rules kept; past it the one supported longest ago is retired.
 pub const MAX_ACTIVE_STYLE: i64 = 12;
 
+/// What a review changed, for the learning run's report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReviewApplied {
+    pub added: usize,
+    pub promoted: usize,
+    pub retired: usize,
+}
+
 impl Store {
+    /// How many decisions the review job has not seen yet.
+    pub async fn count_unreviewed_events(&self) -> Result<usize, StoreError> {
+        self.call(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM draft_events
+                 WHERE id > COALESCE((SELECT MAX(last_event_id) FROM learning_runs), 0)",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(usize::try_from(count).unwrap_or_default())
+        })
+        .await
+    }
+
     /// Decisions the review job has not seen yet, oldest first.
     pub async fn unreviewed_events(&self) -> Result<Vec<DraftEvent>, StoreError> {
         self.call(|conn| {
@@ -228,17 +250,18 @@ impl Store {
         .await
     }
 
-    /// Applies a review in one transaction and marks its events reviewed. Returns the rules that
-    /// became active, so they can be announced.
+    /// Applies a review in one transaction and marks its events reviewed. The rules that became
+    /// active are announced in the stream.
     pub async fn apply_review(
         &self,
         changes: Vec<RuleChange>,
         last_event_id: i64,
-    ) -> Result<Vec<i64>, StoreError> {
-        let promoted = self
+    ) -> Result<ReviewApplied, StoreError> {
+        let (applied, promoted) = self
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 let now = Utc::now();
+                let mut applied = ReviewApplied::default();
                 let mut touched = Vec::new();
                 for change in changes {
                     match change {
@@ -252,6 +275,7 @@ impl Store {
                             let rule = tx.last_insert_rowid();
                             link_evidence(&tx, rule, &events)?;
                             touched.push(rule);
+                            applied.added += 1;
                         }
                         RuleChange::Support { rule, events } => {
                             link_evidence(&tx, rule, &events)?;
@@ -262,7 +286,7 @@ impl Store {
                             touched.push(rule);
                         }
                         RuleChange::Retire { rule } => {
-                            tx.execute(
+                            applied.retired += tx.execute(
                                 "UPDATE rules SET status = 'retired', updated_at = ?2
                                  WHERE id = ?1 AND origin != 'user'",
                                 params![rule, now],
@@ -283,7 +307,7 @@ impl Store {
                     }
                 }
                 // Over the cap, retire the learned rule whose support is oldest; user rules stay.
-                tx.execute(
+                applied.retired += tx.execute(
                     "UPDATE rules SET status = 'retired', updated_at = ?1
                      WHERE id IN (SELECT id FROM rules
                                   WHERE file = 'style' AND status = 'active' AND origin != 'user'
@@ -297,14 +321,15 @@ impl Store {
                     params![last_event_id, now],
                 )?;
                 tx.commit()?;
-                Ok(promoted)
+                applied.promoted = promoted.len();
+                Ok((applied, promoted))
             })
             .await?;
         for rule in &promoted {
             self.add_feed(super::FeedKind::Learned, rule.to_string())
                 .await?;
         }
-        Ok(promoted)
+        Ok(applied)
     }
 }
 
@@ -446,5 +471,37 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_review_reports_what_it_changed() {
+        let store = Store::open_in_memory().unwrap();
+        for text in ["one", "two", "three"] {
+            let draft = store.create_draft(text.into(), None).await.unwrap();
+            store.reject_draft(draft, None).await.unwrap();
+        }
+        assert_eq!(store.count_unreviewed_events().await.unwrap(), 3);
+        let events = store.unreviewed_events().await.unwrap();
+        let ids: Vec<i64> = events.iter().map(|event| event.id).collect();
+
+        let applied = store
+            .apply_review(
+                vec![RuleChange::Add {
+                    text: "no threads".into(),
+                    events: ids,
+                }],
+                events.last().unwrap().id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            applied,
+            ReviewApplied {
+                added: 1,
+                promoted: 1,
+                retired: 0
+            }
+        );
+        assert_eq!(store.count_unreviewed_events().await.unwrap(), 0);
     }
 }

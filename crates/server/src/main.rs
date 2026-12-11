@@ -1,8 +1,10 @@
 mod config;
 mod error;
 mod jobs_proxy;
+mod learning_sync;
 mod routes;
 mod scheduler;
+mod system;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,16 +22,13 @@ use asterick_core::tools::{
 };
 use asterick_core::xlab::X_MANAGER_PROMPT;
 use asterick_core::xlab::publish::IntentPublisher;
+use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
+use crate::learning_sync::LearningSync;
 use crate::routes::AppState;
-
-/// Pause between generations so the laptop GPU recovers; see `GatedModel`.
-const MODEL_PAUSE: Duration = Duration::from_secs(15);
-
-/// How often the learning review checks for enough new decisions to learn from.
-const LEARNING_EVERY: Duration = Duration::from_mins(30);
+use crate::system::SystemMonitor;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -88,8 +87,19 @@ async fn main() -> anyhow::Result<()> {
         config.engine.sources(),
     ));
 
-    // Every caller shares one gate: one generation at a time, with a pause after each.
-    let model: Arc<dyn ModelClient> = Arc::new(GatedModel::new(Arc::new(model), MODEL_PAUSE));
+    // Every caller shares one gate: one generation at a time, with a pause after each that
+    // follows the GPU's temperature.
+    let (totals_in, totals) = watch::channel(None);
+    let (temperature_in, temperature) = watch::channel(None);
+    tokio::spawn(system::watch_gpu(totals_in, temperature_in));
+    let gated = Arc::new(GatedModel::new(Arc::new(model), temperature));
+    let model: Arc<dyn ModelClient> = gated.clone();
+    let monitor = SystemMonitor::start(
+        gated.clone(),
+        totals,
+        http.clone(),
+        model_origin(&config.model.base_url).to_owned(),
+    );
 
     if let Some(every) = config.engine.draft_every() {
         tokio::spawn(scheduler::engine_loop(
@@ -100,12 +110,14 @@ async fn main() -> anyhow::Result<()> {
         ));
     }
 
-    tokio::spawn(scheduler::learning_loop(
-        model.clone(),
+    let sync = LearningSync::new(
         store.clone(),
+        model.clone(),
         config.x.handle.clone(),
-        LEARNING_EVERY,
-    ));
+        gated.watch(),
+    )
+    .await?;
+    tokio::spawn(sync.clone().run_schedule());
     let (agent, x_agent) = agents(&config, &model, &store, &bridge, &http);
     let app = routes::router(
         AppState {
@@ -117,6 +129,9 @@ async fn main() -> anyhow::Result<()> {
             http,
             model_url: config.model.base_url.as_str().into(),
             jobs_url: config.jobs.endpoint.as_str().into(),
+            sync,
+            monitor,
+            gate: gated.watch(),
         },
         &config.web_dir,
     );
@@ -129,6 +144,12 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+/// The model server's address without its `/v1` path, where `/metrics` and `/slots` live.
+fn model_origin(base_url: &str) -> &str {
+    let base_url = base_url.trim_end_matches('/');
+    base_url.strip_suffix("/v1").unwrap_or(base_url)
 }
 
 /// The general chat agent and the X Manager agent: same model and store, different tools and

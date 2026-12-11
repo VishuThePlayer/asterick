@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
-import { Keyboard, MessageSquare, MessageSquarePlus, Moon, RefreshCw, Search, Sparkles, Sun, type LucideIcon } from "lucide-react";
+import { GraduationCap, Keyboard, MessageSquare, MessageSquarePlus, Moon, RefreshCw, Search, Sparkles, Sun, type LucideIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
@@ -12,6 +12,7 @@ import { PLACES } from "../shell/places";
 import { useNeedsYouCount } from "../shell/useNeedsYou";
 import { useRefreshMyPosts } from "../x/Performance";
 import { useDraftNext } from "../x/hooks";
+import { useLearnNow } from "./learning";
 
 /** Search chats, jump between screens, run quick actions or start a chat. Opens with Ctrl+K. */
 export function CommandPalette() {
@@ -23,6 +24,7 @@ export function CommandPalette() {
   const { ask } = useRuns();
   const refresh = useRefreshMyPosts();
   const draftNext = useDraftNext();
+  const learnNow = useLearnNow();
   const needsYou = useNeedsYouCount();
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions });
   const chats = sessions.data?.filter((session) => (session.kind ?? "chat") === "chat") ?? [];
@@ -98,6 +100,7 @@ export function CommandPalette() {
 
         <Command.Group heading="Actions">
           <Item icon={Sparkles} label="Draft next story" onSelect={() => run(() => draftNext.mutate())} />
+          <Item icon={GraduationCap} label="Learn now" onSelect={() => run(() => learnNow.mutate())} />
           <Item icon={RefreshCw} label="Refresh from X" onSelect={() => run(() => refresh.mutate())} />
           <Item icon={light ? Moon : Sun} label={light ? "Switch to dark theme" : "Switch to light theme"} onSelect={() => run(() => setTheme(light ? "dark" : "light"))} />
           <Item icon={Keyboard} label="Keyboard shortcuts" keys="?" onSelect={() => run(() => emit(OPEN_SHORTCUTS_EVENT))} />

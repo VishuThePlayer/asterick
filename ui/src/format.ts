@@ -15,6 +15,23 @@ export function relativeTime(iso: string): string {
   return "just now";
 }
 
+const span = (milliseconds: number): string => {
+  const minutes = Math.round(milliseconds / 60_000);
+  return minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+};
+
+/** "12 min ago", or "just now" within the first minute. */
+export function ago(iso: string, now = Date.now()): string {
+  const elapsed = now - new Date(iso).getTime();
+  return elapsed < 60_000 ? "just now" : `${span(elapsed)} ago`;
+}
+
+/** "18 min", or "under a minute", for the time left until `iso`. */
+export function timeLeft(iso: string, now = Date.now()): string {
+  const left = new Date(iso).getTime() - now;
+  return left < 60_000 ? "under a minute" : span(left);
+}
+
 export function count(value: number | null): string {
   return value === null ? "–" : compact.format(value);
 }

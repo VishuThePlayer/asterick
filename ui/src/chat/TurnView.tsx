@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { Markdown } from "../components/Markdown";
 import { IconButton } from "../ui/IconButton";
+import { ChatWait } from "./ChatWait";
 import { ToolRow } from "./ToolRow";
 import type { Part, Turn } from "./turns";
 
@@ -22,11 +23,17 @@ export function AssistantReply({ parts, pending = false, error }: { parts: Part[
       {parts.map((part, index) =>
         part.kind === "text" ? <Markdown key={index}>{part.text}</Markdown> : <ToolRow key={part.id} tool={part} />,
       )}
-      {pending && parts.length === 0 && !error && <span className="thinking">Thinking</span>}
+      {pending && !error && awaitingModel(parts) && <ChatWait />}
       {error && <p className="error">{error}</p>}
       {text && !pending && <CopyAction text={text} />}
     </div>
   );
+}
+
+/** Before the first word, and between tool steps, the model is the thing being waited for. */
+function awaitingModel(parts: Part[]): boolean {
+  const last = parts.at(-1);
+  return last === undefined || (last.kind === "tool" && last.state !== "running");
 }
 
 export function TurnView({ turn }: { turn: Turn }) {

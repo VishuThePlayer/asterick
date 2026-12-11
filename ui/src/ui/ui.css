@@ -173,6 +173,7 @@ a.stat-item:hover { color: var(--text); }
 .table-wrap { overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; font: var(--t-ui); }
 .data-table th { height: 32px; padding: 0 var(--s-4) 0 var(--s-3); border-bottom: 1px solid var(--line); text-align: left; font: var(--t-meta); color: var(--text-3); white-space: nowrap; }
+.data-table.compact td { height: 36px; }
 .data-table td { height: 44px; padding: 0 var(--s-4) 0 var(--s-3); border-bottom: 1px solid var(--line); }
 .data-table .num { text-align: right; white-space: nowrap; font: var(--t-meta); color: var(--text); font-size: 13px; }
 .data-table th.num { color: var(--text-3); font-size: 12px; }

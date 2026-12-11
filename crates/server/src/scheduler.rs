@@ -4,13 +4,10 @@
 use std::time::Duration;
 
 use asterick_core::bridge::BridgeClient;
-use asterick_core::engine::learn;
 use asterick_core::engine::news::FetchError;
 use asterick_core::engine::news::{self, Source};
 use asterick_core::engine::pipeline::{self, PipelineError};
-use asterick_core::engine::write::WriteError;
-use asterick_core::model::CompleteError;
-use asterick_core::model::ModelClient;
+use asterick_core::model::{Labelled, Lane, ModelClient};
 use asterick_core::store::{Store, StoreError};
 use asterick_core::xlab;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -82,6 +79,7 @@ pub async fn engine_loop(
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     // The first tick fires immediately; skip it so a restart does not start generating at once.
     ticker.tick().await;
+    let drafting = Labelled::new(&*model, Lane::Background, "Drafting a story");
     loop {
         ticker.tick().await;
         match store.expire_and_count_waiting(DRAFT_SHELF_LIFE).await {
@@ -95,7 +93,7 @@ pub async fn engine_loop(
                 continue;
             }
         }
-        match pipeline::draft_next(&*model, &http, &store).await {
+        match pipeline::draft_next(&drafting, &http, &store).await {
             Ok(report) => tracing::info!(
                 story = report.story_id,
                 drafts = report.drafts.len(),
@@ -123,67 +121,4 @@ pub async fn own_posts_loop(bridge: BridgeClient, store: Store, handle: String, 
             Err(error) => tracing::warn!(%error, "reading own profile failed"),
         }
     }
-}
-
-/// Every interval, if enough new decisions have built up, asks the model what they teach and
-/// lets the store decide which rules go live.
-pub async fn learning_loop(
-    model: std::sync::Arc<dyn ModelClient>,
-    store: Store,
-    handle: String,
-    every: Duration,
-) {
-    let mut ticker = tokio::time::interval(every);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
-        ticker.tick().await;
-        match store.refresh_stat_lessons(handle.clone()).await {
-            Ok(active) => tracing::debug!(active, "statistics lessons refreshed"),
-            Err(error) => tracing::warn!(%error, "statistics lessons failed"),
-        }
-        if let Err(error) = learn_once(&*model, &store).await {
-            tracing::warn!(%error, "learning review failed");
-        }
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-enum LearnError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Model(#[from] WriteError),
-}
-
-async fn learn_once(model: &dyn ModelClient, store: &Store) -> Result<(), LearnError> {
-    let events = store.unreviewed_events().await?;
-    let Some(last) = events.last().map(|event| event.id) else {
-        return Ok(());
-    };
-    if events.len() < learn::MIN_EVENTS {
-        return Ok(());
-    }
-    let rules = store.rules().await?;
-    let changes = match learn::review(model, &events, &rules).await {
-        Ok(changes) => changes,
-        // Unusable output would come back the same next time: mark the batch reviewed.
-        Err(
-            error @ (WriteError::NoJson
-            | WriteError::Shape(_)
-            | WriteError::Model(CompleteError::Truncated(_))),
-        ) => {
-            tracing::warn!(%error, "learning review output unusable; skipping this batch");
-            Vec::new()
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let proposed = changes.len();
-    let promoted = store.apply_review(changes, last).await?;
-    tracing::info!(
-        reviewed = events.len(),
-        proposed,
-        promoted = promoted.len(),
-        "learning review"
-    );
-    Ok(())
 }

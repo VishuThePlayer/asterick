@@ -2,6 +2,7 @@ import { BarChart3, BookmarkPlus, ChevronRight, CircleAlert, FilePen, Globe, Loa
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
 
+import { Elapsed } from "../jobs/Elapsed";
 import type { ToolPart } from "./turns";
 
 type Label = { running: string; done: string; icon: LucideIcon };
@@ -61,6 +62,7 @@ export function ToolRow({ tool }: { tool: ToolPart }) {
         <StateIcon tool={tool} icon={label.icon} />
         <span className="tool-label">{tool.state === "running" ? label.running : label.done}</span>
         {hint && <span className="tool-hint">{hint}</span>}
+        {tool.state === "running" && tool.startedAt && <Elapsed from={tool.startedAt} />}
         {tool.sources.length > 0 && <span className="tool-count">{tool.sources.length} sources</span>}
         {hasDetail && <ChevronRight className="tool-chevron" aria-hidden="true" data-open={open} />}
       </button>

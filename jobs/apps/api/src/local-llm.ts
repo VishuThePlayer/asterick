@@ -16,7 +16,7 @@ const GEMMA_MODEL = 'ollama\\models\\blobs\\sha256-4c856523d61d77922dbc0b26753a6
 const GEMMA_MMPROJ = 'ollama\\models\\blobs\\sha256-d8e2de16e17515d9061b23c9a002715f996f9e0c87b93a9354264611bfab9239';
 // --cache-ram 0 and --ctx-checkpoints 1: by default llama-server keeps a prompt cache of up to 8 GB
 // plus 8 context checkpoints in system RAM, which is wasted memory for a single-user agent.
-const common = ['-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0', '-np', '1', '--load-mode', 'none', '--cache-ram', '0', '--ctx-checkpoints', '1', '--jinja', '--host', '127.0.0.1', '--port', '8080'];
+const common = ['-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0', '-np', '1', '--load-mode', 'none', '--metrics', '--cache-ram', '0', '--ctx-checkpoints', '1', '--jinja', '--host', '127.0.0.1', '--port', '8080'];
 // Fewer CPU threads and smaller batches: slower, but far less combined CPU+GPU load. This laptop
 // has cut its power under full load, so the gentle preset is the one to use until that is fixed.
 const gentle = ['-t', '6', '-tb', '6', '-b', '256', '-ub', '256'];
@@ -34,8 +34,10 @@ export const LOCAL_PRESETS: LocalPreset[] = [
     args: dir => ['-m', join(dir, 'llama.cpp', 'models', 'GLM-4.7-Flash-UD-Q4_K_XL.gguf'), '--alias', 'glm-4.7-flash', '-c', '16384', '-ngl', '99', '--n-cpu-moe', '19', '-t', '8', '-ub', '1024', '--no-reasoning-preserve', ...common],
   },
   {
-    id: 'glm-long', label: 'GLM-4.7-Flash · long context', detail: '32K context for long chats/pages, ~35 tokens/s, text only. Needs more free RAM.', vision: false, needGb: 12,
-    args: dir => ['-m', join(dir, 'llama.cpp', 'models', 'GLM-4.7-Flash-UD-Q4_K_XL.gguf'), '--alias', 'glm-4.7-flash', '-c', '32768', '--no-reasoning-preserve', ...common],
+    id: 'glm-long', label: 'GLM-4.7-Flash · long context', detail: '32K context for long chats/pages, ~21 tokens/s, text only. Needs more free RAM.', vision: false, needGb: 12,
+    // The bigger KV cache needs VRAM: at 20 CPU expert layers it spilled into shared memory and
+    // read prompts at 66-372 tok/s; at 23 it uses 11.1 GB and reads 24K tokens at 570 tok/s.
+    args: dir => ['-m', join(dir, 'llama.cpp', 'models', 'GLM-4.7-Flash-UD-Q4_K_XL.gguf'), '--alias', 'glm-4.7-flash', '-c', '32768', '-ngl', '99', '--n-cpu-moe', '23', '-t', '8', '-ub', '1024', '--no-reasoning-preserve', ...common],
   },
   {
     id: 'gemma', label: 'Gemma 4 26B · sees screenshots', detail: 'Vision + text, 16K context, ~49 tokens/s. Use when the agent needs to look at pages.', vision: true, needGb: 9,

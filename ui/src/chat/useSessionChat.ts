@@ -7,7 +7,7 @@ import { toTurns, type Turn } from "./turns";
 
 /** Messages and the in-flight run for one session, plus a ref that keeps its scroller pinned to the newest text. */
 export function useSessionChat(session: number | null, watch?: unknown) {
-  const { live, ask, stop } = useRuns();
+  const { live, stats, ask, stop } = useRuns();
   const messages = useQuery({
     queryKey: ["messages", session],
     queryFn: () => api.messages(session as number),
@@ -31,6 +31,7 @@ export function useSessionChat(session: number | null, watch?: unknown) {
   return {
     turns,
     run,
+    stats: session === null ? undefined : stats[session],
     loading: messages.isLoading,
     scroller,
     onScroll,

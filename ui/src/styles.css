@@ -109,7 +109,9 @@ code { font: var(--t-meta); color: var(--text-3); }
 .turn.assistant { position: relative; display: flex; flex-direction: column; gap: var(--s-3); }
 .reply-actions { display: flex; gap: var(--s-1); margin-top: calc(-1 * var(--s-1)); margin-left: calc(-1 * var(--s-2)); opacity: 0; transition: opacity var(--dur-fast); }
 .turn.assistant:hover .reply-actions, .reply-actions:focus-within { opacity: 1; }
-.thinking { color: var(--text-3); font-family: var(--serif); animation: pulse 1.4s ease-in-out infinite; }
+.chat-wait { color: var(--text-2); font: var(--t-ui); animation: wait-fade var(--dur-fast) var(--ease); }
+@keyframes wait-fade { from { opacity: 0; } }
+.reply-meta { margin-top: calc(-1 * var(--s-2)); }
 
 /* serif markdown */
 .prose { font: var(--t-serif); overflow-wrap: anywhere; }
