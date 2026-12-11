@@ -70,21 +70,15 @@ pub struct Agent {
 impl Agent {
     /// Runs until the model answers without calling tools. Every message is appended to the
     /// session log as it is produced, so an interrupted run loses nothing already done.
-    /// `note` is appended to the system prompt for this run only, such as a state brief
-    /// computed from the database.
+    /// `note` is context for this run only, such as a state brief computed from the database.
     pub async fn run(
         &self,
         session: SessionId,
         note: &str,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<(), AgentError> {
-        let system = if note.is_empty() {
-            self.system_prompt.clone()
-        } else {
-            [self.system_prompt.as_str(), "\n\n", note].concat()
-        };
         for _ in 0..self.max_steps {
-            if let Step::Finished = self.step(session, &system, events).await? {
+            if let Step::Finished = self.step(session, note, events).await? {
                 return emit(events, AgentEvent::Finished).await;
             }
         }
@@ -94,11 +88,11 @@ impl Agent {
     async fn step(
         &self,
         session: SessionId,
-        system: &str,
+        note: &str,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<Step, AgentError> {
         let log = self.store.session_messages(session).await?;
-        let messages = context::render(system, &log, self.budget);
+        let messages = context::render_with_note(&self.system_prompt, &log, note, self.budget);
         let specs = self.tools.specs();
         let request = ChatRequest {
             messages: &messages,

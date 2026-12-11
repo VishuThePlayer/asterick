@@ -88,6 +88,26 @@ pub fn render(system: &str, log: &[Message], budget: Budget) -> Vec<Message> {
         .collect()
 }
 
+/// Like [`render`], with `note` (context that changes every run, such as a state brief with
+/// the time) sent last. The model server reuses its cache for the longest unchanged prefix,
+/// so a note at the front would make it re-read the whole conversation on every turn.
+#[must_use]
+pub fn render_with_note(system: &str, log: &[Message], note: &str, budget: Budget) -> Vec<Message> {
+    if note.is_empty() {
+        return render(system, log, budget);
+    }
+    let note = Message::System {
+        content: note.to_owned(),
+    };
+    let budget = Budget {
+        window: budget.window.saturating_sub(estimate_tokens(&note)),
+        ..budget
+    };
+    let mut messages = render(system, log, budget);
+    messages.push(note);
+    messages
+}
+
 fn cost(messages: &[Message]) -> u32 {
     messages.iter().map(estimate_tokens).sum()
 }
@@ -214,6 +234,25 @@ mod tests {
             content: text.into(),
             sources: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_changing_note_leaves_the_prefix_unchanged() {
+        let log = vec![user("task"), assistant("done"), user("next")];
+        let budget = Budget {
+            window: 4_000,
+            output: 400,
+        };
+        let first = render_with_note("system", &log, "state at 10:00", budget);
+        let second = render_with_note("system", &log, "state at 10:01", budget);
+        assert_eq!(first[..first.len() - 1], second[..second.len() - 1]);
+        assert_eq!(first[..first.len() - 1], render("system", &log, budget)[..]);
+        assert_eq!(
+            second.last(),
+            Some(&Message::System {
+                content: "state at 10:01".into()
+            })
+        );
     }
 
     #[test]
