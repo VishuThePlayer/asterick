@@ -6,6 +6,7 @@ use asterick_core::engine::authors::Schedule;
 use asterick_core::engine::pipeline::{self, Report as EngineReport};
 use asterick_core::engine::reply::{self, Suggestions};
 use asterick_core::model::{GateSnapshot, Labelled, Lane, Message};
+use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{
     Draft, DraftId, FeedItem, OwnHandle, PostSummary, PublishInfo, ReadMeter, ReadPurpose, Report,
     Rule, SessionId, SessionSummary, Stage, StorySummary, SyncTrigger, TimedMessage,
@@ -27,15 +28,20 @@ use tokio_stream::wrappers::{BroadcastStream, IntervalStream, ReceiverStream, Wa
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
+use crate::abilities::Abilities;
+use crate::config::Series;
 use crate::error::ApiError;
 use crate::learning_sync::{LearningSync, SyncStatus};
 use crate::system::{SystemMonitor, SystemSnapshot};
 
 #[derive(Clone)]
 pub struct AppState {
+    /// The general chat agent; its model and store serve every route.
     pub agent: Arc<Agent>,
-    /// Same model and store, X tools and prompt: serves the X Manager session.
-    pub x_agent: Arc<Agent>,
+    pub abilities: Arc<Abilities>,
+    pub skills: Arc<SkillLibrary>,
+    /// The build-in-public series, when switched on.
+    pub series: Option<Series>,
     pub publisher: Arc<dyn Publisher>,
     pub handle: OwnHandle,
     pub bridge: BridgeClient,
@@ -81,6 +87,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/engine/stories/{id}/quote", post(engine_quote))
         .route("/api/x/report", get(x_report))
         .merge(crate::replies::routes())
+        .merge(crate::knowledge::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
@@ -132,13 +139,9 @@ async fn send_message(
         .append(session, Message::User { content: body.text })
         .await?;
 
-    let is_x = state.agent.store.session_kind(session).await? == "x_manager";
-    let (agent, note) = if is_x {
-        let brief = xlab::state_brief(&state.agent.store, &state.handle).await?;
-        (Arc::clone(&state.x_agent), brief)
-    } else {
-        (Arc::clone(&state.agent), String::new())
-    };
+    let kind = state.agent.store.session_kind(session).await?;
+    let agent = Arc::clone(state.abilities.for_kind(&kind));
+    let note = state.abilities.note(&kind).await?;
 
     let (events, receiver) = mpsc::channel(64);
     tokio::spawn(async move {
@@ -382,7 +385,8 @@ async fn refresh_my_posts(State(state): State<AppState>) -> Result<Json<Refreshe
 /// Drafts the best story the engine has not handled yet. Takes a minute or two on a local model.
 async fn engine_next(State(state): State<AppState>) -> Result<Json<EngineReport>, ApiError> {
     let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a story");
-    let report = pipeline::draft_next(&model, &state.http, &state.agent.store).await?;
+    let report =
+        pipeline::draft_next(&model, &state.http, &state.agent.store, &state.skills).await?;
     Ok(Json(report))
 }
 
@@ -391,7 +395,14 @@ async fn engine_story(
     Path(story_id): Path<i64>,
 ) -> Result<Json<EngineReport>, ApiError> {
     let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a story");
-    let report = pipeline::draft_story(&model, &state.http, &state.agent.store, story_id).await?;
+    let report = pipeline::draft_story(
+        &model,
+        &state.http,
+        &state.agent.store,
+        &state.skills,
+        story_id,
+    )
+    .await?;
     Ok(Json(report))
 }
 
@@ -402,7 +413,14 @@ async fn engine_quote(
     Path(story_id): Path<i64>,
 ) -> Result<Json<EngineReport>, ApiError> {
     let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a quote");
-    let report = pipeline::draft_quote(&model, &state.http, &state.agent.store, story_id).await?;
+    let report = pipeline::draft_quote(
+        &model,
+        &state.http,
+        &state.agent.store,
+        &state.skills,
+        story_id,
+    )
+    .await?;
     Ok(Json(report))
 }
 
@@ -440,6 +458,7 @@ async fn suggest_replies(
             &model,
             &state.bridge,
             &state.agent.store,
+            &state.skills,
             &state.handle,
             &body.url,
         )

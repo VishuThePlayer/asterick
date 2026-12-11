@@ -10,6 +10,7 @@ chrono.workspace = true
 eventsource-stream.workspace = true
 feed-rs.workspace = true
 futures-util.workspace = true
+regex = "1"
 reqwest.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

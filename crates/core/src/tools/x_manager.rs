@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::{Tool, ToolError, ToolOutput};
 use crate::engine::{pipeline, rank};
 use crate::model::{Labelled, Lane, ModelClient, ToolSpec};
+use crate::skills::SkillLibrary;
 use crate::store::{DraftStatus, OwnHandle, Store};
 
 const LISTED: usize = 8;
@@ -84,12 +85,23 @@ pub struct DraftStory {
     model: Arc<dyn ModelClient>,
     http: reqwest::Client,
     store: Store,
+    skills: Arc<SkillLibrary>,
 }
 
 impl DraftStory {
     #[must_use]
-    pub fn new(model: Arc<dyn ModelClient>, http: reqwest::Client, store: Store) -> Self {
-        Self { model, http, store }
+    pub fn new(
+        model: Arc<dyn ModelClient>,
+        http: reqwest::Client,
+        store: Store,
+        skills: Arc<SkillLibrary>,
+    ) -> Self {
+        Self {
+            model,
+            http,
+            store,
+            skills,
+        }
     }
 }
 
@@ -114,6 +126,7 @@ impl Tool for DraftStory {
             &Labelled::new(&*self.model, Lane::User, "Drafting a story"),
             &self.http,
             &self.store,
+            &self.skills,
             story_id,
         )
         .await?;

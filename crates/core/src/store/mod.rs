@@ -10,6 +10,7 @@ mod learning;
 mod migrations;
 mod news;
 mod own;
+mod projects;
 mod reads;
 mod report;
 mod sessions;
@@ -33,6 +34,10 @@ pub use feed::{FeedItem, FeedKind};
 pub use learning::{DraftEvent, MAX_RULE_CHARS, ReviewApplied, Rule, RuleChange};
 pub use news::StorySummary;
 pub use own::OwnHandle;
+pub use projects::{
+    Commit, EPISODE_URL_PREFIX, EpisodeProgress, MAX_NOTE_CHARS, NeverTerm, NewProject, Project,
+    ProjectPatch,
+};
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use report::{DraftOutcome, KindReport, Report};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};

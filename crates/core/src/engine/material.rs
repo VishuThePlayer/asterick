@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use crate::store::EPISODE_URL_PREFIX;
+
 const ARTICLE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Enough sources to triangulate a story; more only repeats the headline.
 const MAX_ITEMS: usize = 6;
@@ -29,11 +31,33 @@ pub struct Material {
     pub has_article: bool,
     /// The story is an X post, so drafts will go out as replies or quotes beside it.
     pub from_x: bool,
+    /// The story is a build-in-public episode: its facts are all there is.
+    pub episode: bool,
+}
+
+impl Material {
+    /// The skills whose playbooks the writer reads for this kind of story.
+    #[must_use]
+    pub fn skills(&self) -> &'static [&'static str] {
+        if self.episode {
+            &["build-in-public", "post-craft-2026"]
+        } else if self.from_x {
+            &["post-craft-2026", "reply-on-big-accounts"]
+        } else {
+            &["post-craft-2026"]
+        }
+    }
 }
 
 /// Builds the material for a story. Without the article, headlines alone invite the model to
 /// fill the gaps, so callers should skip such stories.
 pub async fn gather(http: &reqwest::Client, items: &[SourceItem]) -> Material {
+    if let Some(episode) = items
+        .first()
+        .filter(|item| item.url.starts_with(EPISODE_URL_PREFIX))
+    {
+        return episode_material(episode);
+    }
     let mut material = String::new();
     for item in items.iter().take(MAX_ITEMS) {
         material.push_str(&["HEADLINE: ", &item.title, "\nURL: ", &item.url, "\n"].concat());
@@ -51,6 +75,7 @@ pub async fn gather(http: &reqwest::Client, items: &[SourceItem]) -> Material {
             text: material,
             has_article: post.chars().count() >= MIN_X_POST_CHARS,
             from_x: true,
+            episode: false,
         };
     }
     if let Some(first) = items.first() {
@@ -73,6 +98,25 @@ pub async fn gather(http: &reqwest::Client, items: &[SourceItem]) -> Material {
         text: material,
         has_article: has_article || summary_chars >= MIN_SUMMARY_CHARS,
         from_x: false,
+        episode: false,
+    }
+}
+
+/// An episode's title and facts, one per line. Nothing else is added: verification checks the
+/// draft against this text, so a claim outside the facts cannot pass.
+fn episode_material(episode: &SourceItem) -> Material {
+    let mut text = format!(
+        "EPISODE: {}\nFACTS, everything that is known about it:\n",
+        episode.title
+    );
+    for fact in episode.summary.lines() {
+        text.push_str(&["- ", fact, "\n"].concat());
+    }
+    Material {
+        text,
+        has_article: true,
+        from_x: false,
+        episode: true,
     }
 }
 
@@ -167,6 +211,22 @@ fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_episode_is_its_title_and_facts_and_nothing_else() {
+        let item = SourceItem {
+            title: "A laptop GPU at 98 C".into(),
+            url: format!("{EPISODE_URL_PREFIX}3"),
+            summary: "A watchdog stops the model at 98 C.\nIt warns at 93 C.".into(),
+        };
+        let material = gather(&reqwest::Client::new(), &[item]).await;
+        assert!(material.episode && material.has_article && !material.from_x);
+        assert_eq!(
+            material.text,
+            "EPISODE: A laptop GPU at 98 C\nFACTS, everything that is known about it:\n- A watchdog stops the model at 98 C.\n- It warns at 93 C.\n"
+        );
+        assert_eq!(material.skills(), ["build-in-public", "post-craft-2026"]);
+    }
 
     #[test]
     fn keeps_article_paragraphs_and_drops_chrome() {

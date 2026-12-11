@@ -24,6 +24,8 @@ refresh_every_minutes = 360
 [jobs]
 # The job engine (jobs/apps/api), reached by the UI through /api/jobs/*.
 endpoint = "http://127.0.0.1:8787/v1"
+# Skills the job engine reads; Asterick lists them too.
+skills_dir = "jobs/skills"
 
 # Comma, the browser extension, through the job engine.
 [comma]
@@ -125,11 +127,34 @@ kind = "x"
 url = "https://x.com/TestingCatalog"
 every_minutes = 240
 
-# The reply loop reads the accounts pinned on /x/replies for fresh posts to answer: 5 accounts, each
-# every 90 minutes inside these hours. With the news sources above and the profile read that is
-# about 67 scheduled X reads a day; Asterick stops scheduled reads at 70 and every read at 85.
+# The reply loop reads the accounts pinned on /x/replies for fresh posts to answer, all day, aiming at
+# every 2 hours per account; it stretches the gap to stay inside its share of the read budget
+# (Asterick stops scheduled X reads at 70 a day and every read at 85).
 [reply_first]
-cadence_minutes = 90
-window_start = "11:00"
-window_end = "21:00"
+cadence_minutes = 120
+window_start = "00:00"
+window_end = "23:59"
+utc_offset_minutes = 330
+
+[abilities]
+enabled = ["x", "jobs"]
+
+[skills]
+# The repository's own skills, tracked by git. Each is a file or a folder with SKILL.md.
+dir = "skills"
+
+[projects]
+# Minutes between reads of each opted-in repo's commit subjects; 0 reads only on Refresh.
+read_every_minutes = 30
+
+[build_in_public]
+# The series about building Asterick: episodes drafted in order into the Queue, which you
+# approve and post. Each episode's facts are the only material its drafts may use.
+backlog = "content/build-in-public/backlog.json"
+# Drafts started a day (0 switches the series off), never closer than min_gap_hours, inside the
+# window. The gap is stretched to spread the day's drafts over the window: 10:00, 14:00, 18:00.
+per_day = 3
+min_gap_hours = 3
+window_start = "10:00"
+window_end = "22:00"
 utc_offset_minutes = 330

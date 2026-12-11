@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AtSign, Briefcase, Inbox, Moon, PanelLeftClose, Search, Settings, SquarePen, Sun, Trash2 } from "lucide-react";
+import { AtSign, Briefcase, FolderGit2, Inbox, Library, Moon, PanelLeftClose, Search, Settings, SquarePen, Sun, Trash2 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
@@ -57,6 +57,12 @@ export function Sidebar({ open, onClose }: Props) {
             <Inbox aria-hidden="true" /> Needs you <Badge count={needsYou} tone="attention" label={`${needsYou} need you`} />
           </NavLink>
         )}
+        <NavLink to="/skills" className="nav-item">
+          <Library aria-hidden="true" /> Skills
+        </NavLink>
+        <NavLink to="/projects" className="nav-item">
+          <FolderGit2 aria-hidden="true" /> Projects
+        </NavLink>
       </nav>
 
       <nav className="sidebar-nav" aria-label="Workspaces" onClick={closeOnNarrow}>

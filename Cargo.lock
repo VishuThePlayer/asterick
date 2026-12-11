@@ -58,6 +58,7 @@ dependencies = [
  "eventsource-stream",
  "feed-rs",
  "futures-util",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

@@ -1,0 +1,10 @@
+.skill-budget { margin-top: var(--s-2); }
+.skill-group { display: grid; gap: var(--s-2); margin-top: var(--s-5); }
+.skill-list { display: grid; }
+.skill-row { border-top: 1px solid var(--line); }
+.skill-head { display: grid; gap: var(--s-1); width: 100%; padding: var(--s-3) 0; text-align: left; font: var(--t-ui); }
+.skill-head:hover .skill-name { color: var(--text); }
+.skill-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font-weight: 500; }
+.skill-text { color: var(--text-2); }
+.skill-body { display: grid; gap: var(--s-3); padding: 0 0 var(--s-4); }
+.skill-files { display: flex; flex-wrap: wrap; gap: var(--s-1); }

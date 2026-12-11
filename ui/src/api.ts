@@ -287,6 +287,61 @@ export type SystemSnapshot = {
   rest: AppRow | null;
 };
 
+export type SkillMeta = {
+  name: string;
+  description: string;
+  when_to_use: string;
+  ability: "core" | "x" | "jobs";
+  version: number;
+  /** Reference files, read on demand. */
+  files: string[];
+  warnings: string[];
+  /** What the body costs in context. */
+  tokens: number;
+};
+
+export type SkillList = { skills: SkillMeta[]; index_lines: number; index_limit: number; index_tokens: number };
+
+export type ProjectStatus = "active" | "paused" | "done";
+
+export type Project = {
+  id: number;
+  name: string;
+  summary: string;
+  link: string | null;
+  status: ProjectStatus;
+  repo_path: string | null;
+  /** Asterick may read the commit subjects as context. */
+  read_repo: boolean;
+  /** A post may be drafted from the commits. */
+  may_post: boolean;
+  last_read_at: string | null;
+  last_commit_at: string | null;
+  /** Commits left out because their subject held a never-mention term. */
+  dropped: number;
+};
+
+export type NewProject = { name: string; summary: string; link?: string; repo_path?: string };
+
+export type Commit = { hash: string; committed_at: string; subject: string; areas: string[]; added: number; removed: number };
+
+export type NeverTerm = { id: number; term: string; note: string };
+
+export type EpisodeState = "waiting" | "drafted" | "posted" | "stuck";
+
+export type Episode = { seq: number; title: string; facts: string[]; angle: string; media_hint: string; state: EpisodeState; drafts: number };
+
+/** The build-in-public series: episodes drafted a few a day, in order, into the Queue. */
+export type Backlog = {
+  on: boolean;
+  per_day: number | null;
+  gap_minutes: number | null;
+  started_today: number;
+  /** The episode the next slot drafts; null once the series has caught up. */
+  next: number | null;
+  episodes: Episode[];
+};
+
 export class ApiError extends Error {}
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -386,6 +441,23 @@ export const api = {
   setLearningSchedule: (schedule: { auto: boolean; every_minutes: number }) =>
     request<SyncStatus>("/api/learning/sync/settings", { method: "PUT", body: JSON.stringify(schedule) }),
   system: () => request<SystemSnapshot>("/api/system"),
+  skills: () => request<SkillList>("/api/skills"),
+  skill: (name: string, file?: string) =>
+    request<{ text: string }>(`/api/skills/${encodeURIComponent(name)}${file ? `?file=${encodeURIComponent(file)}` : ""}`),
+  projects: () => request<Project[]>("/api/projects"),
+  addProject: (project: NewProject) => post<{ project: Project; read: { new: number; dropped: number } | null }>("/api/projects", project),
+  updateProject: (id: number, change: Partial<Pick<Project, "name" | "summary" | "link" | "status" | "read_repo" | "may_post">>) =>
+    request<Project>(`/api/projects/${id}`, { method: "PATCH", body: JSON.stringify(change) }),
+  deleteProject: (id: number) => request<null>(`/api/projects/${id}`, { method: "DELETE" }),
+  refreshProject: (id: number) => post<{ new: number; dropped: number }>(`/api/projects/${id}/refresh`),
+  projectActivity: (id: number) => request<Commit[]>(`/api/projects/${id}/activity`),
+  nowBuilding: () => request<{ text: string }>("/api/now-building"),
+  setNowBuilding: (text: string) => request<null>("/api/now-building", { method: "PUT", body: JSON.stringify({ text }) }),
+  neverMention: () => request<NeverTerm[]>("/api/never-mention"),
+  addNeverTerm: (term: string, note = "") => post<null>("/api/never-mention", { term, note }),
+  deleteNeverTerm: (id: number) => request<null>(`/api/never-mention/${id}`, { method: "DELETE" }),
+  backlog: () => request<Backlog>("/api/backlog"),
+  markEpisodePosted: (seq: number) => post<null>(`/api/backlog/${seq}/posted`),
 };
 
 /** Sends a message and yields the agent's events as they stream in. */

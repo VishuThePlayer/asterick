@@ -1,5 +1,6 @@
 import { NavLink, useLocation } from "react-router";
 
+import { NeverMention } from "../components/NeverMention";
 import { ScrollPage } from "../components/ScrollPage";
 import "./settings.css";
 import { System } from "./System";
@@ -9,10 +10,14 @@ const SETTINGS: { id: string; name: string; table: string; detail: string }[] = 
   { id: "x", name: "X handle", table: "[x]", detail: "handle and refresh_every_minutes decide whose posts are read and how often." },
   { id: "bridge", name: "Comma", table: "[comma]", detail: "where the job engine relays calls to Comma, the extension that reads and acts in your browser." },
   { id: "engine", name: "Story engine", table: "[engine]", detail: "draft_every_minutes and the [[engine.sources]] the news feed watches." },
+  { id: "build", name: "Build in public", table: "[build_in_public]", detail: "per_day, min_gap_hours and the window the series of episodes about building Asterick is drafted in." },
+  { id: "projects", name: "Projects", table: "[projects]", detail: "read_every_minutes sets how often each opted-in repository's commit subjects are read." },
+  { id: "skills", name: "Skills", table: "[skills]", detail: "dir is the folder of skills tracked by git; [jobs] skills_dir is the job engine's." },
 ];
 
 const SECTIONS = [
   { hash: "", label: "Configuration" },
+  { hash: "#never-mention", label: "Never mention" },
   { hash: "#system", label: "System" },
 ];
 
@@ -20,6 +25,8 @@ const SECTIONS = [
 export function Settings() {
   const { hash } = useLocation();
   const system = hash === "#system";
+  const never = hash === "#never-mention";
+  const current = never ? "#never-mention" : system ? "#system" : "";
 
   return (
     <ScrollPage wide>
@@ -27,13 +34,15 @@ export function Settings() {
       <div className="settings">
         <nav className="settings-nav" aria-label="Settings sections">
           {SECTIONS.map((section) => (
-            <NavLink key={section.label} to={{ hash: section.hash }} className="settings-link" aria-current={section.hash === (system ? "#system" : "") ? "page" : undefined}>
+            <NavLink key={section.label} to={{ hash: section.hash }} className="settings-link" aria-current={section.hash === current ? "page" : undefined}>
               {section.label}
             </NavLink>
           ))}
         </nav>
         <div className="settings-body">
-          {system ? (
+          {never ? (
+            <NeverMention />
+          ) : system ? (
             <>
               <h2 className="section-title">System</h2>
               <p className="quiet">What the GPU, memory and the model are doing right now.</p>

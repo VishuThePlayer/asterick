@@ -10,10 +10,14 @@ use super::dedupe::Corpus;
 use super::write::{WriteError, complete_json};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::model::{Message, ModelClient};
+use crate::privacy;
+use crate::skills::SkillLibrary;
 use crate::store::{CandidateState, OwnHandle, ReadPurpose, Store, StoreError};
 use crate::xlab::{Post, Timeline};
 
 const REPLY: &str = include_str!("../../prompts/reply.md");
+/// The skill the reply writer follows.
+const REPLY_SKILL: &str = "reply-on-big-accounts";
 const REPLY_TOKENS: u32 = 700;
 const EXISTING_REPLIES: usize = 8;
 const SEARCH_RESULTS: usize = 4;
@@ -94,6 +98,7 @@ pub async fn suggest(
     model: &dyn ModelClient,
     bridge: &BridgeClient,
     store: &Store,
+    skills: &SkillLibrary,
     handle: &OwnHandle,
     post_url: &str,
 ) -> Result<Suggestions, ReplyError> {
@@ -107,7 +112,7 @@ pub async fn suggest(
         .find(|post| post.id == id)
         .ok_or(ReplyError::PostMissing)?;
     let others = thread_replies(&page, id);
-    generate(model, bridge, store, handle, post, &others).await
+    generate(model, bridge, store, skills, handle, post, &others).await
 }
 
 /// Replies for a post found by the reply loop. The thread is read only when the post has enough
@@ -116,6 +121,7 @@ pub async fn suggest_for_candidate(
     model: &dyn ModelClient,
     bridge: &BridgeClient,
     store: &Store,
+    skills: &SkillLibrary,
     handle: &OwnHandle,
     post_id: &str,
 ) -> Result<Suggestions, ReplyError> {
@@ -135,7 +141,7 @@ pub async fn suggest_for_candidate(
     } else {
         Vec::new()
     };
-    let suggestions = generate(model, bridge, store, handle, &post, &others).await?;
+    let suggestions = generate(model, bridge, store, skills, handle, &post, &others).await?;
     store
         .set_candidate_state(post_id.to_owned(), CandidateState::Suggested)
         .await?;
@@ -156,6 +162,7 @@ async fn generate(
     model: &dyn ModelClient,
     bridge: &BridgeClient,
     store: &Store,
+    skills: &SkillLibrary,
     handle: &OwnHandle,
     post: &Post,
     others: &[(String, String)],
@@ -188,11 +195,11 @@ async fn generate(
         prompt.push_str(&["- ", &result.title, ": ", &result.snippet, "\n"].concat());
     }
     let learned = store.reply_examples(handle.clone()).await?;
-    let system = if learned.is_empty() {
-        REPLY.to_owned()
-    } else {
-        [REPLY, "\n\n## What has worked for him\n", &learned].concat()
-    };
+    let mut system = [REPLY, &skills.playbooks(&[REPLY_SKILL])].concat();
+    if !learned.is_empty() {
+        system.push_str("\n\n## What has worked for him\n");
+        system.push_str(&learned);
+    }
     let messages = [
         Message::System { content: system },
         Message::User { content: prompt },
@@ -202,6 +209,7 @@ async fn generate(
     let mut known = store.recent_post_texts(COPY_WINDOW).await?;
     known.push((post.id.clone(), post.text.clone()));
     let corpus = Corpus::new(known.iter().map(|(id, text)| (id.as_str(), text.as_str())));
+    let never = store.never_mention().await?;
     let mut replies = Vec::new();
     let mut rejected = Vec::new();
     for mut suggestion in reply.replies {
@@ -213,7 +221,10 @@ async fn generate(
             });
             continue;
         }
-        match checks::check_style(&suggestion.text) {
+        let verdict = checks::check_style(&suggestion.text)
+            .map_err(|reason| reason.to_string())
+            .and_then(|()| privacy::violation(&suggestion.text, &never).map_or(Ok(()), Err));
+        match verdict {
             Ok(()) => {
                 suggestion.intent_url = url::Url::parse_with_params(
                     INTENT_URL,
@@ -224,7 +235,7 @@ async fn generate(
             }
             Err(reason) => rejected.push(RejectedReply {
                 text: suggestion.text,
-                reason: reason.to_string(),
+                reason,
             }),
         }
     }
@@ -353,9 +364,16 @@ mod tests {
         let (store, server) = setup(4).await;
         let bridge =
             BridgeClient::new(reqwest::Client::new(), server.uri()).with_ledger(store.clone());
-        let suggestions = suggest_for_candidate(&Replier, &bridge, &store, &"me".into(), "77")
-            .await
-            .unwrap();
+        let suggestions = suggest_for_candidate(
+            &Replier,
+            &bridge,
+            &store,
+            &SkillLibrary::empty(),
+            &"me".into(),
+            "77",
+        )
+        .await
+        .unwrap();
         assert_eq!(suggestions.replies.len(), 1);
         assert!(suggestions.replies[0].intent_url.contains("in_reply_to=77"));
         assert_eq!(thread_reads(&server).await, 0);
@@ -368,9 +386,16 @@ mod tests {
         let (store, server) = setup(5).await;
         let bridge =
             BridgeClient::new(reqwest::Client::new(), server.uri()).with_ledger(store.clone());
-        suggest_for_candidate(&Replier, &bridge, &store, &"me".into(), "77")
-            .await
-            .unwrap();
+        suggest_for_candidate(
+            &Replier,
+            &bridge,
+            &store,
+            &SkillLibrary::empty(),
+            &"me".into(),
+            "77",
+        )
+        .await
+        .unwrap();
         assert_eq!(thread_reads(&server).await, 1);
         let meter = store.x_read_meter().await.unwrap();
         assert_eq!((meter.total, meter.scheduled), (1, 0));

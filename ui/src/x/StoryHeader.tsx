@@ -2,8 +2,12 @@ import type { ReactNode } from "react";
 
 import { relativeTime } from "../format";
 
+/** Build-in-public episodes have no page; their story link is only an id. */
+export const isEpisodeUrl = (url: string | null | undefined) => Boolean(url?.startsWith("backlog://"));
+
 /** The host of a link, or null when it is not one. */
 export function hostOf(url: string | null): string | null {
+  if (isEpisodeUrl(url)) return "build in public";
   try {
     return url ? new URL(url).hostname.replace(/^www\./, "") : null;
   } catch {
@@ -20,7 +24,7 @@ export function StoryHeader({ title, url, at, lead, action }: Props) {
   return (
     <div className="story-header">
       {lead && <span className="mono story-lead">{lead}</span>}
-      {url ? (
+      {url && !isEpisodeUrl(url) ? (
         <a className="link story-title" href={url} target="_blank" rel="noreferrer" title={headline}>{headline}</a>
       ) : (
         <span className="story-title">{headline}</span>

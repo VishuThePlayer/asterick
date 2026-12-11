@@ -11,6 +11,7 @@ use crate::context::{self, Budget};
 use crate::model::{
     ChatEvent, ChatRequest, FinishReason, Lane, Message, ModelClient, ModelError, Source,
 };
+use crate::prompt::Prompt;
 use crate::store::{SessionId, Store, StoreError};
 use crate::tools::{Dispatched, ToolRegistry};
 
@@ -81,7 +82,7 @@ pub struct Agent {
     pub model: Arc<dyn ModelClient>,
     pub tools: ToolRegistry,
     pub store: Store,
-    pub system_prompt: String,
+    pub prompt: Prompt,
     pub budget: Budget,
     pub max_steps: u32,
 }
@@ -116,7 +117,7 @@ impl Agent {
         generated: &mut Generated,
     ) -> Result<Step, AgentError> {
         let log = self.store.session_messages(session).await?;
-        let messages = context::render_with_note(&self.system_prompt, &log, note, self.budget);
+        let messages = context::render_with_note(&self.prompt.render(), &log, note, self.budget);
         let specs = self.tools.specs();
         let request = ChatRequest {
             messages: &messages,
@@ -223,6 +224,7 @@ mod tests {
 
     use super::*;
     use crate::model::{ChatStream, ToolCall, ToolSpec};
+    use crate::skills::SkillLibrary;
     use crate::tools::{Tool, ToolError, ToolOutput};
 
     /// Replays one scripted response per request.
@@ -279,7 +281,7 @@ mod tests {
             model: Arc::new(Scripted(Mutex::new(script))),
             tools,
             store,
-            system_prompt: "be brief".into(),
+            prompt: Prompt::new("be brief".into(), Arc::new(SkillLibrary::empty()), None),
             budget: Budget {
                 window: 4_000,
                 output: 500,

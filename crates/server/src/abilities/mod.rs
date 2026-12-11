@@ -1,0 +1,396 @@
+//! The abilities the server mounts, and the agents built from them. Every agent is made here:
+//! the core tools, plus the tools its ability brings.
+
+mod jobs;
+mod x;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::bail;
+use asterick_core::ability::{Ability, Audience, Harness};
+use asterick_core::agent::Agent;
+use asterick_core::bridge::BridgeClient;
+use asterick_core::context::Budget;
+use asterick_core::engine::authors::Schedule;
+use asterick_core::model::ModelClient;
+use asterick_core::prompt::Prompt;
+use asterick_core::skills::{SkillLibrary, SkillRoot};
+use asterick_core::store::{OwnHandle, Store, StoreError};
+use asterick_core::tools::{
+    ProjectActivity, ProjectsList, ReadSkill, ReadWebPage, Tool, ToolRegistry, WebSearch,
+};
+use tokio::sync::Notify;
+
+use crate::config::Config;
+
+use jobs::JobsAbility;
+use x::XAbility;
+
+struct Claim {
+    ability: Arc<dyn Ability>,
+    session_kind: Option<&'static str>,
+    agent: Option<Arc<Agent>>,
+}
+
+pub struct Abilities {
+    harness: Harness,
+    chat: Arc<Agent>,
+    mounted: Vec<Claim>,
+}
+
+/// What the abilities are built on.
+pub struct Services {
+    pub model: Arc<dyn ModelClient>,
+    pub store: Store,
+    pub bridge: BridgeClient,
+    pub http: reqwest::Client,
+}
+
+/// The abilities the configuration enables, with what the server needs besides them.
+pub struct Mounted {
+    pub abilities: Arc<Abilities>,
+    pub skills: Arc<SkillLibrary>,
+    /// Wakes the checker that looks for posts the user sent to X.
+    pub checker: Arc<Notify>,
+}
+
+/// Builds every enabled ability, the skill library they share and the agents on top of them.
+pub fn mount(
+    config: &Config,
+    handle: &OwnHandle,
+    schedule: Schedule,
+    services: Services,
+) -> anyhow::Result<Mounted> {
+    let x = XAbility::new(config, handle.clone(), schedule)?;
+    let checker = x.checker();
+    let mut enabled: Vec<Arc<dyn Ability>> = Vec::new();
+    if config.abilities.includes("x") {
+        enabled.push(Arc::new(x));
+    }
+    if config.abilities.includes("jobs") {
+        enabled.push(Arc::new(JobsAbility::new(config.jobs.skills_dir.clone())));
+    }
+    let skills = Arc::new(SkillLibrary::open(skill_roots(
+        &config.skills.dir,
+        &enabled,
+    )));
+    let harness = Harness {
+        model: services.model,
+        store: services.store,
+        bridge: services.bridge,
+        http: services.http,
+        skills: Arc::clone(&skills),
+        budget: Budget {
+            window: config.model.window,
+            output: config.model.output,
+        },
+        max_steps: config.model.max_steps,
+    };
+    let abilities = Abilities::build(harness, config.system_prompt.clone(), enabled)?;
+    Ok(Mounted {
+        abilities: Arc::new(abilities),
+        skills,
+        checker,
+    })
+}
+
+/// The skill folders: the repository's own, then each ability's.
+pub fn skill_roots(core_dir: &Path, abilities: &[Arc<dyn Ability>]) -> Vec<SkillRoot> {
+    let mut roots = vec![SkillRoot {
+        dir: core_dir.to_path_buf(),
+        ability: "core",
+        flat_only: false,
+    }];
+    roots.extend(abilities.iter().filter_map(|ability| {
+        let manifest = ability.manifest();
+        manifest.skill_root.map(|dir| SkillRoot {
+            dir,
+            ability: manifest.id,
+            // The job engine reads its folder flat, so a folder skill there would be invisible to it.
+            flat_only: true,
+        })
+    }));
+    roots
+}
+
+impl Abilities {
+    /// A duplicate tool name in one agent fails start-up.
+    pub fn build(
+        harness: Harness,
+        chat_prompt: String,
+        abilities: Vec<Arc<dyn Ability>>,
+    ) -> anyhow::Result<Self> {
+        let tools: Vec<_> = abilities
+            .iter()
+            .map(|ability| ability.tools(&harness))
+            .collect();
+
+        let chat_tools = tools
+            .iter()
+            .flatten()
+            .filter(|(audience, _)| *audience != Audience::Workspace)
+            .map(|(_, tool)| Arc::clone(tool));
+        let chat = agent(&harness, chat_prompt, None, chat_tools)?;
+
+        let mut mounted = Vec::new();
+        for (ability, tools) in abilities.into_iter().zip(&tools) {
+            let manifest = ability.manifest();
+            let agent = ability
+                .prompt()
+                .map(|prompt| {
+                    let own_tools = tools
+                        .iter()
+                        .filter(|(audience, _)| *audience != Audience::Chat)
+                        .map(|(_, tool)| Arc::clone(tool));
+                    agent(&harness, prompt, Some(manifest.id), own_tools)
+                })
+                .transpose()?;
+            mounted.push(Claim {
+                session_kind: manifest.session_kind,
+                ability,
+                agent,
+            });
+        }
+        Ok(Self {
+            harness,
+            chat,
+            mounted,
+        })
+    }
+
+    pub fn chat(&self) -> &Arc<Agent> {
+        &self.chat
+    }
+
+    /// The agent for a session kind: an ability's when one claims it, otherwise the chat's.
+    pub fn for_kind(&self, kind: &str) -> &Arc<Agent> {
+        self.claimed(kind)
+            .and_then(|mounted| mounted.agent.as_ref())
+            .unwrap_or(&self.chat)
+    }
+
+    /// The note sent last in a run: the ability's brief, then the Now building line.
+    pub async fn note(&self, kind: &str) -> Result<String, StoreError> {
+        let mut parts = Vec::new();
+        if let Some(mounted) = self.claimed(kind) {
+            parts.push(mounted.ability.brief(&self.harness).await?);
+        }
+        let store = &self.harness.store;
+        let never = store.never_mention().await?;
+        if let Some(note) = store
+            .now_building()
+            .await?
+            .filter(|note| never.find(note).is_none())
+        {
+            parts.push(format!("Now building: {note}"));
+        }
+        parts.retain(|part| !part.is_empty());
+        Ok(parts.join("\n"))
+    }
+
+    pub fn spawn_loops(&self) {
+        for mounted in &self.mounted {
+            for background in mounted.ability.loops(&self.harness) {
+                tracing::debug!(name = background.name, "starting loop");
+                tokio::spawn(background.run);
+            }
+        }
+    }
+
+    fn claimed(&self, kind: &str) -> Option<&Claim> {
+        self.mounted
+            .iter()
+            .find(|mounted| mounted.session_kind == Some(kind))
+    }
+}
+
+/// An agent with the core tools and `own` ones.
+fn agent(
+    harness: &Harness,
+    prompt: String,
+    ability: Option<&'static str>,
+    own: impl Iterator<Item = Arc<dyn Tool>>,
+) -> anyhow::Result<Arc<Agent>> {
+    let core: [Arc<dyn Tool>; 5] = [
+        Arc::new(WebSearch::new(harness.bridge.clone())),
+        Arc::new(ReadWebPage::new(harness.bridge.clone())),
+        Arc::new(ReadSkill::new(harness.skills.clone(), ability)),
+        Arc::new(ProjectsList::new(harness.store.clone())),
+        Arc::new(ProjectActivity::new(harness.store.clone())),
+    ];
+    let mut registry = ToolRegistry::default();
+    let mut names = BTreeSet::new();
+    for tool in core.into_iter().chain(own) {
+        let name = tool.spec().name;
+        if !names.insert(name) {
+            bail!("two tools are named {name}");
+        }
+        registry.register(tool);
+    }
+    Ok(Arc::new(Agent {
+        model: harness.model.clone(),
+        tools: registry,
+        store: harness.store.clone(),
+        prompt: Prompt::new(prompt, Arc::clone(&harness.skills), ability),
+        budget: harness.budget,
+        max_steps: harness.max_steps,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use asterick_core::bridge::BridgeClient;
+    use asterick_core::context::{Budget, estimate_chars};
+    use asterick_core::engine::authors::Schedule;
+    use asterick_core::model::{ChatRequest, ChatStream, ModelClient, ModelError};
+    use asterick_core::skills::SkillLibrary;
+    use asterick_core::store::{OwnHandle, Store};
+    use async_trait::async_trait;
+    use chrono::{FixedOffset, NaiveTime, TimeDelta};
+
+    use super::*;
+
+    struct NoModel;
+
+    #[async_trait]
+    impl ModelClient for NoModel {
+        async fn chat(&self, _request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            Err(ModelError::Status {
+                status: 500,
+                body: "no model in tests".into(),
+            })
+        }
+    }
+
+    /// The real configuration, prompts and skill folders, with a model that never answers.
+    fn built() -> (Abilities, Store) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = Config::load(&root.join("asterick.toml")).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let handle = OwnHandle::from(config.x.handle.as_str());
+        let schedule = Schedule {
+            cadence: TimeDelta::minutes(90),
+            opens: NaiveTime::MIN,
+            closes: NaiveTime::MIN,
+            zone: FixedOffset::east_opt(0).unwrap(),
+        };
+        let abilities: Vec<Arc<dyn Ability>> = vec![
+            Arc::new(XAbility::new(&config, handle, schedule).unwrap()),
+            Arc::new(JobsAbility::new(root.join("jobs/skills"))),
+        ];
+        let http = reqwest::Client::new();
+        let harness = Harness {
+            model: Arc::new(NoModel),
+            store: store.clone(),
+            bridge: BridgeClient::new(http.clone(), "http://127.0.0.1:9/v1/comma/call"),
+            http,
+            skills: Arc::new(SkillLibrary::open(skill_roots(
+                &root.join("skills"),
+                &abilities,
+            ))),
+            budget: Budget {
+                window: config.model.window,
+                output: config.model.output,
+            },
+            max_steps: config.model.max_steps,
+        };
+        let built = Abilities::build(harness, config.system_prompt, abilities).unwrap();
+        (built, store)
+    }
+
+    fn tool_names(agent: &Agent) -> Vec<&'static str> {
+        agent.tools.specs().iter().map(|spec| spec.name).collect()
+    }
+
+    #[tokio::test]
+    async fn every_agent_has_today_s_tools_and_the_new_core_ones() {
+        let (abilities, _) = built();
+        assert_eq!(
+            tool_names(abilities.chat()),
+            [
+                "project_activity",
+                "projects_list",
+                "read_skill",
+                "read_web_page",
+                "save_draft",
+                "web_search",
+                "x_read_timeline",
+            ]
+        );
+        assert_eq!(
+            tool_names(abilities.for_kind("x_manager")),
+            [
+                "project_activity",
+                "projects_list",
+                "read_skill",
+                "read_web_page",
+                "web_search",
+                "x_draft_story",
+                "x_drafts",
+                "x_news_top",
+                "x_post_stats",
+                "x_read_timeline",
+                "x_remember_rule",
+            ]
+        );
+        assert!(Arc::ptr_eq(abilities.for_kind("chat"), abilities.chat()));
+    }
+
+    #[tokio::test]
+    async fn the_x_manager_prompt_begins_with_its_own_text_and_lists_its_skills() {
+        let (abilities, _) = built();
+        let prompt = abilities.for_kind("x_manager").prompt.render();
+        assert!(prompt.starts_with(asterick_core::xlab::X_MANAGER_PROMPT));
+        assert!(prompt.contains("- build-in-public:"));
+        assert!(!prompt.contains("greenhouse-apply"));
+    }
+
+    #[tokio::test]
+    async fn chat_lists_every_skill_in_at_most_twelve_lines() {
+        let (abilities, _) = built();
+        let prompt = abilities.chat().prompt.render();
+        let skills = prompt.lines().filter(|line| line.starts_with("- ")).count();
+        assert_eq!(skills, 12, "{prompt}");
+        assert!(prompt.contains("- greenhouse-apply:"));
+    }
+
+    /// What every request carries before the conversation: prompt, tool specs and the note.
+    #[tokio::test]
+    async fn the_fixed_cost_of_every_agent_stays_under_2500_tokens() {
+        let (abilities, store) = built();
+        store.set_now_building(&"x".repeat(200)).await.unwrap();
+        for kind in ["chat", "x_manager"] {
+            let agent = abilities.for_kind(kind);
+            let specs = serde_json::to_string(&agent.tools.specs()).unwrap();
+            let note = abilities.note(kind).await.unwrap();
+            let chars = agent.prompt.render().chars().count() + specs.len() + note.chars().count();
+            let tokens = estimate_chars(chars);
+            assert!(
+                tokens <= 2_500,
+                "{kind} costs {tokens} tokens before the conversation"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_tool_name_fails_start_up() {
+        let store = Store::open_in_memory().unwrap();
+        let http = reqwest::Client::new();
+        let harness = Harness {
+            model: Arc::new(NoModel),
+            store: store.clone(),
+            bridge: BridgeClient::new(http.clone(), "http://127.0.0.1:9/v1/comma/call"),
+            http,
+            skills: Arc::new(SkillLibrary::empty()),
+            budget: Budget {
+                window: 1_000,
+                output: 100,
+            },
+            max_steps: 1,
+        };
+        let twice = [Arc::new(ProjectsList::new(store)) as Arc<dyn Tool>];
+        assert!(agent(&harness, String::new(), None, twice.into_iter()).is_err());
+    }
+}
