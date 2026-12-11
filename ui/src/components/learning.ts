@@ -31,8 +31,10 @@ export function outcomeText(run: SyncRun, status: SyncStatus): string {
 /** Why nothing was reviewed. */
 export function waitingText(status: SyncStatus): string {
   const needed = status.min_events - status.pending;
-  if (status.pending === 0) return "Nothing new since the last review";
-  return needed > 0 ? `Needs ${plural(needed, "more decision")}` : `${plural(status.pending, "decision")} ready to review`;
+  if (status.pending === 0) return "Nothing new since the last review; reviews after 10 approvals, edits, discards or posts";
+  return needed > 0
+    ? `${status.pending} of ${status.min_events} draft choices since the last review; it reviews at ${status.min_events}`
+    : `${plural(status.pending, "draft choice")} ready to review`;
 }
 
 // When the user last pressed "Learn now", so the toast fires for their run and not for automatic ones.
