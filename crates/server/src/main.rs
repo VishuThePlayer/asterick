@@ -99,9 +99,10 @@ async fn main() -> anyhow::Result<()> {
     // work; Gemini and Groq take what the privacy rule allows when the routes say so.
     let keys = config.provider_keys();
     tracing::info!(
-        gemini = keys.gemini.is_some(),
-        groq = keys.groq.is_some(),
-        "cloud providers with a key"
+        gemini = keys.gemini.len(),
+        groq = keys.groq.len(),
+        openrouter = keys.openrouter.len(),
+        "cloud API keys set"
     );
     let provider_routes = config
         .routing

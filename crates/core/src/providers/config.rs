@@ -15,8 +15,10 @@ pub enum Provider {
     Glm,
     Gemini,
     Groq,
-    /// Relay on this machine: one endpoint in front of Gemini, Groq, Claude and more. Its model is
-    /// a Relay route or target, so it is treated as cloud.
+    /// `OpenRouter`'s free models, through its OpenAI-compatible API.
+    OpenRouter,
+    /// Relay on this machine, which now fronts Claude only (`relay:claude:<haiku|sonnet|opus>`).
+    /// Treated as cloud.
     Relay,
 }
 
@@ -27,6 +29,7 @@ impl Provider {
             Self::Glm => "glm",
             Self::Gemini => "gemini",
             Self::Groq => "groq",
+            Self::OpenRouter => "openrouter",
             Self::Relay => "relay",
         }
     }
@@ -37,7 +40,8 @@ impl Provider {
     }
 }
 
-/// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>` or `relay:<route or target>`.
+/// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>`, `openrouter:<model>` or
+/// `relay:claude:<haiku|sonnet|opus>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HopSpec {
     pub provider: Provider,
@@ -48,12 +52,12 @@ pub struct HopSpec {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RoutingError {
     #[error(
-        "{0:?} is not a provider step; write glm, gemini:<model>, groq:<model> or relay:<route>"
+        "{0:?} is not a provider step; write glm, gemini:<model>, groq:<model>, openrouter:<model> or relay:<target>"
     )]
     BadStep(String),
     #[error("{task:?} work is private, so its route may only be [\"glm\"], not {step:?}")]
     PrivateOnCloud { task: Purpose, step: String },
-    #[error("{task:?} needs a Gemini model, not {step:?}")]
+    #[error("{task:?} needs a model that reads pictures or makes vectors, not {step:?}")]
     GeminiOnly { task: Purpose, step: String },
     #[error("the route for {0:?} is empty")]
     Empty(Purpose),
@@ -73,6 +77,7 @@ impl FromStr for HopSpec {
                 let provider = match name {
                     "gemini" => Provider::Gemini,
                     "groq" => Provider::Groq,
+                    "openrouter" => Provider::OpenRouter,
                     "relay" => Provider::Relay,
                     _ => return Err(bad()),
                 };
@@ -99,13 +104,28 @@ pub struct Limit {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CloudConfig {
-    /// The environment variable that holds the API key.
+    /// The environment variables that hold API keys, one key each. Every key has the limits below
+    /// to itself, so more keys are more quota.
+    pub key_envs: Vec<String>,
+    /// The old way of naming a single key; the same as a `key_envs` of one.
     pub key_env: String,
     pub base_url: String,
     /// How long a call may take before the next provider is tried.
     pub timeout_seconds: u64,
     /// Per model.
     pub limits: HashMap<String, Limit>,
+}
+
+impl CloudConfig {
+    /// The variables to read keys from: `key_envs`, or the single `key_env` if that is all there is.
+    #[must_use]
+    pub fn envs(&self) -> Vec<String> {
+        if self.key_envs.is_empty() && !self.key_env.is_empty() {
+            vec![self.key_env.clone()]
+        } else {
+            self.key_envs.clone()
+        }
+    }
 }
 
 /// Relay, the local endpoint that holds the keys itself: no key here, only where it is and who
@@ -135,6 +155,7 @@ impl Default for RelayConfig {
 pub struct ProvidersConfig {
     pub gemini: CloudConfig,
     pub groq: CloudConfig,
+    pub openrouter: CloudConfig,
     pub relay: RelayConfig,
     pub privacy: PrivacyConfig,
 }
@@ -155,6 +176,10 @@ pub struct PrivacyConfig {
     pub learning_to_cloud: bool,
 }
 
+fn envs(names: &[&str]) -> Vec<String> {
+    names.iter().map(|&name| name.to_owned()).collect()
+}
+
 fn limits(rows: &[(&str, u32, u32, u32)]) -> HashMap<String, Limit> {
     rows.iter()
         .map(|&(model, rpm, tpm, rpd)| (model.to_owned(), Limit { rpm, tpm, rpd }))
@@ -165,7 +190,8 @@ impl Default for ProvidersConfig {
     fn default() -> Self {
         Self {
             gemini: CloudConfig {
-                key_env: "GEMINI_API_KEY".into(),
+                key_envs: envs(&["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]),
+                key_env: String::new(),
                 base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
                 timeout_seconds: 60,
                 limits: limits(&[
@@ -178,13 +204,24 @@ impl Default for ProvidersConfig {
             privacy: PrivacyConfig::default(),
             relay: RelayConfig::default(),
             groq: CloudConfig {
-                key_env: "GROQ_API_KEY".into(),
+                key_envs: envs(&["GROQ_API_KEY"]),
+                key_env: String::new(),
                 base_url: "https://api.groq.com/openai/v1".into(),
                 timeout_seconds: 30,
                 limits: limits(&[
                     ("openai/gpt-oss-120b", 20, 6_000, 500),
                     ("qwen/qwen3.8-27b", 20, 6_000, 500),
                     ("openai/gpt-oss-20b", 20, 6_000, 500),
+                ]),
+            },
+            openrouter: CloudConfig {
+                key_envs: envs(&["OPENROUTER_API_KEY"]),
+                key_env: String::new(),
+                base_url: "https://openrouter.ai/api/v1".into(),
+                timeout_seconds: 60,
+                limits: limits(&[
+                    ("nvidia/nemotron-3-ultra-550b-a55b:free", 15, 0, 45),
+                    ("nvidia/nemotron-3.5-super-vl:free", 15, 0, 45),
                 ]),
             },
         }
@@ -194,6 +231,7 @@ impl Default for ProvidersConfig {
 impl Default for CloudConfig {
     fn default() -> Self {
         Self {
+            key_envs: Vec::new(),
             key_env: String::new(),
             base_url: String::new(),
             timeout_seconds: 60,
@@ -209,6 +247,7 @@ impl ProvidersConfig {
             Provider::Glm | Provider::Relay => None,
             Provider::Gemini => Some(&self.gemini),
             Provider::Groq => Some(&self.groq),
+            Provider::OpenRouter => Some(&self.openrouter),
         }
     }
 }
@@ -219,14 +258,21 @@ impl ProvidersConfig {
 #[serde(transparent)]
 pub struct RoutingConfig(HashMap<Purpose, Vec<String>>);
 
-const REPLY_ROUTE: [&str; 3] = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"];
+const NEMOTRON: &str = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free";
+/// The free cloud models first, the local model last.
+const REPLY_ROUTE: [&str; 4] = [
+    "gemini:gemini-3.5-flash-lite",
+    "groq:openai/gpt-oss-120b",
+    NEMOTRON,
+    "glm",
+];
 /// Public posts only, so the cloud goes first: it reads better than the local model and the work
-/// is a few calls a day.
+/// is a few calls a day. Claude comes after the free models, since it shares the user's plan.
 const STUDY_ROUTE: [&str; 4] = [
     "gemini:gemini-3.5-flash",
-    "gemini:gemini-3.5-flash-lite",
+    NEMOTRON,
+    "relay:claude:sonnet",
     "glm",
-    "groq:openai/gpt-oss-120b",
 ];
 
 impl RoutingConfig {
@@ -246,7 +292,7 @@ impl RoutingConfig {
             Purpose::Vision => &[
                 "gemini:gemini-3.5-flash-lite",
                 "gemini:gemini-3.5-flash",
-                "gemini:gemini-3.1-flash-lite",
+                "openrouter:nvidia/nemotron-3.5-super-vl:free",
             ],
             Purpose::Embed => &["gemini:gemini-embedding-2"],
             Purpose::Scene => &["gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"],
@@ -292,10 +338,14 @@ impl RoutingConfig {
                                 step: step.clone(),
                             });
                         }
-                        let sees_images =
-                            task == Purpose::Vision && hop.provider == Provider::Relay;
-                        let sees = matches!(task, Purpose::Vision | Purpose::Embed);
-                        if sees && hop.provider != Provider::Gemini && !sees_images {
+                        let can_see = match task {
+                            Purpose::Vision => {
+                                !matches!(hop.provider, Provider::Glm | Provider::Groq)
+                            }
+                            Purpose::Embed => hop.provider == Provider::Gemini,
+                            _ => true,
+                        };
+                        if !can_see {
                             return Err(RoutingError::GeminiOnly {
                                 task,
                                 step: step.clone(),
@@ -312,7 +362,21 @@ impl RoutingConfig {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn one_key_env_is_the_same_as_a_list_of_one() {
+        let old: CloudConfig = serde_json::from_value(json!({ "key_env": "OLD_KEY" })).unwrap();
+        assert_eq!(old.envs(), ["OLD_KEY"]);
+        let list: CloudConfig = serde_json::from_value(json!({ "key_envs": ["A", "B"] })).unwrap();
+        assert_eq!(list.envs(), ["A", "B"]);
+        assert_eq!(
+            ProvidersConfig::default().gemini.envs(),
+            ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]
+        );
+    }
 
     fn routing(toml_like: &[(Purpose, &[&str])]) -> RoutingConfig {
         RoutingConfig(
@@ -330,6 +394,11 @@ mod tests {
         assert_eq!(hop.model, "gemini-3.5-flash");
         let groq: HopSpec = "groq:openai/gpt-oss-120b".parse().unwrap();
         assert_eq!(groq.model, "openai/gpt-oss-120b");
+        let free: HopSpec = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"
+            .parse()
+            .unwrap();
+        assert_eq!(free.provider, Provider::OpenRouter);
+        assert_eq!(free.model, "nvidia/nemotron-3-ultra-550b-a55b:free");
         assert_eq!("glm".parse::<HopSpec>().unwrap().provider, Provider::Glm);
         for bad in [
             "gemini",
@@ -384,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_routes_keep_private_work_local_and_put_gemini_before_groq() {
+    fn the_default_routes_keep_private_work_local_and_put_the_free_cloud_before_claude_and_glm() {
         let routes = RoutingConfig::default().resolve().unwrap();
         for task in [
             Purpose::Chat,
@@ -403,14 +472,30 @@ mod tests {
             .iter()
             .map(|hop| hop.provider)
             .collect();
-        assert_eq!(reply, [Provider::Glm, Provider::Gemini, Provider::Groq]);
+        assert_eq!(
+            reply,
+            [
+                Provider::Gemini,
+                Provider::Groq,
+                Provider::OpenRouter,
+                Provider::Glm
+            ]
+        );
         let mut study: Vec<_> = routes[&Purpose::Study]
             .iter()
             .map(|hop| hop.provider)
             .collect();
-        // Gemini first, in two models, then the local model, then Groq.
+        // The free models, then Claude through Relay, then the local model.
         study.dedup();
-        assert_eq!(study, [Provider::Gemini, Provider::Glm, Provider::Groq]);
+        assert_eq!(
+            study,
+            [
+                Provider::Gemini,
+                Provider::OpenRouter,
+                Provider::Relay,
+                Provider::Glm
+            ]
+        );
         assert_eq!(routes[&Purpose::Vision].len(), 3);
     }
 
@@ -468,7 +553,20 @@ mod tests {
     }
 
     #[test]
-    fn pictures_and_vectors_need_gemini() {
+    fn pictures_and_vectors_need_a_model_that_has_them() {
+        assert!(
+            routing(&[(
+                Purpose::Vision,
+                &["openrouter:nvidia/nemotron-3.5-super-vl:free"]
+            )])
+            .resolve()
+            .is_ok()
+        );
+        assert!(
+            routing(&[(Purpose::Embed, &["openrouter:x"])])
+                .resolve()
+                .is_err()
+        );
         assert!(matches!(
             routing(&[(Purpose::Vision, &["groq:openai/gpt-oss-120b"])]).resolve(),
             Err(RoutingError::GeminiOnly { .. })

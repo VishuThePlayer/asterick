@@ -54,7 +54,7 @@ pub use projects::{
     Commit, EPISODE_URL_PREFIX, EpisodeProgress, MAX_NOTE_CHARS, NeverTerm, NewProject, Project,
     ProjectPatch,
 };
-pub use providers::{ModelTotals, NewCall, Outcome, TaskTotals, Window};
+pub use providers::{KeyTotals, ModelTotals, NewCall, Outcome, TaskTotals, Window};
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, Verdict};
 pub use report::{DraftOutcome, KindReport, Report};
