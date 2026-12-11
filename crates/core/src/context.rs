@@ -50,7 +50,7 @@ pub fn render(system: &str, log: &[Message], budget: Budget) -> Vec<Message> {
     let system = Message::System {
         content: system.to_owned(),
     };
-    let log = stub_old_tool_results(log);
+    let log = stub_old_tool_results(&close_interrupted_calls(log));
     let units = exchanges(&log);
 
     let Some((first, rest)) = units.split_first() else {
@@ -90,6 +90,42 @@ pub fn render(system: &str, log: &[Message], budget: Budget) -> Vec<Message> {
 
 fn cost(messages: &[Message]) -> u32 {
     messages.iter().map(estimate_tokens).sum()
+}
+
+/// What a tool call says when its run stopped (a crash, a restart) before it answered.
+const INTERRUPTED: &str = "Not done: this call was interrupted before it returned. Nothing it would have \
+                           produced exists; run it again if it is still wanted.";
+
+/// Gives every tool call without a result a stand-in one. Without it the model reads its own
+/// promise ("I'll draft it") as done, and some providers reject a call with no answer.
+fn close_interrupted_calls(log: &[Message]) -> Vec<Message> {
+    let mut out = Vec::with_capacity(log.len());
+    let mut index = 0;
+    while index < log.len() {
+        let message = &log[index];
+        out.push(message.clone());
+        index += 1;
+        let Message::Assistant { tool_calls, .. } = message else {
+            continue;
+        };
+        let mut answered = Vec::new();
+        while let Some(Message::Tool { tool_call_id, .. }) = log.get(index) {
+            answered.push(tool_call_id.as_str());
+            out.push(log[index].clone());
+            index += 1;
+        }
+        out.extend(
+            tool_calls
+                .iter()
+                .filter(|call| !answered.contains(&call.id.as_str()))
+                .map(|call| Message::Tool {
+                    tool_call_id: call.id.clone(),
+                    content: INTERRUPTED.to_owned(),
+                    sources: Vec::new(),
+                }),
+        );
+    }
+    out
 }
 
 fn stub_old_tool_results(log: &[Message]) -> Vec<Message> {
@@ -178,6 +214,19 @@ mod tests {
             content: text.into(),
             sources: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_unanswered_call_reads_as_interrupted() {
+        let log = vec![user("draft it"), calling("c1"), user("so?")];
+        let budget = Budget {
+            window: 4_000,
+            output: 400,
+        };
+        let rendered = render("system", &log, budget);
+        assert_eq!(rendered[2], calling("c1"));
+        assert_eq!(rendered[3], result("c1", INTERRUPTED));
+        assert_eq!(rendered[4], user("so?"));
     }
 
     #[test]
