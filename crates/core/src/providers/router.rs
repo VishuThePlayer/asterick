@@ -2,10 +2,13 @@
 //! on to the next when one fails or is full.
 //!
 //! The local model sits behind the GPU gate and keeps waiting in its lanes. A cloud provider
-//! never touches the gate: it has its own limits, counted in the ledger, and its own timeout.
+//! never touches the gate: it has its own limits, counted in the ledger per key, and its own
+//! timeout. A provider with several keys tries them least recently used first, and leaves a key
+//! alone when the provider refuses it (see [`super::keys`]).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -17,24 +20,20 @@ use super::config::{HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, Re
 use super::day;
 use super::gemini::{GeminiClient, GeminiModel, Generated};
 use super::guard;
+use super::keys::{Key, KeyBook, Keys, hold_for};
+use super::openrouter::OpenRouterClient;
 use super::relay::RelayClient;
 use crate::model::{
     ChatEvent, ChatRequest, ChatStream, Image, Message, ModelClient, ModelError, OpenAiClient,
     Purpose,
 };
-use crate::store::{ModelTotals, NewCall, Outcome, Store, StoreError, TaskTotals, Window};
+use crate::store::{
+    KeyTotals, ModelTotals, NewCall, Outcome, Store, StoreError, TaskTotals, Window,
+};
 
 /// After a 429 a model is left alone this long, whatever the counters say.
 const RATE_LIMIT_COOLDOWN: TimeDelta = TimeDelta::seconds(60);
 const DESCRIBE_TOKENS: u32 = 400;
-
-/// The API keys, read from the environment by whoever starts the program. A provider without one
-/// is skipped on every route.
-#[derive(Default)]
-pub struct Keys {
-    pub gemini: Option<String>,
-    pub groq: Option<String>,
-}
 
 pub struct Setup<'a> {
     pub http: reqwest::Client,
@@ -47,12 +46,22 @@ pub struct Setup<'a> {
     pub keys: Keys,
 }
 
+/// One way to reach a model: one API key, or the local model or Relay, which have none.
+#[derive(Clone)]
+struct Slot {
+    /// The name of the key's environment variable; empty when there is no key.
+    key: String,
+    client: Arc<dyn ModelClient>,
+    /// Set for a Gemini key, whose pictures and vectors do not go through `client`.
+    gemini: Option<Arc<GeminiClient>>,
+}
+
 /// One model at one provider.
 pub struct Hop {
     provider: Provider,
     model: String,
-    /// `None` when the provider has no key.
-    client: Option<Arc<dyn ModelClient>>,
+    /// Empty when the provider has no key.
+    slots: Vec<Slot>,
     /// Set for a Relay hop: the same client, kept so the answer's serving target can be read.
     relay: Option<Arc<RelayClient>>,
     /// `None` for the local model, which is as slow as the GPU is.
@@ -66,7 +75,9 @@ pub struct Router {
     relay: RelayConfig,
     privacy: PrivacyConfig,
     routes: HashMap<Purpose, Vec<Arc<Hop>>>,
-    gemini: Option<Arc<GeminiClient>>,
+    book: Mutex<KeyBook>,
+    /// Every key that is set, by provider and variable name.
+    keys: Vec<(Provider, String)>,
 }
 
 /// Why a hop did not produce an answer.
@@ -100,7 +111,8 @@ fn outcome_of(error: &ModelError) -> Outcome {
     }
 }
 
-/// Whether a model with `limit` can take one more request of about `estimate` tokens.
+/// Whether a model with `limit` can take one more request of about `estimate` tokens, given what
+/// this key has used of it.
 fn has_room(limit: Limit, window: Window, estimate: u32, now: DateTime<Utc>) -> bool {
     let full = |limit: u32, used: i64| limit > 0 && used >= i64::from(limit);
     if window
@@ -121,6 +133,42 @@ fn estimate_tokens(messages: &[Message], max_tokens: u32) -> u32 {
         .saturating_add(max_tokens)
 }
 
+/// The client that reaches `model` at `provider` with one key.
+fn key_slot(
+    http: &reqwest::Client,
+    provider: Provider,
+    base_url: &str,
+    model: &str,
+    key: &Key,
+) -> Slot {
+    let value = key.value.clone();
+    let mut gemini = None;
+    let client: Arc<dyn ModelClient> = match provider {
+        Provider::Gemini => {
+            let shared = Arc::new(GeminiClient::new(http.clone(), base_url, value));
+            gemini = Some(shared.clone());
+            Arc::new(GeminiModel::new(shared, model))
+        }
+        Provider::OpenRouter => {
+            Arc::new(OpenRouterClient::new(http.clone(), base_url, model, value))
+        }
+        _ => {
+            let client = OpenAiClient::new(http.clone(), base_url, model, Some(value));
+            // gpt-oss reasons at length by default, and it is billed.
+            if model.starts_with("openai/gpt-oss") {
+                Arc::new(client.with_reasoning_effort("low"))
+            } else {
+                Arc::new(client)
+            }
+        }
+    };
+    Slot {
+        key: key.env.clone(),
+        client,
+        gemini,
+    }
+}
+
 impl Router {
     #[must_use]
     pub fn new(setup: Setup<'_>) -> Self {
@@ -133,14 +181,6 @@ impl Router {
             routes,
             keys,
         } = setup;
-        let gemini = keys.gemini.map(|key| {
-            Arc::new(GeminiClient::new(
-                http.clone(),
-                &config.gemini.base_url,
-                key,
-            ))
-        });
-        let groq_key = keys.groq;
         let mut made: HashMap<(Provider, String), Arc<Hop>> = HashMap::new();
         let mut hop_for = |spec: &HopSpec| -> Arc<Hop> {
             let model = if spec.provider == Provider::Glm {
@@ -160,29 +200,22 @@ impl Router {
                             &model,
                         ))
                     });
-                    let client: Option<Arc<dyn ModelClient>> = match spec.provider {
-                        Provider::Glm => Some(local.clone()),
-                        Provider::Gemini => gemini.clone().map(|client| {
-                            Arc::new(GeminiModel::new(client, &model)) as Arc<dyn ModelClient>
-                        }),
-                        Provider::Relay => {
-                            relay.clone().map(|client| client as Arc<dyn ModelClient>)
-                        }
-                        Provider::Groq => groq_key.as_ref().zip(cloud).map(|(key, cloud)| {
-                            let client = OpenAiClient::new(
-                                http.clone(),
-                                &cloud.base_url,
-                                &model,
-                                Some(key.clone()),
-                            );
-                            // gpt-oss reasons at length by default, and the reasoning is billed.
-                            let client = if model.starts_with("openai/gpt-oss") {
-                                client.with_reasoning_effort("low")
-                            } else {
-                                client
-                            };
-                            Arc::new(client) as Arc<dyn ModelClient>
-                        }),
+                    let base_url = cloud.map_or("", |cloud| cloud.base_url.as_str());
+                    let keyless = |client: Arc<dyn ModelClient>| {
+                        vec![Slot {
+                            key: String::new(),
+                            client,
+                            gemini: None,
+                        }]
+                    };
+                    let slots = match spec.provider {
+                        Provider::Glm => keyless(local.clone()),
+                        Provider::Relay => relay.iter().flat_map(|r| keyless(r.clone())).collect(),
+                        provider => keys
+                            .of(provider)
+                            .iter()
+                            .map(|key| key_slot(&http, provider, base_url, &model, key))
+                            .collect(),
                     };
                     Arc::new(Hop {
                         provider: spec.provider,
@@ -197,7 +230,7 @@ impl Router {
                             _ => cloud.map(|cloud| Duration::from_secs(cloud.timeout_seconds)),
                         },
                         model: model.clone(),
-                        client,
+                        slots,
                         relay,
                     })
                 });
@@ -207,14 +240,27 @@ impl Router {
             .iter()
             .map(|(task, specs)| (*task, specs.iter().map(&mut hop_for).collect()))
             .collect();
+        let keys = [Provider::Gemini, Provider::Groq, Provider::OpenRouter]
+            .into_iter()
+            .flat_map(|provider| {
+                keys.of(provider)
+                    .iter()
+                    .map(move |key| (provider, key.env.clone()))
+            })
+            .collect();
         Self {
             store,
             http,
             relay: config.relay.clone(),
             privacy: config.privacy,
             routes,
-            gemini,
+            book: Mutex::new(KeyBook::default()),
+            keys,
         }
+    }
+
+    fn book(&self) -> MutexGuard<'_, KeyBook> {
+        self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn route(&self, task: Purpose) -> &[Arc<Hop>] {
@@ -236,16 +282,10 @@ impl Router {
         seen
     }
 
-    /// Why this hop may not take the request, or `None` when it may. A cloud provider is held to
-    /// the privacy rule and to its limits.
-    async fn why_not(
-        &self,
-        hop: &Hop,
-        task: Purpose,
-        messages: &[Message],
-        estimate: u32,
-    ) -> Option<String> {
-        if hop.client.is_none() {
+    /// Why this hop may not take the request, or `None` when it may. A hop needs a key, and a
+    /// cloud provider is held to the privacy rule. Limits are checked per key in [`Self::ready`].
+    async fn refusal(&self, hop: &Hop, task: Purpose, messages: &[Message]) -> Option<String> {
+        if hop.slots.is_empty() {
             return Some(format!("{} has no API key", hop.provider.as_str()));
         }
         if !hop.provider.is_cloud() {
@@ -255,34 +295,107 @@ impl Router {
             Ok(never) => never,
             Err(error) => return Some(format!("cannot read the never-mention list: {error}")),
         };
-        if let Err(refusal) = guard::for_cloud_with(task, messages, &never, self.privacy) {
-            return Some(refusal.to_string());
-        }
+        guard::for_cloud_with(task, messages, &never, self.privacy)
+            .err()
+            .map(|refusal| refusal.to_string())
+    }
+
+    /// The keys that may take a request of about `estimate` tokens now: not being left alone, and
+    /// inside this model's limits for that key. Least recently used first.
+    async fn ready(&self, hop: &Hop, estimate: u32) -> Vec<Slot> {
         let now = Utc::now();
-        let window = self
-            .store
-            .provider_window(
-                hop.provider.as_str().to_owned(),
-                hop.model.clone(),
-                day::day_start(now),
-            )
-            .await;
-        match window {
-            Ok(window) if !has_room(hop.limit, window, estimate, now) => {
-                Some(format!("{} is at its limit", hop.model))
+        let mut ready = Vec::new();
+        for slot in &hop.slots {
+            if !self.book().is_ready(&slot.key, &hop.model, now) {
+                continue;
             }
-            Ok(_) => None,
-            // A broken ledger must not take the providers down with it.
-            Err(error) => {
-                tracing::warn!(%error, "cannot read the provider ledger; not limiting");
-                None
+            let window = self
+                .store
+                .provider_window(
+                    hop.provider.as_str().to_owned(),
+                    hop.model.clone(),
+                    slot.key.clone(),
+                    day::day_start(now),
+                )
+                .await;
+            match window {
+                Ok(window) if !has_room(hop.limit, window, estimate, now) => {}
+                Ok(_) => ready.push(slot.clone()),
+                // A broken ledger must not take the providers down with it.
+                Err(error) => {
+                    tracing::warn!(%error, "cannot read the provider ledger; not limiting");
+                    ready.push(slot.clone());
+                }
             }
         }
+        let book = self.book();
+        ready.sort_by_key(|slot| book.rank(&slot.key));
+        ready
+    }
+
+    /// Runs `call` on each ready key in turn. A key the provider refuses (429, 402, 401, 403) is
+    /// left alone and the next key gets the request; any other failure ends the hop, since another
+    /// key would fail the same way. Every attempt is written to the ledger under its key.
+    async fn with_keys<T, Fut>(
+        &self,
+        hop: &Hop,
+        task: Purpose,
+        estimate: u32,
+        call: impl Fn(Slot) -> Fut,
+    ) -> Result<(T, Option<i64>), Miss>
+    where
+        Fut: Future<Output = Result<T, ModelError>>,
+    {
+        let slots = self.ready(hop, estimate).await;
+        if slots.is_empty() {
+            return Err(Miss::Skipped(format!(
+                "no key of {} is ready for {}",
+                hop.provider.as_str(),
+                hop.model
+            )));
+        }
+        let mut last = None;
+        for slot in slots {
+            self.book().used(&slot.key);
+            let started = Instant::now();
+            let result = match hop.timeout {
+                Some(limit) => tokio::time::timeout(limit, call(slot.clone()))
+                    .await
+                    .unwrap_or(Err(ModelError::Timeout(limit.as_secs()))),
+                None => call(slot.clone()).await,
+            };
+            let outcome = result.as_ref().map_or_else(outcome_of, |_| Outcome::Ok);
+            let id = self.note(hop, &slot.key, task, started, outcome).await;
+            let error = match result {
+                Ok(value) => return Ok((value, id)),
+                Err(error) => error,
+            };
+            let hold = hold_for(&error, hop.provider, Utc::now());
+            match hold.filter(|_| !slot.key.is_empty()) {
+                Some(hold) => {
+                    tracing::warn!(
+                        provider = hop.provider.as_str(),
+                        model = hop.model,
+                        key = slot.key,
+                        ?hold,
+                        "key refused; leaving it alone"
+                    );
+                    self.book().hold(&slot.key, &hop.model, hold);
+                    last = Some(error);
+                }
+                None => return Err(Miss::Failed(error)),
+            }
+        }
+        Err(last.map_or_else(
+            || Miss::Skipped("no key was tried".to_owned()),
+            Miss::Failed,
+        ))
     }
 
     async fn note(
         &self,
         hop: &Hop,
+        key: &str,
         task: Purpose,
         started: Instant,
         outcome: Outcome,
@@ -291,6 +404,7 @@ impl Router {
             provider: hop.provider.as_str(),
             model: hop.model.clone(),
             task: task.as_str(),
+            key: key.to_owned(),
             outcome,
             latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         };
@@ -333,19 +447,9 @@ impl Router {
     }
 
     async fn try_hop(&self, hop: &Hop, request: &ChatRequest<'_>) -> Result<ChatStream, Miss> {
-        let estimate = estimate_tokens(request.messages, request.max_tokens);
-        if let Some(reason) = self
-            .why_not(hop, request.task, request.messages, estimate)
-            .await
-        {
+        if let Some(reason) = self.refusal(hop, request.task, request.messages).await {
             return Err(Miss::Skipped(reason));
         }
-        let Some(client) = &hop.client else {
-            return Err(Miss::Skipped(format!(
-                "{} has no API key",
-                hop.provider.as_str()
-            )));
-        };
         let messages = if hop.provider.is_cloud() {
             let never = self.store.never_mention().await.unwrap_or_default();
             guard::for_cloud_with(request.task, request.messages, &never, self.privacy)
@@ -353,86 +457,66 @@ impl Router {
         } else {
             guard::for_local(request.messages)
         };
-        let sent = ChatRequest {
-            messages: &messages,
-            tools: request.tools,
-            max_tokens: request.max_tokens,
-            json: request.json,
-            lane: request.lane,
-            label: request.label,
-            task: request.task,
-        };
-        let started = Instant::now();
-        let call = async {
-            match &hop.relay {
-                Some(relay) => relay
-                    .chat_served(sent)
-                    .await
-                    .map(|(stream, served)| (stream, Some(served))),
-                None => client.chat(sent).await.map(|stream| (stream, None)),
-            }
-        };
-        let result = match hop.timeout {
-            Some(limit) => tokio::time::timeout(limit, call)
-                .await
-                .unwrap_or(Err(ModelError::Timeout(limit.as_secs()))),
-            None => call.await,
-        };
-        let outcome = result.as_ref().map_or_else(outcome_of, |_| Outcome::Ok);
-        let id = self.note(hop, request.task, started, outcome).await;
-        let result = result.map(|(stream, served)| {
-            if let (Some(id), Some(served)) = (id, served) {
-                self.note_served(id, served);
-            }
-            stream
-        });
-        match result {
-            Ok(stream) => Ok(self.count_tokens(stream, id)),
-            Err(error) => Err(Miss::Failed(error)),
+        let estimate = estimate_tokens(request.messages, request.max_tokens);
+        let (messages, relay) = (&messages, &hop.relay);
+        let ((stream, served), id) = self
+            .with_keys(hop, request.task, estimate, move |slot| async move {
+                let sent = ChatRequest {
+                    messages,
+                    tools: request.tools,
+                    max_tokens: request.max_tokens,
+                    json: request.json,
+                    lane: request.lane,
+                    label: request.label,
+                    task: request.task,
+                };
+                match relay {
+                    Some(relay) => relay
+                        .chat_served(sent)
+                        .await
+                        .map(|(stream, served)| (stream, Some(served))),
+                    None => slot.client.chat(sent).await.map(|stream| (stream, None)),
+                }
+            })
+            .await?;
+        if let (Some(id), Some(served)) = (id, served) {
+            self.note_served(id, served);
         }
+        Ok(self.count_tokens(stream, id))
     }
 
     async fn describe_with(&self, hop: &Hop, image: &Image, prompt: &str) -> Result<String, Miss> {
         let messages = [Message::User {
             content: prompt.to_owned(),
         }];
-        if let Some(reason) = self.why_not(hop, Purpose::Vision, &messages, 1_500).await {
+        if let Some(reason) = self.refusal(hop, Purpose::Vision, &messages).await {
             return Err(Miss::Skipped(reason));
         }
-        let limit = hop.timeout.unwrap_or(Duration::from_secs(60));
-        let started = Instant::now();
-        let (result, served) = if let Some(relay) = &hop.relay {
-            let asked = relay.describe_served(image, prompt, DESCRIBE_TOKENS);
-            let result = tokio::time::timeout(limit, asked)
-                .await
-                .unwrap_or(Err(ModelError::Timeout(limit.as_secs())));
-            match result {
-                Ok((text, served)) => (
-                    Ok(Generated {
-                        text,
-                        usage: None,
-                        cut_off: false,
-                    }),
-                    Some(served),
-                ),
-                Err(error) => (Err(error), None),
-            }
-        } else {
-            let Some(gemini) = &self.gemini else {
-                return Err(Miss::Skipped("gemini has no API key".to_owned()));
-            };
-            let asked = gemini.generate(&hop.model, &messages, DESCRIBE_TOKENS, false, Some(image));
-            let result = tokio::time::timeout(limit, asked)
-                .await
-                .unwrap_or(Err(ModelError::Timeout(limit.as_secs())));
-            (result, None)
-        };
-        let outcome = result.as_ref().map_or_else(outcome_of, |_| Outcome::Ok);
-        let id = self.note(hop, Purpose::Vision, started, outcome).await;
+        let (messages, relay) = (&messages, &hop.relay);
+        let ((reply, served), id) = self
+            .with_keys(hop, Purpose::Vision, 1_500, move |slot| async move {
+                let said = |text| Generated {
+                    text,
+                    usage: None,
+                    cut_off: false,
+                };
+                if let Some(relay) = relay {
+                    let asked = relay.describe_served(image, prompt, DESCRIBE_TOKENS).await;
+                    asked.map(|(text, served)| (said(text), Some(served)))
+                } else if let Some(gemini) = &slot.gemini {
+                    let asked = gemini
+                        .generate(&hop.model, messages, DESCRIBE_TOKENS, false, Some(image))
+                        .await;
+                    asked.map(|reply| (reply, None))
+                } else {
+                    let asked = slot.client.describe(image, prompt).await;
+                    asked.map(|text| (said(text), None))
+                }
+            })
+            .await?;
         if let (Some(id), Some(served)) = (id, served) {
             self.note_served(id, served);
         }
-        let reply = result.map_err(Miss::Failed)?;
         if let (Some(id), Some(usage)) = (id, reply.usage) {
             let _ = self
                 .store
@@ -446,23 +530,29 @@ impl Router {
     pub async fn embed(&self, text: &str) -> Result<Vec<f32>, ModelError> {
         let mut last = None;
         for hop in self.route(Purpose::Embed) {
-            let Some(gemini) = &self.gemini else { break };
             let messages = [Message::User {
                 content: text.to_owned(),
             }];
-            let estimate = estimate_tokens(&messages, 0);
-            if let Some(reason) = self.why_not(hop, Purpose::Embed, &messages, estimate).await {
+            if let Some(reason) = self.refusal(hop, Purpose::Embed, &messages).await {
                 tracing::debug!(model = hop.model, reason, "skipped an embedding model");
                 continue;
             }
-            let started = Instant::now();
-            let result = gemini.embed(&hop.model, text).await;
-            let outcome = result.as_ref().map_or_else(outcome_of, |_| Outcome::Ok);
-            self.note(hop, Purpose::Embed, started, outcome).await;
-            match result {
-                Ok(vector) => return Ok(vector),
-                Err(error) if falls_back(&error) => last = Some(error),
-                Err(error) => return Err(error),
+            let estimate = estimate_tokens(&messages, 0);
+            let asked = self
+                .with_keys(hop, Purpose::Embed, estimate, |slot| async move {
+                    match &slot.gemini {
+                        Some(gemini) => gemini.embed(&hop.model, text).await,
+                        None => Err(ModelError::Unavailable("only Gemini embeds".to_owned())),
+                    }
+                })
+                .await;
+            match asked {
+                Ok((vector, _)) => return Ok(vector),
+                Err(Miss::Skipped(reason)) => {
+                    tracing::debug!(model = hop.model, reason, "skipped an embedding model");
+                }
+                Err(Miss::Failed(error)) if falls_back(&error) => last = Some(error),
+                Err(Miss::Failed(error)) => return Err(error),
             }
         }
         Err(last.unwrap_or_else(|| {
@@ -484,8 +574,20 @@ impl Router {
         })
     }
 
-    /// One Relay route or target asked on its own, whether or not a route names it, with no
-    /// fallback. It keeps to the privacy rule and the ledger like any hop.
+    /// One route step written as in `[routing]`, such as `gemini:gemini-3.5-flash` or
+    /// `relay:claude:haiku`, asked on its own with no fallback. A Relay target need not be on any
+    /// route; any other must be. `None` when the step is not one or its model is on no route.
+    #[must_use]
+    pub fn pinned(self: &Arc<Self>, step: &str) -> Option<Only> {
+        let spec: HopSpec = step.parse().ok()?;
+        match spec.provider {
+            Provider::Relay => Some(self.relay_only(&spec.model)),
+            provider => self.only(provider, &spec.model),
+        }
+    }
+
+    /// One Relay target asked on its own, whether or not a route names it, with no fallback. It
+    /// keeps to the privacy rule and the ledger like any hop.
     #[must_use]
     pub fn relay_only(self: &Arc<Self>, target: &str) -> Only {
         let client = Arc::new(RelayClient::new(
@@ -499,7 +601,11 @@ impl Router {
             hop: Arc::new(Hop {
                 provider: Provider::Relay,
                 model: target.to_owned(),
-                client: Some(client.clone()),
+                slots: vec![Slot {
+                    key: String::new(),
+                    client: client.clone(),
+                    gemini: None,
+                }],
                 relay: Some(client),
                 timeout: Some(Duration::from_secs(self.relay.timeout_seconds)),
                 limit: Limit::default(),
@@ -507,7 +613,8 @@ impl Router {
         }
     }
 
-    /// What the usage tracker shows: every model on a route, with what it did today.
+    /// What the usage tracker shows: every model on a route, with what it did today, and every
+    /// key, with what it did and whether it is being left alone.
     pub async fn usage(&self) -> Result<Usage, StoreError> {
         let now = Utc::now();
         let day_start = day::day_start(now);
@@ -519,6 +626,7 @@ impl Router {
                 .provider_window(
                     hop.provider.as_str().to_owned(),
                     hop.model.clone(),
+                    String::new(),
                     day_start,
                 )
                 .await?;
@@ -529,7 +637,7 @@ impl Router {
                 provider: hop.provider.as_str().to_owned(),
                 model: hop.model.clone(),
                 local: !hop.provider.is_cloud(),
-                key_set: hop.client.is_some(),
+                key_set: !hop.slots.is_empty(),
                 requests: row.map_or(0, |row| row.requests),
                 tokens_in: row.map_or(0, |row| row.tokens_in),
                 tokens_out: row.map_or(0, |row| row.tokens_out),
@@ -540,6 +648,32 @@ impl Router {
                 limit: hop.provider.is_cloud().then_some(hop.limit),
             });
         }
+        let used: Vec<KeyTotals> = self.store.key_totals(day_start).await?;
+        let keys = self
+            .keys
+            .iter()
+            .map(|(provider, key)| {
+                let row = used
+                    .iter()
+                    .find(|row| row.provider == provider.as_str() && row.key == *key);
+                let (cooling, refused) = self.book().status(key, now);
+                KeyUsage {
+                    provider: provider.as_str().to_owned(),
+                    key: key.clone(),
+                    requests: row.map_or(0, |row| row.requests),
+                    tokens_in: row.map_or(0, |row| row.tokens_in),
+                    tokens_out: row.map_or(0, |row| row.tokens_out),
+                    errors: row.map_or(0, |row| row.errors),
+                    cooling: cooling
+                        .into_iter()
+                        .map(|(model, until)| Cooling { model, until })
+                        .collect(),
+                    refused: refused.map(|status| {
+                        format!("the provider answered {status}; the key is out until restart")
+                    }),
+                }
+            })
+            .collect();
         let mut routes: Vec<(Purpose, Vec<String>)> = self
             .routes
             .iter()
@@ -562,6 +696,7 @@ impl Router {
             day_started: day_start,
             resets_at: day::next_reset(now),
             models,
+            keys,
             by_task: self.store.task_totals(day_start).await?,
             routes: routes
                 .into_iter()
@@ -650,6 +785,8 @@ pub struct Usage {
     /// When they reset.
     pub resets_at: DateTime<Utc>,
     pub models: Vec<ModelUsage>,
+    /// Every API key that is set, by the name of its environment variable (never the value).
+    pub keys: Vec<KeyUsage>,
     pub by_task: Vec<TaskTotals>,
     pub routes: Vec<Route>,
 }
@@ -668,8 +805,29 @@ pub struct ModelUsage {
     pub last_rate_limit: Option<DateTime<Utc>>,
     pub avg_latency_ms: Option<i64>,
     pub requests_minute: i64,
-    /// What Asterick holds itself to; absent for the local model.
+    /// What Asterick holds itself to, for each key; absent for the local model.
     pub limit: Option<Limit>,
+}
+
+/// One API key, named by its environment variable.
+#[derive(Debug, Serialize)]
+pub struct KeyUsage {
+    pub provider: String,
+    pub key: String,
+    pub requests: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub errors: i64,
+    /// Models this key is being left alone for, and until when.
+    pub cooling: Vec<Cooling>,
+    /// Set when the provider refused the key itself (401 or 403): it is out until a restart.
+    pub refused: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Cooling {
+    pub model: String,
+    pub until: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize)]
@@ -686,7 +844,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use futures_util::{TryStreamExt, stream};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -741,7 +899,47 @@ mod tests {
         let mut config = ProvidersConfig::default();
         config.gemini.base_url = format!("{}/gemini", server.uri());
         config.groq.base_url = format!("{}/groq", server.uri());
+        config.openrouter.base_url = format!("{}/openrouter", server.uri());
         config
+    }
+
+    fn key(env: &str, value: &str) -> Key {
+        Key {
+            env: env.into(),
+            value: value.into(),
+        }
+    }
+
+    fn steps(list: &[&str]) -> Vec<HopSpec> {
+        list.iter().map(|step| step.parse().unwrap()).collect()
+    }
+
+    /// The default routes, except that replies and quotes try the local model first.
+    fn routes_for(reply: &[&str]) -> HashMap<Purpose, Vec<HopSpec>> {
+        let mut routes = RoutingConfig::default().resolve().unwrap();
+        routes.insert(Purpose::Reply, steps(reply));
+        routes.insert(Purpose::Quote, steps(reply));
+        routes
+    }
+
+    const LOCAL_FIRST: [&str; 3] = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"];
+
+    fn router_with(
+        store: &Store,
+        local: &Arc<Local>,
+        config: &ProvidersConfig,
+        keys: Keys,
+        routes: HashMap<Purpose, Vec<HopSpec>>,
+    ) -> Arc<Router> {
+        Arc::new(Router::new(Setup {
+            http: reqwest::Client::new(),
+            store: store.clone(),
+            local: local.clone(),
+            local_name: "glm-test".into(),
+            config,
+            routes,
+            keys,
+        }))
     }
 
     fn router(
@@ -750,22 +948,16 @@ mod tests {
         config: &ProvidersConfig,
         keys: bool,
     ) -> Arc<Router> {
-        Arc::new(Router::new(Setup {
-            http: reqwest::Client::new(),
-            store: store.clone(),
-            local: local.clone(),
-            local_name: "glm-test".into(),
-            config,
-            routes: RoutingConfig::default().resolve().unwrap(),
-            keys: if keys {
-                Keys {
-                    gemini: Some("g".into()),
-                    groq: Some("q".into()),
-                }
-            } else {
-                Keys::default()
-            },
-        }))
+        let keys = if keys {
+            Keys {
+                gemini: vec![key("GEMINI_API_KEY", "g")],
+                groq: vec![key("GROQ_API_KEY", "q")],
+                openrouter: vec![],
+            }
+        } else {
+            Keys::default()
+        };
+        router_with(store, local, config, keys, routes_for(&LOCAL_FIRST))
     }
 
     fn gemini_answer(text: &str) -> ResponseTemplate {
@@ -870,6 +1062,7 @@ mod tests {
             .provider_window(
                 "gemini".into(),
                 "gemini-3.5-flash".into(),
+                String::new(),
                 Utc::now() - TimeDelta::hours(1),
             )
             .await
@@ -1223,6 +1416,277 @@ mod tests {
             "local"
         );
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    const FLASH: &str = "/gemini/models/gemini-3.5-flash:generateContent";
+
+    fn gemini_keys(count: usize) -> Keys {
+        Keys {
+            gemini: (1..=count)
+                .map(|n| key(&format!("GEMINI_KEY_{n}"), &format!("v{n}")))
+                .collect(),
+            ..Keys::default()
+        }
+    }
+
+    /// The key values the mock saw on Gemini calls, in order.
+    async fn keys_seen(server: &MockServer) -> Vec<String> {
+        let requests = server.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.url.path().starts_with("/gemini"))
+            .map(|request| {
+                request.headers["x-goog-api-key"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn gemini_only(
+        store: &Store,
+        config: &ProvidersConfig,
+        keys: Keys,
+        tail: &[&str],
+    ) -> (Arc<Router>, Arc<Local>) {
+        let glm = local(false);
+        let reply: Vec<&str> = ["gemini:gemini-3.5-flash"]
+            .into_iter()
+            .chain(tail.iter().copied())
+            .collect();
+        (
+            router_with(store, &glm, config, keys, routes_for(&reply)),
+            glm,
+        )
+    }
+
+    #[tokio::test]
+    async fn keys_take_turns_least_recently_used_first_and_the_ledger_names_them() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FLASH))
+            .respond_with(gemini_answer("ok"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let (router, _) = gemini_only(&store, &config(&server), gemini_keys(3), &[]);
+        for _ in 0..4 {
+            ask(&router, Purpose::Reply, "a post").await.unwrap();
+        }
+        assert_eq!(keys_seen(&server).await, ["v1", "v2", "v3", "v1"]);
+        let usage = router.usage().await.unwrap();
+        let counts: Vec<_> = usage
+            .keys
+            .iter()
+            .map(|key| (key.key.as_str(), key.requests))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                ("GEMINI_KEY_1", 2),
+                ("GEMINI_KEY_2", 1),
+                ("GEMINI_KEY_3", 1)
+            ]
+        );
+        // Names only: no value is anywhere in what the API shows.
+        let shown = serde_json::to_string(&usage).unwrap();
+        assert!(
+            ["\"v1\"", "\"v2\"", "\"v3\""]
+                .iter()
+                .all(|value| !shown.contains(value))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_429_cools_that_key_for_that_model_and_the_next_key_answers() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FLASH))
+            .and(wiremock::matchers::header("x-goog-api-key", "v1"))
+            .respond_with(ResponseTemplate::new(429).set_body_string("slow down"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(FLASH))
+            .respond_with(gemini_answer("from v2"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let (router, glm) = gemini_only(&store, &config(&server), gemini_keys(2), &[]);
+        assert_eq!(ask(&router, Purpose::Reply, "a").await.unwrap(), "from v2");
+        assert_eq!(ask(&router, Purpose::Reply, "b").await.unwrap(), "from v2");
+        // The first key was tried once, then left alone; the local model was never needed.
+        assert_eq!(keys_seen(&server).await, ["v1", "v2", "v2"]);
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+        let usage = router.usage().await.unwrap();
+        let cooling = &usage.keys[0].cooling;
+        assert_eq!(cooling[0].model, "gemini-3.5-flash");
+        let wait = cooling[0].until - Utc::now();
+        assert!(wait > TimeDelta::seconds(50) && wait <= TimeDelta::seconds(60));
+        assert!(usage.keys[1].cooling.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_402_cools_the_key_for_the_providers_day_and_a_401_for_the_session() {
+        let server = MockServer::start().await;
+        for (value, status) in [("v1", 402), ("v2", 401)] {
+            Mock::given(method("POST"))
+                .and(path(FLASH))
+                .and(wiremock::matchers::header("x-goog-api-key", value))
+                .respond_with(ResponseTemplate::new(status).set_body_string("no"))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path(FLASH))
+            .respond_with(gemini_answer("from v3"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let (router, _) = gemini_only(&store, &config(&server), gemini_keys(3), &[]);
+        assert_eq!(ask(&router, Purpose::Reply, "a").await.unwrap(), "from v3");
+        assert_eq!(ask(&router, Purpose::Reply, "b").await.unwrap(), "from v3");
+        assert_eq!(keys_seen(&server).await, ["v1", "v2", "v3", "v3"]);
+        let usage = router.usage().await.unwrap();
+        let reset = day::next_reset(Utc::now());
+        assert_eq!(usage.keys[0].cooling[0].until, reset);
+        assert!(usage.keys[0].refused.is_none());
+        assert!(usage.keys[1].cooling.is_empty());
+        assert!(usage.keys[1].refused.as_deref().unwrap().contains("401"));
+    }
+
+    #[tokio::test]
+    async fn when_every_key_is_refused_the_next_route_step_answers() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FLASH))
+            .respond_with(ResponseTemplate::new(429).set_body_string("slow down"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/groq/chat/completions"))
+            .respond_with(groq_answer("from groq"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let mut keys = gemini_keys(2);
+        keys.groq = vec![key("GROQ_API_KEY", "q")];
+        let glm = local(false);
+        let steps = routes_for(&["gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]);
+        let router = router_with(&store, &glm, &config(&server), keys, steps);
+        assert_eq!(
+            ask(&router, Purpose::Reply, "a").await.unwrap(),
+            "from groq"
+        );
+        assert_eq!(keys_seen(&server).await, ["v1", "v2"]);
+    }
+
+    #[tokio::test]
+    async fn the_limits_apply_to_each_key_so_two_keys_give_twice_the_quota() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FLASH))
+            .respond_with(gemini_answer("gemini"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/groq/chat/completions"))
+            .respond_with(groq_answer("groq"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let mut config = config(&server);
+        let one_a_minute = Limit {
+            rpm: 1,
+            tpm: 0,
+            rpd: 0,
+        };
+        config
+            .gemini
+            .limits
+            .insert("gemini-3.5-flash".into(), one_a_minute);
+        let mut keys = gemini_keys(2);
+        keys.groq = vec![key("GROQ_API_KEY", "q")];
+        let glm = local(false);
+        let steps = routes_for(&["gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]);
+        let router = router_with(&store, &glm, &config, keys, steps);
+        for expected in ["gemini", "gemini", "groq"] {
+            assert_eq!(ask(&router, Purpose::Reply, "x").await.unwrap(), expected);
+        }
+        assert_eq!(keys_seen(&server).await, ["v1", "v2"]);
+    }
+
+    fn openrouter_answer(content: &Value) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "content": content }, "finish_reason": "stop" }],
+            "usage": { "prompt_tokens": 6, "completion_tokens": 2 }
+        }))
+    }
+
+    fn openrouter_router(store: &Store, server: &MockServer, glm: &Arc<Local>) -> Arc<Router> {
+        let keys = Keys {
+            openrouter: vec![key("OPENROUTER_API_KEY", "or")],
+            ..Keys::default()
+        };
+        let free = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free";
+        router_with(
+            store,
+            glm,
+            &config(server),
+            keys,
+            routes_for(&[free, "glm"]),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_openrouter_answer_with_no_content_falls_through_to_the_next_step() {
+        let server = MockServer::start().await;
+        for empty in [
+            Value::Null,
+            json!(""),
+            json!("<think>all my budget</think>"),
+        ] {
+            server.reset().await;
+            Mock::given(method("POST"))
+                .and(path("/openrouter/chat/completions"))
+                .and(wiremock::matchers::header("authorization", "Bearer or"))
+                .respond_with(openrouter_answer(&empty))
+                .mount(&server)
+                .await;
+            let store = Store::open_in_memory().unwrap();
+            let glm = local(true);
+            let router = openrouter_router(&store, &server, &glm);
+            assert_eq!(ask(&router, Purpose::Reply, "hi").await.unwrap(), "local");
+            assert_eq!(
+                server.received_requests().await.unwrap().len(),
+                1,
+                "{empty}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_openrouter_answer_loses_its_leading_think_block() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/openrouter/chat/completions"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({ "model": "nvidia/nemotron-3-ultra-550b-a55b:free" }),
+            ))
+            .respond_with(openrouter_answer(&json!(
+                "<think>hmm</think>\n\nthe answer"
+            )))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = openrouter_router(&store, &server, &glm);
+        assert_eq!(
+            ask(&router, Purpose::Reply, "hi").await.unwrap(),
+            "the answer"
+        );
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

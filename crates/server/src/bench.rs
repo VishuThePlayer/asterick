@@ -29,7 +29,7 @@ use asterick_core::model::{
     ChatEvent, ChatRequest, ChatStream, Labelled, Lane, Message, ModelClient, ModelError,
     OpenAiClient, Purpose,
 };
-use asterick_core::providers::{Keys, Provider, Router, Setup};
+use asterick_core::providers::{Provider, Router, Setup};
 use asterick_core::skills::{SkillLibrary, SkillRoot};
 use asterick_core::store::{DraftEvent, OwnHandle, RuleChange, Store};
 use chrono::Local;
@@ -252,11 +252,11 @@ async fn providers(options: Options) -> anyhow::Result<()> {
         .connect_timeout(Duration::from_secs(10))
         .build()?;
     let keys = config.provider_keys();
-    if keys.gemini.is_none() || keys.groq.is_none() {
+    if keys.gemini.is_empty() || keys.groq.is_empty() {
         bail!(
-            "set {} and {} in the environment first",
-            config.providers.gemini.key_env,
-            config.providers.groq.key_env
+            "set one of {:?} and one of {:?} in the environment first",
+            config.providers.gemini.envs(),
+            config.providers.groq.envs()
         );
     }
     let local = OpenAiClient::new(
@@ -280,10 +280,7 @@ async fn providers(options: Options) -> anyhow::Result<()> {
             .routing
             .resolve_with(config.providers.privacy)
             .context("[routing]")?,
-        keys: Keys {
-            gemini: keys.gemini,
-            groq: keys.groq,
-        },
+        keys,
     }));
     let models = CONTESTANTS
         .iter()

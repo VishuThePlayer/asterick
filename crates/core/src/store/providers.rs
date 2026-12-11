@@ -41,6 +41,8 @@ pub struct NewCall {
     pub provider: &'static str,
     pub model: String,
     pub task: &'static str,
+    /// The environment variable that names the key used; empty for the local model and Relay.
+    pub key: String,
     pub outcome: Outcome,
     pub latency_ms: u64,
 }
@@ -68,6 +70,17 @@ pub struct ModelTotals {
     pub avg_latency_ms: Option<i64>,
 }
 
+/// One key's day, by the name of its environment variable.
+#[derive(Debug, Clone, Serialize)]
+pub struct KeyTotals {
+    pub provider: String,
+    pub key: String,
+    pub requests: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub errors: i64,
+}
+
 /// How many calls of one kind a model served.
 #[derive(Debug, Clone, Serialize)]
 pub struct TaskTotals {
@@ -82,8 +95,8 @@ impl Store {
     pub async fn record_call(&self, call: NewCall) -> Result<i64, StoreError> {
         self.call(move |conn| {
             conn.execute(
-                "INSERT INTO provider_calls (at, provider, model, task, outcome, latency_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO provider_calls (at, provider, model, task, outcome, latency_ms, key_env)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     Utc::now(),
                     call.provider,
@@ -91,6 +104,7 @@ impl Store {
                     call.task,
                     call.outcome.as_str(),
                     i64::try_from(call.latency_ms).unwrap_or(i64::MAX),
+                    call.key,
                 ],
             )?;
             Ok(conn.last_insert_rowid())
@@ -126,11 +140,13 @@ impl Store {
         .await
     }
 
-    /// Requests and tokens in the last minute and since `day_start`, and the last 429.
+    /// Requests and tokens in the last minute and since `day_start`, and the last 429, for one
+    /// key (the name of its environment variable) or, when `key` is empty, for all of them.
     pub async fn provider_window(
         &self,
         provider: String,
         model: String,
+        key: String,
         day_start: DateTime<Utc>,
     ) -> Result<Window, StoreError> {
         self.call(move |conn| {
@@ -140,14 +156,16 @@ impl Store {
                         COALESCE(SUM(CASE WHEN at >= ?4 THEN tokens_in + tokens_out END), 0),
                         COUNT(*)
                  FROM provider_calls
-                 WHERE provider = ?1 AND model = ?2 AND at >= ?3 AND outcome <> 'down'",
-                params![provider, model, day_start, minute_start],
+                 WHERE provider = ?1 AND model = ?2 AND at >= ?3 AND outcome <> 'down'
+                   AND (?5 = '' OR key_env = ?5)",
+                params![provider, model, day_start, minute_start, key],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
             let last_rate_limit = conn.query_row(
                 "SELECT MAX(at) FROM provider_calls
-                 WHERE provider = ?1 AND model = ?2 AND outcome = 'rate_limited'",
-                params![provider, model],
+                 WHERE provider = ?1 AND model = ?2 AND outcome = 'rate_limited'
+                   AND (?3 = '' OR key_env = ?3)",
+                params![provider, model, key],
                 |row| row.get(0),
             )?;
             Ok(Window {
@@ -187,6 +205,30 @@ impl Store {
                     errors: row.get(5)?,
                     last_rate_limit: row.get(6)?,
                     avg_latency_ms: row.get(7)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// What each API key has done since `day_start`.
+    pub async fn key_totals(&self, day_start: DateTime<Utc>) -> Result<Vec<KeyTotals>, StoreError> {
+        self.call(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT provider, key_env, SUM(outcome <> 'down'), SUM(tokens_in), SUM(tokens_out),
+                        SUM(outcome <> 'ok')
+                 FROM provider_calls WHERE at >= ?1 AND key_env <> ''
+                 GROUP BY provider, key_env",
+            )?;
+            let rows = statement.query_map([day_start], |row| {
+                Ok(KeyTotals {
+                    provider: row.get(0)?,
+                    key: row.get(1)?,
+                    requests: row.get(2)?,
+                    tokens_in: row.get(3)?,
+                    tokens_out: row.get(4)?,
+                    errors: row.get(5)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -269,10 +311,15 @@ mod tests {
     use super::*;
 
     fn call(model: &str, task: &'static str, outcome: Outcome) -> NewCall {
+        keyed(model, task, outcome, "")
+    }
+
+    fn keyed(model: &str, task: &'static str, outcome: Outcome, key: &str) -> NewCall {
         NewCall {
             provider: "gemini",
             model: model.to_owned(),
             task,
+            key: key.to_owned(),
             outcome,
             latency_ms: 100,
         }
@@ -301,7 +348,7 @@ mod tests {
 
         let day = Utc::now() - TimeDelta::hours(1);
         let window = store
-            .provider_window("gemini".into(), "flash".into(), day)
+            .provider_window("gemini".into(), "flash".into(), String::new(), day)
             .await
             .unwrap();
         // A refused connection never reached the provider, so it uses no quota.
@@ -325,6 +372,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_keys_window_and_totals_count_only_its_own_calls() {
+        let store = Store::open_in_memory().unwrap();
+        for key in ["K1", "K1", "K2"] {
+            store
+                .record_call(keyed("flash", "reply", Outcome::Ok, key))
+                .await
+                .unwrap();
+        }
+        store
+            .record_call(keyed("flash", "reply", Outcome::RateLimited, "K2"))
+            .await
+            .unwrap();
+        let day = Utc::now() - TimeDelta::hours(1);
+        let window =
+            |key: &str| store.provider_window("gemini".into(), "flash".into(), key.into(), day);
+        let (one, two, all) = (
+            window("K1").await.unwrap(),
+            window("K2").await.unwrap(),
+            window("").await.unwrap(),
+        );
+        assert_eq!(
+            (one.requests_day, two.requests_day, all.requests_day),
+            (2, 2, 4)
+        );
+        assert!(one.last_rate_limit.is_none() && two.last_rate_limit.is_some());
+        let mut totals = store.key_totals(day).await.unwrap();
+        totals.sort_by(|a, b| a.key.cmp(&b.key));
+        assert_eq!(
+            totals
+                .iter()
+                .map(|t| (t.key.as_str(), t.requests))
+                .collect::<Vec<_>>(),
+            [("K1", 2), ("K2", 2)]
+        );
+    }
+
+    #[tokio::test]
     async fn yesterdays_calls_do_not_count_today() {
         let store = Store::open_in_memory().unwrap();
         store
@@ -333,7 +417,7 @@ mod tests {
             .unwrap();
         let later = Utc::now() + TimeDelta::hours(1);
         let window = store
-            .provider_window("gemini".into(), "flash".into(), later)
+            .provider_window("gemini".into(), "flash".into(), String::new(), later)
             .await
             .unwrap();
         assert_eq!(window.requests_day, 0);

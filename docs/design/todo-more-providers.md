@@ -42,3 +42,5 @@ Keys are in user env vars `OPENROUTER_API_KEY`, `SAMBANOVA_API_KEY` and `FIRECRA
 ## Backup Gemini key (2026-12-12)
 
 The user added a second Gemini key from a different project, stored in the user env var `GEMINI_API_KEY_2`, and a third in `GEMINI_API_KEY_3` (never the values). All three keys tested OK on 3.5-flash and 3.5-flash-lite. Plan: an optional `backup_key_envs` list on `CloudConfig`. When a key answers 401, 402, 403 or 429, the same model is retried with the next key before the router moves on. The usage ledger and limits stay per key, so the daily quotas add up. The 402 is what the first project returned when its prepaid credits ran out.
+
+Built on `feat/multi-key` (2026-12-12): instead of `backup_key_envs`, every cloud provider takes `key_envs` (a list; `key_env` still works as a list of one). Keys rotate least recently used first; limits and the ledger are per key (migration 0026 adds `provider_calls.key_env`); OpenRouter is a direct provider; Relay is Claude only.

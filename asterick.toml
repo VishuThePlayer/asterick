@@ -17,11 +17,16 @@ max_steps = 12
 thinking = false
 
 # Cloud providers that take over from the model above. Keys are never in this file: each table
-# names the environment variable that holds its key, and a provider without a key is left out of
-# every route. Both are free tiers that the provider may use to improve its products, so they only
+# lists the environment variables that hold its keys (key_envs; the old single key_env still
+# works). Keys are read from the process environment, then from the saved Windows user
+# environment, so one added later works after a restart. A provider with no key set is left out of
+# every route. With several keys, the one used least recently goes first; a 429 leaves that key
+# alone for that model for 60 s, a 402 or a daily-quota 429 until the provider's day resets, a 401
+# or 403 until restart; then the next key, then the next route step. Every model's limits below
+# apply to each key, so three keys give three times the quota. All are free tiers that the provider may use to improve its products, so they only
 # ever see public X posts, web pages and images (see [routing]).
 [providers.gemini]
-key_env = "GEMINI_API_KEY"
+key_envs = ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]
 base_url = "https://generativelanguage.googleapis.com/v1beta"
 timeout_seconds = 60
 # What Asterick holds itself to per model: requests a minute, tokens a minute, requests a day
@@ -48,16 +53,16 @@ posts_to_cloud = true
 # user on 2026-12-12; a never-mention term still keeps a request at home.
 learning_to_cloud = true
 
-# Relay (C:\coding\relay), the local endpoint in front of Gemini, Groq and Claude. It holds the keys,
-# so there is none here. Route steps read "relay:<route or target>", e.g. "relay:smart" or
-# "relay:claude:sonnet". It counts as cloud for the privacy rule. If Relay is not running the call
-# fails at once and the next step is tried; Asterick never starts it.
+# Relay (C:\coding\relay) now fronts Claude only; Gemini, Groq and OpenRouter are called directly
+# with the keys above. It holds the Claude login, so there is no key here. Route steps read
+# "relay:claude:<haiku|sonnet|opus>". It counts as cloud for the privacy rule. If Relay is not
+# running the call fails at once and the next step is tried; Asterick never starts it.
 [providers.relay]
 base_url = "http://127.0.0.1:8799/v1"
 caller = "asterick"
 
 [providers.groq]
-key_env = "GROQ_API_KEY"
+key_envs = ["GROQ_API_KEY"]
 base_url = "https://api.groq.com/openai/v1"
 timeout_seconds = 30
 [providers.groq.limits]
@@ -65,8 +70,19 @@ timeout_seconds = 30
 "qwen/qwen3.8-27b" = { rpm = 20, tpm = 6000, rpd = 500 }
 "openai/gpt-oss-20b" = { rpm = 20, tpm = 6000, rpd = 500 }
 
+# OpenRouter's free models (route steps "openrouter:<model>"): 20 requests a minute and 50 a day
+# per key. A reasoning model that answers with empty content counts as a failure and the next step
+# is tried; a leading <think> block is stripped.
+[providers.openrouter]
+key_envs = ["OPENROUTER_API_KEY"]
+base_url = "https://openrouter.ai/api/v1"
+timeout_seconds = 60
+[providers.openrouter.limits]
+"nvidia/nemotron-3-ultra-550b-a55b:free" = { rpm = 15, tpm = 0, rpd = 45 }
+"nvidia/nemotron-3.5-super-vl:free" = { rpm = 15, tpm = 0, rpd = 45 }
+
 # For each kind of work, the providers to try in order. "glm" is the local model above; the others
-# are "gemini:<model>" and "groq:<model>". A provider is skipped when it fails (429, 5xx, a timeout,
+# are "gemini:<model>", "groq:<model>", "openrouter:<model>" and "relay:claude:<haiku|sonnet|opus>". A provider is skipped when it fails (429, 5xx, a timeout,
 # a model that is down) or is at its own limit above, and the next one is tried.
 #
 # The privacy rule is enforced in code, not here. Only study, reply, quote, vision, embed, scene and
@@ -78,19 +94,19 @@ timeout_seconds = 30
 # starting. A kind left out keeps its default.
 [routing]
 chat = ["glm"]
-# Free cloud models first (relay:cloud has no GLM in it); Claude only when they all fail, since it
-# shares the user's plan; GLM last.
-post = ["relay:cloud", "relay:claude:sonnet", "glm"]
-learn = ["relay:cloud", "relay:claude:sonnet", "glm"]
+# Free cloud models first, direct; Claude (through Relay) only after them, since it shares the
+# user's plan; GLM last.
+post = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
+learn = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
-reply = ["relay:fast", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
-quote = ["relay:fast", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
+reply = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
+quote = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 # Public posts only: the voice profile, the offline test's judge and, later, the autopilot's second reader.
-study = ["relay:smart", "gemini:gemini-3.5-flash", "glm"]
+study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
 # Job engine kinds, used only when the job engine sends its model traffic through Asterick.
 job_read = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
 job_private = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
-vision = ["relay:vision", "gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite"]
+vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3.5-super-vl:free"]
 embed = ["gemini:gemini-embedding-2"]
 
 [x]

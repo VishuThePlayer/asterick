@@ -23,27 +23,46 @@ use serde::Serialize;
 use crate::config::Config;
 
 pub const KIND: &str = "learning.eval";
-/// Each model is a free Relay target first and Claude second: Claude shares the user's plan, so it
-/// answers only when the free one fails (the user's rule, 2026-12-12). Never GLM.
-/// The two judges come from different families; every pair goes to both and a win needs them to agree.
+/// Each model is a free provider first, called directly, and Claude through Relay second: Claude
+/// shares the user's plan, so it answers only when the free one fails (the user's rule,
+/// 2026-12-12). Never GLM. The two judges come from different families; every pair goes to both
+/// and a win needs them to agree.
 const JUDGES: [[&str; 2]; 2] = [
-    ["gemini:gemini-3.5-flash", "claude:haiku"],
-    ["openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "claude:haiku"],
+    ["gemini:gemini-3.5-flash", "relay:claude:haiku"],
+    [
+        "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+        "relay:claude:haiku",
+    ],
 ];
 /// Writes the voice profile's lines.
-const VOICE_WRITER: [&str; 2] = ["gemini:gemini-3.5-flash", "claude:sonnet"];
+const VOICE_WRITER: [&str; 3] = [
+    "gemini:gemini-3.5-flash",
+    "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+    "relay:claude:sonnet",
+];
 /// Scores drafts in the reviewer check.
-const REVIEWER: [&str; 2] = ["gemini:gemini-3.5-flash-lite", "claude:haiku"];
+const REVIEWER: [&str; 2] = ["gemini:gemini-3.5-flash-lite", "relay:claude:haiku"];
 
-/// Relay targets tried in order: the first that answers. Each is asked on its own through
-/// Relay, so the answer never comes from the writer's own model.
+/// Route steps tried in order: the first that answers. Each is asked on its own, with no other
+/// fallback, so the answer never comes from the writer's own model.
 pub struct FirstOf(Vec<Only>);
 
 impl FirstOf {
-    /// Each Relay target in turn.
+    /// Each step in turn, written as in `[routing]`. A step whose model is on no route is left out.
     #[must_use]
-    pub fn relay(router: &Arc<Router>, targets: &[&str]) -> Self {
-        Self(targets.iter().map(|target| router.relay_only(target)).collect())
+    pub fn of(router: &Arc<Router>, steps: &[&str]) -> Self {
+        Self(
+            steps
+                .iter()
+                .filter_map(|step| {
+                    let only = router.pinned(step);
+                    if only.is_none() {
+                        tracing::warn!(step, "not a model on any route; left out");
+                    }
+                    only
+                })
+                .collect(),
+        )
     }
 }
 
@@ -66,11 +85,11 @@ impl ModelClient for FirstOf {
     }
 }
 
-/// The model that writes the voice profile's lines: Sonnet through Relay, `relay:smart` if it
-/// cannot. It reads public posts only, so it is `Study` work.
+/// The model that writes the voice profile's lines: a free cloud model, then Sonnet through
+/// Relay. It reads public posts only, so it is `Study` work.
 #[must_use]
 pub fn voice_writer(router: &Arc<Router>, lane: Lane) -> Box<dyn ModelClient> {
-    let model = FirstOf::relay(router, &VOICE_WRITER);
+    let model = FirstOf::of(router, &VOICE_WRITER);
     Box::new(OwnedLabelled::new(model, lane, "Writing his voice profile"))
 }
 
@@ -116,9 +135,9 @@ fn judges(router: &Arc<Router>, lane: Lane) -> Vec<Judge<'static>> {
     JUDGES
         .iter()
         .map(|targets| Judge {
-            name: format!("relay:{}", targets[0]),
+            name: targets[0].to_owned(),
             model: Box::new(OwnedLabelled {
-                inner: FirstOf::relay(router, targets),
+                inner: FirstOf::of(router, targets),
                 lane,
                 label: "Offline test judge",
             }),
@@ -136,7 +155,7 @@ impl EvalTask {
     ) -> Result<eval::Outcome, EvalError> {
         let judges = judges(&self.router, lane);
         let reviewer = OwnedLabelled {
-            inner: FirstOf::relay(&self.router, &REVIEWER),
+            inner: FirstOf::of(&self.router, &REVIEWER),
             lane,
             label: "Offline test reviewer",
         };

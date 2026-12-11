@@ -346,18 +346,10 @@ impl Config {
 }
 
 impl Config {
-    /// The keys for the cloud providers, from the environment variables `[providers]` names. A
-    /// missing or empty variable leaves that provider out of every route.
+    /// The keys for the cloud providers, from the environment variables `[providers]` names (or
+    /// the saved user environment). A provider with none set is left out of every route.
     pub fn provider_keys(&self) -> Keys {
-        let read = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .filter(|key| !key.trim().is_empty())
-        };
-        Keys {
-            gemini: read(&self.providers.gemini.key_env),
-            groq: read(&self.providers.groq.key_env),
-        }
+        Keys::read(&self.providers)
     }
 }
 
