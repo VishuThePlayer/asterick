@@ -212,7 +212,9 @@ every_minutes = 240
 # (reads are spaced 32 s apart; the daily ceilings of 1,200 scheduled and 1,500 in all only stop
 # a runaway loop).
 [reply_first]
-cadence_minutes = 120
+# Fresh posts are the whole game for replies (being early under a post that is taking off), so
+# each watched account is read every 20 minutes.
+cadence_minutes = 20
 window_start = "00:00"
 window_end = "23:59"
 utc_offset_minutes = 330
@@ -270,8 +272,10 @@ x_max_age_hours = 12
 # from a watched account that passes every check, and at a pace that avoids mutes.
 [autopilot.replies]
 enabled = true
-per_hour = 3
-min_gap_minutes = 12
+# The user wants as many replies as quality allows (2026-12-12). The checks still drop replies that
+# assert what the post does not show, and an X error or wall pauses the channel on its own.
+per_hour = 12
+min_gap_minutes = 4
 window_start = "08:00"
 window_end = "24:00"
 # The post answered must be younger than this when the reply is sent.
