@@ -57,6 +57,8 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 .rule-main { flex: 1; min-width: 0; display: grid; gap: var(--s-1); }
 .rule-text { padding: 0; border: 0; background: none; text-align: left; font: var(--t-ui); border-radius: var(--r-sm); }
 .rule-text:hover { background: var(--hover); }
+.rule.fresh { animation: rule-fresh var(--dur-dialog) ease-out; }
+@keyframes rule-fresh { from { background: var(--accent-soft); } }
 .rule.off .rule-text { color: var(--text-3); text-decoration: line-through; }
 .rule-edit { background: var(--bg); }
 .rule-actions { display: flex; gap: 6px; }

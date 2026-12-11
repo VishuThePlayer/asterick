@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 
-pub use gate::GatedModel;
+pub use gate::{GateEntry, GateSnapshot, GatedModel, Lane, Speed, SpeedState};
 pub use openai::OpenAiClient;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +73,10 @@ pub struct ChatRequest<'a> {
     pub max_tokens: u32,
     /// Constrain the reply to a single JSON object (`response_format: json_object`).
     pub json: bool,
+    /// Where the request queues at the GPU gate.
+    pub lane: Lane,
+    /// What the work is, shown to whoever waits behind it.
+    pub label: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +135,8 @@ pub async fn complete(
         tools: &[],
         max_tokens,
         json,
+        lane: Lane::Background,
+        label: "Model work",
     };
     let mut stream = model.chat(request).await?;
     let mut text = String::new();
@@ -148,6 +154,35 @@ pub async fn complete(
         }
     }
     Ok(text)
+}
+
+/// Sends everything it is asked to under one lane and label, so the code that builds a request
+/// need not know where in the queue it belongs.
+pub struct Labelled<'a> {
+    inner: &'a dyn ModelClient,
+    lane: Lane,
+    label: &'static str,
+}
+
+impl<'a> Labelled<'a> {
+    #[must_use]
+    pub fn new(inner: &'a dyn ModelClient, lane: Lane, label: &'static str) -> Self {
+        Self { inner, lane, label }
+    }
+}
+
+#[async_trait]
+impl ModelClient for Labelled<'_> {
+    async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        let (lane, label) = (self.lane, self.label);
+        self.inner
+            .chat(ChatRequest {
+                lane,
+                label,
+                ..request
+            })
+            .await
+    }
 }
 
 pub type ChatStream = Pin<Box<dyn Stream<Item = Result<ChatEvent, ModelError>> + Send>>;

@@ -10,6 +10,8 @@ export type ToolPart = {
   state: ToolState;
   output: string | null;
   sources: ToolSource[];
+  /** When a live call began; unknown for calls rebuilt from the stored log. */
+  startedAt: string | null;
 };
 
 export type Part = { kind: "text"; text: string } | ToolPart;
@@ -40,6 +42,7 @@ export function toTurns(messages: Message[]): Turn[] {
           state: result === undefined ? "failed" : result.output.startsWith("error:") ? "failed" : "done",
           output: result?.output ?? null,
           sources: result?.sources ?? [],
+          startedAt: null,
         });
       }
       // One reply can span several model steps; show them as a single turn.
@@ -71,6 +74,7 @@ export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
           state: "running",
           output: null,
           sources: [],
+          startedAt: new Date().toISOString(),
         },
       ];
     case "tool_finished": {

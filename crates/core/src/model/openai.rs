@@ -360,6 +360,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::model::Lane;
 
     async fn run(body: &str, status: u16) -> Result<Vec<ChatEvent>, ModelError> {
         let server = MockServer::start().await;
@@ -386,6 +387,8 @@ mod tests {
             tools: &[],
             max_tokens: 64,
             json: false,
+            lane: Lane::Background,
+            label: "test",
         };
         client.chat(request).await?.try_collect().await
     }

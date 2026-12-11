@@ -118,8 +118,15 @@ export type AgentView = { image: string; at: number };
 const send = <T>(path: string, method: string, body?: unknown) =>
   request<T>(`${BASE}${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 
+export type Watchdog = {
+  now: { pressure: "ok" | "warn" | "danger"; reason: string };
+  events: { at: string; action: string; reason: string }[];
+};
+
 export const jobsApi = {
   /** The queue is the lightest read the proxy can reach (the engine's /health sits outside /v1). */
+  /** The engine's resource watchdog: current pressure and the times it stopped the model. */
+  watchdog: () => request<Watchdog>(`${BASE}/system/resources`),
   health: () => request<{ active: Run[] }>(`${BASE}/queue`),
   jobs: async () => (await request<{ jobs: Job[] }>(`${BASE}/jobs`)).jobs,
   job: async (id: string) => (await request<{ job: Job }>(`${BASE}/jobs/${id}`)).job,

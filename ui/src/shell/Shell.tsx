@@ -3,11 +3,12 @@ import { useEffect, useState } from "react";
 import { Outlet } from "react-router";
 
 import { CommandPalette } from "../components/CommandPalette";
+import { useLearningToasts } from "../components/learning";
 import { ContextPanelHost, ContextPanelProvider } from "../ui/ContextPanel";
 import { IconButton } from "../ui/IconButton";
 import { ToastViewport } from "../ui/Toast";
-import { useFeedEvents } from "../x/hooks";
 import "./shell.css";
+import { useServerEvents } from "./serverEvents";
 import { ShortcutSheet } from "./ShortcutSheet";
 import { Sidebar } from "./Sidebar";
 import { useNeedsYouCount } from "./useNeedsYou";
@@ -20,7 +21,8 @@ const WIDE_QUERY = "(min-width: 1024px)";
 export function Shell() {
   const [open, setOpen] = useState(() => window.matchMedia(WIDE_QUERY).matches);
   const needsYou = useNeedsYouCount();
-  useFeedEvents();
+  useServerEvents();
+  useLearningToasts();
   useShortcuts();
 
   useEffect(() => {

@@ -4,7 +4,7 @@ import { useTheme } from "next-themes";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
 
-import { api } from "../api";
+import { api, type SystemSnapshot } from "../api";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
@@ -98,10 +98,11 @@ export function Sidebar({ open, onClose }: Props) {
 function ServiceDots() {
   const status = useServiceStatus();
   const engine = useEngineHealth();
+  const system = useQuery({ queryKey: ["system"], queryFn: api.system, refetchInterval: 10_000, retry: false });
   const known = (up: boolean | undefined): Status => (up === undefined ? "unknown" : up ? "done" : "failed");
   return (
     <ul className="service-dots" aria-label="Services">
-      <ServiceDot label="Model" to="/settings#models" status={known(status.data?.model)} />
+      <ServiceDot label="Model" to="/settings#models" status={known(status.data?.model)} extra={modelReadout(system.data)} />
       <ServiceDot label="Bridge" to="/settings#bridge" status={known(status.data?.bridge)} />
       <ServiceDot label="Job engine" to="/settings#jobs" status={engine.isError ? "failed" : engine.data ? "done" : "unknown"} />
       <ServiceDot label="Phone" to="/settings#phone" status="unknown" />
@@ -111,11 +112,19 @@ function ServiceDots() {
 
 const STATE_WORD: Partial<Record<Status, string>> = { done: "connected", failed: "not connected", unknown: "not reported yet" };
 
-function ServiceDot({ label, to, status }: { label: string; to: string; status: Status }): ReactNode {
+/** "58 °C · 29 tok/s", with whichever of the two is known. */
+function modelReadout(system: SystemSnapshot | undefined): string | undefined {
+  if (!system) return undefined;
+  const speed = system.model.tok_s ?? system.model.last_tok_s;
+  const parts = [system.gpu.temp_c === null ? null : `${system.gpu.temp_c} °C`, speed === null ? null : `${Math.round(speed)} tok/s`];
+  return parts.filter(Boolean).join(" · ") || undefined;
+}
+
+function ServiceDot({ label, to, status, extra }: { label: string; to: string; status: Status; extra?: string }): ReactNode {
   const state = STATE_WORD[status] ?? status;
   return (
     <li>
-      <Tooltip label={`${label}: ${state}`}>
+      <Tooltip label={`${label}: ${state}${extra ? ` · ${extra}` : ""}`}>
         <NavLink to={to} className="service-dot" aria-label={`${label}: ${state}`}>
           <StatusDot status={status} />
           {label}

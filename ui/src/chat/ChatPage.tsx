@@ -54,6 +54,12 @@ export function ChatPage() {
           {chat.turns.map((turn, index) => (
             <TurnView key={index} turn={turn} />
           ))}
+          {chat.stats && !chat.run && (
+            <p className="mono reply-meta">
+              {chat.stats.tokensPerSecond !== null && `${chat.stats.tokensPerSecond} tok/s · `}
+              {chat.stats.seconds} s
+            </p>
+          )}
           {chat.run && (
             <>
               <UserBubble text={chat.run.user} />

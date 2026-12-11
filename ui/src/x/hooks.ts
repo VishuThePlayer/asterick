@@ -1,7 +1,6 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
 
-import { api, type Draft, type FeedKind } from "../api";
+import { api, type Draft } from "../api";
 import { median } from "../format";
 import { useToast } from "../ui/Toast";
 
@@ -72,32 +71,3 @@ export function useEngineRunning(): boolean {
   return useIsMutating({ mutationKey: ENGINE_KEY }) > 0;
 }
 
-const QUERIES_BY_KIND: Record<FeedKind, string[][]> = {
-  news: [["stories"]],
-  draft: [["drafts"]],
-  performance: [["my-posts"]],
-  learned: [["rules"]],
-};
-
-const isFeedKind = (kind: unknown): kind is FeedKind => typeof kind === "string" && kind in QUERIES_BY_KIND;
-
-/** Refreshes the feed whenever the server adds an item. A server without /api/events just never fires. */
-export function useFeedEvents() {
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    const source = new EventSource("/api/events");
-    source.onmessage = (message: MessageEvent<string>) => {
-      let kind: unknown;
-      try {
-        kind = (JSON.parse(message.data) as { kind?: unknown }).kind;
-      } catch {
-        return;
-      }
-      const related = isFeedKind(kind) ? QUERIES_BY_KIND[kind] : [];
-      for (const queryKey of [["x-feed"], ...related]) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
-    };
-    return () => source.close();
-  }, [queryClient]);
-}

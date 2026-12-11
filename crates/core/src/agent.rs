@@ -1,6 +1,7 @@
 //! The agent loop: render context, call the model, run requested tools, repeat.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -8,7 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::context::{self, Budget};
 use crate::model::{
-    ChatEvent, ChatRequest, FinishReason, Message, ModelClient, ModelError, Source,
+    ChatEvent, ChatRequest, FinishReason, Lane, Message, ModelClient, ModelError, Source,
 };
 use crate::store::{SessionId, Store, StoreError};
 use crate::tools::{Dispatched, ToolRegistry};
@@ -31,7 +32,10 @@ pub enum AgentEvent {
         output: String,
         sources: Vec<Source>,
     },
-    Finished,
+    Finished {
+        /// Whole tokens per second over the reply's generation, when the model reported usage.
+        tokens_per_second: Option<u32>,
+    },
     Error {
         message: String,
     },
@@ -51,6 +55,21 @@ pub enum AgentError {
     StepLimit(u32),
     #[error("the client disconnected")]
     Disconnected,
+}
+
+/// What the model produced over the steps of one reply.
+#[derive(Default)]
+struct Generated {
+    tokens: u32,
+    seconds: f64,
+}
+
+impl Generated {
+    fn tokens_per_second(&self) -> Option<u32> {
+        // Rounded to a whole number, which is all the screen shows.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        (self.seconds > 0.0).then(|| (f64::from(self.tokens) / self.seconds).round() as u32)
+    }
 }
 
 enum Step {
@@ -77,9 +96,13 @@ impl Agent {
         note: &str,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<(), AgentError> {
+        let mut generated = Generated::default();
         for _ in 0..self.max_steps {
-            if let Step::Finished = self.step(session, note, events).await? {
-                return emit(events, AgentEvent::Finished).await;
+            if let Step::Finished = self.step(session, note, events, &mut generated).await? {
+                let finished = AgentEvent::Finished {
+                    tokens_per_second: generated.tokens_per_second(),
+                };
+                return emit(events, finished).await;
             }
         }
         Err(AgentError::StepLimit(self.max_steps))
@@ -90,6 +113,7 @@ impl Agent {
         session: SessionId,
         note: &str,
         events: &mpsc::Sender<AgentEvent>,
+        generated: &mut Generated,
     ) -> Result<Step, AgentError> {
         let log = self.store.session_messages(session).await?;
         let messages = context::render_with_note(&self.system_prompt, &log, note, self.budget);
@@ -99,14 +123,18 @@ impl Agent {
             tools: &specs,
             max_tokens: self.budget.output,
             json: false,
+            lane: Lane::Interactive,
+            label: "Chat reply",
         };
         let mut stream = self.model.chat(request).await?;
 
         let mut text = String::new();
         let mut calls = Vec::new();
+        let mut first_delta = None;
         while let Some(event) = stream.next().await {
             match event? {
                 ChatEvent::TextDelta(delta) => {
+                    first_delta.get_or_insert_with(Instant::now);
                     text.push_str(&delta);
                     emit(events, AgentEvent::TextDelta { text: delta }).await?;
                 }
@@ -114,6 +142,10 @@ impl Agent {
                 ChatEvent::Done { finish, usage } => {
                     if let Some(usage) = usage {
                         self.store.record_usage(session, usage).await?;
+                        if let Some(first) = first_delta {
+                            generated.tokens += usage.completion_tokens;
+                            generated.seconds += first.elapsed().as_secs_f64();
+                        }
                     }
                     if finish == FinishReason::Length {
                         return Err(AgentError::OutputTruncated);
@@ -306,7 +338,9 @@ mod tests {
                 AgentEvent::TextDelta {
                     text: "It is 12:00.".into()
                 },
-                AgentEvent::Finished,
+                AgentEvent::Finished {
+                    tokens_per_second: None
+                },
             ]
         );
         let log = agent.store.session_messages(session).await.unwrap();
@@ -343,6 +377,8 @@ mod tests {
                 tools: &[],
                 max_tokens: 10,
                 json: false,
+                lane: Lane::Interactive,
+                label: "Drafting a story",
             };
             let mut stream = self.0.chat(request).await.unwrap();
             let mut text = String::new();
@@ -373,9 +409,10 @@ mod tests {
                 done(FinishReason::Stop),
             ],
         ]));
+        let (_, temperature) = tokio::sync::watch::channel(Some(70));
         let gated: Arc<dyn ModelClient> = Arc::new(crate::model::GatedModel::new(
             Arc::new(scripted),
-            std::time::Duration::from_millis(1),
+            temperature,
         ));
         let (mut agent, session) = setup(Vec::new()).await;
         agent.model = Arc::clone(&gated);

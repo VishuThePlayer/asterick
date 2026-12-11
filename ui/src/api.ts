@@ -16,7 +16,7 @@ export type AgentEvent =
   // Older servers send only the name; newer ones add the call id, arguments, output and sources.
   | { type: "tool_started"; name: string; id?: string; arguments?: string }
   | { type: "tool_finished"; name?: string; id?: string; ok?: boolean; output?: string; sources?: ToolSource[] }
-  | { type: "finished" }
+  | { type: "finished"; tokens_per_second?: number | null }
   | { type: "error"; message: string };
 
 /** Reply and quote target the draft's source post, so they need an X source. */
@@ -112,6 +112,84 @@ export type FeedItem = {
   rule?: Rule;
 };
 
+export type GateEntry = { id: number; label: string; lane: "background" | "user" | "interactive"; since: string };
+
+/** Who holds the model, who waits and when the GPU's pause ends. */
+export type Gate = { running: GateEntry | null; cooling_until: string | null; waiting: GateEntry[] };
+
+export type SyncState = "idle" | "stats" | "queued" | "cooling" | "reviewing";
+export type SyncOutcome = "learned" | "no_changes" | "waiting" | "failed";
+
+export type SyncRun = {
+  trigger: "auto" | "manual";
+  started_at: string;
+  finished_at: string;
+  outcome: SyncOutcome;
+  reviewed: number;
+  pending: number;
+  rules_added: number;
+  rules_promoted: number;
+  rules_retired: number;
+  stats_active: number;
+  error: string | null;
+};
+
+export type SyncStatus = {
+  auto: boolean;
+  every_minutes: number;
+  min_events: number;
+  pending: number;
+  state: SyncState;
+  behind: string | null;
+  run: { trigger: "auto" | "manual"; started_at: string; reviewing: number | null } | null;
+  last: SyncRun | null;
+  last_learned_at: string | null;
+  next_run_at: string | null;
+  already_running: boolean;
+};
+
+export type Source = { ok: boolean; reason: string | null };
+
+export type AppRow = {
+  key: string;
+  name: string;
+  pinned: boolean;
+  processes: number;
+  cpu_percent: number | null;
+  ram_mb: number;
+  gpu_percent: number | null;
+  vram_mb: number | null;
+};
+
+export type SystemSnapshot = {
+  at: string;
+  sources: { processes: Source; gpu_per_app: Source; gpu_totals: Source; model: Source };
+  cpu: { percent: number | null; cores: number } | null;
+  ram: { used_mb: number; total_mb: number } | null;
+  gpu: {
+    name: string | null;
+    percent: number | null;
+    vram_used_mb: number | null;
+    vram_total_mb: number | null;
+    vram_from_counters: boolean;
+    temp_c: number | null;
+    temp_warn_c: number;
+    temp_limit_c: number;
+    power_w: number | null;
+  };
+  model: {
+    state: "generating" | "reading" | "idle" | "stopped";
+    label: string | null;
+    tok_s: number | null;
+    prompt_tok_s: number | null;
+    last_tok_s: number | null;
+    other_clients_waiting: number | null;
+  };
+  gate: Gate;
+  apps: AppRow[] | null;
+  rest: AppRow | null;
+};
+
 export class ApiError extends Error {}
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -177,6 +255,11 @@ export const api = {
     request<null>(`/api/learning/rules/${id}`, { method: "PATCH", body: JSON.stringify(change) }),
   draftStory: (storyId: number) => post<EngineReport>(`/api/engine/stories/${storyId}`),
   suggestReplies: (url: string) => post<ReplySuggestions>("/api/replies/suggest", { url }),
+  learningSync: () => request<SyncStatus>("/api/learning/sync"),
+  learnNow: () => post<SyncStatus>("/api/learning/sync"),
+  setLearningSchedule: (schedule: { auto: boolean; every_minutes: number }) =>
+    request<SyncStatus>("/api/learning/sync/settings", { method: "PUT", body: JSON.stringify(schedule) }),
+  system: () => request<SystemSnapshot>("/api/system"),
 };
 
 /** Sends a message and yields the agent's events as they stream in. */

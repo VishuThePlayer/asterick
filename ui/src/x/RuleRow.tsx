@@ -8,13 +8,15 @@ import { Switch } from "../ui/Switch";
 type Props = {
   rule: Rule;
   candidate?: boolean;
+  /** Just added or changed by a learning run. */
+  fresh?: boolean;
   onChange: (change: { text?: string; status?: RuleStatus }) => void;
 };
 
 const ORIGIN: Record<Rule["origin"], string> = { user: "you", review: "from review", stats: "from stats" };
 
 /** One rule: click the text to edit it, flip the switch to turn it on or off. */
-export function RuleRow({ rule, candidate = false, onChange }: Props) {
+export function RuleRow({ rule, candidate = false, fresh = false, onChange }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
 
   const save = () => {
@@ -24,7 +26,7 @@ export function RuleRow({ rule, candidate = false, onChange }: Props) {
   };
 
   return (
-    <li className={`rule ${rule.status === "retired" ? "off" : ""}`}>
+    <li className={`rule ${rule.status === "retired" ? "off" : ""} ${fresh ? "fresh" : ""}`}>
       <div className="rule-main">
         {draft === null ? (
           <button type="button" className="rule-text" title="Edit" onClick={() => setDraft(rule.text)}>

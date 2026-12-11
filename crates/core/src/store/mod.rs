@@ -9,6 +9,7 @@ mod migrations;
 mod news;
 mod sessions;
 mod stats;
+mod sync;
 mod xlab;
 
 use std::path::Path;
@@ -19,9 +20,10 @@ use rusqlite::Connection;
 pub use drafts::{Draft, DraftId, DraftStatus};
 pub use engine::EngineDraft;
 pub use feed::{FeedItem, FeedKind};
-pub use learning::{DraftEvent, MAX_RULE_CHARS, Rule, RuleChange};
+pub use learning::{DraftEvent, MAX_RULE_CHARS, ReviewApplied, Rule, RuleChange};
 pub use news::StorySummary;
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
+pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};
 pub use xlab::PostSummary;
 
 /// Feed notifications a slow listener can fall behind by before it misses some.

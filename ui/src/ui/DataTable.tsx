@@ -19,12 +19,15 @@ type Props<Row> = {
   selectedKey?: string | null;
   onRowClick?: (row: Row) => void;
   toolbar?: ReactNode;
+  /** 36 px rows instead of 44. */
+  compact?: boolean;
+  rowClassName?: (row: Row) => string | undefined;
 };
 
 const SKELETON_ROWS = 6;
 
 /** Ruled 44 px rows. Rows are focusable and Enter opens one. */
-export function DataTable<Row>({ label, columns, rows, rowKey, loading, error, onRetry, empty, selectedKey, onRowClick, toolbar }: Props<Row>) {
+export function DataTable<Row>({ label, columns, rows, rowKey, loading, error, onRetry, empty, selectedKey, onRowClick, toolbar, compact, rowClassName }: Props<Row>) {
   const span = columns.length;
 
   return (
@@ -35,7 +38,7 @@ export function DataTable<Row>({ label, columns, rows, rowKey, loading, error, o
         </div>
       )}
       <div className="table-wrap">
-        <table className="data-table" aria-label={label}>
+        <table className={cx("data-table", compact && "compact")} aria-label={label}>
           <thead>
             <tr>
               {columns.map((column) => (
@@ -79,6 +82,7 @@ export function DataTable<Row>({ label, columns, rows, rowKey, loading, error, o
                 return (
                   <tr
                     key={key}
+                    className={rowClassName?.(row)}
                     tabIndex={onRowClick ? 0 : undefined}
                     aria-selected={onRowClick ? key === selectedKey : undefined}
                     onClick={() => onRowClick?.(row)}

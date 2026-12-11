@@ -6,9 +6,13 @@ import { applyEvent, type Part } from "./turns";
 
 export type Live = { user: string; parts: Part[]; error: string | null };
 
+/** How the last reply of a session went; kept only while the page is open. */
+export type ReplyStats = { tokensPerSecond: number | null; seconds: number };
+
 type RunsValue = {
   /** In-flight runs by session id; a finished run is dropped once the stored log has reloaded. */
   live: Record<number, Live>;
+  stats: Record<number, ReplyStats>;
   ask: (session: number, text: string) => Promise<void>;
   stop: (session: number) => void;
 };
@@ -25,6 +29,7 @@ export function useRuns(): RunsValue {
 export function RunsProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [live, setLive] = useState<Record<number, Live>>({});
+  const [stats, setStats] = useState<Record<number, ReplyStats>>({});
   const aborts = useRef(new Map<number, AbortController>());
 
   const update = useCallback((session: number, change: (run: Live) => Live) => {
@@ -35,9 +40,15 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     async (session: number, text: string) => {
       const controller = new AbortController();
       aborts.current.set(session, controller);
+      const started = Date.now();
       setLive((runs) => ({ ...runs, [session]: { user: text, parts: [], error: null } }));
+      setStats(({ [session]: _previous, ...rest }) => rest);
       try {
         for await (const event of sendMessage(session, text, controller.signal)) {
+          if (event.type === "finished") {
+            const seconds = Math.round((Date.now() - started) / 1000);
+            setStats((all) => ({ ...all, [session]: { tokensPerSecond: event.tokens_per_second ?? null, seconds } }));
+          }
           update(session, (run) =>
             event.type === "error" ? { ...run, error: event.message } : { ...run, parts: applyEvent(run.parts, event) },
           );
@@ -63,6 +74,6 @@ export function RunsProvider({ children }: { children: ReactNode }) {
 
   const stop = useCallback((session: number) => aborts.current.get(session)?.abort(), []);
 
-  const value = useMemo(() => ({ live, ask, stop }), [live, ask, stop]);
+  const value = useMemo(() => ({ live, stats, ask, stop }), [live, stats, ask, stop]);
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>;
 }
