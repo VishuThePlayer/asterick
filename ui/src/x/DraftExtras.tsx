@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import type { Draft } from "../api";
 import { Button, buttonClass } from "../ui/Button";
+import { isEpisodeUrl } from "./StoryHeader";
 
 /** Reply and quote target the draft's source post, so they need an X status link. */
 export function isXStatus(url: string | null | undefined): boolean {
@@ -32,6 +33,14 @@ export function CopyLinkButton({ url }: { url: string }) {
 /** Where the draft came from, with the link button. The Queue shows the story in its header instead. */
 export function SourceLine({ draft }: { draft: Draft }) {
   if (!draft.story_url) return null;
+  if (isEpisodeUrl(draft.story_url)) {
+    return (
+      <p className="draft-source">
+        <span>From</span>
+        <span>Build in public: {draft.story_title}</span>
+      </p>
+    );
+  }
   return (
     <p className="draft-source">
       <span>From</span>

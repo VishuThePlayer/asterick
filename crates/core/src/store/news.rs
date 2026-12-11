@@ -152,12 +152,13 @@ pub struct StorySummary {
 }
 
 impl Store {
-    /// Stories first seen within the window, most covered and most upvoted first.
+    /// Stories first seen within the window, most covered and most upvoted first. Build-in-public
+    /// episodes are not news and are left out.
     pub async fn recent_stories(&self, limit: usize) -> Result<Vec<StorySummary>, StoreError> {
         self.call(move |conn| {
             let since = Utc::now() - Duration::hours(STORY_WINDOW_HOURS);
             let mut statement = conn.prepare_cached(&story_query(
-                "s.first_seen_at >= ?1",
+                "s.first_seen_at >= ?1 AND i.source <> 'build-in-public'",
                 "ORDER BY COUNT(i.id) DESC, MAX(i.points) DESC NULLS LAST, s.first_seen_at DESC LIMIT ?2",
             ))?;
             let rows = statement.query_map(params![since, limit], story_from_row)?;

@@ -1,6 +1,8 @@
+mod abilities;
 mod config;
 mod error;
 mod jobs_proxy;
+mod knowledge;
 mod learning_sync;
 mod replies;
 mod routes;
@@ -12,21 +14,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use asterick_core::agent::Agent;
 use asterick_core::bridge::BridgeClient;
-use asterick_core::context::Budget;
-use asterick_core::engine::authors::{self, Schedule};
+use asterick_core::engine::authors;
 use asterick_core::model::{GatedModel, ModelClient, OpenAiClient};
 use asterick_core::store::{OwnHandle, Store};
-use asterick_core::tools::{
-    DraftStory, Drafts, NewsTop, PostStats, ReadWebPage, RememberRule, SaveDraft, ToolRegistry,
-    WebSearch, XReadTimeline,
-};
-use asterick_core::xlab::X_MANAGER_PROMPT;
 use asterick_core::xlab::publish::ComposerPublisher;
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
+use crate::abilities::{Mounted, Services};
 use crate::config::Config;
 use crate::learning_sync::LearningSync;
 use crate::routes::AppState;
@@ -79,14 +75,6 @@ async fn main() -> anyhow::Result<()> {
     if authors::seed(&store, &own_handle).await? {
         tracing::info!("listed the first accounts to watch");
     }
-    let checker = start_x_loops(
-        &config,
-        &store,
-        &http,
-        bridge.named("asterick-auto"),
-        &own_handle,
-        schedule,
-    );
 
     // Every caller shares one gate: one generation at a time, with a pause after each that
     // follows the GPU's temperature.
@@ -102,13 +90,20 @@ async fn main() -> anyhow::Result<()> {
         model_origin(&config.model.base_url).to_owned(),
     );
 
-    if let Some(every) = config.engine.draft_every() {
-        tokio::spawn(scheduler::engine_loop(
-            model.clone(),
-            store.clone(),
-            http.clone(),
-            every,
-        ));
+    let services = Services {
+        model: model.clone(),
+        store: store.clone(),
+        bridge: bridge.clone(),
+        http: http.clone(),
+    };
+    let Mounted {
+        abilities,
+        skills,
+        checker,
+    } = abilities::mount(&config, &own_handle, schedule, services)?;
+    abilities.spawn_loops();
+    if let Some(every) = config.projects.read_every() {
+        tokio::spawn(scheduler::projects_loop(store.clone(), every));
     }
 
     let sync = LearningSync::new(
@@ -119,11 +114,12 @@ async fn main() -> anyhow::Result<()> {
     )
     .await?;
     tokio::spawn(sync.clone().run_schedule());
-    let (agent, x_agent) = agents(&config, &own_handle, &model, &store, &bridge, &http);
     let app = routes::router(
         AppState {
-            agent: Arc::new(agent),
-            x_agent: Arc::new(x_agent),
+            agent: abilities.chat().clone(),
+            abilities,
+            skills,
+            series: config.build_in_public.series()?,
             publisher: Arc::new(ComposerPublisher::new(bridge.clone())),
             handle: own_handle.clone(),
             reply_schedule: schedule,
@@ -149,104 +145,10 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The loops that read X and the news in the background. Returns the handle that wakes the
-/// checker for posts the user sent to X.
-fn start_x_loops(
-    config: &Config,
-    store: &Store,
-    http: &reqwest::Client,
-    background: BridgeClient,
-    handle: &OwnHandle,
-    schedule: Schedule,
-) -> Arc<Notify> {
-    if let Some(every) = config.x.refresh_every() {
-        tokio::spawn(scheduler::own_posts_loop(
-            background.clone(),
-            store.clone(),
-            handle.clone(),
-            every,
-        ));
-    }
-    let checker = Arc::new(Notify::new());
-    tokio::spawn(scheduler::verify_loop(
-        background.clone(),
-        store.clone(),
-        handle.clone(),
-        checker.clone(),
-    ));
-    tokio::spawn(scheduler::reply_loop(
-        background.clone(),
-        store.clone(),
-        handle.clone(),
-        schedule,
-    ));
-    tokio::spawn(scheduler::ingest_loop(
-        store.clone(),
-        http.clone(),
-        background,
-        handle.clone(),
-        config.engine.sources(),
-    ));
-    checker
-}
-
 /// The model server's address without its `/v1` path, where `/metrics` and `/slots` live.
 fn model_origin(base_url: &str) -> &str {
     let base_url = base_url.trim_end_matches('/');
     base_url.strip_suffix("/v1").unwrap_or(base_url)
-}
-
-/// The general chat agent and the X Manager agent: same model and store, different tools and
-/// prompts.
-fn agents(
-    config: &Config,
-    handle: &OwnHandle,
-    model: &Arc<dyn ModelClient>,
-    store: &Store,
-    bridge: &BridgeClient,
-    http: &reqwest::Client,
-) -> (Agent, Agent) {
-    let mut tools = ToolRegistry::default();
-    tools.register(Arc::new(WebSearch::new(bridge.clone())));
-    tools.register(Arc::new(ReadWebPage::new(bridge.clone())));
-    tools.register(Arc::new(XReadTimeline::new(bridge.clone(), store.clone())));
-    tools.register(Arc::new(SaveDraft::new(store.clone())));
-
-    let mut x_tools = ToolRegistry::default();
-    x_tools.register(Arc::new(WebSearch::new(bridge.clone())));
-    x_tools.register(Arc::new(ReadWebPage::new(bridge.clone())));
-    x_tools.register(Arc::new(XReadTimeline::new(bridge.clone(), store.clone())));
-    x_tools.register(Arc::new(NewsTop::new(store.clone())));
-    x_tools.register(Arc::new(DraftStory::new(
-        model.clone(),
-        http.clone(),
-        store.clone(),
-    )));
-    x_tools.register(Arc::new(Drafts::new(store.clone())));
-    x_tools.register(Arc::new(PostStats::new(store.clone(), handle.clone())));
-    x_tools.register(Arc::new(RememberRule::new(store.clone())));
-
-    let budget = Budget {
-        window: config.model.window,
-        output: config.model.output,
-    };
-    let agent = Agent {
-        model: model.clone(),
-        tools,
-        store: store.clone(),
-        system_prompt: config.system_prompt.clone(),
-        budget,
-        max_steps: config.model.max_steps,
-    };
-    let x_agent = Agent {
-        model: model.clone(),
-        tools: x_tools,
-        store: store.clone(),
-        system_prompt: X_MANAGER_PROMPT.to_owned(),
-        budget,
-        max_steps: config.model.max_steps,
-    };
-    (agent, x_agent)
 }
 
 async fn shutdown_signal() {

@@ -1,6 +1,7 @@
 use asterick_core::bridge::BridgeError;
 use asterick_core::engine::pipeline::PipelineError;
 use asterick_core::engine::reply::ReplyError;
+use asterick_core::projects::ProjectError;
 use asterick_core::store::StoreError;
 use asterick_core::xlab::RefreshError;
 use asterick_core::xlab::checker::RehearseError;
@@ -24,6 +25,8 @@ pub enum ApiError {
     Reply(#[from] ReplyError),
     #[error(transparent)]
     Refresh(#[from] RefreshError),
+    #[error(transparent)]
+    Project(#[from] ProjectError),
 }
 
 impl From<RehearseError> for ApiError {
@@ -53,6 +56,7 @@ impl IntoResponse for ApiError {
             | Self::Engine(
                 PipelineError::NotAnXPost(_) | PipelineError::Store(StoreError::Invalid(_)),
             )
+            | Self::Project(ProjectError::NotARepo(_) | ProjectError::NoRepo)
             | Self::Reply(ReplyError::NotAPost(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Bridge(BridgeError::OverBudget(_))
             | Self::Refresh(RefreshError::Bridge(BridgeError::OverBudget(_)))
@@ -60,12 +64,14 @@ impl IntoResponse for ApiError {
                 StatusCode::TOO_MANY_REQUESTS
             }
             Self::Reply(_)
+            | Self::Project(ProjectError::Git(_))
             | Self::Refresh(RefreshError::Bridge(_))
             | Self::Bridge(_)
             | Self::Engine(PipelineError::Write(_) | PipelineError::Review(_)) => {
                 StatusCode::BAD_GATEWAY
             }
             Self::Store(_)
+            | Self::Project(ProjectError::Store(_))
             | Self::Publish(_)
             | Self::Refresh(RefreshError::Store(_))
             | Self::Engine(PipelineError::Store(_)) => StatusCode::INTERNAL_SERVER_ERROR,

@@ -4,8 +4,13 @@
 //! prompt and the first user message are always kept. Older tool results shrink to one-line
 //! stubs, then whole exchanges are dropped oldest-first. An assistant message and the tool
 //! results answering it are kept or dropped together so the provider never sees an orphan.
+//! The newest skill read with `read_skill` is the exception: it stays whole however many tool
+//! calls follow, because a playbook is no use as a stub.
+
+use std::collections::HashSet;
 
 use crate::model::Message;
+use crate::skills::READ_SKILL;
 
 /// Tool results newer than this many are sent in full.
 const FULL_TOOL_RESULTS: usize = 3;
@@ -38,11 +43,16 @@ pub fn estimate_tokens(message: &Message) -> u32 {
                 .sum(),
             _ => 0,
         };
-    let chars = u32::try_from(chars).unwrap_or(u32::MAX);
-    chars
+    estimate_chars(chars).saturating_add(MESSAGE_OVERHEAD_TOKENS)
+}
+
+/// The same estimate for text alone: 5 tokens per 18 characters.
+#[must_use]
+pub fn estimate_chars(chars: usize) -> u32 {
+    u32::try_from(chars)
+        .unwrap_or(u32::MAX)
         .div_ceil(18)
         .saturating_mul(5)
-        .saturating_add(MESSAGE_OVERHEAD_TOKENS)
 }
 
 #[must_use]
@@ -149,22 +159,44 @@ fn close_interrupted_calls(log: &[Message]) -> Vec<Message> {
 }
 
 fn stub_old_tool_results(log: &[Message]) -> Vec<Message> {
-    let tool_results = log
+    let skill_calls: HashSet<&str> = log
         .iter()
-        .filter(|message| matches!(message, Message::Tool { .. }))
+        .filter_map(|message| match message {
+            Message::Assistant { tool_calls, .. } => Some(tool_calls),
+            _ => None,
+        })
+        .flatten()
+        .filter(|call| call.name == READ_SKILL)
+        .map(|call| call.id.as_str())
+        .collect();
+    let is_skill = |message: &Message| matches!(message, Message::Tool { tool_call_id, .. } if skill_calls.contains(tool_call_id.as_str()));
+    let newest_skill = log.iter().rposition(is_skill);
+    let ordinary = log
+        .iter()
+        .filter(|message| matches!(message, Message::Tool { .. }) && !is_skill(message))
         .count();
-    let mut to_stub = tool_results.saturating_sub(FULL_TOOL_RESULTS);
+    let mut to_stub = ordinary.saturating_sub(FULL_TOOL_RESULTS);
     log.iter()
-        .map(|message| match message {
+        .enumerate()
+        .map(|(index, message)| match message {
             Message::Tool {
                 tool_call_id,
                 content,
                 sources,
-            } if to_stub > 0 => {
-                to_stub -= 1;
+            } => {
+                let skill = is_skill(message);
+                if skill && Some(index) == newest_skill {
+                    return message.clone();
+                }
+                if !skill {
+                    if to_stub == 0 {
+                        return message.clone();
+                    }
+                    to_stub -= 1;
+                }
                 Message::Tool {
                     tool_call_id: tool_call_id.clone(),
-                    content: stub(content),
+                    content: stub(content, skill),
                     sources: sources.clone(),
                 }
             }
@@ -173,11 +205,21 @@ fn stub_old_tool_results(log: &[Message]) -> Vec<Message> {
         .collect()
 }
 
-fn stub(content: &str) -> String {
+fn stub(content: &str, skill: bool) -> String {
     let first_line = content.lines().next().unwrap_or_default();
     let preview: String = first_line.chars().take(STUB_PREVIEW_CHARS).collect();
+    let kind = if skill {
+        "older skill"
+    } else {
+        "older tool result"
+    };
+    let advice = if skill {
+        "; read again with read_skill"
+    } else {
+        ""
+    };
     format!(
-        "[older tool result, {} chars, omitted] {preview}",
+        "[{kind}, {} chars, omitted{advice}] {preview}",
         content.chars().count()
     )
 }
@@ -316,6 +358,56 @@ mod tests {
                 .iter()
                 .all(|text| text.starts_with("full output"))
         );
+    }
+
+    #[test]
+    fn the_newest_skill_stays_whole_after_more_tool_calls() {
+        let named = |id: &str, name: &str| Message::Assistant {
+            content: String::new(),
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: "{}".into(),
+            }],
+        };
+        let mut log = vec![
+            user("task"),
+            named("s1", READ_SKILL),
+            result("s1", "skill one v1\nplaybook one"),
+            named("s2", READ_SKILL),
+            result("s2", "skill two v1\nplaybook two"),
+        ];
+        for index in 0..4 {
+            let id = format!("t{index}");
+            log.push(named(&id, "web_search"));
+            log.push(result(&id, "found something"));
+        }
+        let rendered = render(
+            "s",
+            &log,
+            Budget {
+                window: 100_000,
+                output: 1_000,
+            },
+        );
+        let text = |id: &str| {
+            rendered
+                .iter()
+                .find_map(|message| match message {
+                    Message::Tool {
+                        tool_call_id,
+                        content,
+                        ..
+                    } if tool_call_id == id => Some(content.as_str()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(text("s1").starts_with("[older skill, "));
+        assert!(text("s1").contains("read again with read_skill"));
+        assert_eq!(text("s2"), "skill two v1\nplaybook two");
+        assert!(text("t0").starts_with("[older tool result"));
+        assert_eq!(text("t1"), "found something");
     }
 
     #[test]

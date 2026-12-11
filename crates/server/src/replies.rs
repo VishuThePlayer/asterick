@@ -164,6 +164,7 @@ async fn suggest(
             &model,
             &state.bridge,
             &state.agent.store,
+            &state.skills,
             &state.handle,
             &id,
         )
@@ -178,7 +179,14 @@ async fn quote(
 ) -> Result<Json<EngineReport>, ApiError> {
     let model = Labelled::new(&*state.agent.model, Lane::User, "Drafting a quote");
     Ok(Json(
-        pipeline::draft_candidate_quote(&model, &state.http, &state.agent.store, &id).await?,
+        pipeline::draft_candidate_quote(
+            &model,
+            &state.http,
+            &state.agent.store,
+            &state.skills,
+            &id,
+        )
+        .await?,
     ))
 }
 

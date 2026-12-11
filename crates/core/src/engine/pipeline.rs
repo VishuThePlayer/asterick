@@ -15,6 +15,8 @@ use super::review::{self, MEDIA_GATE, Review, ReviewError};
 use super::verify;
 use super::write::{self, Media, MediaKind, Version, WriteError, Written};
 use crate::model::{CompleteError, ModelClient};
+use crate::privacy::{self, NeverMention};
+use crate::skills::SkillLibrary;
 use crate::store::{CandidateState, DraftId, EngineDraft, Store, StoreError};
 use crate::xlab::verify::tokens;
 use chrono::{TimeDelta, Utc};
@@ -68,6 +70,7 @@ pub async fn draft_next(
     model: &dyn ModelClient,
     http: &reqwest::Client,
     store: &Store,
+    skills: &SkillLibrary,
 ) -> Result<Report, PipelineError> {
     let stories = store.recent_stories(STORY_CANDIDATES).await?;
     let best = stories
@@ -75,7 +78,7 @@ pub async fn draft_next(
         .filter(|story| story.processed_at.is_none() && rank::worth_attempting(story))
         .max_by(|left, right| rank::score(left).total_cmp(&rank::score(right)))
         .ok_or(PipelineError::NothingToDo)?;
-    draft_story(model, http, store, best.id).await
+    draft_story(model, http, store, skills, best.id).await
 }
 
 /// Drafts posts that quote a story's X post. The same pipeline as any story from an X source,
@@ -84,6 +87,7 @@ pub async fn draft_quote(
     model: &dyn ModelClient,
     http: &reqwest::Client,
     store: &Store,
+    skills: &SkillLibrary,
     story_id: i64,
 ) -> Result<Report, PipelineError> {
     let items = store.story_items(story_id).await?;
@@ -93,7 +97,7 @@ pub async fn draft_quote(
     {
         return Err(PipelineError::NotAnXPost(story_id));
     }
-    draft_story(model, http, store, story_id).await
+    draft_story(model, http, store, skills, story_id).await
 }
 
 /// Drafts quotes of a post the reply loop found: the stored post becomes a story, as a post from
@@ -102,6 +106,7 @@ pub async fn draft_candidate_quote(
     model: &dyn ModelClient,
     http: &reqwest::Client,
     store: &Store,
+    skills: &SkillLibrary,
     post_id: &str,
 ) -> Result<Report, PipelineError> {
     let post = store
@@ -115,7 +120,7 @@ pub async fn draft_candidate_quote(
         .story_for_url(url)
         .await?
         .ok_or_else(|| StoreError::Invalid("the post was too old to draft from".into()))?;
-    let report = draft_quote(model, http, store, story_id).await?;
+    let report = draft_quote(model, http, store, skills, story_id).await?;
     store
         .set_candidate_state(post_id.to_owned(), CandidateState::Quoted)
         .await?;
@@ -126,9 +131,10 @@ pub async fn draft_story(
     model: &dyn ModelClient,
     http: &reqwest::Client,
     store: &Store,
+    skills: &SkillLibrary,
     story_id: i64,
 ) -> Result<Report, PipelineError> {
-    let result = run(model, http, store, story_id).await;
+    let result = run(model, http, store, skills, story_id).await;
     if let Err(error) = &result
         && error.is_bad_output()
     {
@@ -158,6 +164,7 @@ async fn run(
     model: &dyn ModelClient,
     http: &reqwest::Client,
     store: &Store,
+    skills: &SkillLibrary,
     story_id: i64,
 ) -> Result<Report, PipelineError> {
     let items = store.story_items(story_id).await?;
@@ -189,7 +196,16 @@ async fn run(
             .map(|(label, text)| (label.as_str(), text.as_str())),
     );
     let learned = store.learned_prompt().await?;
+    let never = store.never_mention().await?;
+    let playbook = skills.playbooks(material.skills());
     let source = material.text;
+    let writing = Writing {
+        source: &source,
+        playbook: &playbook,
+        learned: &learned,
+        standalone,
+        never: &never,
+    };
     let mut report = Report {
         story_id,
         angle: None,
@@ -200,17 +216,16 @@ async fn run(
 
     let mut feedback = String::new();
     for round in 1..=ROUNDS {
-        let ranked =
-            match attempt(model, &source, &learned, standalone, &feedback, &mut report).await? {
-                Attempt::Skipped(reason) => {
-                    store
-                        .mark_story_processed(story_id, Some(reason.clone()))
-                        .await?;
-                    report.skipped = Some(reason);
-                    return Ok(report);
-                }
-                Attempt::Ranked(ranked) => ranked,
-            };
+        let ranked = match attempt(model, &writing, &feedback, &mut report).await? {
+            Attempt::Skipped(reason) => {
+                store
+                    .mark_story_processed(story_id, Some(reason.clone()))
+                    .await?;
+                report.skipped = Some(reason);
+                return Ok(report);
+            }
+            Attempt::Ranked(ranked) => ranked,
+        };
         let good: Vec<_> = ranked
             .iter()
             .filter(|(_, _, total)| *total >= MIN_SCORE)
@@ -229,7 +244,7 @@ async fn run(
                 model,
                 store,
                 &corpus,
-                &source,
+                &writing,
                 story_id,
                 rank,
                 version.clone(),
@@ -253,6 +268,17 @@ async fn run(
     Ok(report)
 }
 
+/// What one story's writing, checking and reviewing share.
+struct Writing<'a> {
+    source: &'a str,
+    /// The skills the writer follows.
+    playbook: &'a str,
+    learned: &'a str,
+    /// The story is not an X post, so the reviewer judges it without a post to react to.
+    standalone: bool,
+    never: &'a NeverMention,
+}
+
 enum Attempt {
     Skipped(String),
     /// Versions that passed the house rules and the reviewer's gates, best first.
@@ -262,20 +288,25 @@ enum Attempt {
 /// One write, check and review round.
 async fn attempt(
     model: &dyn ModelClient,
-    source: &str,
-    learned: &str,
-    standalone: bool,
+    writing: &Writing<'_>,
     feedback: &str,
     report: &mut Report,
 ) -> Result<Attempt, PipelineError> {
-    let versions = match write::write(model, source, learned, feedback).await? {
+    let Writing {
+        source,
+        playbook,
+        learned,
+        standalone,
+        never,
+    } = *writing;
+    let versions = match write::write(model, source, playbook, learned, feedback).await? {
         Written::Skipped(reason) => return Ok(Attempt::Skipped(reason)),
         Written::Versions { angle, versions } => {
             report.angle = Some(angle);
             versions
         }
     };
-    let passing = keep_passing(versions, source, &mut report.rejected);
+    let passing = keep_passing(versions, source, never, &mut report.rejected);
     if passing.is_empty() {
         return Ok(Attempt::Ranked(Vec::new()));
     }
@@ -331,15 +362,16 @@ async fn keep(
     model: &dyn ModelClient,
     store: &Store,
     corpus: &Corpus,
-    source: &str,
+    writing: &Writing<'_>,
     story_id: i64,
     rank: usize,
     version: Version,
     review: &Review,
     total: f64,
 ) -> Result<Option<DraftId>, PipelineError> {
+    let Writing { source, never, .. } = *writing;
     let (version, applied) = if rank == 0 && total < READY_SCORE && !review.fix.trim().is_empty() {
-        improve(model, source, version, &review.fix).await
+        improve(model, source, never, version, &review.fix).await
     } else {
         (version, false)
     };
@@ -428,20 +460,28 @@ fn gif_can_land(version: &Version) -> bool {
         && version.text.chars().count() <= GIF_MAX_CHARS
 }
 
+/// The versions that pass the house rules and the privacy gate: no secret, e-mail address or
+/// local path, and nothing from the never-mention list.
 fn keep_passing(
     versions: Vec<Version>,
     source: &str,
+    never: &NeverMention,
     rejected: &mut Vec<Rejected>,
 ) -> Vec<Version> {
     versions
         .into_iter()
         .filter_map(|version| {
-            match checks::check(&version.text, &version.specifics, source, write::PROFILE) {
+            let verdict =
+                match checks::check(&version.text, &version.specifics, source, write::PROFILE) {
+                    Ok(()) => privacy::violation(&version.text, never).map_or(Ok(()), Err),
+                    Err(reason) => Err(reason.to_string()),
+                };
+            match verdict {
                 Ok(()) => Some(version),
                 Err(reason) => {
                     rejected.push(Rejected {
                         text: version.text,
-                        reason: reason.to_string(),
+                        reason,
                     });
                     None
                 }
@@ -455,17 +495,22 @@ fn keep_passing(
 async fn improve(
     model: &dyn ModelClient,
     source: &str,
+    never: &NeverMention,
     version: Version,
     fix: &str,
 ) -> (Version, bool) {
     match write::revise(model, source, &version, fix).await {
         Ok(revised) => {
-            match checks::check(&revised.text, &revised.specifics, source, write::PROFILE) {
-                Ok(()) => (revised, true),
-                Err(reason) => {
-                    tracing::debug!(%reason, "revision broke a house rule; keeping the original");
-                    (version, false)
-                }
+            let broken =
+                match checks::check(&revised.text, &revised.specifics, source, write::PROFILE) {
+                    Ok(()) => privacy::violation(&revised.text, never),
+                    Err(reason) => Some(reason.to_string()),
+                };
+            if let Some(reason) = broken {
+                tracing::debug!(%reason, "revision broke a house rule; keeping the original");
+                (version, false)
+            } else {
+                (revised, true)
             }
         }
         Err(error) => {
@@ -490,6 +535,17 @@ mod tests {
     /// Plays the writer, the reviewer and the fact check, telling them apart by their prompts.
     struct Script {
         draft: &'static str,
+        /// The phrase the writer says it took from the source.
+        specific: &'static str,
+    }
+
+    impl Script {
+        fn quoting(draft: &'static str) -> Self {
+            Self {
+                draft,
+                specific: "1M token context window",
+            }
+        }
     }
 
     #[async_trait]
@@ -500,7 +556,7 @@ mod tests {
                 serde_json::json!({
                     "angle": "context window",
                     "posts": [{"format": "take", "text": self.draft,
-                               "specifics": ["1M token context window"]}]
+                               "specifics": [self.specific]}]
                 })
             } else if system.starts_with("You are a blunt X editor") {
                 serde_json::json!({"reviews": [{
@@ -539,12 +595,18 @@ mod tests {
     async fn a_risky_draft_is_kept_with_all_its_scores_and_a_flag() {
         let store = Store::open_in_memory().unwrap();
         let story_id = story_for(&store, "https://x.com/AnthropicAI/status/42").await;
-        let model = Script {
-            draft: "claude 6 has 1M token context window now and i still can't finish a login page",
-        };
-        let report = draft_quote(&model, &reqwest::Client::new(), &store, story_id)
-            .await
-            .unwrap();
+        let model = Script::quoting(
+            "claude 6 has 1M token context window now and i still can't finish a login page",
+        );
+        let report = draft_quote(
+            &model,
+            &reqwest::Client::new(),
+            &store,
+            &SkillLibrary::empty(),
+            story_id,
+        )
+        .await
+        .unwrap();
         assert_eq!(report.drafts.len(), 1, "{:?}", report.rejected);
         let drafts = store.open_drafts().await.unwrap();
         let scores = drafts[0].scores.unwrap();
@@ -559,12 +621,17 @@ mod tests {
     async fn a_draft_that_repeats_six_words_of_the_post_is_dropped() {
         let store = Store::open_in_memory().unwrap();
         let story_id = story_for(&store, "https://x.com/AnthropicAI/status/42").await;
-        let model = Script {
-            draft: "claude 6 ships with a 1M token context window and nobody asked",
-        };
-        let report = draft_quote(&model, &reqwest::Client::new(), &store, story_id)
-            .await
-            .unwrap();
+        let model =
+            Script::quoting("claude 6 ships with a 1M token context window and nobody asked");
+        let report = draft_quote(
+            &model,
+            &reqwest::Client::new(),
+            &store,
+            &SkillLibrary::empty(),
+            story_id,
+        )
+        .await
+        .unwrap();
         assert_eq!(report.drafts.len(), 0);
         assert!(store.open_drafts().await.unwrap().is_empty());
     }
@@ -598,12 +665,18 @@ mod tests {
             )
             .await
             .unwrap();
-        let model = Script {
-            draft: "claude 6 has 1M token context window now and i still can't finish a login page",
-        };
-        let report = draft_candidate_quote(&model, &reqwest::Client::new(), &store, "42")
-            .await
-            .unwrap();
+        let model = Script::quoting(
+            "claude 6 has 1M token context window now and i still can't finish a login page",
+        );
+        let report = draft_candidate_quote(
+            &model,
+            &reqwest::Client::new(),
+            &store,
+            &SkillLibrary::empty(),
+            "42",
+        )
+        .await
+        .unwrap();
         assert_eq!(report.drafts.len(), 1, "{:?}", report.rejected);
         let items = store.story_items(report.story_id).await.unwrap();
         assert_eq!(items[0].url, "https://x.com/AnthropicAI/status/42");
@@ -614,9 +687,46 @@ mod tests {
     async fn only_an_x_post_can_be_quoted() {
         let store = Store::open_in_memory().unwrap();
         let story_id = story_for(&store, "https://example.com/claude-6").await;
-        let model = Script { draft: "unused" };
-        let result = draft_quote(&model, &reqwest::Client::new(), &store, story_id).await;
+        let model = Script::quoting("unused");
+        let result = draft_quote(
+            &model,
+            &reqwest::Client::new(),
+            &store,
+            &SkillLibrary::empty(),
+            story_id,
+        )
+        .await;
         assert!(matches!(result, Err(PipelineError::NotAnXPost(_))));
+    }
+
+    #[tokio::test]
+    async fn an_episode_draft_rests_on_its_facts_and_respects_the_never_mention_list() {
+        async fn episode_report(store: &Store) -> Report {
+            let facts = vec!["A watchdog stops the model at 98 C.".to_owned()];
+            let episode = store
+                .start_episode(3, "A laptop GPU at 98 C".into(), facts)
+                .await
+                .unwrap();
+            let model = Script {
+                draft: "my laptop gpu hits 98 C, so a watchdog stops the local model before it cooks",
+                specific: "stops the model at 98 C",
+            };
+            let skills = SkillLibrary::empty();
+            draft_story(&model, &reqwest::Client::new(), store, &skills, episode)
+                .await
+                .unwrap()
+        }
+
+        let store = Store::open_in_memory().unwrap();
+        let report = episode_report(&store).await;
+        assert_eq!(report.drafts.len(), 1, "{:?}", report.rejected);
+        assert_eq!(store.backlog_progress().await.unwrap()[0].drafts, 1);
+
+        let store = Store::open_in_memory().unwrap();
+        store.add_never_term("watchdog", "").await.unwrap();
+        let report = episode_report(&store).await;
+        assert_eq!(report.drafts.len(), 0);
+        assert!(report.rejected[0].reason.contains("never-mention"));
     }
 
     fn version(text: &str) -> Version {

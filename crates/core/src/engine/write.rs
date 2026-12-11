@@ -87,23 +87,21 @@ pub enum WriteError {
 }
 
 /// `feedback` is empty on the first round and explains the previous round's failures after.
-/// `learned` is what the user's decisions taught (rules and examples); empty at first.
+/// `playbook` is the skills the writer follows, and `learned` what the user's decisions taught
+/// (rules and examples); either may be empty.
 pub async fn write(
     model: &dyn ModelClient,
     material: &str,
+    playbook: &str,
     learned: &str,
     feedback: &str,
 ) -> Result<Written, WriteError> {
-    let system = if learned.is_empty() {
-        writer_prompt()
-    } else {
-        [
-            writer_prompt().as_str(),
-            "\n\n## What he has taught you\n",
-            learned,
-        ]
-        .concat()
-    };
+    let mut system = writer_prompt();
+    system.push_str(playbook);
+    if !learned.is_empty() {
+        system.push_str("\n\n## What he has taught you\n");
+        system.push_str(learned);
+    }
     let messages = [
         Message::System { content: system },
         Message::User {

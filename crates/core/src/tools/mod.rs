@@ -1,5 +1,7 @@
 //! Tools the model can call, and the registry that dispatches them.
 
+mod projects;
+mod read_skill;
 mod read_web_page;
 mod save_draft;
 mod web_search;
@@ -16,6 +18,8 @@ use crate::bridge::BridgeError;
 use crate::model::{Source, ToolCall, ToolSpec};
 use crate::store::StoreError;
 
+pub use projects::{ProjectActivity, ProjectsList};
+pub use read_skill::ReadSkill;
 pub use read_web_page::ReadWebPage;
 pub use save_draft::SaveDraft;
 pub use web_search::WebSearch;

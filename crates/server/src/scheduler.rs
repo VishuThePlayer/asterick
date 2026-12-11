@@ -1,15 +1,20 @@
 //! Background loops. Every write they make is a single transaction, so they need no shutdown
 //! handling: stopping the process mid-loop loses at most the fetch in flight.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use asterick_core::bridge::{BridgeClient, BridgeError, XRead};
 use asterick_core::engine::authors::{self, Idle, Schedule, Step};
+use asterick_core::engine::backlog::{self, Plan};
 use asterick_core::engine::news::FetchError;
 use asterick_core::engine::news::{self, Source, SourceKind};
 use asterick_core::engine::pipeline::{self, PipelineError};
 use asterick_core::model::{Labelled, Lane, ModelClient};
+use asterick_core::projects;
+use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{DRAFT_SHELF_LIFE, OwnHandle, ReadPurpose, Store, StoreError};
 use asterick_core::xlab::{self, checker};
 use chrono::Utc;
@@ -104,6 +109,7 @@ pub async fn engine_loop(
     model: std::sync::Arc<dyn ModelClient>,
     store: Store,
     http: reqwest::Client,
+    skills: Arc<SkillLibrary>,
     every: Duration,
 ) {
     let mut ticker = tokio::time::interval(every);
@@ -124,7 +130,7 @@ pub async fn engine_loop(
                 continue;
             }
         }
-        match pipeline::draft_next(&drafting, &http, &store).await {
+        match pipeline::draft_next(&drafting, &http, &store, &skills).await {
             Ok(report) => tracing::info!(
                 story = report.story_id,
                 drafts = report.drafts.len(),
@@ -133,6 +139,116 @@ pub async fn engine_loop(
             ),
             Err(PipelineError::NothingToDo) => tracing::debug!("engine: no new story"),
             Err(error) => tracing::warn!(%error, "engine run failed"),
+        }
+    }
+}
+
+/// Drafts the next build-in-public episode whenever the day's plan says one is due. It does not
+/// wait for the news engine's pause: the series goes ahead of news.
+pub async fn backlog_loop(
+    model: Arc<dyn ModelClient>,
+    store: Store,
+    http: reqwest::Client,
+    skills: Arc<SkillLibrary>,
+    plan: Plan,
+    file: PathBuf,
+) {
+    let mut ticker = tokio::time::interval(TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let drafting = Labelled::new(
+        &*model,
+        Lane::Background,
+        "Drafting a build-in-public episode",
+    );
+    loop {
+        ticker.tick().await;
+        let now = Utc::now();
+        let started = match store.backlog_runs_since(plan.day_start(now)).await {
+            Ok(started) => started,
+            Err(error) => {
+                tracing::warn!(%error, "reading the backlog schedule failed");
+                continue;
+            }
+        };
+        if !plan.due(now, &started) {
+            continue;
+        }
+        let episodes = match backlog::load(&file) {
+            Ok(episodes) => episodes,
+            Err(error) => {
+                tracing::warn!(%error, "build-in-public backlog unreadable");
+                continue;
+            }
+        };
+        let next = match store.backlog_progress().await {
+            Ok(progress) => backlog::next(&episodes, &progress).cloned(),
+            Err(error) => {
+                tracing::warn!(%error, "reading the backlog progress failed");
+                continue;
+            }
+        };
+        let Some(episode) = next else {
+            tracing::debug!("build-in-public backlog is caught up");
+            continue;
+        };
+        let id = match store
+            .start_episode(episode.seq, episode.title, episode.facts)
+            .await
+        {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!(%error, "starting an episode failed");
+                continue;
+            }
+        };
+        match pipeline::draft_story(&drafting, &http, &store, &skills, id).await {
+            Ok(report) => tracing::info!(
+                episode = episode.seq,
+                drafts = report.drafts.len(),
+                skipped = report.skipped.as_deref().unwrap_or(""),
+                "drafted a build-in-public episode"
+            ),
+            Err(error) => {
+                tracing::warn!(episode = episode.seq, %error, "drafting an episode failed");
+            }
+        }
+    }
+}
+
+/// Reads each project's git log on an interval. A repo that cannot be read is warned about once
+/// until it reads again.
+pub async fn projects_loop(store: Store, every: Duration) {
+    let mut ticker = tokio::time::interval(every);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut failing = HashSet::new();
+    loop {
+        ticker.tick().await;
+        let all = match store.projects().await {
+            Ok(all) => all,
+            Err(error) => {
+                tracing::warn!(%error, "listing projects failed");
+                continue;
+            }
+        };
+        for project in all
+            .iter()
+            .filter(|project| project.read_repo && project.repo_path.is_some())
+        {
+            match projects::refresh(&store, project.id).await {
+                Ok(read) => {
+                    failing.remove(&project.id);
+                    tracing::debug!(
+                        project = project.name,
+                        new = read.new,
+                        dropped = read.dropped,
+                        "read git log"
+                    );
+                }
+                Err(error) if failing.insert(project.id) => {
+                    tracing::warn!(project = project.name, %error, "reading a project's repository failed");
+                }
+                Err(_) => {}
+            }
         }
     }
 }

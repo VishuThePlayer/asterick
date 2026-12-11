@@ -1,4 +1,4 @@
-import { AtSign, BarChart3, BookOpen, Briefcase, ClipboardList, Inbox, ListChecks, MessageSquarePlus, Play, Reply, Settings, Sparkles, User, type LucideIcon } from "lucide-react";
+import { AtSign, BarChart3, BookOpen, Briefcase, ClipboardList, FolderGit2, Inbox, Library, ListChecks, MessageSquarePlus, Play, Reply, Settings, Sparkles, User, type LucideIcon } from "lucide-react";
 
 export type Place = { path: string; label: string; icon: LucideIcon; keys?: string };
 
@@ -27,6 +27,8 @@ export const JOB_TABS: Place[] = [
 export const PLACES: Place[] = [
   { path: "/", label: "New chat", icon: MessageSquarePlus },
   { path: "/inbox", label: "Needs you", icon: Inbox, keys: "G I" },
+  { path: "/skills", label: "Skills", icon: Library },
+  { path: "/projects", label: "Projects", icon: FolderGit2 },
   ...X_TABS,
   ...JOB_TABS,
   { path: "/settings", label: "Settings", icon: Settings },

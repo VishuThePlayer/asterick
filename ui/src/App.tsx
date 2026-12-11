@@ -10,9 +10,11 @@ import { QueuePage } from "./jobs/QueuePage";
 import { RunsPage } from "./jobs/RunsPage";
 import { StreamPage } from "./jobs/StreamPage";
 import { TrackerPage } from "./jobs/TrackerPage";
+import { ProjectsPage } from "./projects/ProjectsPage";
 import { Settings } from "./screens/Settings";
 import { Inbox } from "./shell/Inbox";
 import { Shell } from "./shell/Shell";
+import { SkillsPage } from "./skills/SkillsPage";
 import { Learned } from "./x/Learned";
 import { Performance } from "./x/Performance";
 import { Replies } from "./x/Replies";
@@ -46,6 +48,8 @@ export function App() {
           <Route path="profile" element={<ProfilePage />} />
           <Route path="learned" element={<JobsLearned />} />
         </Route>
+        <Route path="skills" element={<SkillsPage />} />
+        <Route path="projects" element={<ProjectsPage />} />
         <Route path="settings" element={<Settings />} />
         <Route path="dev/ui" element={<Suspense fallback={null}><DevUi /></Suspense>} />
         <Route path="*" element={<NewChat />} />

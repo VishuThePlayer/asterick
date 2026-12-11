@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use asterick_core::engine::authors::Schedule;
+use asterick_core::engine::backlog::Plan;
 use asterick_core::engine::news::{Source, SourceKind};
 use chrono::{FixedOffset, NaiveTime, TimeDelta};
 use serde::Deserialize;
@@ -24,6 +25,151 @@ pub struct Config {
     pub jobs: JobsConfig,
     #[serde(default)]
     pub reply_first: ReplyFirstConfig,
+    #[serde(default)]
+    pub abilities: AbilitiesConfig,
+    #[serde(default)]
+    pub skills: SkillsConfig,
+    #[serde(default)]
+    pub projects: ProjectsConfig,
+    #[serde(default)]
+    pub build_in_public: BuildInPublicConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AbilitiesConfig {
+    /// The abilities to mount: `x` and `jobs`.
+    pub enabled: Vec<String>,
+}
+
+impl Default for AbilitiesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: vec!["x".into(), "jobs".into()],
+        }
+    }
+}
+
+impl AbilitiesConfig {
+    pub fn includes(&self, id: &str) -> bool {
+        self.enabled.iter().any(|enabled| enabled == id)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkillsConfig {
+    /// Where the repository's own skills live.
+    pub dir: PathBuf,
+}
+
+impl Default for SkillsConfig {
+    fn default() -> Self {
+        Self {
+            dir: "skills".into(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectsConfig {
+    /// Minutes between reads of each project's git log; 0 reads only on Refresh.
+    pub read_every_minutes: u64,
+}
+
+impl Default for ProjectsConfig {
+    fn default() -> Self {
+        Self {
+            read_every_minutes: 30,
+        }
+    }
+}
+
+impl ProjectsConfig {
+    pub fn read_every(&self) -> Option<Duration> {
+        (self.read_every_minutes > 0).then(|| minutes(self.read_every_minutes))
+    }
+}
+
+/// The build-in-public series: episodes drafted a few a day, in order, into the Queue.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuildInPublicConfig {
+    /// The episodes file.
+    pub backlog: PathBuf,
+    /// Drafts started a day; 0 switches the series off.
+    pub per_day: usize,
+    /// The least time between two drafts. The gap is stretched to spread the day's drafts over
+    /// the window.
+    pub min_gap_hours: i64,
+    /// The hours drafts may start, `HH:MM` in the zone below.
+    pub window_start: String,
+    pub window_end: String,
+    /// The window's zone as minutes east of UTC; 330 is IST.
+    pub utc_offset_minutes: i32,
+}
+
+impl Default for BuildInPublicConfig {
+    fn default() -> Self {
+        Self {
+            backlog: "content/build-in-public/backlog.json".into(),
+            per_day: 3,
+            min_gap_hours: 3,
+            window_start: "10:00".into(),
+            window_end: "22:00".into(),
+            utc_offset_minutes: 330,
+        }
+    }
+}
+
+/// The series as the server runs it: when to draft and where the episodes are.
+#[derive(Debug, Clone)]
+pub struct Series {
+    pub plan: Plan,
+    pub file: PathBuf,
+}
+
+impl BuildInPublicConfig {
+    /// `None` when `per_day` is 0.
+    pub fn series(&self) -> anyhow::Result<Option<Series>> {
+        if self.per_day == 0 {
+            return Ok(None);
+        }
+        let time = |text: &str| {
+            NaiveTime::parse_from_str(text, "%H:%M")
+                .with_context(|| format!("[build_in_public] {text:?} is not an HH:MM time"))
+        };
+        let (opens, closes) = (time(&self.window_start)?, time(&self.window_end)?);
+        if opens >= closes {
+            bail!("[build_in_public] the window must open before it closes");
+        }
+        if self.min_gap_hours <= 0 {
+            bail!(
+                "[build_in_public] min_gap_hours must be above 0; set per_day to 0 to switch it off"
+            );
+        }
+        let zone = FixedOffset::east_opt(self.utc_offset_minutes.saturating_mul(60))
+            .context("[build_in_public] utc_offset_minutes is out of range")?;
+        let plan = Plan::new(
+            self.per_day,
+            TimeDelta::hours(self.min_gap_hours),
+            opens,
+            closes,
+            zone,
+        );
+        let last_start = plan.gap() * i32::try_from(self.per_day - 1).unwrap_or(i32::MAX);
+        if last_start >= closes - opens {
+            bail!(
+                "[build_in_public] {} drafts a day do not fit the window",
+                self.per_day
+            );
+        }
+        Ok(Some(Series {
+            plan,
+            file: self.backlog.clone(),
+        }))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,6 +260,13 @@ pub struct CommaConfig {
 pub struct JobsConfig {
     /// API root of the job engine sidecar, e.g. `http://127.0.0.1:8787/v1`.
     pub endpoint: String,
+    /// The job engine's skills folder, which it reads too.
+    #[serde(default = "default_job_skills")]
+    pub skills_dir: PathBuf,
+}
+
+fn default_job_skills() -> PathBuf {
+    "jobs/skills".into()
 }
 
 #[derive(Debug, Deserialize)]
