@@ -43,7 +43,10 @@ job_data_to_cloud = true
 # Original posts (the writer, reviewer and reviser) may go to the cloud only if this is true. It is
 # off until the user confirms it; the code strips what he taught the writer and the personal profile
 # from a cloud request, and a never-mention term keeps any request at home.
-# posts_to_cloud = true
+posts_to_cloud = true
+# Learning runs (turning his decisions on drafts into rules) may go to the cloud too. Chosen by the
+# user on 2026-12-12; a never-mention term still keeps a request at home.
+learning_to_cloud = true
 
 # Relay (C:\coding\relay), the local endpoint in front of Gemini, Groq and Claude. It holds the keys,
 # so there is none here. Route steps read "relay:<route or target>", e.g. "relay:smart" or
@@ -70,13 +73,15 @@ timeout_seconds = 30
 # job_read work may name a cloud provider, and what they send is public X content, web pages and
 # images: chats, notes, the profile and the never-mention list stay on glm. job_private (resume,
 # profile, form answers) and post (original posts) may name one only because of an exception in
-# [providers.privacy] above (job_data_to_cloud, posts_to_cloud; both off unless set). Naming a cloud
-# provider for chat or learn, or for post or job_private without its exception, stops Asterick from
+# [providers.privacy] above (job_data_to_cloud, posts_to_cloud, learning_to_cloud; all off unless set). Naming a cloud
+# provider for chat, or for post, learn or job_private without its exception, stops Asterick from
 # starting. A kind left out keeps its default.
 [routing]
 chat = ["glm"]
-post = ["glm"]
-learn = ["glm"]
+# Free cloud models first (relay:cloud has no GLM in it); Claude only when they all fail, since it
+# shares the user's plan; GLM last.
+post = ["relay:cloud", "relay:claude:sonnet", "glm"]
+learn = ["relay:cloud", "relay:claude:sonnet", "glm"]
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
 reply = ["relay:fast", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]
 quote = ["relay:fast", "gemini:gemini-3.5-flash-lite", "glm", "groq:openai/gpt-oss-120b"]

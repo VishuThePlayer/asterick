@@ -140,6 +140,7 @@ impl Purpose {
         self.is_public()
             || (privacy.job_data_to_cloud && self == Self::JobPrivate)
             || (privacy.posts_to_cloud && self == Self::Post)
+            || (privacy.learning_to_cloud && self == Self::Learn)
     }
 
     #[must_use]

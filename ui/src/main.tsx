@@ -16,7 +16,9 @@ import { ToastProvider } from "./ui/Toast";
 import { App } from "./App";
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { refetchOnWindowFocus: true, staleTime: 15_000, retry: 1 } },
+  // Asterick often sits on a second screen or behind another window, which Chrome treats as hidden:
+  // keep polling there too (it is all localhost), so a screen is current without clicking into it.
+  defaultOptions: { queries: { refetchOnWindowFocus: true, refetchIntervalInBackground: true, staleTime: 15_000, retry: 1 } },
 });
 
 const root = document.getElementById("root");

@@ -30,8 +30,8 @@ const LINGER: Duration = Duration::from_secs(10);
 /// A source that failed is asked again after this, not on every sample.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// The job engine's watchdog stops the model at these temperatures; the screen marks them.
-const TEMP_WARN_C: u32 = 93;
-const TEMP_LIMIT_C: u32 = 98;
+const TEMP_WARN_C: u32 = 90;
+const TEMP_LIMIT_C: u32 = 95;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Source {

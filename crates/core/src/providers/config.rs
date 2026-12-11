@@ -150,6 +150,9 @@ pub struct PrivacyConfig {
     /// public news, his public posts and his voice profile) go to the cloud. What he taught the
     /// writer and the profile stay on the local model, and the never-mention list still applies.
     pub posts_to_cloud: bool,
+    /// Lets `learn` work (reviewing his decisions on drafts into rules) go to the cloud. Chosen by
+    /// the user on 2026-12-12. The never-mention list still keeps a request at home.
+    pub learning_to_cloud: bool,
 }
 
 fn limits(rows: &[(&str, u32, u32, u32)]) -> HashMap<String, Limit> {

@@ -23,24 +23,27 @@ use serde::Serialize;
 use crate::config::Config;
 
 pub const KIND: &str = "learning.eval";
-/// The two judges, each a Relay target with `relay:smart` behind it. Every pair goes to both and
-/// a win needs them to agree. Never the local writer, and never GLM.
-const JUDGES: [&str; 2] = ["claude:haiku", "gemini:gemini-3.5-flash"];
+/// Each model is a free Relay target first and Claude second: Claude shares the user's plan, so it
+/// answers only when the free one fails (the user's rule, 2026-12-12). Never GLM.
+/// The two judges come from different families; every pair goes to both and a win needs them to agree.
+const JUDGES: [[&str; 2]; 2] = [
+    ["gemini:gemini-3.5-flash", "claude:haiku"],
+    ["openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "claude:haiku"],
+];
 /// Writes the voice profile's lines.
-const VOICE_WRITER: &str = "claude:sonnet";
+const VOICE_WRITER: [&str; 2] = ["gemini:gemini-3.5-flash", "claude:sonnet"];
 /// Scores drafts in the reviewer check.
-const REVIEWER: &str = "claude:haiku";
-const FALLBACK: &str = "smart";
+const REVIEWER: [&str; 2] = ["gemini:gemini-3.5-flash-lite", "claude:haiku"];
 
 /// Relay targets tried in order: the first that answers. Each is asked on its own through
 /// Relay, so the answer never comes from the writer's own model.
 pub struct FirstOf(Vec<Only>);
 
 impl FirstOf {
-    /// `target`, then `relay:smart`.
+    /// Each Relay target in turn.
     #[must_use]
-    pub fn relay(router: &Arc<Router>, target: &str) -> Self {
-        Self(vec![router.relay_only(target), router.relay_only(FALLBACK)])
+    pub fn relay(router: &Arc<Router>, targets: &[&str]) -> Self {
+        Self(targets.iter().map(|target| router.relay_only(target)).collect())
     }
 }
 
@@ -67,7 +70,7 @@ impl ModelClient for FirstOf {
 /// cannot. It reads public posts only, so it is `Study` work.
 #[must_use]
 pub fn voice_writer(router: &Arc<Router>, lane: Lane) -> Box<dyn ModelClient> {
-    let model = FirstOf::relay(router, VOICE_WRITER);
+    let model = FirstOf::relay(router, &VOICE_WRITER);
     Box::new(OwnedLabelled::new(model, lane, "Writing his voice profile"))
 }
 
@@ -112,10 +115,10 @@ pub struct EvalTask {
 fn judges(router: &Arc<Router>, lane: Lane) -> Vec<Judge<'static>> {
     JUDGES
         .iter()
-        .map(|target| Judge {
-            name: format!("relay:{target}"),
+        .map(|targets| Judge {
+            name: format!("relay:{}", targets[0]),
             model: Box::new(OwnedLabelled {
-                inner: FirstOf::relay(router, target),
+                inner: FirstOf::relay(router, targets),
                 lane,
                 label: "Offline test judge",
             }),
@@ -133,7 +136,7 @@ impl EvalTask {
     ) -> Result<eval::Outcome, EvalError> {
         let judges = judges(&self.router, lane);
         let reviewer = OwnedLabelled {
-            inner: FirstOf::relay(&self.router, REVIEWER),
+            inner: FirstOf::relay(&self.router, &REVIEWER),
             lane,
             label: "Offline test reviewer",
         };
