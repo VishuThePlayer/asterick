@@ -638,13 +638,25 @@ impl Store {
                 let done = finish(&tx, attempt, &how)?;
                 if done {
                     tx.commit()?;
+                    return Ok((true, false, post_id));
                 }
-                Ok((done, post_id))
+                // The checker often finds the reply on X before the user presses "I posted it":
+                // that is the same answer, not an error.
+                let matched = tx
+                    .query_row(
+                        "SELECT state = 'matched' FROM post_attempts WHERE id = ?1",
+                        [attempt],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                Ok((false, matched, None))
             })
             .await?;
         match finished {
-            (true, post_id) => self.settled(post_id).await,
-            (false, _) => Err(StoreError::Invalid(
+            (true, _, post_id) => self.settled(post_id).await,
+            (false, true, _) => Ok(()),
+            (false, false, _) => Err(StoreError::Invalid(
                 "that reply is already settled or belongs to another attempt".into(),
             )),
         }

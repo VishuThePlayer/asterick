@@ -8,14 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError};
 
-/// The set is cut once; a second set waits for 100 more of his posts.
-pub const SET_VERSION: i64 = 1;
-/// Positive cases in the set: his own reactions first, then drafts he accepted.
-const POSITIVES: usize = 24;
-/// His own reactions in it: replies and quotes with the post they answered, at most this many.
-const OWN_CASES: usize = 18;
-const OWN_QUOTES: usize = 10;
-/// Rejected drafts, for the reviewer check.
+/// The set the test runs on. Set 1 (24 cases, spread by percentile) stays in the database for the
+/// record; set 2 holds every reaction of his with a stored parent and every draft he accepted.
+pub const SET_VERSION: i64 = 2;
+/// Accepted drafts are plentiful only for a busy account; this is a cap, not a target.
+const DRAFTS: usize = 40;
+/// Rejected drafts kept beside the set, from different stories.
 const NEGATIVES: usize = 6;
 
 /// What the writer would have seen.
@@ -123,7 +121,7 @@ impl Store {
         .await
     }
 
-    /// Cuts set 1 from his accepted outputs, once. The posts in it keep their `eval_case` mark;
+    /// Cuts the current set from everything of his that has a parent stored, once. The posts in it keep their `eval_case` mark;
     /// a second call changes nothing. His posts are leave-one-out for the test, not hidden from
     /// the writer: he has too few to spare them.
     pub async fn freeze_eval_set(&self) -> Result<Frozen, StoreError> {
@@ -146,13 +144,8 @@ impl Store {
                 });
             }
             let mut frozen = Frozen::default();
-            let own = own_reactions(&tx)?;
-            let quotes: Vec<&Reaction> = own.iter().filter(|r| r.kind == "quote").collect();
-            let replies: Vec<&Reaction> = own.iter().filter(|r| r.kind == "reply").collect();
-            let quotes = spread(&quotes, OWN_QUOTES.min(quotes.len()));
-            let replies = spread(&replies, (OWN_CASES - quotes.len()).min(replies.len()));
             let now = Utc::now();
-            for reaction in quotes.into_iter().chain(replies) {
+            for reaction in own_reactions(&tx)? {
                 tx.execute(
                     "INSERT INTO eval_cases (set_version, kind, origin, prompt_input, gold_text,
                          gold_pct, negative, source_post_id, frozen_at)
@@ -173,9 +166,7 @@ impl Store {
                 )?;
                 frozen.positives += 1;
             }
-            // Drafts he accepted fill what his own reactions leave of the 24.
-            let drafts = POSITIVES.saturating_sub(frozen.positives);
-            for draft in accepted_drafts(&tx, false, drafts)? {
+            for draft in accepted_drafts(&tx, false, DRAFTS)? {
                 insert_draft_case(&tx, &draft, now)?;
                 frozen.positives += 1;
             }
@@ -329,20 +320,6 @@ fn own_reactions(conn: &Connection) -> rusqlite::Result<Vec<Reaction>> {
         })
     })?;
     rows.collect()
-}
-
-/// `count` items spread evenly over a list sorted by percentile, so ordinary posts are in it
-/// beside the best.
-fn spread<'a>(sorted: &[&'a Reaction], count: usize) -> Vec<&'a Reaction> {
-    if count == 0 || sorted.is_empty() {
-        return Vec::new();
-    }
-    if count >= sorted.len() {
-        return sorted.to_vec();
-    }
-    (0..count)
-        .map(|i| sorted[i * (sorted.len() - 1) / (count - 1).max(1)])
-        .collect()
 }
 
 struct DraftCase {

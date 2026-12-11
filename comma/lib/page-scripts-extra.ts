@@ -559,8 +559,10 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
       const media_type: XPost['media_type'] = videos.some(v => /tweet_video/.test(v.getAttribute('src') ?? v.poster ?? '')) ? 'gif'
         : videos.length ? 'video' : images.some(src => /pbs\.twimg\.com\/media\//.test(src)) ? 'image'
         : images.some(src => /card_img/.test(src)) ? 'card' : 'none';
-      const quotedHref = [...article.querySelectorAll('div[role="link"] a[href*="/status/"]')].map(a => a.getAttribute('href') ?? '')[0] ?? '';
-      const quoteBox = [...article.querySelectorAll<HTMLElement>('div[role="link"]')].find(box => box !== article && box.querySelector('a[href*="/status/"]'));
+      // A link to the post itself (its time stamp, its photos) is no quote: only another post's link is.
+      const quotesOther = (a: Element) => /\/status\/(\d+)/.exec(a.getAttribute('href') ?? '')?.[1] !== id;
+      const quotedHref = [...article.querySelectorAll('div[role="link"] a[href*="/status/"]')].filter(quotesOther).map(a => a.getAttribute('href') ?? '')[0] ?? '';
+      const quoteBox = [...article.querySelectorAll<HTMLElement>('div[role="link"]')].find(box => box !== article && [...box.querySelectorAll('a[href*="/status/"]')].some(quotesOther));
       const mediaOf = (srcs: string[]) => [...new Set(srcs.filter(src => /^https:\/\/pbs\.twimg\.com\/media\//.test(src)))];
       const quotedText = textOf(quoteBox?.querySelector<HTMLElement>('[lang]') ?? undefined);
       const repostLine = head.split('\n').find(line => /\breposted$/i.test(line.trim())) ?? null;

@@ -113,27 +113,15 @@ impl Guidance {
 
 fn render_calibration(calibration: &Calibration) -> String {
     let mut block = String::new();
-    let line = |text: &str, views: Option<i64>| {
+    for (real, views, rejected) in &calibration.pairs {
         let views = views.map_or(String::new(), |views| format!(" ({views} views)"));
-        format!("\"{}\"{views}", text.replace('\n', " / "))
-    };
-    if !calibration.top.is_empty() {
-        block.push_str("- Top performers of his own (would score 8-10): ");
-        let items: Vec<String> = calibration
-            .top
-            .iter()
-            .map(|(text, views)| line(text, *views))
-            .collect();
-        let _ = writeln!(block, "{}.", items.join("; "));
-    }
-    if !calibration.bottom.is_empty() {
-        block.push_str("- His weakest posts, and drafts he rejected as boring (would score 2-4): ");
-        let items: Vec<String> = calibration
-            .bottom
-            .iter()
-            .map(|(text, views)| line(text, *views))
-            .collect();
-        let _ = writeln!(block, "{}.", items.join("; "));
+        let flat = |text: &str| text.replace('\n', " / ");
+        let _ = writeln!(
+            block,
+            "- His real post, which scores 8-10: \"{}\"{views}. A draft he rejected, which scores 2-4: \"{}\".",
+            flat(real),
+            flat(rejected)
+        );
     }
     block
 }
@@ -145,11 +133,14 @@ mod tests {
     #[test]
     fn the_calibration_names_his_best_and_his_worst() {
         let block = render_calibration(&Calibration {
-            top: vec![("Google dropped a banger".into(), Some(2788))],
-            bottom: vec![("Real".into(), Some(4)), ("generic draft".into(), None)],
+            pairs: vec![(
+                "Google dropped a banger".into(),
+                Some(2788),
+                "generic draft".into(),
+            )],
         });
-        assert!(block.contains("(would score 8-10): \"Google dropped a banger\" (2788 views)"));
-        assert!(block.contains("\"generic draft\"."));
+        assert!(block.contains("scores 8-10: \"Google dropped a banger\" (2788 views)"));
+        assert!(block.contains("scores 2-4: \"generic draft\"."));
     }
 
     #[tokio::test]

@@ -105,7 +105,7 @@ async fn main() -> anyhow::Result<()> {
     );
     let provider_routes = config
         .routing
-        .resolve_with(config.providers.privacy.job_data_to_cloud)
+        .resolve_with(config.providers.privacy)
         .context("[routing]")?;
     let router = Arc::new(Router::new(Setup {
         http: http.clone(),
@@ -143,6 +143,7 @@ async fn main() -> anyhow::Result<()> {
     let sync = LearningSync::new(
         store.clone(),
         model.clone(),
+        Some(router.clone()),
         own_handle.clone(),
         gated.watch(),
     )

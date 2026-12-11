@@ -30,6 +30,10 @@ pub(super) fn write_timeline(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT (id) DO NOTHING",
         )?;
+        // A post already stored may have been read before the reader told a quote from its own link.
+        let mut fix_quote = conn.prepare_cached(
+            "UPDATE posts SET quoted_id = ?2 WHERE id = ?1 AND (quoted_id IS NULL OR quoted_id = id)",
+        )?;
         let mut insert_snapshot = conn.prepare_cached(
             "INSERT INTO metric_snapshots (post_id, captured_at, replies, reposts, likes,
                                            views, followers_at)
@@ -41,6 +45,8 @@ pub(super) fn write_timeline(
             } else {
                 "unknown"
             };
+            // No post quotes itself; a reader that says so has taken the post's own link for a quote.
+            let quoted_id = post.quoted_id.as_ref().filter(|quoted| **quoted != post.id);
             let inserted = insert_post.execute(params![
                 post.id,
                 post.handle,
@@ -51,9 +57,12 @@ pub(super) fn write_timeline(
                 post.has_link,
                 post.is_reply,
                 post.is_repost,
-                post.quoted_id,
+                quoted_id,
                 timeline.captured_at,
             ])?;
+            if let (0, Some(quoted)) = (inserted, quoted_id) {
+                fix_quote.execute(params![post.id, quoted])?;
+            }
             if inserted > 0 {
                 new_posts.push(post.id.clone());
             }
@@ -226,6 +235,38 @@ mod tests {
             }"#,
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_post_never_quotes_itself_and_a_later_read_stores_the_real_quote() {
+        let quoted = |id: &str| {
+            let mut timeline = timeline();
+            timeline.posts[0].quoted_id = Some(id.to_owned());
+            timeline
+        };
+        let stored = |store: &Store| {
+            let store = store.clone();
+            async move {
+                store
+                    .call(|conn| {
+                        Ok(conn.query_row(
+                            "SELECT quoted_id FROM posts WHERE id = '1'",
+                            [],
+                            |row| row.get::<_, Option<String>>(0),
+                        )?)
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+        let store = Store::open_in_memory().unwrap();
+        store.record_timeline(quoted("1")).await.unwrap();
+        assert_eq!(stored(&store).await, None);
+        store.record_timeline(quoted("9")).await.unwrap();
+        assert_eq!(stored(&store).await.as_deref(), Some("9"));
+        // Once the real quote is stored, a later read does not replace it.
+        store.record_timeline(quoted("7")).await.unwrap();
+        assert_eq!(stored(&store).await.as_deref(), Some("9"));
     }
 
     #[tokio::test]
