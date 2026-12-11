@@ -22,9 +22,9 @@ export type ToastOptions = {
 };
 
 type Current = ToastOptions & { id: number };
-type Api = { show: (options: ToastOptions) => number; dismiss: (id?: number) => void };
+export type ToastApi = { show: (options: ToastOptions) => number; dismiss: (id?: number) => void };
 
-const ToastContext = createContext<Api | null>(null);
+const ToastContext = createContext<ToastApi | null>(null);
 const CurrentContext = createContext<Current | null>(null);
 
 /** One toast at a time: a new one replaces the one on screen. */
@@ -47,7 +47,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function useToast(): Api {
+export function useToast(): ToastApi {
   const api = use(ToastContext);
   if (!api) throw new Error("useToast needs a ToastProvider");
   return api;

@@ -70,11 +70,21 @@ impl FromSql for PublishMode {
     }
 }
 
-/// What a draft asked X for: the text that went into the composer, and how it relates to another
-/// post. Approved drafts that were never sent have a claim too, built from the draft itself.
+/// Whose post an attempt is looking for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    Draft(DraftId),
+    /// A reply written from a suggestion, which has no draft: the post it answers.
+    Reply {
+        parent: String,
+    },
+}
+
+/// What an attempt asked X for: the text that went into the composer, and how it relates to
+/// another post. Approved drafts that were never sent have a claim too, built from the draft.
 #[derive(Debug, Clone)]
 pub struct Claim {
-    pub draft_id: DraftId,
+    pub owner: Owner,
     pub mode: PublishMode,
     pub target_id: Option<String>,
     pub text: String,
@@ -126,15 +136,29 @@ const ATTEMPT_SELECT: &str = "SELECT id, state, checks, last_error, draft_id, mo
 
 fn attempt_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
     let declined: String = row.get(9)?;
+    let target_id: Option<String> = row.get(6)?;
+    let owner = match row.get::<_, Option<i64>>(4)? {
+        Some(draft) => Owner::Draft(DraftId(draft)),
+        // The schema only lets an attempt without a draft be a reply to a known post.
+        None => Owner::Reply {
+            parent: target_id.clone().ok_or_else(|| {
+                rusqlite::Error::InvalidColumnType(
+                    6,
+                    "target_id".into(),
+                    rusqlite::types::Type::Null,
+                )
+            })?,
+        },
+    };
     Ok(Attempt {
         id: row.get(0)?,
         state: row.get(1)?,
         checks: row.get(2)?,
         last_error: row.get(3)?,
         claim: Claim {
-            draft_id: DraftId(row.get(4)?),
+            owner,
             mode: row.get(5)?,
-            target_id: row.get(6)?,
+            target_id,
             text: row.get(7)?,
             started_at: row.get(8)?,
             declined: declined.split_whitespace().map(str::to_owned).collect(),
@@ -164,6 +188,32 @@ pub struct PublishInfo {
     pub post_url: Option<String>,
     /// Other versions of the story that were archived when this one was posted.
     pub archived: i64,
+}
+
+/// Where a reply sent from a suggestion stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyStage {
+    /// Asterick is looking for it; the user may not have pressed Post yet.
+    Posting,
+    /// A reply to the post turned up with other words; the user is asked.
+    Possible,
+    /// The checks ran out without finding it.
+    Unseen,
+}
+
+/// What a candidate row shows about the reply sent from it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplyAttempt {
+    pub id: i64,
+    pub stage: ReplyStage,
+    pub started_at: DateTime<Utc>,
+    pub checks: i64,
+    pub next_check_at: Option<DateTime<Utc>>,
+    /// `signed_out`, `bridge_down`, `no_fast_path` or `busy`.
+    pub last_error: Option<String>,
+    /// A reply to the post that is not certain enough to act on.
+    pub candidate: Option<PostRef>,
 }
 
 /// How a check ended, for the schedule.
@@ -214,45 +264,24 @@ impl Store {
         self.call(move |conn| {
             let tx = conn.transaction()?;
             require_status(&tx, id, DraftStatus::Approved)?;
-            let last_read: Option<DateTime<Utc>> =
-                tx.query_row("SELECT MAX(last_check_at) FROM post_attempts", [], |row| {
-                    row.get(0)
-                })?;
-            let at = last_read.map_or(now, |read| now.max(read + READ_GAP));
+            let at = next_read_slot(&tx, now)?;
             let open = tx
                 .query_row(
-                    "SELECT state, last_error FROM post_attempts
+                    "SELECT id FROM post_attempts
                      WHERE draft_id = ?1 AND state IN ('watching', 'unseen')",
                     [id.0],
-                    |row| Ok((row.get::<_, AttemptState>(0)?, row.get::<_, Option<String>>(1)?)),
+                    |row| row.get(0),
                 )
                 .optional()?;
-            match open {
-                Some((AttemptState::Unseen, error)) => {
-                    // One more check: the position just before the last slot of its schedule.
-                    let tab = error.as_deref() == Some(crate::xlab::checker::NO_FAST_PATH);
-                    let checks = i64::try_from(schedule(tab).len()).unwrap_or(1) - 1;
-                    tx.execute(
-                        "UPDATE post_attempts SET state = 'watching', checks = ?2, next_check_at = ?3
-                         WHERE draft_id = ?1 AND state = 'unseen'",
-                        params![id.0, checks, at],
-                    )?;
-                }
-                Some(_) => {
-                    tx.execute(
-                        "UPDATE post_attempts SET next_check_at = ?2
-                         WHERE draft_id = ?1 AND state = 'watching'",
-                        params![id.0, at],
-                    )?;
-                }
-                None => {
-                    let started_at: DateTime<Utc> = tx.query_row(
-                        "SELECT COALESCE(approved_at, created_at) FROM drafts WHERE id = ?1",
-                        [id.0],
-                        |row| row.get(0),
-                    )?;
-                    open_in(&tx, id, PublishMode::Post, started_at, at)?;
-                }
+            if let Some(attempt) = open {
+                recheck(&tx, attempt, at)?;
+            } else {
+                let started_at: DateTime<Utc> = tx.query_row(
+                    "SELECT COALESCE(approved_at, created_at) FROM drafts WHERE id = ?1",
+                    [id.0],
+                    |row| row.get(0),
+                )?;
+                open_in(&tx, id, PublishMode::Post, started_at, at)?;
             }
             tx.commit()?;
             Ok(())
@@ -260,6 +289,117 @@ impl Store {
         .await?;
         self.notify_drafts();
         Ok(())
+    }
+
+    /// Starts looking for a reply the user is sending from a suggestion. An earlier open attempt
+    /// for the same post is replaced. `suggestion_id` is the option picked; without it the option
+    /// with this text is used, when there is one.
+    pub async fn open_reply_attempt(
+        &self,
+        parent: String,
+        text: String,
+        suggestion_id: Option<i64>,
+        started_at: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let suggestion = match suggestion_id {
+                Some(id) => Some(id),
+                None => tx
+                    .query_row(
+                        "SELECT id FROM reply_suggestions WHERE parent_id = ?1 AND text = ?2
+                         ORDER BY id DESC LIMIT 1",
+                        params![parent, text],
+                        |row| row.get(0),
+                    )
+                    .optional()?,
+            };
+            open_reply_in(
+                &tx,
+                &parent,
+                &text,
+                suggestion,
+                started_at,
+                started_at + FIRST_CHECK,
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+        self.notify_drafts();
+        Ok(())
+    }
+
+    /// "Check again" on a candidate: brings the open attempt's next look forward, or, for a reply
+    /// sent before Asterick was watching for it, opens one dated from the first suggestion made
+    /// for the post. Without a known text it can only ask the user whether a reply it finds is
+    /// theirs.
+    pub async fn check_reply(&self, parent: String, now: DateTime<Utc>) -> Result<i64, StoreError> {
+        let attempt = self
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let at = next_read_slot(&tx, now)?;
+                let open: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM post_attempts
+                         WHERE draft_id IS NULL AND target_id = ?1 AND state IN ('watching', 'unseen')",
+                        [&parent],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let attempt = if let Some(attempt) = open {
+                    recheck(&tx, attempt, at)?;
+                    attempt
+                } else {
+                    let (started_at, text): (Option<DateTime<Utc>>, Option<String>) = tx.query_row(
+                        "SELECT MIN(created_at),
+                                (SELECT text FROM reply_suggestions WHERE parent_id = ?1
+                                 ORDER BY id DESC LIMIT 1)
+                         FROM reply_suggestions WHERE parent_id = ?1",
+                        [&parent],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                    let started_at = match started_at {
+                        Some(at) => at,
+                        None => tx.query_row(
+                            "SELECT found_at FROM reply_candidates WHERE post_id = ?1",
+                            [&parent],
+                            |row| row.get(0),
+                        )?,
+                    };
+                    open_reply_in(&tx, &parent, &text.unwrap_or_default(), None, started_at, at)?;
+                    tx.last_insert_rowid()
+                };
+                tx.commit()?;
+                Ok(attempt)
+            })
+            .await?;
+        self.notify_drafts();
+        Ok(attempt)
+    }
+
+    /// Brings an open reply attempt's next check forward.
+    pub async fn check_reply_attempt(
+        &self,
+        attempt: i64,
+        now: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let at = next_read_slot(&tx, now)?;
+            recheck(&tx, attempt, at)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+        self.notify_drafts();
+        Ok(())
+    }
+
+    /// The open reply attempt for a post, if any.
+    pub async fn reply_attempt(&self, parent: String) -> Result<Option<ReplyAttempt>, StoreError> {
+        self.call(move |conn| Ok(reply_attempt(conn, &parent)?))
+            .await
     }
 
     /// Attempts whose next check, or follow-up read of a found post, is due.
@@ -405,18 +545,7 @@ impl Store {
         link: Option<String>,
         handle: OwnHandle,
     ) -> Result<(), StoreError> {
-        let post_id = link
-            .map(|link| {
-                x_status_id(&link)
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        link.chars()
-                            .all(|c| c.is_ascii_digit())
-                            .then_some(link.clone())
-                    })
-                    .ok_or_else(|| StoreError::Invalid("that is not a link to an X post".into()))
-            })
-            .transpose()?;
+        let post_id = link.as_deref().map(status_of_link).transpose()?;
         let finished = self
             .call(move |conn| {
                 let tx = conn.transaction()?;
@@ -436,7 +565,12 @@ impl Store {
                     tx.last_insert_rowid()
                 };
                 if let Some(post_id) = &post_id {
-                    known_post(&tx, post_id, &handle, id)?;
+                    let text: String = tx.query_row(
+                        "SELECT text FROM post_attempts WHERE id = ?1",
+                        [attempt],
+                        |row| row.get(0),
+                    )?;
+                    known_post(&tx, post_id, &handle, &text)?;
                 }
                 let done = finish(
                     &tx,
@@ -482,6 +616,78 @@ impl Store {
                      declined = TRIM(COALESCE(declined, '') || ' ' || ?2)
                  WHERE draft_id = ?1 AND state IN ('watching', 'unseen')",
                 params![id.0, post_id],
+            )?;
+            Ok(())
+        })
+        .await?;
+        self.notify_drafts();
+        Ok(())
+    }
+
+    /// The user says the reply is on X, with its link when they have it.
+    pub async fn mark_reply_posted(
+        &self,
+        attempt: i64,
+        link: Option<String>,
+        handle: OwnHandle,
+    ) -> Result<(), StoreError> {
+        let post_id = link.as_deref().map(status_of_link).transpose()?;
+        let finished = self
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                if let Some(post_id) = &post_id {
+                    let text: String = tx.query_row(
+                        "SELECT text FROM post_attempts WHERE id = ?1",
+                        [attempt],
+                        |row| row.get(0),
+                    )?;
+                    known_post(&tx, post_id, &handle, &text)?;
+                }
+                let how = Finish::Manual {
+                    post_id: post_id.as_deref(),
+                };
+                let done = finish(&tx, attempt, &how)?;
+                if done {
+                    tx.commit()?;
+                }
+                Ok((done, post_id))
+            })
+            .await?;
+        match finished {
+            (true, post_id) => self.settled(post_id).await,
+            (false, _) => Err(StoreError::Invalid(
+                "that reply is already settled or belongs to another attempt".into(),
+            )),
+        }
+    }
+
+    /// "I didn't post it": nothing watches the reply any more and the post stays a candidate.
+    pub async fn cancel_reply_attempt(&self, attempt: i64) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE post_attempts SET state = 'cancelled', finished_at = ?2, candidate_id = NULL
+                 WHERE id = ?1 AND draft_id IS NULL AND state IN ('watching', 'unseen')",
+                params![attempt, Utc::now()],
+            )?;
+            Ok(())
+        })
+        .await?;
+        self.notify_drafts();
+        Ok(())
+    }
+
+    /// The user said a possible reply is not theirs; it is not offered again.
+    pub async fn decline_reply_candidate(
+        &self,
+        attempt: i64,
+        post_id: String,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE post_attempts SET candidate_id = NULL,
+                     declined = TRIM(COALESCE(declined, '') || ' ' || ?2)
+                 WHERE id = ?1 AND state IN ('watching', 'unseen')",
+                params![attempt, post_id],
             )?;
             Ok(())
         })
@@ -539,17 +745,24 @@ impl Store {
     }
 }
 
-/// The attempt that finishes with the draft posted. Returns false, leaving everything as it was
+/// The attempt that finishes with its post found. Returns false, leaving everything as it was
 /// for the caller to roll back, when the attempt is no longer open or the post already belongs
 /// to another draft.
 fn finish(tx: &Transaction<'_>, attempt: i64, how: &Finish<'_>) -> Result<bool, StoreError> {
     let now = Utc::now();
-    let Some((draft, sent)) = tx
+    let Some((draft, sent, parent, suggestion)) = tx
         .query_row(
-            "SELECT draft_id, text FROM post_attempts
+            "SELECT draft_id, text, target_id, suggestion_id FROM post_attempts
              WHERE id = ?1 AND state IN ('watching', 'unseen')",
             [attempt],
-            |row| Ok((DraftId(row.get(0)?), row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?.map(DraftId),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
         )
         .optional()?
     else {
@@ -570,6 +783,25 @@ fn finish(tx: &Transaction<'_>, attempt: i64, how: &Finish<'_>) -> Result<bool, 
          WHERE id = ?1",
         params![attempt, state.as_str(), post_id, similarity, now, follow_up],
     )?;
+    match (draft, parent) {
+        (Some(draft), _) => finish_draft(tx, draft, &sent, how, post_id, now),
+        (None, Some(parent)) => {
+            finish_reply(tx, &parent, suggestion, post_id)?;
+            Ok(true)
+        }
+        (None, None) => Ok(false),
+    }
+}
+
+/// The draft becomes posted; the story's other versions are archived.
+fn finish_draft(
+    tx: &Transaction<'_>,
+    draft: DraftId,
+    sent: &str,
+    how: &Finish<'_>,
+    post_id: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<bool, StoreError> {
     let posted: Option<(String, Option<DateTime<Utc>>)> = post_id
         .map(|id| {
             tx.query_row(
@@ -597,9 +829,9 @@ fn finish(tx: &Transaction<'_>, attempt: i64, how: &Finish<'_>) -> Result<bool, 
     };
     let went_out = posted
         .map(|(text, _)| text)
-        .filter(|text| verify::tokens(text) != verify::tokens(&sent));
+        .filter(|text| verify::tokens(text) != verify::tokens(sent));
     let reason = matches!(how, Finish::Manual { .. }).then_some("manual");
-    log_event(tx, draft, "posted", &sent, went_out.as_deref(), reason)?;
+    log_event(tx, draft, "posted", sent, went_out.as_deref(), reason)?;
     // A story takes one post. The other versions are archived, not rejected: the user chose one,
     // he did not judge the rest, and learning must not read them as dislikes.
     tx.execute(
@@ -612,6 +844,93 @@ fn finish(tx: &Transaction<'_>, attempt: i64, how: &Finish<'_>) -> Result<bool, 
         params![draft.0, now],
     )?;
     Ok(true)
+}
+
+/// The reply is on X: it answers the post, it came from that suggestion, and the post leaves the
+/// list of things to reply to. There is no draft, and so no draft event: learning reads replies
+/// through their suggestions.
+fn finish_reply(
+    tx: &Transaction<'_>,
+    parent: &str,
+    suggestion: Option<i64>,
+    post_id: Option<&str>,
+) -> rusqlite::Result<()> {
+    if let Some(post_id) = post_id {
+        tx.execute(
+            "UPDATE posts SET reply_to_id = ?2, is_reply = 1,
+                 reply_to_handle = (SELECT handle FROM posts WHERE id = ?2)
+             WHERE id = ?1 AND reply_to_id IS NULL",
+            params![post_id, parent],
+        )?;
+        if let Some(suggestion) = suggestion {
+            tx.execute(
+                "UPDATE reply_suggestions SET post_id = ?2 WHERE id = ?1 AND post_id IS NULL",
+                params![suggestion, post_id],
+            )?;
+        }
+    }
+    tx.execute(
+        "UPDATE reply_candidates SET state = 'replied'
+         WHERE post_id = ?1 AND state IN ('open', 'suggested', 'quoted')",
+        [parent],
+    )?;
+    Ok(())
+}
+
+/// When the next X read may happen: now, or as soon as the extension may read again.
+fn next_read_slot(tx: &Connection, now: DateTime<Utc>) -> rusqlite::Result<DateTime<Utc>> {
+    let last_read: Option<DateTime<Utc>> =
+        tx.query_row("SELECT MAX(last_check_at) FROM post_attempts", [], |row| {
+            row.get(0)
+        })?;
+    Ok(last_read.map_or(now, |read| now.max(read + READ_GAP)))
+}
+
+/// An unseen attempt gets one more check; a watching one is looked at sooner.
+fn recheck(tx: &Connection, attempt: i64, at: DateTime<Utc>) -> Result<(), StoreError> {
+    let (state, error): (AttemptState, Option<String>) = tx.query_row(
+        "SELECT state, last_error FROM post_attempts WHERE id = ?1",
+        [attempt],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if state == AttemptState::Unseen {
+        // The position just before the last slot of its schedule.
+        let tab = error.as_deref() == Some(crate::xlab::checker::NO_FAST_PATH);
+        let checks = i64::try_from(schedule(tab).len()).unwrap_or(1) - 1;
+        tx.execute(
+            "UPDATE post_attempts SET state = 'watching', checks = ?2, next_check_at = ?3
+             WHERE id = ?1",
+            params![attempt, checks, at],
+        )?;
+    } else {
+        tx.execute(
+            "UPDATE post_attempts SET next_check_at = ?2 WHERE id = ?1 AND state = 'watching'",
+            params![attempt, at],
+        )?;
+    }
+    Ok(())
+}
+
+fn open_reply_in(
+    tx: &Connection,
+    parent: &str,
+    text: &str,
+    suggestion: Option<i64>,
+    started_at: DateTime<Utc>,
+    next_check_at: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE post_attempts SET state = 'cancelled', finished_at = ?2
+         WHERE draft_id IS NULL AND target_id = ?1 AND state IN ('watching', 'unseen')",
+        params![parent, Utc::now()],
+    )?;
+    tx.execute(
+        "INSERT INTO post_attempts (mode, target_id, text, started_at, state, next_check_at,
+                                    suggestion_id)
+         VALUES ('reply', ?1, ?2, ?3, 'watching', ?4, ?5)",
+        params![parent, text, started_at, next_check_at, suggestion],
+    )?;
+    Ok(())
 }
 
 fn open_in(
@@ -650,21 +969,33 @@ fn known_post(
     tx: &Connection,
     post_id: &str,
     handle: &OwnHandle,
-    draft: DraftId,
+    text: &str,
 ) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO posts (id, handle, created_at, created_precision, text, has_link,
                                       is_reply, is_repost, source, first_seen_at)
-         SELECT ?1, ?2, ?3, 'exact', d.text, 0, 0, 0, 'manual', ?4 FROM drafts d WHERE d.id = ?5",
+         VALUES (?1, ?2, ?3, 'exact', ?4, 0, 0, 0, 'manual', ?5)",
         params![
             post_id,
             handle.as_str(),
             verify::posted_at(post_id),
-            Utc::now(),
-            draft.0
+            text,
+            Utc::now()
         ],
     )?;
     Ok(())
+}
+
+/// The status id in a link to an X post, or a bare id.
+fn status_of_link(link: &str) -> Result<String, StoreError> {
+    x_status_id(link)
+        .map(str::to_owned)
+        .or_else(|| {
+            link.chars()
+                .all(|c| c.is_ascii_digit())
+                .then_some(link.to_owned())
+        })
+        .ok_or_else(|| StoreError::Invalid("that is not a link to an X post".into()))
 }
 
 fn claims(conn: &Connection, only: Option<DraftId>) -> Result<Vec<Claim>, StoreError> {
@@ -679,7 +1010,7 @@ fn claims(conn: &Connection, only: Option<DraftId>) -> Result<Vec<Claim>, StoreE
     let rows = statement.query_map([only.map(|id| id.0)], |row| {
         let declined: String = row.get(5)?;
         Ok(Claim {
-            draft_id: DraftId(row.get(0)?),
+            owner: Owner::Draft(DraftId(row.get(0)?)),
             mode: row.get(1)?,
             target_id: row.get(2)?,
             text: row.get(3)?,
@@ -700,7 +1031,9 @@ fn candidates(
         "SELECT id, text, quoted_id, reply_to_id FROM posts
          WHERE lower(handle) = lower(?1) AND is_repost = 0 AND created_at >= ?2
            AND (?3 OR (is_reply = 0 AND reply_to_id IS NULL))
-           AND id NOT IN (SELECT post_id FROM drafts WHERE post_id IS NOT NULL)",
+           AND id NOT IN (SELECT post_id FROM drafts WHERE post_id IS NOT NULL)
+           AND id NOT IN (SELECT post_id FROM post_attempts
+                          WHERE post_id IS NOT NULL AND state IN ('matched', 'manual'))",
     )?;
     let rows = statement.query_map(params![handle.as_str(), since, replies], |row| {
         Ok(Candidate {
@@ -711,6 +1044,50 @@ fn candidates(
         })
     })?;
     rows.collect()
+}
+
+/// The open reply attempt for a candidate, if any.
+pub(super) fn reply_attempt(
+    conn: &Connection,
+    parent: &str,
+) -> rusqlite::Result<Option<ReplyAttempt>> {
+    conn.query_row(
+        "SELECT a.id, a.state, a.started_at, a.checks, a.next_check_at, a.last_error,
+                c.id, c.text, c.handle
+         FROM post_attempts a LEFT JOIN posts c ON c.id = a.candidate_id
+         WHERE a.draft_id IS NULL AND a.target_id = ?1 AND a.state IN ('watching', 'unseen')
+         ORDER BY a.id DESC LIMIT 1",
+        [parent],
+        |row| {
+            let candidate = match (
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ) {
+                (Some(id), Some(text), Some(handle)) => Some(PostRef {
+                    url: url_of(&handle, &id),
+                    id,
+                    text,
+                }),
+                _ => None,
+            };
+            let stage = match (&candidate, row.get::<_, AttemptState>(1)?) {
+                (Some(_), _) => ReplyStage::Possible,
+                (None, AttemptState::Unseen) => ReplyStage::Unseen,
+                (None, _) => ReplyStage::Posting,
+            };
+            Ok(ReplyAttempt {
+                id: row.get(0)?,
+                stage,
+                started_at: row.get(2)?,
+                checks: row.get(3)?,
+                next_check_at: row.get(4)?,
+                last_error: row.get(5)?,
+                candidate,
+            })
+        },
+    )
+    .optional()
 }
 
 /// Fills in `publish` and the stage of drafts that were sent to X or are confirmed posted.

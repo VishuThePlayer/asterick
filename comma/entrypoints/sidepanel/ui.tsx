@@ -4,11 +4,11 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react';
 /** The status vocabulary of the panel: a shape and a word per state, so colour is never the only signal. */
 export type Status = 'needs-you' | 'working' | 'waiting' | 'idle' | 'paused' | 'done' | 'failed' | 'stopped';
 
-export const STATUS_WORD: Record<Status, string> = { 'needs-you': 'Needs you', working: 'Working', waiting: 'Waiting', idle: 'Idle', paused: 'Paused', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
+const STATUS_WORD: Record<Status, string> = { 'needs-you': 'Needs you', working: 'Working', waiting: 'Waiting', idle: 'Idle', paused: 'Paused', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 
 const DOT_CLASS: Record<Status, string> = { 'needs-you': 'status-needs-you', working: 'status-running', waiting: 'status-queued', idle: 'status-queued', paused: 'status-paused', done: '', failed: '', stopped: 'status-stopped' };
 
-export function StatusDot({ status, dot }: { status: Status; /** Overrides the shape, e.g. for the connection chip. */ dot?: string | undefined }) {
+function StatusDot({ status, dot }: { status: Status; /** Overrides the shape, e.g. for the connection chip. */ dot?: string | undefined }) {
   if (!dot && status === 'done') return <Check className="status-icon status-done" aria-hidden="true" />;
   if (!dot && status === 'failed') return <X className="status-icon status-failed" aria-hidden="true" />;
   return <span className={`status-dot ${dot ?? DOT_CLASS[status]}`} aria-hidden="true" />;

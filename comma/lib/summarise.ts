@@ -23,7 +23,7 @@ export function plainUrl(url: string): string {
   } catch { return ''; }
 }
 
-export function hostOfUrl(url: string): string {
+function hostOfUrl(url: string): string {
   if (!isWeb(url)) return '';
   try { return new URL(url).host; } catch { return ''; }
 }

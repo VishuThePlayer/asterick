@@ -22,7 +22,7 @@ export type ResourceSnapshot = {
 
 const GB = 1024 ** 3;
 const num = (value: string | undefined, fallback: number) => (value && Number.isFinite(Number(value)) ? Number(value) : fallback);
-export const LIMITS = {
+const LIMITS = {
   ramWarnGb: num(process.env.WATCHDOG_RAM_WARN_GB, 5),
   ramDangerGb: num(process.env.WATCHDOG_RAM_DANGER_GB, 2.5),
   commitDangerGb: num(process.env.WATCHDOG_COMMIT_DANGER_GB, 3),

@@ -168,10 +168,24 @@ fn structured(structure: Structure<'_>, candidate: &Candidate) -> bool {
     }
 }
 
-fn decide(draft: &[String], post: &[String], scores: Scores, structure: bool) -> Outcome {
+/// A reply to the very post the draft answered. Short replies repeat across threads, so a reply
+/// elsewhere is never a match; one here is at least worth asking about.
+fn on_target(structure: Structure<'_>, candidate: &Candidate) -> bool {
+    structure.mode == PublishMode::Reply && structured(structure, candidate)
+}
+
+fn decide(
+    draft: &[String],
+    post: &[String],
+    scores: Scores,
+    structure: bool,
+    ask_anyway: bool,
+) -> Outcome {
     if draft.len() < SHORT_DRAFT_TOKENS {
         return if draft == post || (structure && scores.sim >= STRUCTURED) {
             Outcome::Confirmed
+        } else if ask_anyway {
+            Outcome::Possible
         } else {
             Outcome::NoMatch
         };
@@ -182,11 +196,21 @@ fn decide(draft: &[String], post: &[String], scores: Scores, structure: bool) ->
         || (structure && scores.sim >= STRUCTURED);
     if confirmed {
         Outcome::Confirmed
-    } else if scores.sim >= STRUCTURED {
+    } else if scores.sim >= STRUCTURED || ask_anyway {
         Outcome::Possible
     } else {
         Outcome::NoMatch
     }
+}
+
+/// A reply to some other post than the one being answered.
+fn answers_another(structure: Structure<'_>, candidate: &Candidate) -> bool {
+    structure.mode == PublishMode::Reply
+        && structure.target_id.is_some()
+        && candidate
+            .reply_to_id
+            .as_deref()
+            .is_some_and(|parent| Some(parent) != structure.target_id)
 }
 
 /// The best candidate for `draft_text`, and whether to trust it.
@@ -195,10 +219,17 @@ pub fn judge(draft_text: &str, structure: Structure<'_>, candidates: &[Candidate
     let draft = tokens(draft_text);
     let mut ranked: Vec<_> = candidates
         .iter()
+        .filter(|candidate| !answers_another(structure, candidate))
         .map(|candidate| {
             let post = tokens(&candidate.text);
             let scores = scores(&draft, &post);
-            let outcome = decide(&draft, &post, scores, structured(structure, candidate));
+            let outcome = decide(
+                &draft,
+                &post,
+                scores,
+                structured(structure, candidate),
+                on_target(structure, candidate),
+            );
             (candidate, scores, outcome)
         })
         .collect();
@@ -337,6 +368,75 @@ mod tests {
         assert_eq!(found.outcome, Outcome::NoMatch);
         assert_eq!(found.post_id, None);
         assert_eq!(judge(MATH, POST, &[]).outcome, Outcome::NoMatch);
+    }
+
+    const ASKED: Structure<'static> = Structure {
+        mode: PublishMode::Reply,
+        target_id: Some("42"),
+    };
+
+    /// `n` words that share nothing with each other or with words of another prefix.
+    fn words(prefix: &str, range: std::ops::Range<usize>) -> String {
+        range
+            .map(|index| format!("{prefix}{index}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// A ten-word reply and a post that keeps `common` of its words and adds `extra` others.
+    fn reply_and_post(common: usize, extra: usize) -> (String, String) {
+        let draft = words("w", 0..10);
+        let post = format!("{} {}", words("w", 0..common), words("x", 0..extra));
+        (draft, post)
+    }
+
+    fn reply_under(parent: Option<&str>, text: &str) -> Candidate {
+        Candidate {
+            reply_to_id: parent.map(str::to_owned),
+            ..candidate("7", text)
+        }
+    }
+
+    #[test]
+    fn the_same_reply_under_another_post_is_no_match() {
+        let (draft, _) = reply_and_post(10, 0);
+        let found = judge(&draft, ASKED, &[reply_under(Some("99"), &draft)]);
+        assert_eq!((found.outcome, found.post_id), (Outcome::NoMatch, None));
+    }
+
+    #[test]
+    fn an_edited_reply_to_the_right_post_is_confirmed_from_half_up_and_asked_about_below() {
+        let (draft, post) = reply_and_post(6, 6);
+        let found = judge(&draft, ASKED, &[reply_under(Some("42"), &post)]);
+        assert!(
+            (found.scores.sim - 0.545).abs() < 0.01,
+            "{:?}",
+            found.scores
+        );
+        assert_eq!(found.outcome, Outcome::Confirmed);
+
+        let (draft, post) = reply_and_post(3, 7);
+        let found = judge(&draft, ASKED, &[reply_under(Some("42"), &post)]);
+        assert!((found.scores.sim - 0.30).abs() < 0.01, "{:?}", found.scores);
+        assert_eq!(found.outcome, Outcome::Possible);
+        assert_eq!(found.post_id.as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn a_reply_whose_parent_is_unknown_needs_the_words_to_agree() {
+        let (draft, post) = reply_and_post(9, 2);
+        let found = judge(&draft, ASKED, &[reply_under(None, &post)]);
+        assert!(
+            (found.scores.sim - 0.857).abs() < 0.01,
+            "{:?}",
+            found.scores
+        );
+        assert_eq!(found.outcome, Outcome::Confirmed);
+
+        let (draft, post) = reply_and_post(6, 4);
+        let found = judge(&draft, ASKED, &[reply_under(None, &post)]);
+        assert!((found.scores.sim - 0.60).abs() < 0.01, "{:?}", found.scores);
+        assert_eq!(found.outcome, Outcome::Possible);
     }
 
     #[test]

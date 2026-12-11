@@ -173,9 +173,6 @@ export const runLiveTab = (runId?: string): Promise<number | null> => exclusive(
   return null;
 });
 
-/** Live view: the agent tab that was used most recently, by any run. Never creates or adopts a tab. */
-export const mostRecentAgentTab = (): Promise<number | null> => runLiveTab();
-
 /** Open a URL in a NEW background tab owned by the run, and make it that run's current tab. */
 export const openTab = (runId: string, url: string, purpose: string, runTitle = ''): Promise<AgentTab> => exclusive(async () => {
   const registry = await read();

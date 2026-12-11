@@ -1,7 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useNavigate } from "react-router";
 
-import type { FeedKind, Gate } from "../api";
+import { api, type FeedKind, type Gate, type TaskNotice } from "../api";
+import { useToast } from "../ui/Toast";
+import { onTaskEvent } from "./taskEvents";
+import { resetTasks } from "./tasks";
 
 const QUERIES_BY_KIND: Record<FeedKind, string[][]> = {
   news: [["stories"]],
@@ -25,16 +29,23 @@ export function useGate(): Gate | null {
   return useSyncExternalStore(subscribe, () => gate);
 }
 
-type ServerEvent = { type?: string; kind?: unknown } & Partial<Gate>;
+type ServerEvent = { type?: string; kind?: unknown } & Partial<Gate> & Partial<TaskNotice>;
 
 /**
  * Keeps every screen current from the server's event stream: new feed items, draft and post changes,
- * learning runs and the GPU queue. A server without /api/events just never fires.
+ * learning runs, the GPU queue and the tasks being worked on. A server without /api/events just never fires.
  */
 export function useServerEvents() {
   const queryClient = useQueryClient();
+  const toast = useToast();
+  const navigate = useNavigate();
+  // Read when an event arrives, so a new toast or route function does not reconnect the stream.
+  const latest = useRef({ toast, navigate });
+  latest.current = { toast, navigate };
   useEffect(() => {
     const source = new EventSource("/api/events");
+    // Changes made while the stream was down were missed, so every connection starts from what is open now.
+    source.onopen = () => void api.activeTasks().then(resetTasks, () => undefined);
     source.onmessage = (message: MessageEvent<string>) => {
       let event: ServerEvent;
       try {
@@ -46,8 +57,10 @@ export function useServerEvents() {
         gate = { running: event.running ?? null, cooling_until: event.cooling_until ?? null, waiting: event.waiting ?? [] };
         listeners.forEach((listener) => listener());
         void queryClient.invalidateQueries({ queryKey: ["learning-sync"] });
+      } else if (event.type === "task") {
+        onTaskEvent(event as TaskNotice, { queryClient, toast: latest.current.toast, open: (path) => void latest.current.navigate(path) });
       } else if (event.type === "drafts") {
-        for (const queryKey of [["drafts"], ["my-posts"], ["x-feed"]]) void queryClient.invalidateQueries({ queryKey });
+        for (const queryKey of [["drafts"], ["my-posts"], ["x-feed"], ["fresh-posts"]]) void queryClient.invalidateQueries({ queryKey });
       } else if (event.type === "learning") {
         for (const queryKey of [["learning-sync"], ["rules"]]) void queryClient.invalidateQueries({ queryKey });
       } else {

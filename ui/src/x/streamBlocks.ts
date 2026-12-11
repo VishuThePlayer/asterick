@@ -17,7 +17,7 @@ export type Block =
 const DAY_MS = 86_400_000;
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 
-export function dayLabel(at: number, now = Date.now()): string {
+function dayLabel(at: number, now = Date.now()): string {
   const days = Math.round((startOfDay(now) - startOfDay(at)) / DAY_MS);
   if (days <= 0) return "Today";
   if (days === 1) return "Yesterday";

@@ -1,8 +1,9 @@
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
-import { api } from "../api";
+import { api, type Queued } from "../api";
 import { median } from "../format";
+import { useTasksRunning } from "../shell/tasks";
 import { useToast } from "../ui/Toast";
 import { buildQueue } from "./stories";
 
@@ -18,7 +19,7 @@ export function useDrafts() {
 }
 
 /** The Queue's contents: stories to review, and the posts on X. Null while the drafts load. */
-export function useQueue() {
+function useQueue() {
   const { data } = useDrafts();
   return data ? buildQueue(data) : null;
 }
@@ -77,26 +78,18 @@ export function useXSession(): number | null {
   return useQuery({ queryKey: ["x-session"], queryFn: api.xSession, staleTime: Infinity }).data ?? null;
 }
 
-const ENGINE_KEY = ["engine"];
-const REFRESH_AFTER_RUN = ["drafts", "stories", "x-feed"];
+/** The task kinds that draft posts; "engine." stands for every kind that starts with it. */
+const ENGINE_KINDS = ["engine.", "reply.quote"];
 
 /**
- * Options shared by every mutation that starts an engine run, so any of them shows up as "drafting".
- * A story the engine skipped is reported as a toast; a failure stays until dismissed.
+ * Starts an engine run: the server queues it and answers at once, and the run's progress, result and any
+ * failure arrive as task events. A rejected request stays until dismissed.
  */
-export function useEngineRun<TVariables = void, TReport extends { skipped: string | null } = { skipped: string | null }>(
-  run: (variables: TVariables) => Promise<TReport | null>,
-) {
-  const queryClient = useQueryClient();
+export function useEngineRun<TVariables = void>(run: (variables: TVariables) => Promise<Queued>) {
   const toast = useToast();
   return useMutation({
-    mutationKey: ENGINE_KEY,
     mutationFn: run,
-    onSuccess: (report) => {
-      if (report?.skipped) toast.show({ message: report.skipped });
-    },
     onError: (error) => toast.show({ message: error.message, tone: "error" }),
-    onSettled: () => Promise.all(REFRESH_AFTER_RUN.map((queryKey) => queryClient.invalidateQueries({ queryKey: [queryKey] }))),
   });
 }
 
@@ -105,8 +98,8 @@ export function useDraftNext() {
   return useEngineRun(api.draftNext);
 }
 
-/** True while any engine run is in flight, wherever it was started. */
+/** True while any engine run is queued or running, wherever it was started. */
 export function useEngineRunning(): boolean {
-  return useIsMutating({ mutationKey: ENGINE_KEY }) > 0;
+  return useTasksRunning(ENGINE_KINDS);
 }
 

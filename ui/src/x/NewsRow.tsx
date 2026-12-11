@@ -2,6 +2,7 @@ import { Newspaper } from "lucide-react";
 import { useState } from "react";
 
 import { api, type Story } from "../api";
+import { useOpenTask } from "../shell/tasks";
 import { Button } from "../ui/Button";
 import { FeedRow } from "../ui/FeedRow";
 import { isXStatus } from "./DraftExtras";
@@ -15,7 +16,8 @@ function NewsRow({ story, time }: { story: Story; time: string }) {
   // A post on X is drafted as a quote of it; the user picks Quote when sending.
   const quotable = isXStatus(story.url);
   const draft = useEngineRun(() => (quotable ? api.draftQuote(story.id) : api.draftStory(story.id)));
-  const note = draft.data?.skipped ?? story.engine_note;
+  const running = useOpenTask(`story:${story.id}`, ["engine.story", "engine.quote"]);
+  const note = story.engine_note;
   return (
     <FeedRow
       leading={<Newspaper aria-hidden="true" />}
@@ -32,7 +34,7 @@ function NewsRow({ story, time }: { story: Story; time: string }) {
       }
       time={time}
       actions={
-        <Button size="sm" loading={draft.isPending} onClick={() => draft.mutate()}>
+        <Button size="sm" loading={draft.isPending || running !== undefined} onClick={() => draft.mutate()}>
           {quotable ? "Draft a quote" : "Draft this"}
         </Button>
       }

@@ -12,7 +12,7 @@ use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::model::{Message, ModelClient};
 use crate::privacy;
 use crate::skills::SkillLibrary;
-use crate::store::{CandidateState, OwnHandle, ReadPurpose, Store, StoreError};
+use crate::store::{OwnHandle, ReadPurpose, Store, StoreError};
 use crate::xlab::{Post, Timeline};
 
 const REPLY: &str = include_str!("../../prompts/reply.md");
@@ -94,6 +94,7 @@ pub async fn web_search(
     bridge.call("web_search", json!({ "query": query })).await
 }
 
+/// Reply options for a pasted link. Nothing is stored: the caller keeps the options it keeps.
 pub async fn suggest(
     model: &dyn ModelClient,
     bridge: &BridgeClient,
@@ -116,7 +117,8 @@ pub async fn suggest(
 }
 
 /// Replies for a post found by the reply loop. The thread is read only when the post has enough
-/// replies for there to be something to avoid repeating.
+/// replies for there to be something to avoid repeating. Nothing is stored here: the caller saves
+/// the options it keeps together with the end of its task.
 pub async fn suggest_for_candidate(
     model: &dyn ModelClient,
     bridge: &BridgeClient,
@@ -141,11 +143,7 @@ pub async fn suggest_for_candidate(
     } else {
         Vec::new()
     };
-    let suggestions = generate(model, bridge, store, skills, handle, &post, &others).await?;
-    store
-        .set_candidate_state(post_id.to_owned(), CandidateState::Suggested)
-        .await?;
-    Ok(suggestions)
+    generate(model, bridge, store, skills, handle, &post, &others).await
 }
 
 /// `(handle, text)` of the replies already under the post.
@@ -239,11 +237,6 @@ async fn generate(
             }),
         }
     }
-    let kept = replies
-        .iter()
-        .map(|reply| (reply.kind.clone(), reply.text.clone()))
-        .collect();
-    store.save_reply_suggestions(post.id.clone(), kept).await?;
     Ok(Suggestions {
         post: PostPreview {
             id: post.id.clone(),
@@ -258,7 +251,8 @@ async fn generate(
 }
 
 /// The numeric status ID of an x.com or twitter.com post URL.
-fn status_id(url: &str) -> Option<&str> {
+#[must_use]
+pub fn status_id(url: &str) -> Option<&str> {
     let rest = url.split("/status/").nth(1)?;
     let id = rest.split(|c: char| !c.is_ascii_digit()).next()?;
     let host_ok = url.contains("://x.com/")
@@ -268,7 +262,7 @@ fn status_id(url: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use async_trait::async_trait;
     use chrono::Utc;
     use futures_util::stream;
@@ -279,7 +273,8 @@ mod tests {
     use super::*;
     use crate::model::{ChatEvent, ChatRequest, ChatStream, FinishReason, ModelError};
 
-    struct Replier;
+    /// Answers every request with one reply option.
+    pub(crate) struct Replier;
 
     #[async_trait]
     impl ModelClient for Replier {
@@ -300,34 +295,13 @@ mod tests {
 
     /// A store holding one fresh post with `replies` replies, and an extension that answers
     /// searches and thread reads.
-    async fn setup(replies: u64) -> (Store, MockServer) {
+    pub(crate) async fn setup(replies: u64) -> (Store, MockServer) {
         let store = Store::open_in_memory().unwrap();
         store
             .seed_authors(vec![("xenovacom", true)], "me".into())
             .await
             .unwrap();
-        let post = json!({
-            "id": "77", "handle": "xenovacom", "author": "Xenova",
-            "created_at": Utc::now() - TimeDelta::minutes(15), "text": "we shipped webgpu support",
-            "replies": replies, "reposts": 0, "likes": 4, "bookmarks": null, "views": 800,
-            "media_type": "none", "has_link": false, "is_repost": false, "is_reply": false,
-            "quoted_id": null, "is_ad": false
-        });
-        let page = serde_json::from_value(json!({
-            "page": "https://x.com/xenovacom", "captured_at": Utc::now(),
-            "profile_followers": 4000, "stopped_by_wall": false, "posts": [post],
-        }))
-        .unwrap();
-        store
-            .record_author_page(
-                "xenovacom".into(),
-                page,
-                "me".into(),
-                TimeDelta::minutes(90),
-            )
-            .await
-            .unwrap();
-
+        candidate(&store, "77", replies).await;
         let server = MockServer::start().await;
         let thread = json!({"captured_at": Utc::now(), "profile_followers": null,
             "stopped_by_wall": false, "via": "page", "posts": []});
@@ -347,6 +321,31 @@ mod tests {
             .mount(&server)
             .await;
         (store, server)
+    }
+
+    /// A fresh post by `xenovacom`, found 15 minutes after it was written.
+    pub(crate) async fn candidate(store: &Store, id: &str, replies: u64) {
+        let post = json!({
+            "id": id, "handle": "xenovacom", "author": "Xenova",
+            "created_at": Utc::now() - TimeDelta::minutes(15), "text": "we shipped webgpu support",
+            "replies": replies, "reposts": 0, "likes": 4, "bookmarks": null, "views": 800,
+            "media_type": "none", "has_link": false, "is_repost": false, "is_reply": false,
+            "quoted_id": null, "is_ad": false
+        });
+        let page = serde_json::from_value(json!({
+            "page": "https://x.com/xenovacom", "captured_at": Utc::now(),
+            "profile_followers": 4000, "stopped_by_wall": false, "posts": [post],
+        }))
+        .unwrap();
+        store
+            .record_author_page(
+                "xenovacom".into(),
+                page,
+                "me".into(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
     }
 
     async fn thread_reads(server: &MockServer) -> usize {
@@ -378,7 +377,6 @@ mod tests {
         assert!(suggestions.replies[0].intent_url.contains("in_reply_to=77"));
         assert_eq!(thread_reads(&server).await, 0);
         assert_eq!(store.x_read_meter().await.unwrap().total, 0);
-        assert!(store.fresh_posts("me".into()).await.unwrap()[0].suggested);
     }
 
     #[tokio::test]

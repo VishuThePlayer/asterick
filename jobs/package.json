@@ -12,7 +12,6 @@
     "test": "turbo run test",
     "api": "pnpm --filter @applyer/api dev",
     "web": "pnpm --filter @applyer/web dev",
-    "extension": "pnpm --filter @applyer/extension build",
     "boards:crawl": "tsx scripts/crawl-boards.mts",
     "boards:import": "tsx scripts/import-boards.mts",
     "docker:up": "docker compose up --build -d",

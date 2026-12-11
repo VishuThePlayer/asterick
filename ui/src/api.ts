@@ -122,6 +122,37 @@ export type EngineReport = {
   rejected: { text: string; reason: string }[];
 };
 
+export type TaskState = "queued" | "running" | "done" | "failed" | "cancelled";
+
+/** A long action the server runs for the user; it outlives the page that asked for it. */
+export type Task<Result = unknown> = {
+  id: number;
+  kind: string;
+  title: string;
+  /** How a screen finds its work again: `candidate:<post id>`, `story:<id>`, `url:<status id>`, `draft:<id>`. */
+  owner: string | null;
+  lane: "user" | "background";
+  pool: "user" | "background" | "io";
+  state: TaskState;
+  /** One short line set at stage boundaries, such as "Trying again at 14:02". */
+  progress: string | null;
+  /** What the request that started the task used to answer with, once it is done. */
+  result: Result | null;
+  error: string | null;
+  attempts: number;
+  max_attempts: number;
+  run_after: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+};
+
+/** One change to a task as announced on the event stream; the result is fetched, not pushed. */
+export type TaskNotice = Pick<Task, "id" | "kind" | "title" | "owner" | "state" | "progress">;
+
+/** What a route that starts a task answers; `deduped` means the same work was already open. */
+export type Queued<Result = unknown> = { task: Task<Result>; deduped: boolean };
+
 export type ReplySuggestion = { kind: string; text: string; intent_url: string };
 
 export type ReplySuggestions = {
@@ -146,6 +177,26 @@ export type FreshPost = {
   replies_sent: number;
   median_views: number | null;
   max_views: number | null;
+  /** The newest request for reply options; its result holds them when it is done. */
+  suggest: Task<ReplySuggestions> | null;
+  /** The newest request for quote drafts. */
+  quote: Task<EngineReport | null> | null;
+  /** The reply sent from here that Asterick is looking for on X. */
+  reply: ReplyAttempt | null;
+};
+
+export type ReplyStage = "posting" | "possible" | "unseen";
+
+/** What a candidate row shows about a reply the user is sending or sent. */
+export type ReplyAttempt = {
+  id: number;
+  stage: ReplyStage;
+  started_at: string;
+  checks: number;
+  next_check_at: string | null;
+  last_error: PublishInfo["last_error"];
+  /** A reply to the post with other words; the user says whether it is theirs. */
+  candidate: PostRef | null;
 };
 
 export type AuthorStatus = "active" | "candidate" | "suggested" | "out_of_band" | "unreadable";
@@ -387,6 +438,8 @@ export type ComposeResult = { kind: "awaiting_user"; intent_url: string } | { ki
 
 export type Publication = { attempt: PublishInfo | null } & ComposeResult;
 
+export type ReplyOpened = { attempt: ReplyAttempt | null } & ComposeResult;
+
 export const api = {
   sessions: () => request<SessionSummary[]>("/api/sessions"),
   createSession: () => post<number>("/api/sessions"),
@@ -409,26 +462,36 @@ export const api = {
   /** "I didn't post it", or with `declined` a no to one possible match. */
   notPosted: (id: number, declined?: string) => post<Draft>(`/api/drafts/${id}/not-posted`, declined ? { declined } : undefined),
   restoreSiblings: (id: number) => post<{ restored: number }>(`/api/drafts/${id}/restore-siblings`),
-  stories: () => request<Story[]>("/api/stories"),
   myPosts: () => request<Post[]>("/api/me/posts"),
-  refreshMyPosts: () => post<{ seen: number; new: number }>("/api/me/refresh"),
-  draftNext: () => post<EngineReport | null>("/api/engine/next"),
+  refreshMyPosts: () => post<Queued>("/api/me/refresh"),
+  draftNext: () => post<Queued>("/api/engine/next"),
   rules: () => optional(request<Rule[]>("/api/learning/rules"), []),
   addRule: (file: RuleFile, text: string) => post<number>("/api/learning/rules", { file, text }),
   updateRule: (id: number, change: { text?: string; status?: RuleStatus }) =>
     request<null>(`/api/learning/rules/${id}`, { method: "PATCH", body: JSON.stringify(change) }),
-  draftStory: (storyId: number) => post<EngineReport>(`/api/engine/stories/${storyId}`),
+  draftStory: (storyId: number) => post<Queued>(`/api/engine/stories/${storyId}`),
   /** For a story that is an X post: drafts to send with Quote. */
-  draftQuote: (storyId: number) => post<EngineReport>(`/api/engine/stories/${storyId}/quote`),
+  draftQuote: (storyId: number) => post<Queued>(`/api/engine/stories/${storyId}/quote`),
   xReport: () => request<XReport>("/api/x/report"),
-  suggestReplies: (url: string) => post<ReplySuggestions>("/api/replies/suggest", { url }),
+  suggestReplies: (url: string) => post<Queued<ReplySuggestions>>("/api/replies/suggest", { url }),
+  /** The last few pasted links with their options, so a link pasted before lunch still shows them. */
+  suggestedLinks: () => request<Task<ReplySuggestions>[]>("/api/tasks?kind=reply.suggest_url&limit=5"),
   freshPosts: () => request<FreshPost[]>("/api/replies/candidates"),
-  suggestForFresh: (id: string) => post<ReplySuggestions>(`/api/replies/candidates/${id}/suggest`),
+  suggestForFresh: (id: string) => post<Queued<ReplySuggestions>>(`/api/replies/candidates/${id}/suggest`),
   /** Drafts quotes of a fresh post into the Queue. */
-  quoteFresh: (id: string) => post<EngineReport>(`/api/replies/candidates/${id}/quote`),
+  quoteFresh: (id: string) => post<Queued>(`/api/replies/candidates/${id}/quote`),
   dismissFresh: (id: string) => post<null>(`/api/replies/candidates/${id}/dismiss`),
-  /** Opens X's composer with the reply written in it; the user presses Post there. */
-  composeReply: (postId: string, text: string) => post<ComposeResult>("/api/replies/compose", { post_id: postId, text }),
+  /** Opens X's composer with the reply written in it, and starts looking for the reply on X. The user presses Post there. */
+  composeReply: (postId: string, text: string) => post<ReplyOpened>("/api/replies/compose", { post_id: postId, text }),
+  /** "Check again" for a reply that may already be on X, including one sent before Asterick was watching. */
+  checkReply: (postId: string) => post<ReplyAttempt | null>(`/api/replies/candidates/${postId}/check`),
+  verifyReply: (attempt: number) => post<null>(`/api/replies/attempts/${attempt}/verify`),
+  replyPosted: (attempt: number, link?: string) => post<null>(`/api/replies/attempts/${attempt}/posted`, link ? { url: link } : undefined),
+  /** "I didn't post it", or with `declined` a no to one possible match. */
+  replyNotPosted: (attempt: number, declined?: string) => post<null>(`/api/replies/attempts/${attempt}/not-posted`, declined ? { declined } : undefined),
+  activeTasks: () => request<Task[]>("/api/tasks?state=active"),
+  task: (id: number) => request<Task>(`/api/tasks/${id}`),
+  cancelTask: (id: number) => post<Task>(`/api/tasks/${id}/cancel`),
   authors: () => request<Authors>("/api/authors"),
   addAuthor: (handle: string) => post<string>("/api/authors", { handle }),
   removeAuthor: (handle: string) => request<null>(`/api/authors/${encodeURIComponent(handle)}`, { method: "DELETE" }),

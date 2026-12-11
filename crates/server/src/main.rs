@@ -1,4 +1,6 @@
 mod abilities;
+#[cfg(test)]
+mod app_tests;
 mod config;
 mod error;
 mod jobs_proxy;
@@ -18,11 +20,11 @@ use asterick_core::bridge::BridgeClient;
 use asterick_core::engine::authors;
 use asterick_core::model::{GatedModel, ModelClient, OpenAiClient};
 use asterick_core::store::{OwnHandle, Store};
-use asterick_core::xlab::publish::ComposerPublisher;
+use asterick_core::tasks::Runner;
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
-use crate::abilities::{Mounted, Services};
+use crate::abilities::{Abilities, Mounted, Services};
 use crate::config::Config;
 use crate::learning_sync::LearningSync;
 use crate::routes::AppState;
@@ -55,17 +57,7 @@ async fn main() -> anyhow::Result<()> {
         .user_agent(concat!("asterick/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .build()?;
-    let model = OpenAiClient::new(
-        http.clone(),
-        &config.model.base_url,
-        &config.model.name,
-        config.model.api_key()?,
-    );
-    let model = if config.model.thinking {
-        model
-    } else {
-        model.without_thinking()
-    };
+    let model = model_client(&config, &http)?;
     // Background reads and interactive work use separate browser tabs, so a scheduled X read
     // never moves the page a chat is reading.
     let bridge =
@@ -113,6 +105,7 @@ async fn main() -> anyhow::Result<()> {
         gated.watch(),
     )
     .await?;
+    let runner = start_tasks(&abilities, &sync, &store).await?;
     tokio::spawn(sync.clone().run_schedule());
     let app = routes::router(
         AppState {
@@ -120,7 +113,7 @@ async fn main() -> anyhow::Result<()> {
             abilities,
             skills,
             series: config.build_in_public.series()?,
-            publisher: Arc::new(ComposerPublisher::new(bridge.clone())),
+            runner,
             handle: own_handle.clone(),
             reply_schedule: schedule,
             bridge,
@@ -143,6 +136,33 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+fn model_client(config: &Config, http: &reqwest::Client) -> anyhow::Result<OpenAiClient> {
+    let model = OpenAiClient::new(
+        http.clone(),
+        &config.model.base_url,
+        &config.model.name,
+        config.model.api_key()?,
+    );
+    Ok(if config.model.thinking {
+        model
+    } else {
+        model.without_thinking()
+    })
+}
+
+/// Starts the task workers. Tasks the last process left running are settled first.
+async fn start_tasks(
+    abilities: &Abilities,
+    sync: &LearningSync,
+    store: &Store,
+) -> anyhow::Result<Arc<Runner>> {
+    let mut handlers = abilities.task_handlers();
+    handlers.push(sync.handler());
+    let runner = Runner::new(store.clone(), handlers);
+    runner.start().await?;
+    Ok(runner)
 }
 
 /// The model server's address without its `/v1` path, where `/metrics` and `/slots` live.

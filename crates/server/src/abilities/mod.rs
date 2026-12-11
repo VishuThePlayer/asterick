@@ -18,6 +18,7 @@ use asterick_core::model::ModelClient;
 use asterick_core::prompt::Prompt;
 use asterick_core::skills::{SkillLibrary, SkillRoot};
 use asterick_core::store::{OwnHandle, Store, StoreError};
+use asterick_core::tasks::Handler;
 use asterick_core::tools::{
     ProjectActivity, ProjectsList, ReadSkill, ReadWebPage, Tool, ToolRegistry, WebSearch,
 };
@@ -188,6 +189,14 @@ impl Abilities {
         }
         parts.retain(|part| !part.is_empty());
         Ok(parts.join("\n"))
+    }
+
+    /// Every kind of task the mounted abilities run.
+    pub fn task_handlers(&self) -> Vec<Arc<dyn Handler>> {
+        self.mounted
+            .iter()
+            .flat_map(|mounted| mounted.ability.tasks(&self.harness))
+            .collect()
     }
 
     pub fn spawn_loops(&self) {

@@ -17,10 +17,6 @@ const CONTEXT_GATE: u8 = 6;
 /// Media is kept only when the reviewer calls it a banger; otherwise the post goes out as text.
 pub const MEDIA_GATE: u8 = 8;
 
-/// A draft at or above this risk is flagged on its card as likely to read as bait. It is advice:
-/// a local model scoring its own output is not calibrated enough to delete drafts.
-pub const RISK_FLAG: u8 = 6;
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scores {
     pub hook: u8,
@@ -60,12 +56,6 @@ impl Scores {
                 + 0.15 * f64::from(self.voice)
                 + 0.15 * f64::from(self.specificity),
         )
-    }
-
-    /// The reviewer thinks strangers would mute this.
-    #[must_use]
-    pub fn risky(self) -> bool {
-        self.risk >= RISK_FLAG
     }
 
     fn in_range(self) -> bool {
@@ -231,13 +221,11 @@ mod tests {
     }
 
     #[test]
-    fn risk_flags_a_draft_without_changing_its_total() {
+    fn risk_is_kept_but_does_not_change_a_drafts_total() {
         let risky = Scores {
             risk: 9,
             ..scores(9, 9)
         };
-        assert!(risky.risky());
-        assert!(!scores(9, 9).risky());
         assert_eq!(risky.total(true), scores(9, 9).total(true));
     }
 

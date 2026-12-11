@@ -22,7 +22,7 @@ export function Footer({ tabs, callers, labels }: { tabs: TabView[]; callers: Re
       </div>)}
     </details>}
     <div className="footer-row">
-      <Button variant="ghost" onClick={() => void browser.tabs.create({ url: 'http://localhost:3100' })}>Open Asterick<ExternalLink aria-hidden="true" /></Button>
+      <Button variant="ghost" onClick={() => void browser.tabs.create({ url: 'http://127.0.0.1:8790' })}>Open Asterick<ExternalLink aria-hidden="true" /></Button>
       <span className="mono">{browser.runtime.getManifest().version}</span>
     </div>
   </footer>;

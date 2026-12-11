@@ -1,9 +1,10 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { ArrowUpRight, RefreshCw } from "lucide-react";
 import { useState } from "react";
 
 import { api, type Post } from "../api";
 import { ScrollPage } from "../components/ScrollPage";
+import { useTasksRunning } from "../shell/tasks";
 import { count, median, relativeTime } from "../format";
 import { buttonClass, Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -16,15 +17,11 @@ import { useMyPosts } from "./hooks";
 
 const THIRTY_DAYS_MS = 30 * 86_400_000;
 
+/** Starts a read of the profile; it runs on the server, which says how it went when it ends. */
 export function useRefreshMyPosts() {
-  const queryClient = useQueryClient();
   const toast = useToast();
   return useMutation({
     mutationFn: api.refreshMyPosts,
-    onSuccess: (result) => {
-      toast.show({ message: `Read ${result.seen} posts, ${result.new} new` });
-      return queryClient.invalidateQueries({ queryKey: ["my-posts"] });
-    },
     onError: (error) => toast.show({ message: error.message, tone: "error" }),
   });
 }
@@ -51,6 +48,7 @@ const COLUMNS: Column<Post>[] = [
 export function Performance() {
   const posts = useMyPosts();
   const refresh = useRefreshMyPosts();
+  const reading = useTasksRunning(["x.refresh_own"]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const all = posts.data ?? [];
   const selected = all.find((post) => post.id === selectedId);
@@ -85,7 +83,7 @@ export function Performance() {
           selectedKey={selectedId}
           onRowClick={(post) => setSelectedId(post.id === selectedId ? null : post.id)}
           toolbar={
-            <Button size="sm" icon={RefreshCw} loading={refresh.isPending} onClick={() => refresh.mutate()}>
+            <Button size="sm" icon={RefreshCw} loading={refresh.isPending || reading} onClick={() => refresh.mutate()}>
               Refresh from X
             </Button>
           }

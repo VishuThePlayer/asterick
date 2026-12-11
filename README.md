@@ -21,6 +21,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
   - [GPU gate](#gpu-gate)
   - [X Manager pipeline](#x-manager-pipeline)
   - [Replies](#replies)
+  - [Durable tasks](#durable-tasks)
   - [Learning](#learning)
   - [Comma](#comma)
   - [Job Manager](#job-manager)
@@ -52,7 +53,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
 | X reads | one every 30 s across all callers | `comma/lib/tools.ts` |
 | Apply runs | 2 in parallel by default (1 to 4), 40 steps each | `jobs/apps/api/src/settings.ts` |
 | Watchdog | stops the model at 98 °C, under 2.5 GB free RAM, or under 3 GB commit headroom | `jobs/apps/api/src/watchdog.ts` |
-| Database | SQLite in WAL mode, 16 migrations, one connection | `crates/core/src/store` |
+| Database | SQLite in WAL mode, 19 migrations, one connection | `crates/core/src/store` |
 
 ## Architecture
 
@@ -121,8 +122,8 @@ These are enforced in code, not in settings.
 1. **Every post and reply needs your approval, and nothing auto-posts.**
    - Engine drafts are stored as `proposed`. `POST /api/drafts/{id}/approve` is the only route that approves one.
    - `ApprovedDraft` has one constructor, `Store::approved_draft`, which returns it only for a draft whose status is `approved` (`crates/core/src/xlab/publish.rs`, `crates/core/src/store/drafts.rs`).
-   - The only publisher is `IntentPublisher`. It returns an `https://x.com/intent/post` link; the UI opens it and you press Post on X.
-   - Reply suggestions come back with a prefilled intent link each. Nothing sends them.
+   - The publisher is `ComposerPublisher` (`main.rs` mounts it through the X ability). It has Comma open X's composer with the text written in, and falls back to an `https://x.com/intent/post` link when Comma cannot; either way you press Post on X.
+   - Reply suggestions come back with a prefilled intent link each, and "Reply on X" opens the composer the same way. Nothing sends them.
    - The model has no approve or publish tool. The X Manager prompt (`crates/core/prompts/x_manager.md`) says so, and the tool registry has none to call.
 2. **Outside callers need your OK to submit.** A caller of `/v1/comma/call` runs as `caller:<name>`, and that includes Asterick itself.
    - Reading works on any page. Clicking and typing work only on hosts you allowed in the Comma side panel (`comma/lib/allowed-sites.ts`).
@@ -142,13 +143,16 @@ These are enforced in code, not in settings.
 | Loop | Default | What it does | Code |
 |---|---|---|---|
 | News ingest | checks every 60 s; each source has its own interval | Fetches RSS and Atom, the Hacker News front page, and X pages through Comma. X sources are read every 240 minutes without a tab. A failed feed retries after 5 minutes; a failed X source waits its full interval, unless the bridge was down | `scheduler::ingest_loop`, `crates/core/src/engine/news.rs` |
-| Reply loop | one tick a minute; 5 watched accounts, each every 90 minutes, 11:00 to 21:00 IST (`[reply_first]`) | Reads the next due account on the tab-free path only (`fast_only`, purpose `reply_tier`), stores its posts, and keeps those under 2 hours old as fresh posts. Stops at the read limits, pauses 6 hours after an X wall and until Resume after a second one in a day; news ingest is not affected. Cleans out old data once a day | `scheduler::reply_loop`, `crates/core/src/engine/authors.rs`, `store/authors.rs` |
-| Engine | every 45 minutes | Expires stale drafts, then drafts the best unhandled story on the background lane. Skips its first tick so a restart does not start generating | `scheduler::engine_loop` |
-| Own profile | every 6 hours | Reads `x.com/<handle>` and `/with_replies` with 3 scrolls each and stores a metric snapshot per post | `scheduler::own_posts_loop`, `crates/core/src/xlab/mod.rs` |
-| Learning | every 30 minutes | Refreshes statistics lessons, then reviews new decisions | `crates/server/src/learning_sync.rs` |
+| Reply loop | one tick a minute; 5 watched accounts, each every 120 minutes, around the clock as configured (`[reply_first]`; the code's defaults are 90 minutes and 11:00 to 21:00 IST) | Reads the next due account on the tab-free path only (`fast_only`, purpose `reply_tier`), stores its posts, and keeps those under 2 hours old as fresh posts. Stops at the read limits, pauses 6 hours after an X wall and until Resume after a second one in a day; news ingest is not affected. Cleans out old data once a day | `scheduler::reply_loop`, `crates/core/src/engine/authors.rs`, `store/authors.rs` |
+| Engine | every 45 minutes | Expires stale drafts, then queues the `engine.next` task on the background lane. Skips its first tick so a restart does not start generating | `scheduler::engine_loop` |
+| Own profile | every 6 hours | Queues the `x.refresh_own` task, which reads `x.com/<handle>` and `/with_replies` with 3 scrolls each and stores a metric snapshot per post | `scheduler::own_posts_loop`, `crates/core/src/xlab/mod.rs` |
+| Post checker | every 5 s | Reads the profile once for every sent post or reply whose check is due, and moves each along its schedule: +20 s, +60 s, +3 min, +10 min, then two follow-up reads of a found post | `scheduler::verify_loop`, `crates/core/src/xlab/checker.rs` |
+| Build in public | one tick a minute; 3 episodes a day, 10:00 to 22:00 IST (`[build_in_public]`) | Starts the next episode of the series when the day's plan says one is due and queues the `engine.episode` task. Off when `per_day` is 0 | `scheduler::backlog_loop`, `crates/core/src/engine/backlog.rs` |
+| Projects | every 30 minutes (`[projects]`) | Reads the commit subjects of each opted-in repository | `scheduler::projects_loop`, `crates/core/src/projects.rs` |
+| Learning | every 30 minutes | Queues the `learning.sync` task: refreshes statistics lessons, then reviews new decisions | `crates/server/src/learning_sync.rs` |
 | GPU totals | continuous | One `nvidia-smi -l 5`; restarts with a back-off from 5 s to 5 minutes | `crates/server/src/system/nvidia.rs` |
 
-Routes, all in `crates/server/src/routes.rs`:
+Routes live in three files: `routes.rs` (chat, drafts, engine, learning, system, tasks), `replies.rs` (reply loop, watched accounts, fresh posts, reply attempts) and `knowledge.rs` (skills, projects, the Now building note, never-mention terms, the build-in-public backlog). Routes that start long work answer `202 { task, deduped }`; see [Durable tasks](#durable-tasks).
 
 | Route | Method | Purpose |
 |---|---|---|
@@ -161,23 +165,33 @@ Routes, all in `crates/server/src/routes.rs`:
 | `/api/drafts` | GET, POST | Open drafts; create one by hand |
 | `/api/drafts/{id}/approve` | POST | Your approval, with your final text |
 | `/api/drafts/{id}/reject` | POST | Rejection with an optional reason |
-| `/api/drafts/{id}/publish` | POST | Returns the X intent link for an approved draft; `mode` is `post`, `reply` or `quote` |
-| `/api/engine/next` | POST | Draft the best unhandled story now (user lane) |
-| `/api/engine/stories/{id}` | POST | Draft one story now (user lane) |
-| `/api/engine/stories/{id}/quote` | POST | Draft quotes of a story that is an X post (user lane); 422 for any other story. Nothing is sent: the user picks Quote in the Queue |
+| `/api/drafts/{id}/publish` | POST | Opens X's composer for an approved draft, or answers with the intent link; `mode` is `post`, `reply` or `quote`. Runs as a `draft.publish` task and answers when it ends, so the attempt is opened even if the page leaves |
+| `/api/drafts/{id}/verify`, `/posted`, `/not-posted`, `/restore-siblings` | POST | Check for the post now (`?dry_run=true` judges a fresh read and keeps nothing); say it is posted, with its link when you have it, or that it was not; bring back the story's other versions |
+| `/api/drafts/verify/preview` | GET | What the matcher would pick for each approved draft from stored posts; no read, no write |
+| `/api/engine/next` | POST | Queue drafting the best unhandled story (user lane); `202` |
+| `/api/engine/stories/{id}` | POST | Queue drafting one story (user lane); `202` |
+| `/api/engine/stories/{id}/quote` | POST | Queue quotes of a story that is an X post (user lane); 422 for any other story. Nothing is sent: the user picks Quote in the Queue |
+| `/api/tasks`, `/api/tasks/{id}` | GET | Tasks newest first (`kind`, `state`, `owner`, `limit`; `state=active` is queued or running); one task with its result |
+| `/api/tasks/{id}/cancel` | POST | Cancel a queued task, or drop a running one's work; 409 for `reply.compose` and `draft.publish`, which have already started on X |
 | `/api/x/report` | GET | Counts and medians of own posts' 24 h views, raw score and views pairs of posted drafts (2 h and 24 h), and the X read meter |
-| `/api/replies/suggest` | POST | Reply options for a post URL (user lane) |
-| `/api/replies/candidates` | GET | Fresh posts (under 2 hours old) from watched accounts, accounts your replies did best on first |
-| `/api/replies/candidates/{id}/suggest`, `/quote`, `/dismiss` | POST | Reply options for a fresh post (reads its thread only with 5 or more replies); quote drafts into the Queue (no X read); remove it |
-| `/api/replies/compose` | POST | Opens X's composer with the chosen reply written in it; you press Post there |
+| `/api/replies/suggest` | POST | Queue reply options for a post URL (user lane); `202`. The last 5 are `GET /api/tasks?kind=reply.suggest_url` |
+| `/api/replies/candidates` | GET | Fresh posts (under 2 hours old) from watched accounts, accounts your replies did best on first. Each carries its newest `suggest` and `quote` task, with the options in `suggest.result`, and its open `reply` attempt |
+| `/api/replies/candidates/{id}/suggest`, `/quote`, `/dismiss` | POST | Queue reply options for a fresh post (reads its thread only with 5 or more replies); queue quote drafts for the Queue (no X read); remove it |
+| `/api/replies/candidates/{id}/check` | POST | "Check again": look for your reply now. For a reply sent before Asterick was watching, it opens an attempt dated from the first suggestion |
+| `/api/replies/compose` | POST | Opens X's composer with the chosen reply written in it and starts looking for the reply on X; you press Post there. Runs as a `reply.compose` task and answers when it ends |
+| `/api/replies/attempts/{id}/verify`, `/posted`, `/not-posted` | POST | Look now; say the reply is on X, with its link or by saying yes to a possible match; say it was not posted, or no to a possible match |
 | `/api/replies/loop`, `/api/replies/loop/resume` | PUT, POST | The reply loop's switch; resume after walls |
 | `/api/authors`, `/api/authors/{handle}`, `/api/authors/{handle}/pin` | GET, POST, DELETE, PUT | Watched accounts with your reply results and suggestions; add a handle or admit a suggestion; remove; pin or unpin |
-| `/api/me/posts`, `/api/me/refresh` | GET, POST | Your posts with latest metrics; re-read your profile once |
+| `/api/me/posts`, `/api/me/refresh` | GET, POST | Your posts with latest metrics; queue a read of your profile (`x.refresh_own`, `202`) |
+| `/api/skills`, `/api/skills/{name}` | GET | The skill library and one skill |
+| `/api/projects`, `/api/projects/{id}`, `/api/projects/{id}/refresh`, `/api/projects/{id}/activity` | GET, POST, PATCH, DELETE | Projects the series and chat may draw on, their settings, a git log read, and recent commits |
+| `/api/now-building`, `/api/never-mention`, `/api/never-mention/{id}` | GET, PUT, POST, DELETE | The one-line Now building note; terms no draft may mention |
+| `/api/backlog`, `/api/backlog/{seq}/posted` | GET, POST | The build-in-public episodes and their progress; mark one as posted |
 | `/api/learning/rules`, `/api/learning/rules/{id}` | GET, POST, PATCH, DELETE | Learned rules |
-| `/api/learning/sync` | GET, POST | Status; POST starts a run and returns 202 |
+| `/api/learning/sync` | GET, POST | Status; POST queues a `learning.sync` task and returns 202 |
 | `/api/learning/sync/settings` | PUT | `auto` and `every_minutes` (15, 30, 60, 180 or 360) |
 | `/api/system`, `/api/system/stream` | GET | One snapshot; a snapshot every 2 s as SSE |
-| `/api/events` | GET | SSE: `feed`, `learning` and `gate` events |
+| `/api/events` | GET | SSE: `feed`, `drafts`, `learning`, `gate` and `task` events |
 | `/api/status` | GET | Whether the model server and Comma answer |
 | `/api/jobs/{*path}` | any | Proxy to the job engine |
 
@@ -320,7 +334,7 @@ flowchart TD
   Verify -- ok --> Media["Media: curated GIF only when it lands,<br/>image or video only at 8+"]
   Media --> Store["Store as proposed.<br/>Keep the best 2 per story"]
   Store --> Approve["You approve, edit or reject"]
-  Approve --> Intent["Publish intent:<br/>x.com/intent/post link"]
+  Approve --> Intent["Publish: Comma opens the composer,<br/>or the x.com/intent/post link"]
   Approve --> Learn["draft_events feed the learning loop"]
 ```
 
@@ -351,7 +365,7 @@ stateDiagram-v2
   proposed --> approved: you approve, with your final text
   proposed --> rejected: you reject, with an optional reason
   proposed --> expired: 48 h without a decision
-  approved --> intent: publish returns the intent link
+  approved --> intent: publish opens the composer or returns the intent link
   intent --> [*]: you press Post on X
   rejected --> [*]
   expired --> [*]
@@ -370,17 +384,51 @@ The routes behind these transitions are `POST /api/drafts/{id}/approve`, `/rejec
 
 ### Replies
 
-`POST /api/replies/suggest` with a post URL (`crates/core/src/engine/reply.rs`):
+`POST /api/replies/suggest` with a post URL queues a `reply.suggest_url` task (`crates/core/src/engine/reply.rs`), as `POST /api/replies/candidates/{id}/suggest` queues `reply.suggest` for a fresh post. The task:
 
 1. Reads the post and up to 8 existing replies through Comma (`x_read_timeline`, 1 scroll).
 2. Searches the web for the post's first 12 words and keeps 4 results as context. A failed search is not an error.
 3. Adds your 3 best replies by views and any reply lessons from the learning loop.
 4. One model call (700 tokens, `prompts/reply.md`) returns suggestions. Each passes `check_style`, the same house rules without the source checks.
-5. Each kept suggestion gets a prefilled `https://x.com/intent/post?in_reply_to=…` link and is saved to `reply_suggestions`.
+5. Each kept suggestion gets a prefilled `https://x.com/intent/post?in_reply_to=…` link. The kept options, with the rejected ones and their reasons, are the task's result; the kept ones are also saved to `reply_suggestions`, in the same transaction that ends the task.
 
 A suggestion that shares 6 consecutive words with a stored post or with the post it answers is rejected before the style check.
 
 When your profile is read later, a reply whose first 40 characters match a suggestion under the same parent is linked to it, so replies get measured against their suggestions.
+
+**Reply verification.** "Reply on X" queues `reply.compose`, which opens the composer and opens an attempt in `post_attempts` with no draft: one table, one checker and one schedule serve drafts and suggested replies (`store/attempts.rs`, `xlab/checker.rs`). The candidate row shows "Checking X…". The matcher (`xlab/verify.rs`) never takes a reply to another post, however alike the words:
+
+| What is found | Result |
+|---|---|
+| A reply under the same post, similarity 0.50 or more | Confirmed |
+| A reply under the same post, similarity under 0.50 | Asks: "You replied to @handle with different words. Is this it?" |
+| Two candidates within 0.15 of each other | Asks |
+| A reply whose parent was not on the page | The text rules alone: similarity 0.80, or 90% of the draft kept, or 90% of the post from the draft |
+
+On a confirm the attempt links the posted reply, tracks its views with two follow-up reads, links the suggestion it came from, marks the candidate `replied` and adds a performance item. "Check again" on a candidate opens an attempt for a reply sent before Asterick was watching; any stored reply of yours under a post marks it `replied` whatever the words.
+
+### Durable tasks
+
+A long action is a task: a row in `tasks` that a runner works through, so the work outlives the page that asked for it and the process that ran it. A route validates, queues the task and answers `202 { task, deduped }`; it never runs the work. The design, and why it is a table rather than BullMQ, is in `docs/design/jobs.md`.
+
+| Kind | Does | Pool | Owner | On restart | Cancel |
+|---|---|---|---|---|---|
+| `reply.suggest`, `reply.suggest_url` | Reply options for a fresh post or a pasted link; retried up to 3 times | user | `candidate:<id>`, `url:<status id>` | queued again | yes |
+| `reply.quote` | Quote drafts of a fresh post | user | `candidate:<id>` | fails | yes |
+| `engine.next`, `engine.story`, `engine.quote`, `engine.episode` | One pass of the drafting pipeline | user, or background when the timer queued it | `story:<id>` | fails | yes |
+| `x.refresh_own` | Reads the profile and the replies page; retried once | io | none | queued again | yes |
+| `reply.compose`, `draft.publish` | Opens X's composer, then opens the attempt that looks for the post | io | `candidate:<id>`, `draft:<id>` | fails | no |
+| `learning.sync` | A learning run; `learning_syncs` keeps its history | user or background | none | fails | yes |
+
+- **Three workers**, each running one task at a time: `user` and `background` take model work by lane, `io` takes everything that never calls the model, so a profile read that waits 32 s between its two pages never holds up a generation. They defer to the GPU gate and the X read ledger, which stay the only arbiters of the GPU and of X (`crates/core/src/tasks/mod.rs`).
+- **Dedupe.** A task with a `dedupe_key` that is queued or running is returned instead of a second one, so pressing a button twice, or the button and its timer, runs once. A user asking for work the schedule queued moves it to the user lane.
+- **Restarts.** At start `tasks::recover` puts kinds that are safe to repeat back in the queue (the background lane waits 2 minutes) and fails the rest with "Asterick stopped during this. Press it again." The drafting pipeline and the composer are never repeated: they write half-way through, or would write twice.
+- **Retries** happen only for a `Retry` error (Comma or the model server not reachable, Comma's own read spacing) and only for kinds with more than one try: 30 s, then 2 minutes. A budget refusal or a wall fails at once, as a retry would only spend reads.
+- **Results** commit with the task, in one transaction: for `reply.suggest` the saved options and the candidate's `suggested` state. A candidate carries its newest task of each kind, so the options are there when the page is opened again.
+- **Events.** Every change is announced as `{ "type": "task", id, kind, title, owner, state, progress }` on `/api/events`. The UI keeps the open ones, shows them as a "Working on…" chip in the sidebar footer with Cancel where allowed, and raises a toast when one fails.
+- **Retention.** Finished tasks are pruned after 14 days, failed ones after 30; the result of an `engine.*` task is cleared after 2.
+
+The loops stay timers: the engine, build in public, own profile and learning loops decide when and queue a task, so the button and the timer share one. The post checker, reply loop, news ingest, projects loop and the daily prune stay loops.
 
 ### X read budget
 
@@ -556,7 +604,6 @@ The job engine is a pnpm workspace under `jobs/`:
 | AI | `jobs/packages/ai` | Model router (Groq and local), tool loop, browser agent, chat agent, memory, skills, scoring |
 | Adapters | `jobs/packages/adapters` | ATS feeds, board detection, web search, safe fetch |
 | Shared | `jobs/packages/shared` | Zod schemas for jobs, bridge messages, browser tools |
-| Engine | `jobs/packages/engine` | Policy and application state rules |
 | Skills | `jobs/skills/*.md` | Site playbooks the agent loads on demand |
 
 The Asterick UI reaches it through `/api/jobs/*`. For example the UI's `POST /api/jobs/discover` becomes `POST /v1/discover`.
@@ -633,18 +680,20 @@ stateDiagram-v2
 | `/`, `/c/:id` | Chat | `ui/src/chat` |
 | `/inbox` | Needs you | `ui/src/shell/Inbox.tsx` |
 | `/x` | X Manager stream: news, drafts, performance, learned | `ui/src/x/XStream.tsx` |
-| `/x/queue`, `/x/replies`, `/x/performance`, `/x/learned` | Draft queue, reply suggestions, your posts, rules and learning sync | `ui/src/x` |
+| `/x/queue`, `/x/replies`, `/x/performance`, `/x/learned` | Draft queue, reply suggestions with the state of each reply, your posts, rules and learning sync | `ui/src/x` |
+| `/skills`, `/projects` | The skill library; projects, the Now building note and the build-in-public series | `ui/src/skills`, `ui/src/projects` |
 | `/jobs` | Job Manager stream | `ui/src/jobs/StreamPage.tsx` |
 | `/jobs/queue`, `/jobs/jobs`, `/jobs/tracker`, `/jobs/runs`, `/jobs/profile`, `/jobs/learned` | Apply queue, jobs, tracker, runs, profile, learned (empty for now) | `ui/src/jobs` |
 | `/settings`, `/settings#system` | Configuration reference; System | `ui/src/screens` |
+| `/dev/ui` | A component gallery, reachable by URL and linked from nowhere | `ui/src/dev` |
 
-- `useServerEvents` (`ui/src/shell/serverEvents.ts`) holds one `EventSource` on `/api/events`. A `feed` event invalidates the matching queries, a `learning` event refreshes rules and sync status, and a `gate` event updates the queue that chat and System show.
+- `useServerEvents` (`ui/src/shell/serverEvents.ts`) holds one `EventSource` on `/api/events`. A `feed` event invalidates the matching queries, a `learning` event refreshes rules and sync status, a `gate` event updates the queue that chat and System show, and a `task` event updates the open tasks. `WorkingOn` (`ui/src/shell/WorkingOn.tsx`) shows them in the sidebar footer, with "Checking X…" for posts and replies being looked for.
 - Ctrl+K opens the command palette. G then X, J or I jumps to X Manager, Job Manager or the inbox.
 - The design system and layout rules are in `docs/design/ui-spec.md`.
 
 ## Data
 
-Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 15 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
+Asterick's state is one SQLite file, `data/asterick.sqlite`, in WAL mode with foreign keys on. One connection sits behind a mutex and is used only from blocking tasks, which gives a single writer by construction. Migrations are the 19 files in `crates/core/migrations/`, applied in order and tracked with `PRAGMA user_version`.
 
 ```mermaid
 erDiagram
@@ -788,7 +837,8 @@ Notes on the schema:
 - `messages` is an append-only event log. The context sent to a model is rendered from it and never edits it.
 - `metric_snapshots` gets one row per post per read, so each post builds a view curve. Counts are null when X did not show them.
 - `feed_items` is the X Manager stream. Code writes it, so it costs no tokens and never overflows a context window. A story joins the stream only when it comes from a watched X account or has 150 or more Hacker News points.
-- The schema allows `posted` for drafts and events, but no code writes it yet: a draft stays `approved` after its intent link is opened.
+- A draft becomes `posted` when the checker finds its post, or when you say so (`store/attempts.rs`). `post_attempts` holds one row per press of Post: its schedule, any possible match, and the post it settled on. An attempt without a draft is a reply sent from a suggestion; `reply_candidates.state` is `open`, `suggested`, `quoted`, `replied` or `dismissed`.
+- `tasks` holds the durable tasks described under [Durable tasks](#durable-tasks).
 
 The job engine keeps its state as files under `jobs/data/` (git-ignored). Each file is created when it is first needed; `vault.json` appears with the first saved login:
 
@@ -892,32 +942,40 @@ crates/
     src/bridge.rs        client for Comma through /v1/comma/call
     src/model/           chat types, OpenAI client, GPU gate
     src/tools/           tools the model can call
-    src/engine/          news, rank, material, write, checks, review, verify, media, reply, learn
-    src/xlab/            profile reads, state brief, publish intent
-    src/store/           SQLite: sessions, news, drafts, feed, learning, stats, sync
-    migrations/          0001 to 0016
+    src/engine/          news, rank, material, write, checks, review, verify, media, reply, learn, authors, backlog, dedupe, pipeline
+    src/xlab/            profile reads, state brief, publish, the post checker and matcher
+    src/tasks/           the task runner, its three workers, and the handlers X Manager registers
+    src/store/           SQLite: sessions, news, drafts, attempts, tasks, authors, projects, feed, learning, stats, sync
+    src/ability.rs       what an ability provides: tools, prompt, loops, task handlers
+    src/projects.rs      reading a repository's commit subjects
+    src/skills.rs        the skill library
+    migrations/          0001 to 0019
     prompts/             writer, reviewer, revise, verify, media, reply, learn, x_manager, profile, gifs.tsv
   server/
     src/main.rs          wiring: config, store, loops, agents, router
-    src/routes.rs        /api routes and SSE
-    src/scheduler.rs     ingest, engine and own-profile loops
-    src/learning_sync.rs learning runs and their schedule
+    src/routes.rs        chat, draft, engine, learning, task and system routes, and SSE
+    src/replies.rs       reply loop, watched accounts, fresh posts, reply attempts
+    src/knowledge.rs     skills, projects, Now building, never-mention, backlog
+    src/abilities/       the X Manager and Job Manager abilities and the agents built from them
+    src/scheduler.rs     the loops: ingest, engine, build in public, own profile, post checker, replies, projects
+    src/learning_sync.rs learning runs, their schedule, and the `learning.sync` task
     src/jobs_proxy.rs    /api/jobs/* to the job engine
     src/system/          nvidia-smi, WMI counters, processes, llama metrics
     src/config.rs        asterick.toml, unknown fields rejected
 ui/                      React 19 + Vite, built into web/dist
   src/chat  src/x  src/jobs  src/screens  src/shell  src/ui
+  src/components  src/projects  src/skills  src/dev
 jobs/                    the job engine, a pnpm workspace (TypeScript)
   apps/api/              Hono API on :8787
   apps/web/              the job engine's own Next.js app on :3100
-  packages/              adapters, ai, db, engine, shared, ui
+  packages/              adapters, ai, shared, ui
   skills/                site playbooks
 comma/                   the Chrome MV3 extension (WXT)
   entrypoints/           background.ts, sidepanel
   lib/                   tools, tabs, callers, requests, control, x-html
 docs/
   architecture.svg       the graphic at the top of this file
-  design/                ui-spec, comma-panel, comma-panel-polish, learning-and-system
+  design/                ui-spec, comma-panel, comma-panel-polish, learning-and-system, jobs, architecture-review, and the rest
 data/                    asterick.sqlite (git-ignored)
 web/dist/                the built UI (git-ignored)
 ```
@@ -954,6 +1012,7 @@ Rules the code follows; keep them when you change it:
 9. **Config is strict.** Every config struct has `deny_unknown_fields`; a typo in `asterick.toml` fails at start.
 10. **Only the Comma side panel grants access.** The allow list, pause and approvals must stay out of reach of anything that talks to the API.
 11. **X reads stay slow.** One read every 30 s, read-only, and no burst.
+12. **Long work is a task.** A route validates, queues and answers; a handler never runs inside a request, and its result commits with its end.
 
 Prompts are files under `crates/core/prompts/`, compiled in with `include_str!`. The GIF list in `gifs.tsv` is both the writer's menu and the allow-list in code, so the two cannot drift apart.
 
@@ -967,7 +1026,7 @@ These are open items visible in the code and the design docs, not promises.
 | Watchdog without a process per tick | It starts `nvidia-smi` and PowerShell every 3 s | `docs/design/learning-and-system.md`, build step 9 |
 | Job learning | `/jobs/learned` is an empty state | `ui/src/jobs/JobsLearned.tsx` |
 | Phone layout in Asterick's UI | Specified; the tunnel still points at the job engine's own web app | `docs/design/ui-spec.md`, section 6 |
-| Mark drafts as posted | The `posted` status and event kind exist in the schema and nothing writes them | `crates/core/migrations/0003_drafts.sql`, `0008_learning.sql` |
+| Chat run survives its listener | A chat run ends when the page that streams it leaves; its messages so far are in the log | `docs/design/jobs.md`, build step 10 |
 | Model controls in Asterick's Settings | Settings lists the config tables; presets are started through the job engine's API | `ui/src/screens/Settings.tsx` |
 | Desktop shell | Core is already free of HTTP and config for this | `crates/core/src/lib.rs` |
 | A database for the job engine | A JSON file with atomic writes, written to be swapped without touching callers | `jobs/apps/api/src/store.ts` |

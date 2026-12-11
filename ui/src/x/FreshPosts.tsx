@@ -2,13 +2,16 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 
-import { api, type ComposeResult, type FreshPost } from "../api";
+import { api, type ComposeResult, type FreshPost, type TaskState } from "../api";
 import { count } from "../format";
+import { isOpen } from "../shell/tasks";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { Textarea } from "../ui/Field";
 import { useToast } from "../ui/Toast";
 import { useEngineRun, useFreshPosts, useNow } from "./hooks";
+import { ReplyStatus } from "./ReplyStatus";
+import { noteDismissed } from "./useReplyPostedToast";
 
 /** The clock turns urgent when a post has this long left, as a reply under it is seen less and less. */
 const URGENT_MS = 30 * 60_000;
@@ -30,8 +33,8 @@ function clock(expires: string, now: number): string {
 export function FreshPosts() {
   const fresh = useFreshPosts();
   const now = useNow();
-  // A post that just ran out leaves the list without waiting for the next fetch.
-  const posts = (fresh.data ?? []).filter((post) => new Date(post.expires_at).getTime() > now);
+  // A post that just ran out leaves the list without waiting for the next fetch, unless its reply is being looked for.
+  const posts = (fresh.data ?? []).filter((post) => post.reply || new Date(post.expires_at).getTime() > now);
 
   return (
     <section className="fresh">
@@ -55,18 +58,25 @@ function FreshRow({ post, now }: { post: FreshPost; now: number }) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["fresh-posts"] });
-  const suggest = useMutation({ mutationFn: () => api.suggestForFresh(post.id), onSettled: refresh });
+  // The suggestions and the quote drafts belong to the post, not to this page: they come from its tasks.
+  const suggest = useMutation({
+    mutationFn: () => api.suggestForFresh(post.id),
+    onSuccess: refresh,
+    onError: (error) => toast.show({ message: error.message, tone: "error" }),
+  });
   const quote = useEngineRun(() => api.quoteFresh(post.id));
-  const dismiss = useMutation({ mutationFn: () => api.dismissFresh(post.id), onSuccess: refresh });
+  const dismiss = useMutation({
+    mutationFn: () => api.dismissFresh(post.id),
+    onSuccess: () => {
+      noteDismissed(post.id);
+      return refresh();
+    },
+  });
   const left = new Date(post.expires_at).getTime() - now;
-
-  const quoted = () =>
-    quote.mutate(undefined, {
-      onSuccess: (report) => {
-        refresh();
-        toast.show({ message: report?.drafts.length ? "Quote drafts are in the Queue" : "No quote draft passed the checks" });
-      },
-    });
+  const suggesting = post.suggest !== null && isOpen(post.suggest);
+  const quoting = post.quote !== null && isOpen(post.quote);
+  const failure = [post.suggest, post.quote].find((task) => task?.state === "failed");
+  const options = post.suggest?.state === "done" ? post.suggest.result : null;
 
   return (
     <li className="fresh-row">
@@ -89,28 +99,39 @@ function FreshRow({ post, now }: { post: FreshPost; now: number }) {
         {count(post.views)} views · {count(post.replies)} replies
       </span>
       <div className="fresh-actions">
-        <Button size="sm" variant="primary" loading={suggest.isPending} onClick={() => suggest.mutate()}>
-          Suggest a reply
+        <Button size="sm" variant="primary" loading={suggest.isPending || suggesting} onClick={() => suggest.mutate()}>
+          {post.suggest?.state === "failed" ? "Try again" : options ? "Suggest again" : "Suggest a reply"}
         </Button>
-        <Button size="sm" loading={quote.isPending} onClick={quoted}>
+        <Button size="sm" loading={quote.isPending || quoting} onClick={() => quote.mutate()}>
           Draft a quote
         </Button>
         <Button size="sm" variant="ghost" onClick={() => dismiss.mutate()}>
           Dismiss
         </Button>
       </div>
-      {(suggest.error ?? quote.error) && <p className="error">{(suggest.error ?? quote.error)?.message}</p>}
-      {suggest.data && (
+      {[post.suggest, post.quote].map((task) => task && isOpen(task) && <TaskLine key={task.id} progress={task.progress} state={task.state} />)}
+      {failure && <p className="error">{failure.error ?? "That did not work."}</p>}
+      {options && (
         <>
           <ul className="reply-list">
-            {suggest.data.replies.map((reply) => (
+            {options.replies.map((reply) => (
               <SuggestedReply key={reply.text} postId={post.id} kind={reply.kind} text={reply.text} />
             ))}
           </ul>
-          {suggest.data.replies.length === 0 && <p className="quiet">Every option broke the house rules. Try again.</p>}
+          {options.replies.length === 0 && <p className="quiet">Every option broke the house rules. Try again.</p>}
         </>
       )}
+      <ReplyStatus post={post} />
     </li>
+  );
+}
+
+/** The one quiet line under the buttons while a task works: its stage, or that it waits its turn. */
+export function TaskLine({ progress, state }: { progress: string | null; state: TaskState }) {
+  return (
+    <p className="quiet" role="status">
+      {progress ?? (state === "queued" ? "Waiting its turn…" : "Working…")}
+    </p>
   );
 }
 
@@ -122,12 +143,14 @@ function openedMessage(result: ComposeResult): string {
 /** One suggested reply; editing it changes what is written into X's composer. Nothing is sent from here. */
 function SuggestedReply({ postId, kind, text: initial }: { postId: string; kind: string; text: string }) {
   const toast = useToast();
+  const queryClient = useQueryClient();
   const [text, setText] = useState(initial);
   const open = useMutation({
     mutationFn: () => api.composeReply(postId, text),
     onSuccess: (result) => {
       if (result.kind === "awaiting_user") window.open(result.intent_url, "_blank", "noopener");
       toast.show({ message: openedMessage(result), duration: 8000 });
+      return queryClient.invalidateQueries({ queryKey: ["fresh-posts"] });
     },
     onError: (error) => toast.show({ message: error.message, tone: "error" }),
   });

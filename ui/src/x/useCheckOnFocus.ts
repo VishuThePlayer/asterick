@@ -1,17 +1,20 @@
 import { useEffect } from "react";
 
 import { api } from "../api";
-import { useDrafts } from "./hooks";
+import { useDrafts, useFreshPosts } from "./hooks";
 
-/** The user has usually just come back from the composer, so this is the check most likely to find the post. */
+/** The user has usually just come back from the composer, so this is the check most likely to find the post or reply. */
 export function useCheckOnFocus() {
   const drafts = useDrafts().data;
+  const fresh = useFreshPosts().data;
   useEffect(() => {
     const posting = (drafts ?? []).filter((draft) => draft.stage === "posting");
-    if (posting.length === 0) return;
+    const replying = (fresh ?? []).flatMap((post) => (post.reply?.stage === "posting" ? [post.reply.id] : []));
+    if (posting.length === 0 && replying.length === 0) return;
     const onFocus = () => {
       if (document.visibilityState === "hidden") return;
       for (const draft of posting) void api.verify(draft.id);
+      for (const attempt of replying) void api.verifyReply(attempt);
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
@@ -19,5 +22,5 @@ export function useCheckOnFocus() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [drafts]);
+  }, [drafts, fresh]);
 }

@@ -118,6 +118,11 @@ fn target(draft: &ApprovedDraft, mode: PublishMode) -> Result<Target<'_>, Publis
     })
 }
 
+/// Whether the draft can be sent in this mode, before anything is opened.
+pub fn validate(draft: &ApprovedDraft, mode: PublishMode) -> Result<(), PublishError> {
+    target(draft, mode).map(drop)
+}
+
 /// Publishes through X's web intent: no credentials and no automation.
 pub struct IntentPublisher;
 

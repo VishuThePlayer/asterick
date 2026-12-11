@@ -46,7 +46,7 @@ export const LOCAL_PRESETS: LocalPreset[] = [
 ];
 
 /** Docker: the model server runs on the host machine, so this process must not try to start or stop it. */
-export const localManagedOnHost = () => process.env.LOCAL_LLM_CONTROL === 'host';
+const localManagedOnHost = () => process.env.LOCAL_LLM_CONTROL === 'host';
 const HOST_MANAGED_MESSAGE = 'The local model runs on the host machine, outside Docker. Start or stop llama-server there; Applyer will detect it by itself.';
 export function localAvailable() { return !localManagedOnHost() && existsSync(LLAMA()); }
 

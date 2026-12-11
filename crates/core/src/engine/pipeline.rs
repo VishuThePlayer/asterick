@@ -90,14 +90,24 @@ pub async fn draft_quote(
     skills: &SkillLibrary,
     story_id: i64,
 ) -> Result<Report, PipelineError> {
+    ensure_quotable(store, story_id).await?;
+    draft_story(model, http, store, skills, story_id).await
+}
+
+/// A story can be quoted when its first source is an X post.
+pub async fn ensure_quotable(store: &Store, story_id: i64) -> Result<(), PipelineError> {
     let items = store.story_items(story_id).await?;
-    if !items
+    if items.is_empty() {
+        return Err(PipelineError::EmptyStory(story_id));
+    }
+    if items
         .first()
         .is_some_and(|item| material::is_x_post(&item.url))
     {
-        return Err(PipelineError::NotAnXPost(story_id));
+        Ok(())
+    } else {
+        Err(PipelineError::NotAnXPost(story_id))
     }
-    draft_story(model, http, store, skills, story_id).await
 }
 
 /// Drafts quotes of a post the reply loop found: the stored post becomes a story, as a post from
@@ -592,7 +602,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_risky_draft_is_kept_with_all_its_scores_and_a_flag() {
+    async fn a_risky_draft_is_kept_with_all_its_scores() {
         let store = Store::open_in_memory().unwrap();
         let story_id = story_for(&store, "https://x.com/AnthropicAI/status/42").await;
         let model = Script::quoting(
@@ -614,7 +624,6 @@ mod tests {
             (scores.shareability, scores.replyability, scores.risk),
             (8, 6, 9)
         );
-        assert!(scores.risky());
     }
 
     #[tokio::test]

@@ -157,29 +157,6 @@ impl Store {
     }
 }
 
-impl Store {
-    /// Keeps every reply suggestion, so a posted reply can be traced back to the one it used.
-    pub async fn save_reply_suggestions(
-        &self,
-        parent_id: String,
-        suggestions: Vec<(String, String)>,
-    ) -> Result<(), StoreError> {
-        self.call(move |conn| {
-            let tx = conn.transaction()?;
-            for (kind, text) in &suggestions {
-                tx.execute(
-                    "INSERT INTO reply_suggestions (parent_id, kind, text, created_at)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![parent_id, kind, text, Utc::now()],
-                )?;
-            }
-            tx.commit()?;
-            Ok(())
-        })
-        .await
-    }
-}
-
 /// Ties each reply to the post it answers, and to the suggestion it was posted from.
 fn link_replies(conn: &rusqlite::Connection, timeline: &Timeline) -> rusqlite::Result<()> {
     for (reply, parent) in timeline.reply_links() {
@@ -252,10 +229,14 @@ mod tests {
     async fn replies_link_to_their_parent_and_suggestion() {
         let store = Store::open_in_memory().unwrap();
         store
-            .save_reply_suggestions(
-                "p1".into(),
-                vec![("question".into(), "does it run offline?".into())],
-            )
+            .call(|conn| {
+                conn.execute(
+                    "INSERT INTO reply_suggestions (parent_id, kind, text, created_at)
+                     VALUES ('p1', 'question', 'does it run offline?', ?1)",
+                    [Utc::now()],
+                )?;
+                Ok(())
+            })
             .await
             .unwrap();
         let page: Timeline = serde_json::from_str(

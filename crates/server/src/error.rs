@@ -3,7 +3,7 @@ use asterick_core::engine::pipeline::PipelineError;
 use asterick_core::engine::reply::ReplyError;
 use asterick_core::projects::ProjectError;
 use asterick_core::store::StoreError;
-use asterick_core::xlab::RefreshError;
+use asterick_core::tasks::CancelError;
 use asterick_core::xlab::checker::RehearseError;
 use asterick_core::xlab::publish::PublishError;
 use axum::Json;
@@ -24,9 +24,12 @@ pub enum ApiError {
     #[error(transparent)]
     Reply(#[from] ReplyError),
     #[error(transparent)]
-    Refresh(#[from] RefreshError),
-    #[error(transparent)]
     Project(#[from] ProjectError),
+    #[error(transparent)]
+    Task(#[from] CancelError),
+    /// A task that ran while the request waited for it, and failed.
+    #[error("{0}")]
+    TaskFailed(String),
 }
 
 impl From<RehearseError> for ApiError {
@@ -47,10 +50,14 @@ impl IntoResponse for ApiError {
                 | StoreError::UnknownRule(_),
             )
             | Self::Engine(PipelineError::NothingToDo | PipelineError::EmptyStory(_))
-            | Self::Reply(ReplyError::PostMissing) => StatusCode::NOT_FOUND,
+            | Self::Reply(ReplyError::PostMissing)
+            | Self::Task(CancelError::Unknown(_)) => StatusCode::NOT_FOUND,
             Self::Store(
                 StoreError::DraftState { .. } | StoreError::Protected(_) | StoreError::Posting(_),
-            ) => StatusCode::CONFLICT,
+            )
+            | Self::Task(CancelError::Over(_) | CancelError::NotCancellable) => {
+                StatusCode::CONFLICT
+            }
             Self::Store(StoreError::Invalid(_))
             | Self::Publish(PublishError::TooLong { .. } | PublishError::NoXSource)
             | Self::Engine(
@@ -59,13 +66,12 @@ impl IntoResponse for ApiError {
             | Self::Project(ProjectError::NotARepo(_) | ProjectError::NoRepo)
             | Self::Reply(ReplyError::NotAPost(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Bridge(BridgeError::OverBudget(_))
-            | Self::Refresh(RefreshError::Bridge(BridgeError::OverBudget(_)))
             | Self::Reply(ReplyError::Bridge(BridgeError::OverBudget(_))) => {
                 StatusCode::TOO_MANY_REQUESTS
             }
             Self::Reply(_)
             | Self::Project(ProjectError::Git(_))
-            | Self::Refresh(RefreshError::Bridge(_))
+            | Self::TaskFailed(_)
             | Self::Bridge(_)
             | Self::Engine(PipelineError::Write(_) | PipelineError::Review(_)) => {
                 StatusCode::BAD_GATEWAY
@@ -73,7 +79,7 @@ impl IntoResponse for ApiError {
             Self::Store(_)
             | Self::Project(ProjectError::Store(_))
             | Self::Publish(_)
-            | Self::Refresh(RefreshError::Store(_))
+            | Self::Task(CancelError::Store(_))
             | Self::Engine(PipelineError::Store(_)) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         if status.is_server_error() {

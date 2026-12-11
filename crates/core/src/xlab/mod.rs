@@ -148,6 +148,7 @@ pub async fn record_own_page(
             .await?;
     }
     checker::settle(store, handle, None, None).await?;
+    store.mark_replied(handle.clone()).await?;
     Ok(new)
 }
 

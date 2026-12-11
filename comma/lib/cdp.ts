@@ -113,7 +113,7 @@ export async function closeTab(tabId: number) {
   try { await chrome.tabs.remove(tabId); } finally { chrome.debugger.onEvent.removeListener(leave); }
 }
 
-export function cdpAvailable() { return typeof chrome !== 'undefined' && Boolean(chrome.debugger); }
+function cdpAvailable() { return typeof chrome !== 'undefined' && Boolean(chrome.debugger); }
 
 /**
  * JPEG screenshot of a tab's viewport as a data URL. Unlike tabs.captureVisibleTab this works

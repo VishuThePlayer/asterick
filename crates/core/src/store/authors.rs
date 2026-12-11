@@ -8,7 +8,9 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use super::attempts::{self, ReplyAttempt};
 use super::stats::median;
+use super::tasks::{Task, latest_task};
 use super::xlab::write_timeline;
 use super::{OwnHandle, Store, StoreError};
 use crate::xlab::{Post, Timeline};
@@ -119,7 +121,6 @@ pub struct AuthorRead {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandidateState {
-    Suggested,
     Quoted,
     Dismissed,
 }
@@ -127,7 +128,6 @@ pub enum CandidateState {
 impl CandidateState {
     fn as_str(self) -> &'static str {
         match self {
-            Self::Suggested => "suggested",
             Self::Quoted => "quoted",
             Self::Dismissed => "dismissed",
         }
@@ -151,6 +151,12 @@ pub struct FreshPost {
     pub replies_sent: i64,
     pub median_views: Option<f64>,
     pub max_views: Option<i64>,
+    /// The newest request for reply options, with its result once it has one.
+    pub suggest: Option<Task>,
+    /// The newest request for quote drafts.
+    pub quote: Option<Task>,
+    /// The reply sent from here that Asterick is looking for on X, while it is open.
+    pub reply: Option<ReplyAttempt>,
 }
 
 /// What a retention pass removed.
@@ -159,6 +165,7 @@ pub struct Pruned {
     pub snapshots: usize,
     pub posts: usize,
     pub candidates: usize,
+    pub tasks: usize,
 }
 
 /// The user's replies grouped by the author they answered.
@@ -600,9 +607,15 @@ impl Store {
                     "SELECT p.id, p.handle, p.text, p.created_at, c.expires_at, c.views,
                             c.replies, c.followers, c.state = 'suggested'
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
-                     WHERE c.state IN ('open', 'suggested') AND c.expires_at > ?1
-                       AND NOT EXISTS (SELECT 1 FROM posts r
-                                       WHERE r.handle = ?2 COLLATE NOCASE AND r.reply_to_id = p.id)
+                     WHERE c.state IN ('open', 'suggested')
+                       AND (c.expires_at > ?1 OR EXISTS (SELECT 1 FROM post_attempts a
+                                                         WHERE a.draft_id IS NULL AND a.target_id = p.id
+                                                           AND a.state IN ('watching', 'unseen')))
+                       AND (NOT EXISTS (SELECT 1 FROM posts r
+                                        WHERE r.handle = ?2 COLLATE NOCASE AND r.reply_to_id = p.id)
+                            OR EXISTS (SELECT 1 FROM post_attempts a
+                                       WHERE a.draft_id IS NULL AND a.target_id = p.id
+                                         AND a.state IN ('watching', 'unseen')))
                        AND NOT EXISTS (SELECT 1 FROM posts q
                                        WHERE q.handle = ?2 COLLATE NOCASE AND q.quoted_id = p.id)",
                 )?
@@ -613,8 +626,13 @@ impl Store {
                         .get(&handle.to_lowercase())
                         .copied()
                         .unwrap_or_default();
+                    let id: String = row.get(0)?;
+                    let owner = format!("candidate:{id}");
                     Ok(FreshPost {
-                        id: row.get(0)?,
+                        suggest: latest_task(conn, &owner, "reply.suggest")?,
+                        quote: latest_task(conn, &owner, "reply.quote")?,
+                        reply: attempts::reply_attempt(conn, &id)?,
+                        id,
                         handle,
                         text: row.get(2)?,
                         posted_at: row.get(3)?,
@@ -629,10 +647,13 @@ impl Store {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            // A reply being looked for on X stays on the list, whatever else arrives.
             posts.sort_by(|a, b| {
                 let best = |post: &FreshPost| post.median_views.unwrap_or(f64::NEG_INFINITY);
-                best(b)
-                    .total_cmp(&best(a))
+                b.reply
+                    .is_some()
+                    .cmp(&a.reply.is_some())
+                    .then_with(|| best(b).total_cmp(&best(a)))
                     .then_with(|| b.posted_at.cmp(&a.posted_at))
             });
             posts.truncate(FRESH_LIMIT);
@@ -699,6 +720,25 @@ impl Store {
         .await
     }
 
+    /// Candidates the user has replied to, whatever the words: any stored reply of theirs under
+    /// the post is a fact about X. A reply Asterick is still matching is left to that attempt.
+    pub async fn mark_replied(&self, own: OwnHandle) -> Result<usize, StoreError> {
+        self.call(move |conn| {
+            Ok(conn.execute(
+                "UPDATE reply_candidates SET state = 'replied'
+                 WHERE state IN ('open', 'suggested', 'quoted')
+                   AND EXISTS (SELECT 1 FROM posts r
+                               WHERE r.handle = ?1 COLLATE NOCASE
+                                 AND r.reply_to_id = reply_candidates.post_id)
+                   AND NOT EXISTS (SELECT 1 FROM post_attempts a
+                                   WHERE a.draft_id IS NULL AND a.target_id = reply_candidates.post_id
+                                     AND a.state IN ('watching', 'unseen'))",
+                [own.as_str()],
+            )?)
+        })
+        .await
+    }
+
     /// Removes what is no longer needed. Never touches the user's own posts, or the posts their
     /// replies answered. Run once a day.
     pub async fn prune(&self, own: OwnHandle) -> Result<Pruned, StoreError> {
@@ -712,6 +752,7 @@ impl Store {
                 "DELETE FROM reply_candidates WHERE found_at < ?1",
                 [now - CANDIDATES_KEPT],
             )?;
+            let tasks = super::tasks::prune(&tx, now)?;
             tx.execute(
                 "DELETE FROM niche_authors WHERE status = 'suggested' AND added_at < ?1",
                 [now - SUGGESTIONS_KEPT],
@@ -733,6 +774,7 @@ impl Store {
                 snapshots,
                 posts,
                 candidates,
+                tasks,
             })
         })
         .await

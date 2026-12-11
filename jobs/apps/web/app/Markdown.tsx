@@ -16,7 +16,7 @@ const plain = (node: ReactNode): string => {
 const looksLikeUrl = (value: string) => /^(https?:\/\/|www\.)\S+$/i.test(value.trim());
 
 /** "boards.greenhouse.io/acme/jobs/41…" — hostname plus a short path, never the query string. */
-export function shortUrl(href: string): string {
+function shortUrl(href: string): string {
   try {
     const url = new URL(href);
     const host = url.hostname.replace(/^www\./, '');

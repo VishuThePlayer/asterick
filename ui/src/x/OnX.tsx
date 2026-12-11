@@ -16,7 +16,7 @@ const POSTED_SHOWN_MS = 10_000;
 /** Posts the user has already seen confirmed; kept here so leaving and returning does not show them again. */
 const acknowledged = new Set<number>();
 
-const REASONS: Record<string, string> = {
+export const REASONS: Record<string, string> = {
   signed_out: "Asterick can't read X. Sign in to X in your browser, then check again.",
   bridge_down: "The browser bridge is off.",
   no_fast_path: "X's page could not be read without opening a tab, so Asterick only looked twice.",

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { LlmSettingsSchema, settingsFromEnv, type LlmSettings } from '@applyer/ai';
 import { z } from 'zod';
 
-export const AppSettingsSchema = z.object({
+const AppSettingsSchema = z.object({
   llm: LlmSettingsSchema.default(LlmSettingsSchema.parse({})),
   search: z.object({
     searxngUrl: z.string().default(''),

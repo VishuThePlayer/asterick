@@ -8,7 +8,7 @@ export const BrowserToolNameSchema = z.enum([
   'tabs_list', 'open_tab', 'switch_tab', 'navigate', 'read_page', 'find', 'get_page_text', 'screenshot',
   /** Read-only design audit: fonts, typography, CSS variables, palette, stack hints. */
   'inspect_design',
-  'click', 'select_option', 'fill_form', 'type', 'key', 'scroll', 'form_input', 'upload_resume', 'wait', 'read_console',
+  'click', 'select_option', 'fill_form', 'type', 'key', 'scroll', 'form_input', 'upload_resume', 'wait',
   /** Free web search in a background tab of the user's own browser (not exposed to the browser agent). */
   'web_search',
   /** Bring the run's own tab to the front; used only when a human is needed (CAPTCHA, approval, login). */

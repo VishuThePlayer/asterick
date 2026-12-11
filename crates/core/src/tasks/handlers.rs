@@ -1,0 +1,837 @@
+//! The kinds of task X Manager runs, and the functions that queue them. Each handler is the body
+//! of a route that used to hold its request open: it reads its input from the task's payload and
+//! hands back what the response used to carry.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{Done, Handler, Spec, TaskCtx, TaskError};
+use crate::bridge::{BridgeClient, BridgeError, XRead};
+use crate::engine::pipeline::{self, PipelineError};
+use crate::engine::reply::{self, ReplyError};
+use crate::engine::write::WriteError;
+use crate::model::{CompleteError, Labelled, Lane, ModelClient, ModelError};
+use crate::skills::SkillLibrary;
+use crate::store::{
+    DraftId, NewTask, OwnHandle, Pool, PublishInfo, ReadPurpose, ReplyAttempt, Store, Write,
+};
+use crate::xlab::publish::{Composer, PublishMode, Published, Publisher, compose_reply};
+use crate::xlab::{self, RefreshError};
+
+pub const SUGGEST: &str = "reply.suggest";
+pub const SUGGEST_URL: &str = "reply.suggest_url";
+pub const QUOTE: &str = "reply.quote";
+pub const COMPOSE: &str = "reply.compose";
+pub const STORY: &str = "engine.story";
+pub const STORY_QUOTE: &str = "engine.quote";
+pub const NEXT: &str = "engine.next";
+pub const EPISODE: &str = "engine.episode";
+pub const REFRESH_OWN: &str = "x.refresh_own";
+pub const PUBLISH: &str = "draft.publish";
+
+/// Comma says this when it is spacing X reads out; a moment later it works.
+const TOO_MANY_READS: &str = "Too many X reads";
+/// Reply options are only written at the end: a repeat costs one X read and one generation.
+const SUGGEST_TRIES: u32 = 3;
+const REFRESH_TRIES: u32 = 2;
+
+/// Reply options for a candidate. Asking twice before it finishes is one task.
+#[must_use]
+pub fn suggest_task(post_id: &str, handle: &str) -> NewTask {
+    NewTask::new(
+        SUGGEST,
+        format!("Suggesting replies to @{handle}"),
+        Lane::User,
+        Pool::User,
+    )
+    .payload(json!({ "post_id": post_id }))
+    .owned_by(format!("candidate:{post_id}"))
+    .tries(SUGGEST_TRIES)
+}
+
+/// Reply options for a pasted link.
+pub fn suggest_url_task(url: &str) -> Result<NewTask, ReplyError> {
+    let id = reply::status_id(url).ok_or_else(|| ReplyError::NotAPost(url.to_owned()))?;
+    Ok(NewTask::new(
+        SUGGEST_URL,
+        "Suggesting replies to a pasted post",
+        Lane::User,
+        Pool::User,
+    )
+    .payload(json!({ "url": url }))
+    .owned_by(format!("url:{id}"))
+    .tries(SUGGEST_TRIES))
+}
+
+#[must_use]
+pub fn quote_task(post_id: &str, handle: &str) -> NewTask {
+    NewTask::new(
+        QUOTE,
+        format!("Drafting a quote of @{handle}"),
+        Lane::User,
+        Pool::User,
+    )
+    .payload(json!({ "post_id": post_id }))
+    .owned_by(format!("candidate:{post_id}"))
+    .deduped_on(format!("quote:{post_id}"))
+}
+
+/// Drafts a story, or quotes it. Both write the story's drafts, so they share a key.
+#[must_use]
+pub fn story_task(story_id: i64, quote: bool) -> NewTask {
+    let (kind, title) = if quote {
+        (STORY_QUOTE, "Drafting a quote")
+    } else {
+        (STORY, "Drafting a story")
+    };
+    NewTask::new(kind, title, Lane::User, Pool::User)
+        .payload(json!({ "story_id": story_id }))
+        .owned_by(format!("story:{story_id}"))
+}
+
+/// The best story the engine has not handled yet, by the button or on the engine's timer.
+#[must_use]
+pub fn next_task(lane: Lane) -> NewTask {
+    NewTask::new(NEXT, "Drafting the next story", lane, Pool::of(lane)).deduped_on(NEXT)
+}
+
+#[must_use]
+pub fn episode_task(story_id: i64) -> NewTask {
+    NewTask::new(
+        EPISODE,
+        "Drafting a build-in-public episode",
+        Lane::Background,
+        Pool::Background,
+    )
+    .payload(json!({ "story_id": story_id }))
+    .owned_by(format!("story:{story_id}"))
+    .deduped_on(EPISODE)
+}
+
+/// A read of the user's own profile. Never calls the model, so it has a worker of its own.
+#[must_use]
+pub fn refresh_own_task(lane: Lane) -> NewTask {
+    NewTask::new(REFRESH_OWN, "Reading your profile on X", lane, Pool::Io)
+        .deduped_on(REFRESH_OWN)
+        .tries(REFRESH_TRIES)
+}
+
+/// Opens X's composer with a reply in it. Opening it twice would write the text twice.
+#[must_use]
+pub fn compose_task(post_id: &str, text: &str, suggestion_id: Option<i64>) -> NewTask {
+    NewTask::new(COMPOSE, "Opening X to reply", Lane::User, Pool::Io)
+        .payload(json!({ "post_id": post_id, "text": text, "suggestion_id": suggestion_id }))
+        .owned_by(format!("candidate:{post_id}"))
+        .deduped_on(format!("compose:{post_id}"))
+}
+
+#[must_use]
+pub fn publish_task(draft: DraftId, mode: PublishMode) -> NewTask {
+    NewTask::new(PUBLISH, "Opening X to post", Lane::User, Pool::Io)
+        .payload(json!({ "draft_id": draft, "mode": mode }))
+        .owned_by(format!("draft:{draft}"))
+}
+
+/// What X Manager's handlers are built on.
+#[derive(Clone)]
+pub struct Env {
+    pub model: Arc<dyn ModelClient>,
+    pub store: Store,
+    pub bridge: BridgeClient,
+    /// For reads nobody is watching: its own browser tabs, so the user's page never moves.
+    pub background_bridge: BridgeClient,
+    pub http: reqwest::Client,
+    pub skills: Arc<SkillLibrary>,
+    pub handle: OwnHandle,
+}
+
+/// Every handler X Manager provides.
+#[must_use]
+pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
+    vec![
+        Arc::new(Suggest {
+            env: env.clone(),
+            url: false,
+        }),
+        Arc::new(Suggest {
+            env: env.clone(),
+            url: true,
+        }),
+        Arc::new(Quote(env.clone())),
+        Arc::new(Engine {
+            env: env.clone(),
+            kind: NEXT,
+        }),
+        Arc::new(Engine {
+            env: env.clone(),
+            kind: STORY,
+        }),
+        Arc::new(Engine {
+            env: env.clone(),
+            kind: STORY_QUOTE,
+        }),
+        Arc::new(Engine {
+            env: env.clone(),
+            kind: EPISODE,
+        }),
+        Arc::new(RefreshOwn(env.clone())),
+        Arc::new(Compose {
+            composer: env.bridge.clone(),
+            store: env.store.clone(),
+        }),
+        Arc::new(Publish {
+            publisher,
+            store: env.store.clone(),
+        }),
+    ]
+}
+
+fn bridge_error(error: &BridgeError) -> TaskError {
+    match error {
+        BridgeError::Transport(_) => TaskError::Retry(error.to_string()),
+        BridgeError::Tool(text) if text.starts_with(TOO_MANY_READS) => {
+            TaskError::Retry(error.to_string())
+        }
+        _ => TaskError::Fatal(error.to_string()),
+    }
+}
+
+/// A model server that refused the connection or answered 5xx is being restarted by the
+/// watchdog; output that did not parse would come back the same.
+fn write_error(error: &WriteError) -> TaskError {
+    match error {
+        WriteError::Model(CompleteError::Model(
+            ModelError::Transport(_)
+            | ModelError::Stream(_)
+            | ModelError::Status { status: 500.., .. },
+        )) => TaskError::Retry(error.to_string()),
+        _ => TaskError::Fatal(error.to_string()),
+    }
+}
+
+fn reply_error(error: &ReplyError) -> TaskError {
+    match error {
+        ReplyError::Bridge(error) => bridge_error(error),
+        ReplyError::Write(error) => write_error(error),
+        _ => TaskError::Fatal(error.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct PostPayload {
+    post_id: String,
+}
+
+#[derive(Deserialize)]
+struct UrlPayload {
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct StoryPayload {
+    story_id: i64,
+}
+
+/// Reply options for a candidate, or for a pasted link. Only the last step writes, so a repeat
+/// after a restart costs one X read and one generation and nothing else.
+struct Suggest {
+    env: Env,
+    url: bool,
+}
+
+#[async_trait]
+impl Handler for Suggest {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: if self.url { SUGGEST_URL } else { SUGGEST },
+            requeue: true,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let env = &self.env;
+        let model = Labelled::new(&*env.model, ctx.task().lane, "Suggesting replies");
+        ctx.progress("Reading the post and writing options").await;
+        let suggestions = if self.url {
+            let UrlPayload { url } = ctx.payload()?;
+            reply::suggest(
+                &model,
+                &env.bridge,
+                &env.store,
+                &env.skills,
+                &env.handle,
+                &url,
+            )
+            .await
+        } else {
+            let PostPayload { post_id } = ctx.payload()?;
+            reply::suggest_for_candidate(
+                &model,
+                &env.bridge,
+                &env.store,
+                &env.skills,
+                &env.handle,
+                &post_id,
+            )
+            .await
+        }
+        .map_err(|error| reply_error(&error))?;
+        let kept = suggestions
+            .replies
+            .iter()
+            .map(|reply| (reply.kind.clone(), reply.text.clone()))
+            .collect();
+        let mut done = Done::of(&suggestions)?;
+        done.write = Some(Write::ReplySuggestions {
+            parent_id: suggestions.post.id,
+            kept,
+        });
+        Ok(done)
+    }
+}
+
+/// Quote drafts of a fresh post, into the Queue.
+struct Quote(Env);
+
+#[async_trait]
+impl Handler for Quote {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: QUOTE,
+            requeue: false,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let PostPayload { post_id } = ctx.payload()?;
+        let env = &self.0;
+        let model = Labelled::new(&*env.model, ctx.task().lane, "Drafting a quote");
+        ctx.progress("Writing quote drafts").await;
+        let report =
+            pipeline::draft_candidate_quote(&model, &env.http, &env.store, &env.skills, &post_id)
+                .await?;
+        Done::of(&report)
+    }
+}
+
+/// The pipeline marks a story processed and stores drafts part-way through, so none of these is
+/// repeated: after a restart they fail and the user presses the button again.
+impl From<PipelineError> for TaskError {
+    fn from(error: PipelineError) -> Self {
+        Self::Fatal(error.to_string())
+    }
+}
+
+struct Engine {
+    env: Env,
+    kind: &'static str,
+}
+
+#[async_trait]
+impl Handler for Engine {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: self.kind,
+            requeue: false,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let env = &self.env;
+        let label = match self.kind {
+            STORY_QUOTE => "Drafting a quote",
+            EPISODE => "Drafting a build-in-public episode",
+            _ => "Drafting a story",
+        };
+        let model = Labelled::new(&*env.model, ctx.task().lane, label);
+        ctx.progress("Writing and checking drafts").await;
+        let report = if self.kind == NEXT {
+            match pipeline::draft_next(&model, &env.http, &env.store, &env.skills).await {
+                // Nothing new is not a failure: the timer simply comes round again.
+                Err(PipelineError::NothingToDo) => return Done::of(&Value::Null),
+                report => report,
+            }
+        } else {
+            let StoryPayload { story_id } = ctx.payload()?;
+            if self.kind == STORY_QUOTE {
+                pipeline::draft_quote(&model, &env.http, &env.store, &env.skills, story_id).await
+            } else {
+                pipeline::draft_story(&model, &env.http, &env.store, &env.skills, story_id).await
+            }
+        }?;
+        Done::of(&report)
+    }
+}
+
+/// Reads the user's profile and its replies page, one read after the other.
+struct RefreshOwn(Env);
+
+#[async_trait]
+impl Handler for RefreshOwn {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: REFRESH_OWN,
+            requeue: true,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let env = &self.0;
+        let (bridge, read) = match ctx.task().lane {
+            Lane::Background => (&env.background_bridge, XRead::scheduled(ReadPurpose::Own)),
+            Lane::User | Lane::Interactive => (&env.bridge, XRead::by_user(ReadPurpose::Own)),
+        };
+        ctx.progress("Reading your posts, then your replies").await;
+        let refreshed = xlab::refresh_profile(bridge, read, &env.store, &env.handle)
+            .await
+            .map_err(|error| match error {
+                RefreshError::Bridge(error) => bridge_error(&error),
+                RefreshError::Store(error) => TaskError::Fatal(error.to_string()),
+            })?;
+        Done::of(&refreshed)
+    }
+}
+
+#[derive(Serialize)]
+struct ReplyOpened {
+    #[serde(flatten)]
+    published: Published,
+    /// What Asterick now looks for on X.
+    attempt: Option<ReplyAttempt>,
+}
+
+#[derive(Deserialize)]
+struct ComposePayload {
+    post_id: String,
+    text: String,
+    suggestion_id: Option<i64>,
+}
+
+/// Opens X's composer with a chosen reply in it and starts looking for the reply on X. The
+/// attempt opens even when the composer could not, as the user posts from the link instead.
+struct Compose<C> {
+    composer: C,
+    store: Store,
+}
+
+#[async_trait]
+impl<C: Composer> Handler for Compose<C> {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: COMPOSE,
+            requeue: false,
+            cancellable: false,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let ComposePayload {
+            post_id,
+            text,
+            suggestion_id,
+        } = ctx.payload()?;
+        let published = compose_reply(&self.composer, &post_id, &text)
+            .await
+            .map_err(|error| TaskError::Fatal(error.to_string()))?;
+        self.store
+            .open_reply_attempt(post_id.clone(), text, suggestion_id, chrono::Utc::now())
+            .await?;
+        Done::of(&ReplyOpened {
+            published,
+            attempt: self.store.reply_attempt(post_id).await?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct Publication {
+    #[serde(flatten)]
+    published: Published,
+    /// What Asterick will now look for on X.
+    attempt: Option<PublishInfo>,
+}
+
+#[derive(Deserialize)]
+struct PublishPayload {
+    draft_id: DraftId,
+    mode: PublishMode,
+}
+
+/// Opens the composer for an approved draft and starts looking for the post. Running as a task,
+/// the attempt is opened even when the page that pressed Post has gone.
+struct Publish {
+    publisher: Arc<dyn Publisher>,
+    store: Store,
+}
+
+#[async_trait]
+impl Handler for Publish {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: PUBLISH,
+            requeue: false,
+            cancellable: false,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let PublishPayload { draft_id, mode } = ctx.payload()?;
+        let draft = self.store.approved_draft(draft_id).await?;
+        let published = self
+            .publisher
+            .publish(&draft, mode)
+            .await
+            .map_err(|error| TaskError::Fatal(error.to_string()))?;
+        self.store
+            .open_attempt(draft_id, mode, chrono::Utc::now())
+            .await?;
+        Done::of(&Publication {
+            published,
+            attempt: self.store.draft(draft_id).await?.publish,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use chrono::Utc;
+    use futures_util::stream;
+
+    use super::*;
+    use crate::engine::reply::tests::{Replier, candidate};
+    use crate::model::{ChatRequest, ChatStream, ModelError};
+    use crate::store::{STOPPED, TaskState};
+    use crate::tasks::Runner;
+    use crate::xlab::publish::{ApprovedDraft, Composed, PublishError};
+
+    /// A model that never answers: the process dies while it waits.
+    struct Silent;
+
+    #[async_trait]
+    impl ModelClient for Silent {
+        async fn chat(&self, _: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            std::future::pending().await
+        }
+    }
+
+    /// A model that counts its requests and answers none of them.
+    struct Counting(Arc<AtomicUsize>);
+
+    #[async_trait]
+    impl ModelClient for Counting {
+        async fn chat(&self, _: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::pin(stream::empty()))
+        }
+    }
+
+    /// Opens nothing: counts the calls, and never returns when `stuck`.
+    struct Opener {
+        calls: Arc<AtomicUsize>,
+        stuck: bool,
+    }
+
+    #[async_trait]
+    impl Composer for Opener {
+        async fn compose(&self, _: Value) -> Option<Composed> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.stuck {
+                std::future::pending::<()>().await;
+            }
+            Some(Composed {
+                ok: true,
+                gif_attached: false,
+                note: String::new(),
+            })
+        }
+    }
+
+    /// A database file that is removed with it.
+    struct TempDb(PathBuf);
+
+    impl TempDb {
+        fn new() -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            Self(
+                std::env::temp_dir()
+                    .join(format!("asterick-{}-{nanos}.sqlite", std::process::id())),
+            )
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = self.0.clone().into_os_string();
+                name.push(suffix);
+                let _ = std::fs::remove_file(name);
+            }
+        }
+    }
+
+    fn env(store: &Store, model: Arc<dyn ModelClient>) -> Env {
+        let http = reqwest::Client::new();
+        // Nothing listens here: the web search for context fails, which a suggestion survives.
+        let bridge =
+            BridgeClient::new(http.clone(), "http://127.0.0.1:9").with_ledger(store.clone());
+        Env {
+            model,
+            store: store.clone(),
+            background_bridge: bridge.clone(),
+            bridge,
+            http,
+            skills: Arc::new(SkillLibrary::empty()),
+            handle: "me".into(),
+        }
+    }
+
+    async fn store_with_candidate(store: &Store) {
+        store
+            .seed_authors(vec![("xenovacom", true)], "me".into())
+            .await
+            .unwrap();
+        candidate(store, "77", 2).await;
+    }
+
+    async fn count(store: &Store, sql: &'static str) -> i64 {
+        store
+            .call(move |conn| Ok(conn.query_row(sql, [], |row| row.get(0))?))
+            .await
+            .unwrap()
+    }
+
+    async fn running(store: &Store, id: i64) -> bool {
+        store.task(id).await.unwrap().unwrap().state == TaskState::Running
+    }
+
+    async fn until(mut done: impl AsyncFnMut() -> bool) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !done().await {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_restart_requeues_a_suggestion_and_fails_a_compose() {
+        let db = TempDb::new();
+        let composed = Arc::new(AtomicUsize::new(0));
+        let (suggest, compose) = {
+            let store = Store::open(&db.0).unwrap();
+            store_with_candidate(&store).await;
+            let handlers: Vec<Arc<dyn Handler>> = vec![
+                Arc::new(Suggest {
+                    env: env(&store, Arc::new(Silent)),
+                    url: false,
+                }),
+                Arc::new(Compose {
+                    composer: Opener {
+                        calls: composed.clone(),
+                        stuck: true,
+                    },
+                    store: store.clone(),
+                }),
+            ];
+            let runner = Runner::new(store.clone(), handlers);
+            let (suggest, _) = store
+                .enqueue(suggest_task("77", "xenovacom"))
+                .await
+                .unwrap();
+            let (compose, _) = store
+                .enqueue(compose_task("77", "hello", None))
+                .await
+                .unwrap();
+            let workers = [
+                tokio::spawn({
+                    let runner = runner.clone();
+                    async move { runner.step(Pool::User).await }
+                }),
+                tokio::spawn({
+                    let runner = runner.clone();
+                    async move { runner.step(Pool::Io).await }
+                }),
+            ];
+            until(async || running(&store, suggest.id).await && running(&store, compose.id).await)
+                .await;
+            // The process dies: both futures are dropped where they stand and nothing is recorded.
+            for worker in workers {
+                worker.abort();
+                let _ = worker.await;
+            }
+            (suggest.id, compose.id)
+        };
+
+        let store = Store::open(&db.0).unwrap();
+        let handlers: Vec<Arc<dyn Handler>> = vec![
+            Arc::new(Suggest {
+                env: env(&store, Arc::new(Replier)),
+                url: false,
+            }),
+            Arc::new(Compose {
+                composer: Opener {
+                    calls: composed.clone(),
+                    stuck: false,
+                },
+                store: store.clone(),
+            }),
+        ];
+        let runner = Runner::new(store.clone(), handlers);
+        runner.recover().await.unwrap();
+
+        let again = store.task(suggest).await.unwrap().unwrap();
+        assert_eq!(
+            (again.state, again.attempts, again.progress),
+            (TaskState::Queued, 1, None)
+        );
+        assert!(again.run_after <= Utc::now());
+        let lost = store.task(compose).await.unwrap().unwrap();
+        assert_eq!(
+            (lost.state, lost.error.as_deref()),
+            (TaskState::Failed, Some(STOPPED))
+        );
+
+        assert!(runner.step(Pool::User).await.unwrap());
+        assert!(!runner.step(Pool::Io).await.unwrap());
+        let done = store.task(suggest).await.unwrap().unwrap();
+        assert_eq!((done.state, done.attempts), (TaskState::Done, 2));
+        assert_eq!(
+            count(&store, "SELECT COUNT(*) FROM reply_suggestions").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM reply_candidates WHERE state = 'suggested'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(composed.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn composing_a_reply_opens_the_composer_and_an_attempt() {
+        let store = Store::open_in_memory().unwrap();
+        store_with_candidate(&store).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler = Compose {
+            composer: Opener {
+                calls,
+                stuck: false,
+            },
+            store: store.clone(),
+        };
+        let runner = Runner::new(store.clone(), vec![Arc::new(handler)]);
+        let (task, _) = store
+            .enqueue(compose_task("77", "does it run offline?", None))
+            .await
+            .unwrap();
+
+        runner.step(Pool::Io).await.unwrap();
+        let task = store.task(task.id).await.unwrap().unwrap();
+        assert_eq!(task.state, TaskState::Done);
+        let opened = task.result.unwrap();
+        assert_eq!(opened["kind"], "opened_on_x");
+        assert_eq!(opened["attempt"]["stage"], "posting");
+        let fresh = store.fresh_posts("me".into()).await.unwrap();
+        assert!(fresh[0].reply.is_some());
+    }
+
+    /// A publisher that takes its time, as Comma does when X is slow.
+    struct Slow;
+
+    #[async_trait]
+    impl Publisher for Slow {
+        async fn publish(
+            &self,
+            _: &ApprovedDraft,
+            _: PublishMode,
+        ) -> Result<Published, PublishError> {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            Ok(Published::AwaitingUser {
+                intent_url: "https://x.com/intent/post".into(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_publish_still_opens_its_attempt_after_the_page_has_gone() {
+        let store = Store::open_in_memory().unwrap();
+        let draft = store.create_draft("ship it".into(), None).await.unwrap();
+        store.approve_draft(draft, "ship it".into()).await.unwrap();
+        let runner = Runner::new(
+            store.clone(),
+            vec![Arc::new(Publish {
+                publisher: Arc::new(Slow),
+                store: store.clone(),
+            })],
+        );
+        // Nobody waits for this task: the page that pressed Post is gone.
+        let (task, _) = store
+            .enqueue(publish_task(draft, PublishMode::Post))
+            .await
+            .unwrap();
+        runner.step(Pool::Io).await.unwrap();
+
+        assert_eq!(
+            store.task(task.id).await.unwrap().unwrap().state,
+            TaskState::Done
+        );
+        assert!(store.draft(draft).await.unwrap().publish.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_button_and_the_timer_share_one_engine_task_and_a_restart_does_not_rerun_it() {
+        let store = Store::open_in_memory().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = |kind| {
+            Arc::new(Engine {
+                env: env(&store, Arc::new(Counting(calls.clone()))),
+                kind,
+            }) as Arc<dyn Handler>
+        };
+        let runner = Runner::new(store.clone(), vec![engine(NEXT), engine(STORY)]);
+
+        let (timer, _) = store.enqueue(next_task(Lane::Background)).await.unwrap();
+        let (button, deduped) = store.enqueue(next_task(Lane::User)).await.unwrap();
+        assert!(deduped);
+        assert_eq!((button.id, button.pool), (timer.id, Pool::User));
+        assert!(runner.step(Pool::User).await.unwrap());
+        assert!(!runner.step(Pool::Background).await.unwrap());
+        let ran = store
+            .tasks(crate::store::TaskFilter {
+                kind: Some(NEXT.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        // No story to draft is not a failure, and nothing was asked of the model.
+        assert_eq!((ran.len(), ran[0].state), (1, TaskState::Done));
+
+        let (drafting, _) = store.enqueue(story_task(5, false)).await.unwrap();
+        store.claim_task(Pool::User, Utc::now()).await.unwrap();
+        runner.recover().await.unwrap();
+        assert!(!runner.step(Pool::User).await.unwrap());
+        let stopped = store.task(drafting.id).await.unwrap().unwrap();
+        assert_eq!(
+            (stopped.state, stopped.error.as_deref()),
+            (TaskState::Failed, Some(STOPPED))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}

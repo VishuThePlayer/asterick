@@ -15,6 +15,7 @@ use crate::context::Budget;
 use crate::model::ModelClient;
 use crate::skills::SkillLibrary;
 use crate::store::{Store, StoreError};
+use crate::tasks::Handler;
 use crate::tools::Tool;
 
 /// What every ability is built from.
@@ -72,6 +73,11 @@ pub trait Ability: Send + Sync {
     }
 
     fn loops(&self, _harness: &Harness) -> Vec<BackgroundLoop> {
+        Vec::new()
+    }
+
+    /// The kinds of task this ability runs for the task runner.
+    fn tasks(&self, _harness: &Harness) -> Vec<Arc<dyn Handler>> {
         Vec::new()
     }
 }
