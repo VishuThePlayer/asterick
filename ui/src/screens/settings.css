@@ -10,6 +10,9 @@
 .settings-row { display: grid; gap: var(--s-1); padding: var(--s-4) 0; border-top: 1px solid var(--line); scroll-margin-top: var(--s-4); }
 .settings-row dt { font-weight: 500; }
 .settings-row dd { color: var(--text-2); font: var(--t-ui); }
+.providers { display: grid; gap: var(--s-3); }
+.providers details > summary { cursor: pointer; }
+.providers .settings-row { gap: 2px; padding: var(--s-2) 0; }
 
 /* system */
 .system { display: grid; gap: var(--s-5); }

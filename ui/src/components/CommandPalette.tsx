@@ -10,8 +10,7 @@ import { useRuns } from "../chat/runs";
 import { emit, OPEN_PALETTE_EVENT, OPEN_SHORTCUTS_EVENT } from "../shell/events";
 import { PLACES } from "../shell/places";
 import { useNeedsYouCount } from "../shell/useNeedsYou";
-import { useRefreshMyPosts } from "../x/Performance";
-import { useDraftNext } from "../x/hooks";
+import { useDraftNext, useRefreshMyPosts } from "../x/hooks";
 import { useLearnNow } from "./learning";
 
 /** Search chats, jump between screens, run quick actions or start a chat. Opens with Ctrl+K. */
@@ -88,7 +87,7 @@ export function CommandPalette() {
 
         {needsYou > 0 && (
           <Command.Group heading="Needs you">
-            <Item icon={MessageSquare} label={`${needsYou} waiting in your inbox`} onSelect={() => run(() => void navigate("/inbox"))} />
+            <Item icon={MessageSquare} label={`${needsYou} waiting in the Job Manager`} onSelect={() => run(() => void navigate("/jobs"))} />
           </Command.Group>
         )}
 

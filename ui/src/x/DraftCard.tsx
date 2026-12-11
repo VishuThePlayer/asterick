@@ -163,11 +163,6 @@ export function DraftCard({ draft, expanded, dimmed, autoFocus, showSource = tru
               <span className="draft-meta">
                 {draft.hook_type && <Chip title={`Format: ${draft.hook_type}`}>{draft.hook_type}</Chip>}
                 {draft.score != null && <Score value={draft.score} scale="draft" />}
-                {scores && (
-                  <Chip title="Would a developer send this to one person, and is there something to answer or argue with. Either is enough.">
-                    send {scores.shareability} · answer {scores.replyability}
-                  </Chip>
-                )}
                 {scores && scores.risk >= RISK_FLAG && (
                   <Chip tone="attention" title={`The reviewer thinks a stranger might mute this (risk ${scores.risk} of 10). It was kept; the call is yours.`}>
                     may read as bait

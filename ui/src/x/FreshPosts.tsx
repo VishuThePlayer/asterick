@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router";
 
 import { api, type ComposeResult, type FreshPost, type TaskState } from "../api";
 import { count } from "../format";
@@ -9,12 +10,10 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { Textarea } from "../ui/Field";
 import { useToast } from "../ui/Toast";
-import { useEngineRun, useFreshPosts, useNow } from "./hooks";
+import { byPriority, isLate, isUrgent, timeToLate } from "./fresh";
+import { useAuthors, useEngineRun, useFreshPosts, useNow } from "./hooks";
 import { ReplyStatus } from "./ReplyStatus";
 import { noteDismissed } from "./useReplyPostedToast";
-
-/** The clock turns urgent when a post has this long left, as a reply under it is seen less and less. */
-const URGENT_MS = 30 * 60_000;
 
 const KIND_LABEL: Record<string, string> = {
   add: "Adds a detail",
@@ -22,34 +21,50 @@ const KIND_LABEL: Record<string, string> = {
   question: "Question",
 };
 
-/** "1:12:05", counting down to the moment the post turns 2 hours old. */
-function clock(expires: string, now: number): string {
-  const seconds = Math.max(0, Math.floor((new Date(expires).getTime() - now) / 1000));
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${Math.floor(seconds / 3600)}:${pad(Math.floor((seconds % 3600) / 60))}:${pad(seconds % 60)}`;
+/** "42:05", counting down to the moment the post turns an hour old. */
+function clock(milliseconds: number): string {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** Posts from the accounts it watches that are under 2 hours old, best accounts for you first. */
-export function FreshPosts() {
-  const fresh = useFreshPosts();
-  const now = useNow();
-  // A post that just ran out leaves the list without waiting for the next fetch, unless its reply is being looked for.
-  const posts = (fresh.data ?? []).filter((post) => post.reply || new Date(post.expires_at).getTime() > now);
+/** Big accounts bring reach; small ones in his niche bring people who answer back. */
+function tier(followers: number | null): string | null {
+  if (followers === null) return null;
+  if (followers >= 100_000) return "Reach";
+  if (followers >= 500 && followers <= 20_000) return "Relationship";
+  return null;
+}
 
+/**
+ * Posts from the accounts it watches that are under 2 hours old: those under an hour first, fastest first.
+ * `linkSetup` points the empty line at the list of accounts, which only the laptop has.
+ */
+export function FreshPosts({ linkSetup = false }: { linkSetup?: boolean }) {
+  const fresh = useFreshPosts();
+  const cadence = useAuthors().data?.reply_loop.cadence_minutes;
+  const now = useNow();
+  // The order moves once a minute, so a row does not jump while a reply is being written.
+  const minute = useNow(60_000);
+  // A post that just ran out leaves the list without waiting for the next fetch, unless its reply is being looked for.
+  const posts = byPriority((fresh.data ?? []).filter((post) => post.reply || new Date(post.expires_at).getTime() > now), minute);
+
+  if (posts.length === 0) {
+    if (fresh.isLoading) return <p className="quiet">Loading…</p>;
+    const every = cadence ? `Each account is read every ${cadence} min.` : "";
+    return (
+      <p className="quiet">
+        Nothing fresh. {linkSetup ? <Link className="link" to="/x/setup#accounts">{every || "See the accounts it reads."}</Link> : every}
+      </p>
+    );
+  }
   return (
     <section className="fresh">
       <h2 className="section-title">Fresh posts</h2>
-      {posts.length === 0 ? (
-        <p className="quiet">
-          {fresh.isLoading ? "Loading…" : "Nothing fresh right now. New posts from the accounts below show up here for 2 hours."}
-        </p>
-      ) : (
-        <ul className="fresh-list">
-          {posts.map((post) => (
-            <FreshRow key={post.id} post={post} now={now} />
-          ))}
-        </ul>
-      )}
+      <ul className="fresh-list">
+        {posts.map((post) => (
+          <FreshRow key={post.id} post={post} now={now} />
+        ))}
+      </ul>
     </section>
   );
 }
@@ -72,22 +87,29 @@ function FreshRow({ post, now }: { post: FreshPost; now: number }) {
       return refresh();
     },
   });
-  const left = new Date(post.expires_at).getTime() - now;
+  const late = isLate(post, now);
+  const label = tier(post.followers);
   const suggesting = post.suggest !== null && isOpen(post.suggest);
   const quoting = post.quote !== null && isOpen(post.quote);
   const failure = [post.suggest, post.quote].find((task) => task?.state === "failed");
   const options = post.suggest?.state === "done" ? post.suggest.result : null;
 
   return (
-    <li className="fresh-row">
+    <li className={late ? "fresh-row late" : "fresh-row"}>
       <div className="fresh-head">
-        <span className={left < URGENT_MS ? "fresh-clock urgent" : "fresh-clock"} title="Time left before the post is 2 hours old">
-          {clock(post.expires_at, now)}
-        </span>
+        {late ? (
+          <span className="fresh-clock" title="Over an hour old: a reply here is seen less. It leaves the list at 2 hours.">
+            late
+          </span>
+        ) : (
+          <span className={isUrgent(post, now) ? "fresh-clock urgent" : "fresh-clock"} title="Time left before the post is an hour old">
+            {clock(timeToLate(post, now))}
+          </span>
+        )}
         <a className="link" href={`https://x.com/${post.handle}/status/${post.id}`} target="_blank" rel="noreferrer">
           @{post.handle}
         </a>
-        {post.followers !== null && <Chip tone="muted">{count(post.followers)} followers</Chip>}
+        {label && <Chip tone={label === "Reach" ? "info" : "accent-soft"}>{label}</Chip>}
         {post.images > 0 && <Chip tone="muted">{post.images === 1 ? "image" : `${post.images} images`}</Chip>}
         {post.quoted_id && <Chip tone="muted">{post.quoted_text ? `quotes @${post.quoted_handle ?? "someone"}` : "quotes a post"}</Chip>}
         {post.replies_sent > 0 && (
@@ -99,6 +121,7 @@ function FreshRow({ post, now }: { post: FreshPost; now: number }) {
       <p className="post-text">{post.text}</p>
       <span className="mono">
         {count(post.views)} views · {count(post.replies)} replies
+        {post.followers !== null && ` · ${count(post.followers)} followers`}
       </span>
       <div className="fresh-actions">
         <Button size="sm" variant="primary" loading={suggest.isPending || suggesting} onClick={() => suggest.mutate()}>

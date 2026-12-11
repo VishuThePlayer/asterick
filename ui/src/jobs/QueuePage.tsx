@@ -1,28 +1,39 @@
-import { Inbox } from "lucide-react";
+import { Briefcase, Inbox } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { ScrollPage } from "../components/ScrollPage";
+import { Button } from "../ui/Button";
+import { ContextPanel } from "../ui/ContextPanel";
 import { EmptyState } from "../ui/EmptyState";
+import { FeedRow } from "../ui/FeedRow";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { SkeletonList } from "../ui/Skeleton";
+import { StatusDot } from "../ui/Status";
 import { ApprovalCard } from "./ApprovalCard";
-import type { Job } from "./api";
+import type { Job, Run } from "./api";
+import { firstLine } from "./format";
+import { HandoffAction } from "./HandoffAction";
 import { isApproval, isToDecide, jobOfRun, useJobs, usePending } from "./hooks";
 import { JobCard } from "./JobCard";
+import { acknowledge, useNeedsYou, type NeedsYouItem } from "./needsYou";
+import { needsPhrase } from "./pending";
+import { RunView } from "./RunView";
 import { useJobActions } from "./useJobActions";
 import { useJobTriage } from "./useJobTriage";
 
-type Choice = "approvals" | "jobs";
+type Choice = "needs" | "approvals" | "jobs";
 
-/** Approvals first when there are any, then the jobs to decide, best fit first. */
+/** What needs you first (questions, logins, failed runs), then approvals, then the jobs to decide, best fit first. */
 export function QueuePage() {
   const jobs = useJobs();
   const approvals = usePending().filter(isApproval);
+  // Approvals have their own segment.
+  const needs = useNeedsYou().filter((item) => item.kind === "failed" || !isApproval(item.item));
   const [chosen, setChosen] = useState<Choice | null>(null);
   const triage = useJobTriage(jobs.data ?? []);
   const toDecide = (jobs.data ?? []).filter(isToDecide).sort((a, b) => (b.fit?.score ?? 0) - (a.fit?.score ?? 0));
   const open = toDecide.filter((job) => !triage.isHeld(job));
-  const choice: Choice = chosen ?? (approvals.length > 0 ? "approvals" : "jobs");
+  const choice: Choice = chosen ?? (needs.length > 0 ? "needs" : approvals.length > 0 ? "approvals" : "jobs");
 
   return (
     <ScrollPage>
@@ -31,11 +42,13 @@ export function QueuePage() {
         value={choice}
         onChange={setChosen}
         options={[
+          { value: "needs", label: "Needs you", count: needs.length },
           { value: "approvals", label: "Approvals", count: approvals.length },
           { value: "jobs", label: "Jobs to decide", count: open.length },
         ]}
       />
       {jobs.error && <p className="error">{jobs.error.message}</p>}
+      {choice === "needs" && <NeedsYou items={needs} />}
       {choice === "approvals" && (
         <>
           {approvals.map((item) => <ApprovalCard key={item.interaction.id} item={item} job={jobOfRun(item.run, jobs.data)} />)}
@@ -50,6 +63,44 @@ export function QueuePage() {
         </>
       )}
     </ScrollPage>
+  );
+}
+
+/** Prompts from runs and runs that failed in the last day; a failed run opens beside the list. */
+function NeedsYou({ items }: { items: NeedsYouItem[] }) {
+  const [shown, setShown] = useState<Run | null>(null);
+  if (items.length === 0) return <EmptyState icon={Inbox} title="Nothing needs you right now." />;
+  return (
+    <div className="inbox-list">
+      {items.map((item) =>
+        item.kind === "prompt" ? (
+          <FeedRow
+            key={item.item.interaction.id}
+            tone="attention"
+            leading={<Briefcase aria-hidden="true" />}
+            title={item.item.run.title}
+            meta={<span>{needsPhrase(item.item)}</span>}
+            time={item.at}
+            actions={<HandoffAction item={item.item} variant="primary" />}
+          />
+        ) : (
+          <FeedRow
+            key={item.run.id}
+            leading={<StatusDot status="failed" />}
+            title={item.run.title}
+            meta={<span>The run failed</span>}
+            error={firstLine(item.run.result) || undefined}
+            time={item.at}
+            selected={shown?.id === item.run.id}
+            onSelect={() => setShown(shown?.id === item.run.id ? null : item.run)}
+            actions={<Button size="sm" variant="ghost" onClick={() => acknowledge(item.run.id)}>Dismiss</Button>}
+          />
+        ),
+      )}
+      <ContextPanel open={shown !== null} title={shown?.title ?? "Run"} subtitle={shown?.status} onClose={() => setShown(null)}>
+        {shown && <RunView key={shown.id} run={shown} />}
+      </ContextPanel>
+    </div>
   );
 }
 

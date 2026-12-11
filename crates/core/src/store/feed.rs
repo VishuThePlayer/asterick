@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use super::drafts::{DRAFT_SELECT, Draft, draft_from_row};
@@ -12,7 +12,7 @@ use super::news::{StorySummary, story_from_row, story_query};
 use super::xlab::{POST_SELECT, PostSummary, post_from_row};
 use super::{Store, StoreError};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedKind {
     News,
@@ -71,20 +71,23 @@ impl Store {
         Ok(())
     }
 
-    /// Newest first, older than `before` when given. Items whose target was deleted are skipped.
+    /// Newest first, older than `before` and of `kind` when given. Items whose target was deleted
+    /// are skipped.
     pub async fn feed(
         &self,
         before: Option<DateTime<Utc>>,
+        kind: Option<FeedKind>,
         limit: usize,
     ) -> Result<Vec<FeedItem>, StoreError> {
+        let kind = kind.map(FeedKind::as_str);
         self.call(move |conn| {
             let mut statement = conn.prepare_cached(
                 "SELECT id, kind, ref_id, created_at FROM feed_items
-                 WHERE ?1 IS NULL OR created_at < ?1
+                 WHERE (?1 IS NULL OR created_at < ?1) AND (?3 IS NULL OR kind = ?3)
                  ORDER BY created_at DESC, id DESC LIMIT ?2",
             )?;
             let rows = statement
-                .query_map(params![before, limit], |row| {
+                .query_map(params![before, limit, kind], |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
                         row.get::<_, String>(1)?,
@@ -187,7 +190,7 @@ mod tests {
             .await
             .unwrap();
 
-        let feed = store.feed(None, 10).await.unwrap();
+        let feed = store.feed(None, None, 10).await.unwrap();
         assert_eq!(feed.len(), 2);
         assert_eq!(feed[0].kind, FeedKind::Learned);
         assert_eq!(
@@ -195,5 +198,9 @@ mod tests {
             Some("claude 6 writes rust")
         );
         assert_eq!(events.try_recv().unwrap(), FeedKind::Draft);
+
+        let drafts = store.feed(None, Some(FeedKind::Draft), 10).await.unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].kind, FeedKind::Draft);
     }
 }

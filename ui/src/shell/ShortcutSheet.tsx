@@ -11,7 +11,7 @@ const GROUPS: { title: string; rows: { keys: string[]; label: string }[] }[] = [
       { keys: ["?"], label: "This sheet" },
       { keys: ["G", "X"], label: "Go to X Manager" },
       { keys: ["G", "J"], label: "Go to Job Manager" },
-      { keys: ["G", "I"], label: "Go to Needs you" },
+      { keys: ["G", "I"], label: "Go to what needs you in the Job Manager" },
     ],
   },
   {

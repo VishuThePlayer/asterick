@@ -436,16 +436,7 @@ fn insert_draft_case(
     Ok(())
 }
 
-/// The latest run that finished with a verdict, for the Learned page.
 impl Store {
-    pub async fn last_decided_run(&self) -> Result<Option<EvalRunRow>, StoreError> {
-        Ok(self
-            .eval_runs(20)
-            .await?
-            .into_iter()
-            .find(|run| matches!(run.verdict.as_deref(), Some("pass" | "fail"))))
-    }
-
     /// The run, if any, that put the live profile live.
     pub async fn run_of_live_voice(&self) -> Result<Option<i64>, StoreError> {
         self.call(|conn| {

@@ -1,6 +1,6 @@
 import { useRef, type KeyboardEvent } from "react";
 
-export type Segment<T extends string> = { value: T; label: string; count?: number };
+type Segment<T extends string> = { value: T; label: string; count?: number };
 
 type Props<T extends string> = { label: string; value: T; options: Segment<T>[]; onChange: (value: T) => void };
 

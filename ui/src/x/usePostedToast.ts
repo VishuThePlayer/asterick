@@ -6,7 +6,7 @@ import type { DraftStage } from "../api";
 import { useToast } from "../ui/Toast";
 import { useDrafts } from "./hooks";
 
-/** Says so when a post is confirmed while the user is somewhere other than the Queue, where its row would show. */
+/** Says so when a post is confirmed while the user is somewhere other than Drafts, where its row would show. */
 export function usePostedToast() {
   const drafts = useDrafts().data;
   const toast = useToast();
@@ -17,7 +17,7 @@ export function usePostedToast() {
     if (!drafts) return;
     const before = stages.current;
     stages.current = new Map(drafts.map((draft) => [draft.id, draft.stage]));
-    if (!before || pathname === "/x/queue") return;
+    if (!before || pathname === "/x/drafts") return;
     for (const draft of drafts) {
       const was = before.get(draft.id);
       if (draft.stage !== "posted" || !was || was === "posted") continue;

@@ -2,7 +2,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { api, type Queued } from "../api";
-import { median } from "../format";
 import { useTasksRunning } from "../shell/tasks";
 import { useToast } from "../ui/Toast";
 import { buildQueue } from "./stories";
@@ -67,20 +66,18 @@ export function useMyPosts() {
   return useQuery({ queryKey: ["my-posts"], queryFn: api.myPosts });
 }
 
-/** Median views across the user's tracked posts, or null until there are any. */
-export function useMedianViews(): number | null {
-  const posts = useMyPosts().data ?? [];
-  return median(posts.flatMap((post) => (post.views === null ? [] : [post.views])));
+/** Starts a read of the profile; it runs on the server, which says how it went when it ends. */
+export function useRefreshMyPosts() {
+  const toast = useToast();
+  return useMutation({
+    mutationFn: api.refreshMyPosts,
+    onError: (error) => toast.show({ message: error.message, tone: "error" }),
+  });
 }
 
 /** Whether the model and the browser bridge are reachable; checked again every half minute. */
 export function useServiceStatus() {
   return useQuery({ queryKey: ["status"], queryFn: api.status, refetchInterval: 30_000 });
-}
-
-/** The X Manager session id, or null while the server has none to offer. */
-export function useXSession(): number | null {
-  return useQuery({ queryKey: ["x-session"], queryFn: api.xSession, staleTime: Infinity }).data ?? null;
 }
 
 /** The task kinds that draft posts; "engine." stands for every kind that starts with it. */

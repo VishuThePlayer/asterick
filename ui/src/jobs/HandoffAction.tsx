@@ -23,7 +23,7 @@ export function HandoffAction({ item, variant = "secondary" }: { item: Pending; 
   const [open, setOpen] = useState(false);
   const phone = useMediaQuery(PHONE);
   if (isApproval(item)) {
-    return <Link to="/jobs/queue" className={buttonClass({ variant, size: "sm" })}>{actionLabel(item)}</Link>;
+    return <Link to="/jobs" className={buttonClass({ variant, size: "sm" })}>{actionLabel(item)}</Link>;
   }
   const title = item.run.title;
   const form = <HandoffForm item={item} onClose={() => setOpen(false)} />;

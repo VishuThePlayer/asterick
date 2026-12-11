@@ -10,7 +10,7 @@
 .facts dd { font: var(--t-ui); overflow-wrap: anywhere; }
 .fit-cell { display: inline-flex; align-items: center; gap: var(--s-2); }
 .fit-line { display: flex; align-items: baseline; gap: var(--s-2); margin-bottom: var(--s-2); }
-.stream-day, .run-section, .stage { display: grid; gap: 2px; }
+.run-section, .stage { display: grid; gap: 2px; }
 .stage-heading { display: flex; align-items: baseline; gap: var(--s-2); margin-top: var(--s-3); padding: 0 var(--s-3); font: var(--t-ui); font-weight: 600; }
 details.stage > summary { cursor: pointer; list-style: none; }
 
@@ -93,11 +93,7 @@ details[open] > summary .step-chevron { transform: rotate(90deg); }
 .handoff { display: grid; gap: var(--s-3); }
 .handoff-actions { display: flex; justify-content: flex-end; gap: var(--s-2); }
 
-/* stream */
-.batch { display: grid; gap: 2px; }
-.batch-jobs { display: grid; gap: 2px; margin-left: var(--s-5); }
-.batch-more { padding: var(--s-2) var(--s-3); }
-.batch-more:hover { color: var(--text); }
+/* needs you */
 .inbox-list { display: grid; gap: var(--s-1); }
 
 /* profile */

@@ -7,7 +7,7 @@ const BASE = "/api/jobs";
 export type JobStatus = "NEW" | "SAVED" | "APPLYING" | "APPLIED" | "SKIPPED" | "REJECTED" | "INTERVIEW" | "OFFER";
 export type Verdict = "apply" | "stretch" | "skip";
 
-export type Fit = {
+type Fit = {
   score: number;
   verdict: Verdict;
   reasons: string[];
@@ -38,7 +38,7 @@ export type Job = {
   easyApply?: boolean;
 };
 
-export type InteractionKind = "approval" | "question" | "secret" | "human";
+type InteractionKind = "approval" | "question" | "secret" | "human";
 
 /** A prompt the agent is waiting on. It is a description only: answers never come back in events. */
 export type Interaction = {

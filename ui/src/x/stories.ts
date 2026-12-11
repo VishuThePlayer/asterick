@@ -1,8 +1,5 @@
 import type { Draft } from "../api";
 
-/** A draft that still waits for the user's decision or for Post: not sent to X yet, not posted. */
-export const isOpenDraft = (draft: Draft) => draft.stage === "proposed" || draft.stage === "approved";
-
 /** All the versions written for one story, best first. */
 export type StoryGroup = {
   key: string;
@@ -14,7 +11,7 @@ export type StoryGroup = {
 const byScore = (a: Draft, b: Draft) => (b.score ?? -1) - (a.score ?? -1) || b.id - a.id;
 
 /** Groups by story link, then story title; a draft with no story stands alone. */
-export function groupByStory(drafts: Draft[]): StoryGroup[] {
+function groupByStory(drafts: Draft[]): StoryGroup[] {
   const groups = new Map<string, StoryGroup>();
   for (const draft of drafts) {
     const key = draft.story_url || draft.story_title || `draft-${draft.id}`;
@@ -63,12 +60,4 @@ export function buildQueue(drafts: Draft[]): Queue {
   );
   sent.sort((a, b) => Number(needsUser(b.draft)) - Number(needsUser(a.draft)) || a.draft.id - b.draft.id);
   return { stories, onX: [...sent, ...posted], needsUser: sent.filter((row) => needsUser(row.draft)).length };
-}
-
-/** "Posted 1, discarded 2" for a story nobody needs to look at again. */
-export function outcomeSummary(drafts: Draft[]): string {
-  const posted = drafts.filter((draft) => draft.status === "posted").length;
-  const discarded = drafts.filter((draft) => draft.status === "rejected").length;
-  const parts = [posted > 0 && `posted ${posted}`, discarded > 0 && `discarded ${discarded}`].filter(Boolean).join(" · ");
-  return parts.charAt(0).toUpperCase() + parts.slice(1);
 }

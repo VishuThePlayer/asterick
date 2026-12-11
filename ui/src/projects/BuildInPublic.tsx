@@ -50,7 +50,7 @@ export function BuildInPublic() {
 function EpisodeRow({ episode, next, onPosted }: { episode: Episode; next: boolean; onPosted: () => void }) {
   const state = STATE[episode.state];
   return (
-    <li className="episode">
+    <li className="episode" data-next={next || undefined}>
       <div className="episode-main">
         <span className="episode-title">
           <span className="mono">{episode.seq}</span> {episode.title}
@@ -61,8 +61,8 @@ function EpisodeRow({ episode, next, onPosted }: { episode: Episode; next: boole
         </span>
       </div>
       {(episode.state === "waiting" || episode.state === "stuck" || episode.state === "drafted") && (
-        <Button size="sm" variant="ghost" onClick={onPosted} title="Skip it: you already posted this one">
-          Already posted
+        <Button size="sm" variant="ghost" className="episode-mark" onClick={onPosted} title="Skip it: you already posted this one">
+          Mark as posted
         </Button>
       )}
     </li>

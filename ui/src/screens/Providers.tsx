@@ -1,45 +1,143 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { api, type ModelUsage, type ProviderUsage } from "../api";
+import { api, type KeyUsage, type ModelUsage, type ProviderUsage } from "../api";
 import { ago, count, timeLeft } from "../format";
 import { useNow } from "../jobs/hooks";
-import { Chip } from "../ui/Chip";
+import { Chip, type ChipTone } from "../ui/Chip";
 import { DataTable, type Column } from "../ui/DataTable";
 
-const PROVIDER_NAME = { glm: "GLM, local", gemini: "Gemini", groq: "Groq", relay: "Relay" } as const;
+/** The work people ask about first; the rest folds away. */
+const MAIN_WORK: Record<string, string> = {
+  chat: "Chat",
+  post: "Posts",
+  reply: "Replies",
+  quote: "Quotes",
+  learn: "Learning from your decisions",
+  study: "Studying your posts",
+  vision: "Reading images",
+};
 
-type TaskRow = ProviderUsage["by_task"][number];
+const OTHER_WORK: Record<string, string> = {
+  embed: "Search vectors",
+  scene: "Clip scenes",
+  job_read: "Reading job postings",
+  job_private: "Job work with your profile",
+  other: "Anything else",
+};
 
-function groupByTask(rows: TaskRow[]): Record<string, TaskRow[]> {
-  const groups: Record<string, TaskRow[]> = {};
-  for (const row of rows) (groups[row.task] ??= []).push(row);
-  return groups;
+/** After a 429 the router leaves a model alone this long; the server uses the same number. */
+const COOLDOWN_MS = 60_000;
+
+/** "relay:fast" → "Relay fast", "gemini:gemini-3.5-flash" → "gemini-3.5-flash", "glm" → "GLM, local". */
+function modelName(step: string): string {
+  if (step === "glm") return "GLM, local";
+  const [provider, ...rest] = step.split(":");
+  const model = rest.join(":");
+  if (provider === "relay") return `Relay ${model}`;
+  if (provider === "groq") return `Groq ${model}`;
+  return model || step;
 }
 
-/** Today's use of each model, who served each kind of work, and the routes. The daily counters reset at midnight US Pacific. */
+/** Whether a model can take work now, and if not, why; the same tests the router makes. */
+function modelState(row: ModelUsage, now: number): { label: string; tone: ChipTone } {
+  if (!row.key_set) return { label: "No key", tone: "attention" };
+  const limit = row.limit;
+  if (limit && limit.rpd > 0 && row.requests >= limit.rpd) return { label: "Used up for today", tone: "danger" };
+  if (row.last_rate_limit && now - new Date(row.last_rate_limit).getTime() < COOLDOWN_MS) return { label: "Cooling down after a 429", tone: "attention" };
+  if (limit && limit.rpm > 0 && row.requests_minute >= limit.rpm) return { label: "Minute limit reached", tone: "attention" };
+  return { label: "Ready", tone: "muted" };
+}
+
+const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** Refused, resting after a 429 (and until when), or ready. */
+function KeyState({ row, now }: { row: KeyUsage; now: number }) {
+  if (row.refused) return <Chip tone="danger" title={row.refused}>Refused</Chip>;
+  const resting = row.cooling.filter((cooling) => new Date(cooling.until).getTime() > now);
+  if (resting.length === 0) return <Chip tone="muted">Ready</Chip>;
+  const until = resting.reduce((latest, cooling) => (cooling.until > latest ? cooling.until : latest), resting[0]?.until ?? "");
+  return (
+    <Chip tone="attention" title={resting.map((cooling) => `${cooling.model} until ${clockTime(cooling.until)}`).join(", ")}>
+      Resting until {clockTime(until)}
+    </Chip>
+  );
+}
+
+type Route = ProviderUsage["routes"][number];
+
+function RouteRows({ routes, names, served }: { routes: Route[]; names: Record<string, string>; served: ProviderUsage["by_task"] }) {
+  return (
+    <dl className="settings-list">
+      {routes.map((route) => {
+        const today = served.filter((row) => row.task === route.task);
+        const [first, ...fallbacks] = route.steps;
+        return (
+          <div key={route.task} className="settings-row">
+            <dt>
+              {names[route.task] ?? route.task} {!route.public && <Chip tone="muted" title="Never leaves this computer">stays local</Chip>}
+            </dt>
+            <dd>
+              <strong>{first ? modelName(first) : "–"}</strong>
+              {fallbacks.length > 0 && <span className="muted">, then {fallbacks.map(modelName).join(", then ")}</span>}
+            </dd>
+            {today.length > 0 && (
+              <dd className="mono">today: {today.map((row) => `${row.provider === "glm" ? "GLM" : row.model.replace(" > ", " → ")} ${row.requests}`).join(" · ")}</dd>
+            )}
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+/** Which model does each kind of work, and how much of each model's free quota is left today. */
 export function Providers() {
   const usage = useQuery({ queryKey: ["provider-usage"], queryFn: api.providerUsage, refetchInterval: 10_000 });
   const now = useNow();
   const data = usage.data;
+  const routes = data?.routes ?? [];
 
   const columns: Column<ModelUsage>[] = [
-    { key: "model", header: "Model", grow: true, cell: (row) => (
-      <span>
-        {PROVIDER_NAME[row.provider]} <span className="mono">{row.model}</span>
-        {!row.key_set && <> <Chip tone="attention" title="The environment variable for this key is not set, so it is skipped">no key</Chip></>}
-      </span>
-    ) },
-    { key: "requests", header: "Requests today", numeric: true, cell: (row) => (row.local || !row.limit?.rpd ? count(row.requests) : `${count(row.requests)} of ${count(row.limit.rpd)}`) },
-    { key: "tokens", header: "Tokens in / out", numeric: true, cell: (row) => `${count(row.tokens_in)} / ${count(row.tokens_out)}` },
-    { key: "errors", header: "Errors", numeric: true, cell: (row) => count(row.errors) },
-    { key: "limited", header: "Last 429", cell: (row) => (row.last_rate_limit ? ago(row.last_rate_limit, now) : "–") },
-    { key: "reset", header: "Daily reset", cell: (row) => (row.local ? <Chip tone="muted">free, local</Chip> : data ? `in ${timeLeft(data.resets_at, now)}` : "–") },
+    { key: "model", header: "Model", grow: true, cell: (row) => modelName(row.provider === "glm" ? "glm" : `${row.provider}:${row.model}`) },
+    {
+      key: "left",
+      header: "Left today",
+      numeric: true,
+      cell: (row) => (row.local || !row.limit?.rpd ? <span className="muted">no limit</span> : `${count(Math.max(0, row.limit.rpd - row.requests))} of ${count(row.limit.rpd)}`),
+    },
+    { key: "used", header: "Asked today", numeric: true, cell: (row) => count(row.requests) },
+    { key: "errors", header: "Failed", numeric: true, cell: (row) => (row.errors > 0 ? count(row.errors) : "–") },
+    {
+      key: "state",
+      header: "Now",
+      cell: (row) => {
+        const state = modelState(row, now);
+        return (
+          <Chip tone={state.tone} title={row.last_rate_limit ? `Last 429 ${ago(row.last_rate_limit, now)}` : undefined}>
+            {state.label}
+          </Chip>
+        );
+      },
+    },
   ];
 
   return (
     <div className="providers">
+      <h3 className="section-title">Who does what</h3>
+      <p className="quiet">Each kind of work tries these in order and moves on after a 429, a 5xx or a timeout.</p>
+      {usage.isError && <p className="error">Could not load the routes.</p>}
+      <RouteRows routes={routes.filter((route) => route.task in MAIN_WORK)} names={MAIN_WORK} served={data?.by_task ?? []} />
+      {routes.some((route) => !(route.task in MAIN_WORK)) && (
+        <details>
+          <summary className="mono">Other work</summary>
+          <RouteRows routes={routes.filter((route) => !(route.task in MAIN_WORK))} names={OTHER_WORK} served={data?.by_task ?? []} />
+        </details>
+      )}
+
+      <h3 className="section-title">Quota today</h3>
+      <p className="quiet">{data ? `Daily counts reset in ${timeLeft(data.resets_at, now)}, at midnight US Pacific.` : "Loading…"}</p>
       <DataTable
-        label="Model usage today"
+        label="Quota today"
         columns={columns}
         rows={data?.models}
         rowKey={(row) => `${row.provider}:${row.model}`}
@@ -49,33 +147,21 @@ export function Providers() {
         empty="Nothing has been asked of a model yet."
         compact
       />
-      <p className="quiet">Limits are ones Asterick holds itself to, set in [providers] in asterick.toml. It waits before it reaches them and tries the next provider on a 429, a 5xx or a timeout.</p>
-
-      <h3 className="section-title">Who served what today</h3>
-      {data && data.by_task.length === 0 ? (
-        <p className="quiet">Nothing yet.</p>
-      ) : (
-        <dl className="settings-list">
-          {Object.entries(groupByTask(data?.by_task ?? [])).map(([task, rows]) => (
-            <div key={task} className="settings-row">
-              <dt>{task}</dt>
-              <dd>{rows.map((row) => `${row.provider === "glm" ? "GLM" : row.model} ${row.requests}`).join(" · ")}</dd>
-            </div>
-          ))}
-        </dl>
+      {data?.keys && data.keys.length > 0 && (
+        <DataTable
+          label="Keys today"
+          columns={[
+            { key: "key", header: "Key", grow: true, cell: (row) => <span className="mono">{row.key}</span> },
+            { key: "used", header: "Asked today", numeric: true, cell: (row) => count(row.requests) },
+            { key: "errors", header: "Failed", numeric: true, cell: (row) => (row.errors > 0 ? count(row.errors) : "–") },
+            { key: "state", header: "Now", cell: (row) => <KeyState row={row} now={now} /> },
+          ]}
+          rows={data.keys}
+          rowKey={(row) => row.key}
+          empty="No keys are set."
+          compact
+        />
       )}
-
-      <h3 className="section-title">Routes</h3>
-      <dl className="settings-list">
-        {(data?.routes ?? []).map((route) => (
-          <div key={route.task} className="settings-row">
-            <dt>
-              {route.task} {!route.public && <Chip tone="muted" title="Private: stays on the local model">private</Chip>}
-            </dt>
-            <dd className="mono">{route.steps.join(" → ")}</dd>
-          </div>
-        ))}
-      </dl>
     </div>
   );
 }
