@@ -245,6 +245,29 @@ impl Store {
         .await
     }
 
+    /// The latest `limit` decisions whatever their review state, oldest first, for trying models
+    /// on the review job without touching what it has reviewed.
+    pub async fn recent_events(&self, limit: usize) -> Result<Vec<DraftEvent>, StoreError> {
+        self.call(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id, kind, original_text, final_text, reason FROM (
+                     SELECT * FROM draft_events ORDER BY id DESC LIMIT ?1
+                 ) ORDER BY id",
+            )?;
+            let rows = statement.query_map([limit], |row| {
+                Ok(DraftEvent {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    original_text: row.get(2)?,
+                    final_text: row.get(3)?,
+                    reason: row.get(4)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     /// Applies a review in one transaction and marks its events reviewed. The rules that became
     /// active are announced in the stream.
     pub async fn apply_review(

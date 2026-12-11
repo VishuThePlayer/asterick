@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use asterick_core::engine::learn;
 use asterick_core::engine::write::WriteError;
-use asterick_core::model::{CompleteError, GateSnapshot, Labelled, Lane, ModelClient};
+use asterick_core::model::{CompleteError, GateSnapshot, Labelled, Lane, ModelClient, Purpose};
 use asterick_core::store::{
     NewTask, OwnHandle, Pool, Store, StoreError, SyncFinish, SyncOutcome, SyncRun, SyncTrigger,
 };
@@ -318,7 +318,7 @@ impl LearningSync {
             SyncTrigger::Manual => Lane::User,
             SyncTrigger::Auto => Lane::Background,
         };
-        let model = Labelled::new(&*self.0.model, lane, REVIEW_LABEL);
+        let model = Labelled::new(&*self.0.model, lane, REVIEW_LABEL).task(Purpose::Learn);
         let changes = match learn::review(&model, &events, &rules).await {
             Ok(changes) => changes,
             // Unusable output would come back the same next time: mark the batch reviewed.
@@ -618,6 +618,7 @@ mod tests {
                     json: false,
                     lane: Lane::Background,
                     label: "",
+                    task: asterick_core::model::Purpose::Other,
                 };
                 model.chat(request).await.map(drop)
             }

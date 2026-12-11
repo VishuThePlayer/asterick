@@ -52,6 +52,17 @@ pub struct Post {
     pub is_reply: bool,
     pub quoted_id: Option<String>,
     pub is_ad: bool,
+    /// The post's own pictures, from `pbs.twimg.com/media`.
+    #[serde(default)]
+    pub images: Vec<String>,
+    /// The post it quotes, as far as the page showed it: the embedded copy has the author, the
+    /// text and the pictures, and none of the counts.
+    #[serde(default)]
+    pub quoted_handle: Option<String>,
+    #[serde(default)]
+    pub quoted_text: Option<String>,
+    #[serde(default)]
+    pub quoted_images: Vec<String>,
 }
 
 impl Timeline {

@@ -1,6 +1,7 @@
 mod abilities;
 #[cfg(test)]
 mod app_tests;
+mod bench;
 mod config;
 mod error;
 mod jobs_proxy;
@@ -20,6 +21,7 @@ use anyhow::Context;
 use asterick_core::bridge::BridgeClient;
 use asterick_core::engine::authors;
 use asterick_core::model::{GatedModel, ModelClient, OpenAiClient};
+use asterick_core::providers::{Router, Setup};
 use asterick_core::store::{OwnHandle, Store};
 use asterick_core::tasks::Runner;
 use tokio::sync::watch;
@@ -32,6 +34,7 @@ use crate::routes::AppState;
 use crate::system::SystemMonitor;
 
 #[tokio::main]
+#[allow(clippy::too_many_lines, reason = "start-up reads top to bottom")]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -39,8 +42,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let config_path = std::env::args_os()
-        .nth(1)
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "bench") {
+        return bench::run(&args[1..]).await;
+    }
+    let config_path = args
+        .first()
         .map_or_else(|| PathBuf::from("asterick.toml"), PathBuf::from);
     let config = Config::load(&config_path)?;
 
@@ -75,7 +82,28 @@ async fn main() -> anyhow::Result<()> {
     let (temperature_in, temperature) = watch::channel(None);
     tokio::spawn(system::watch_gpu(totals_in, temperature_in));
     let gated = Arc::new(GatedModel::new(Arc::new(model), temperature));
-    let model: Arc<dyn ModelClient> = gated.clone();
+    // Everything asks the router. The local model is its first stop and the only one for private
+    // work; Gemini and Groq take what the privacy rule allows when the routes say so.
+    let keys = config.provider_keys();
+    tracing::info!(
+        gemini = keys.gemini.is_some(),
+        groq = keys.groq.is_some(),
+        "cloud providers with a key"
+    );
+    let provider_routes = config
+        .routing
+        .resolve_with(config.providers.privacy.job_data_to_cloud)
+        .context("[routing]")?;
+    let router = Arc::new(Router::new(Setup {
+        http: http.clone(),
+        store: store.clone(),
+        local: gated.clone(),
+        local_name: config.model.name.clone(),
+        config: &config.providers,
+        routes: provider_routes,
+        keys,
+    }));
+    let model: Arc<dyn ModelClient> = router.clone();
     let monitor = SystemMonitor::start(
         gated.clone(),
         totals,
@@ -125,6 +153,7 @@ async fn main() -> anyhow::Result<()> {
             sync,
             monitor,
             gate: gated.watch(),
+            router,
         },
         &config.web_dir,
     );

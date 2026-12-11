@@ -7,6 +7,8 @@ use serde_json::json;
 
 use super::checks;
 use super::dedupe::Corpus;
+use super::seen;
+use super::verify;
 use super::write::{WriteError, complete_json};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::model::{Message, ModelClient};
@@ -39,6 +41,9 @@ pub struct Suggestions {
     pub post: PostPreview,
     pub replies: Vec<Suggestion>,
     pub rejected: Vec<RejectedReply>,
+    /// What the writer could not see: "has an image I can't see", "quotes a post I couldn't read".
+    /// The options are then reactions and questions only.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -97,6 +102,7 @@ pub async fn web_search(
 /// Reply options for a pasted link. Nothing is stored: the caller keeps the options it keeps.
 pub async fn suggest(
     model: &dyn ModelClient,
+    http: &reqwest::Client,
     bridge: &BridgeClient,
     store: &Store,
     skills: &SkillLibrary,
@@ -113,7 +119,7 @@ pub async fn suggest(
         .find(|post| post.id == id)
         .ok_or(ReplyError::PostMissing)?;
     let others = thread_replies(&page, id);
-    generate(model, bridge, store, skills, handle, post, &others).await
+    generate(model, http, bridge, store, skills, handle, post, &others).await
 }
 
 /// Replies for a post found by the reply loop. The thread is read only when the post has enough
@@ -121,6 +127,7 @@ pub async fn suggest(
 /// the options it keeps together with the end of its task.
 pub async fn suggest_for_candidate(
     model: &dyn ModelClient,
+    http: &reqwest::Client,
     bridge: &BridgeClient,
     store: &Store,
     skills: &SkillLibrary,
@@ -143,7 +150,7 @@ pub async fn suggest_for_candidate(
     } else {
         Vec::new()
     };
-    generate(model, bridge, store, skills, handle, &post, &others).await
+    generate(model, http, bridge, store, skills, handle, &post, &others).await
 }
 
 /// `(handle, text)` of the replies already under the post.
@@ -156,8 +163,65 @@ fn thread_replies(page: &Timeline, id: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What the writer was shown and the options it wrote, before any check.
+pub struct Written {
+    pub prompt: String,
+    pub options: Vec<Suggestion>,
+}
+
+/// Asks the writer for reply options to `post`. Nothing is checked here: the caller decides what
+/// to keep. `context` is web search results, `seen` what the post's pictures and quote add.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pieces of one prompt; a struct would only rename the list"
+)]
+pub async fn write_options(
+    model: &dyn ModelClient,
+    store: &Store,
+    skills: &SkillLibrary,
+    handle: &OwnHandle,
+    post: &Post,
+    others: &[(String, String)],
+    context: &[SearchResult],
+    seen: &seen::Seen,
+) -> Result<Written, ReplyError> {
+    let mut prompt = format!(
+        "POST by @{}\n{}{}\n\nEXISTING REPLIES\n",
+        post.handle, post.text, seen.text
+    );
+    for (other, text) in others {
+        prompt.push_str(&["- @", other, ": ", text, "\n"].concat());
+    }
+    prompt.push_str("\nCONTEXT FROM WEB SEARCH\n");
+    for result in context.iter().take(SEARCH_RESULTS) {
+        prompt.push_str(&["- ", &result.title, ": ", &result.snippet, "\n"].concat());
+    }
+    let learned = store.reply_examples(handle.clone()).await?;
+    let mut system = [REPLY, &skills.playbooks(&[REPLY_SKILL])].concat();
+    if !learned.is_empty() {
+        system.push_str("\n\n## What has worked for him\n");
+        system.push_str(&learned);
+    }
+    let messages = [
+        Message::System { content: system },
+        Message::User {
+            content: prompt.clone(),
+        },
+    ];
+    let reply: Reply = complete_json(model, &messages, REPLY_TOKENS).await?;
+    Ok(Written {
+        prompt,
+        options: reply.replies,
+    })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "two call sites; a struct would only rename the list"
+)]
 async fn generate(
     model: &dyn ModelClient,
+    http: &reqwest::Client,
     bridge: &BridgeClient,
     store: &Store,
     skills: &SkillLibrary,
@@ -181,36 +245,19 @@ async fn generate(
         }
     };
 
-    let mut prompt = format!(
-        "POST by @{}\n{}\n\nEXISTING REPLIES\n",
-        post.handle, post.text
-    );
-    for (other, text) in others {
-        prompt.push_str(&["- @", other, ": ", text, "\n"].concat());
-    }
-    prompt.push_str("\nCONTEXT FROM WEB SEARCH\n");
-    for result in context.iter().take(SEARCH_RESULTS) {
-        prompt.push_str(&["- ", &result.title, ": ", &result.snippet, "\n"].concat());
-    }
-    let learned = store.reply_examples(handle.clone()).await?;
-    let mut system = [REPLY, &skills.playbooks(&[REPLY_SKILL])].concat();
-    if !learned.is_empty() {
-        system.push_str("\n\n## What has worked for him\n");
-        system.push_str(&learned);
-    }
-    let messages = [
-        Message::System { content: system },
-        Message::User { content: prompt },
-    ];
-    let reply: Reply = complete_json(model, &messages, REPLY_TOKENS).await?;
+    // The writer sees only text, so what the post shows is put into words first.
+    let seen = seen::look(model, http, store, post).await;
+    let written =
+        write_options(model, store, skills, handle, post, others, &context, &seen).await?;
+    let (prompt, options) = (written.prompt, written.options);
 
     let mut known = store.recent_post_texts(COPY_WINDOW).await?;
     known.push((post.id.clone(), post.text.clone()));
     let corpus = Corpus::new(known.iter().map(|(id, text)| (id.as_str(), text.as_str())));
     let never = store.never_mention().await?;
-    let mut replies = Vec::new();
+    let mut passing = Vec::new();
     let mut rejected = Vec::new();
-    for mut suggestion in reply.replies {
+    for mut suggestion in options {
         if let Some(copied) = corpus.copied_from(&suggestion.text) {
             tracing::info!(post = copied, "dropped a reply that copies a stored post");
             rejected.push(RejectedReply {
@@ -229,12 +276,38 @@ async fn generate(
                     [("in_reply_to", id), ("text", suggestion.text.as_str())],
                 )?
                 .into();
-                replies.push(suggestion);
+                passing.push(suggestion);
             }
             Err(reason) => rejected.push(RejectedReply {
                 text: suggestion.text,
                 reason,
             }),
+        }
+    }
+    // Last, the options that survive are checked against everything the writer was shown: a
+    // reply that asserts something the post, its quote or its picture never said is dropped.
+    let texts: Vec<&str> = passing.iter().map(|reply| reply.text.as_str()).collect();
+    let verdicts = if texts.is_empty() {
+        Vec::new()
+    } else {
+        verify::unsupported_in_replies(model, &prompt, &texts).await?
+    };
+    let mut replies = Vec::new();
+    for (suggestion, verdict) in passing.into_iter().zip(verdicts) {
+        match verdict {
+            None => replies.push(suggestion),
+            Some(claim) => {
+                tracing::info!(
+                    claim,
+                    "dropped a reply that asserts what the post does not show"
+                );
+                rejected.push(RejectedReply {
+                    text: suggestion.text,
+                    reason: format!(
+                        "says \"{claim}\", which is not in the post, its quote or its picture"
+                    ),
+                });
+            }
         }
     }
     Ok(Suggestions {
@@ -247,6 +320,7 @@ async fn generate(
         },
         replies,
         rejected,
+        notes: seen.notes,
     })
 }
 
@@ -325,13 +399,21 @@ pub(crate) mod tests {
 
     /// A fresh post by `xenovacom`, found 15 minutes after it was written.
     pub(crate) async fn candidate(store: &Store, id: &str, replies: u64) {
-        let post = json!({
+        candidate_with(store, id, replies, json!({})).await;
+    }
+
+    /// The same, with `extra` fields on the post: pictures, a quote.
+    async fn candidate_with(store: &Store, id: &str, replies: u64, extra: serde_json::Value) {
+        let mut post = json!({
             "id": id, "handle": "xenovacom", "author": "Xenova",
             "created_at": Utc::now() - TimeDelta::minutes(15), "text": "we shipped webgpu support",
             "replies": replies, "reposts": 0, "likes": 4, "bookmarks": null, "views": 800,
             "media_type": "none", "has_link": false, "is_repost": false, "is_reply": false,
             "quoted_id": null, "is_ad": false
         });
+        for (key, value) in extra.as_object().unwrap() {
+            post[key] = value.clone();
+        }
         let page = serde_json::from_value(json!({
             "page": "https://x.com/xenovacom", "captured_at": Utc::now(),
             "profile_followers": 4000, "stopped_by_wall": false, "posts": [post],
@@ -346,6 +428,131 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
+    }
+
+    /// Writes the given replies, then answers the claim check with the given claims. It keeps the
+    /// writer's prompt so a test can read what the writer was shown.
+    struct Scripted {
+        claims: serde_json::Value,
+        shown: std::sync::Mutex<String>,
+    }
+
+    #[async_trait]
+    impl ModelClient for Scripted {
+        async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            let checking = request.messages[0]
+                .text()
+                .starts_with("You fact-check replies");
+            let answer = if checking {
+                self.claims.to_string()
+            } else {
+                *self.shown.lock().unwrap() = request.messages[1].text().to_owned();
+                json!({"replies": [
+                    {"kind": "add", "text": "the eyes combo is technically called the stare of death"},
+                    {"kind": "question", "text": "wait what happens next?"}
+                ]})
+                .to_string()
+            };
+            let events = [
+                Ok(ChatEvent::TextDelta(answer)),
+                Ok(ChatEvent::Done {
+                    finish: FinishReason::Stop,
+                    usage: None,
+                }),
+            ];
+            Ok(Box::pin(stream::iter(events)))
+        }
+    }
+
+    async fn suggest_with(store: &Store, server: &MockServer, model: &Scripted) -> Suggestions {
+        let bridge =
+            BridgeClient::new(reqwest::Client::new(), server.uri()).with_ledger(store.clone());
+        suggest_for_candidate(
+            model,
+            &reqwest::Client::new(),
+            &bridge,
+            store,
+            &SkillLibrary::empty(),
+            &"me".into(),
+            "77",
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_post_with_a_picture_nobody_could_describe_says_so_and_invented_replies_are_dropped()
+    {
+        let (store, server) = setup(0).await;
+        // Replace the plain post with an emoji-only one that has a picture and a quote.
+        store
+            .record_timeline(
+                serde_json::from_value(json!({
+                    "page": "https://x.com/xenovacom", "captured_at": Utc::now(),
+                    "profile_followers": null, "stopped_by_wall": false, "posts": []
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        candidate_with(
+            &store,
+            "88",
+            0,
+            json!({
+                "text": "👀👀", "media_type": "image",
+                "images": ["https://pbs.twimg.com/media/A?format=jpg&name=large"],
+                "quoted_id": "5"
+            }),
+        )
+        .await;
+        let model = Scripted {
+            claims: json!({"replies": [
+                {"index": 0, "claims": [{"claim": "the combo is called the stare of death", "evidence": ""}]},
+                {"index": 1, "claims": []}
+            ]}),
+            shown: std::sync::Mutex::new(String::new()),
+        };
+        let bridge =
+            BridgeClient::new(reqwest::Client::new(), server.uri()).with_ledger(store.clone());
+        let suggestions = suggest_for_candidate(
+            &model,
+            &reqwest::Client::new(),
+            &bridge,
+            &store,
+            &SkillLibrary::empty(),
+            &"me".into(),
+            "88",
+        )
+        .await
+        .unwrap();
+
+        // The card owns up to both gaps, and the writer was told not to claim anything about them.
+        assert_eq!(
+            suggestions.notes,
+            ["has an image I can't see", "quotes a post I couldn't read"]
+        );
+        let shown = model.shown.lock().unwrap().clone();
+        assert!(shown.contains("NOTE: the post has a picture you cannot see"));
+        assert!(shown.contains("NOTE: the post quotes another post you cannot see"));
+        // The reply that asserted a made-up fact is gone; the question stays.
+        assert_eq!(suggestions.replies.len(), 1);
+        assert_eq!(suggestions.replies[0].text, "wait what happens next?");
+        assert_eq!(suggestions.rejected.len(), 1);
+        assert!(suggestions.rejected[0].reason.contains("stare of death"));
+    }
+
+    #[tokio::test]
+    async fn a_plain_post_has_no_notes_and_its_checked_replies_pass() {
+        let (store, server) = setup(0).await;
+        let model = Scripted {
+            claims: json!({"replies": [{"index": 0, "claims": []}, {"index": 1, "claims": []}]}),
+            shown: std::sync::Mutex::new(String::new()),
+        };
+        let suggestions = suggest_with(&store, &server, &model).await;
+        assert_eq!(suggestions.notes.len(), 0);
+        assert_eq!(suggestions.replies.len(), 2);
+        assert!(!model.shown.lock().unwrap().contains("NOTE"));
     }
 
     async fn thread_reads(server: &MockServer) -> usize {
@@ -365,6 +572,7 @@ pub(crate) mod tests {
             BridgeClient::new(reqwest::Client::new(), server.uri()).with_ledger(store.clone());
         let suggestions = suggest_for_candidate(
             &Replier,
+            &reqwest::Client::new(),
             &bridge,
             &store,
             &SkillLibrary::empty(),
@@ -386,6 +594,7 @@ pub(crate) mod tests {
             BridgeClient::new(reqwest::Client::new(), server.uri()).with_ledger(store.clone());
         suggest_for_candidate(
             &Replier,
+            &reqwest::Client::new(),
             &bridge,
             &store,
             &SkillLibrary::empty(),

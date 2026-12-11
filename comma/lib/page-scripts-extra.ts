@@ -514,6 +514,7 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
     replies: number | null; reposts: number | null; likes: number | null; bookmarks: number | null; views: number | null;
     media_type: 'none' | 'image' | 'video' | 'gif' | 'card'; has_link: boolean; is_pinned: boolean; is_repost: boolean;
     reposted_by: string | null; is_reply: boolean; quoted_id: string | null; is_ad: boolean;
+    images: string[]; quoted_handle: string | null; quoted_text: string | null; quoted_images: string[];
   };
   const out = new Map<string, XPost>();
   /** True when `el` sits inside a quoted post nested within `article` (X may also wrap whole posts in links). */
@@ -559,6 +560,9 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
         : videos.length ? 'video' : images.some(src => /pbs\.twimg\.com\/media\//.test(src)) ? 'image'
         : images.some(src => /card_img/.test(src)) ? 'card' : 'none';
       const quotedHref = [...article.querySelectorAll('div[role="link"] a[href*="/status/"]')].map(a => a.getAttribute('href') ?? '')[0] ?? '';
+      const quoteBox = [...article.querySelectorAll<HTMLElement>('div[role="link"]')].find(box => box !== article && box.querySelector('a[href*="/status/"]'));
+      const mediaOf = (srcs: string[]) => [...new Set(srcs.filter(src => /^https:\/\/pbs\.twimg\.com\/media\//.test(src)))];
+      const quotedText = textOf(quoteBox?.querySelector<HTMLElement>('[lang]') ?? undefined);
       const repostLine = head.split('\n').find(line => /\breposted$/i.test(line.trim())) ?? null;
       const post: XPost = {
         id, url: `https://x.com/${handle}/status/${id}`, handle, author,
@@ -573,6 +577,10 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
         reposted_by: repostLine ? repostLine.replace(/\s*reposted$/i, '').trim() : null,
         is_reply: /Replying to/i.test(head),
         quoted_id: quotedHref.match(/\/status\/(\d+)/)?.[1] ?? null,
+        images: mediaOf(images),
+        quoted_handle: quotedHref.match(/^\/([^/]+)\/status\//)?.[1] ?? null,
+        quoted_text: quotedText || null,
+        quoted_images: mediaOf([...(quoteBox?.querySelectorAll('img') ?? [])].map(img => img.getAttribute('src') ?? '')),
         is_ad: /(^|\n)(Ad|Promoted)(\n|$)/.test(head),
       };
       const previous = out.get(id);

@@ -67,6 +67,91 @@ pub struct ToolSpec {
     pub parameters: serde_json::Value,
 }
 
+/// What a model call is for (not to be confused with a queued task). The router picks its providers by this, and only the public kinds may
+/// leave the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    /// A conversation with the X Manager.
+    Chat,
+    /// Drafting a post from a story, with the user's profile and what he taught it.
+    Post,
+    /// Reviewing his decisions to learn his style.
+    Learn,
+    /// Reply options for someone else's public post.
+    Reply,
+    /// Quote drafts of someone else's public post.
+    Quote,
+    /// Describing an image from a public post.
+    Vision,
+    /// Vectors for public text.
+    Embed,
+    /// A scene for a short clip, written from a public post.
+    Scene,
+    /// Reading a job posting or a company page.
+    JobRead,
+    /// Job work that carries the profile, the resume or a form.
+    JobPrivate,
+    /// Anything that did not say what it is for; treated as private.
+    Other,
+}
+
+impl Purpose {
+    pub const ALL: [Self; 11] = [
+        Self::Chat,
+        Self::Post,
+        Self::Learn,
+        Self::Reply,
+        Self::Quote,
+        Self::Vision,
+        Self::Embed,
+        Self::Scene,
+        Self::JobRead,
+        Self::JobPrivate,
+        Self::Other,
+    ];
+
+    /// Only the content of these may be sent to a cloud provider: public X posts, web pages and
+    /// images. Everything else stays on the local model.
+    #[must_use]
+    pub fn is_public(self) -> bool {
+        matches!(
+            self,
+            Self::Reply | Self::Quote | Self::Vision | Self::Embed | Self::Scene | Self::JobRead
+        )
+    }
+
+    /// [`Self::is_public`], plus job-application data when the user has allowed it: the one
+    /// named exception to the privacy rule (`[providers.privacy] job_data_to_cloud`).
+    #[must_use]
+    pub fn may_leave(self, job_data_to_cloud: bool) -> bool {
+        self.is_public() || (job_data_to_cloud && self == Self::JobPrivate)
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Post => "post",
+            Self::Learn => "learn",
+            Self::Reply => "reply",
+            Self::Quote => "quote",
+            Self::Vision => "vision",
+            Self::Embed => "embed",
+            Self::Scene => "scene",
+            Self::JobRead => "job_read",
+            Self::JobPrivate => "job_private",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// A picture to be described.
+pub struct Image {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
 pub struct ChatRequest<'a> {
     pub messages: &'a [Message],
     pub tools: &'a [ToolSpec],
@@ -77,6 +162,8 @@ pub struct ChatRequest<'a> {
     pub lane: Lane,
     /// What the work is, shown to whoever waits behind it.
     pub label: &'a str,
+    /// What the work is for; it decides which providers may see it.
+    pub task: Purpose,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +200,10 @@ pub enum ModelError {
     Stream(String),
     #[error("malformed stream chunk: {0}")]
     Decode(#[from] serde_json::Error),
+    #[error("the model endpoint did not answer within {0} seconds")]
+    Timeout(u64),
+    #[error("no provider can take this request: {0}")]
+    Unavailable(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -137,6 +228,7 @@ pub async fn complete(
         json,
         lane: Lane::Background,
         label: "Model work",
+        task: Purpose::Other,
     };
     let mut stream = model.chat(request).await?;
     let mut text = String::new();
@@ -156,32 +248,50 @@ pub async fn complete(
     Ok(text)
 }
 
-/// Sends everything it is asked to under one lane and label, so the code that builds a request
-/// need not know where in the queue it belongs.
+/// Sends everything it is asked to under one lane, label and task, so the code that builds a
+/// request need not know where in the queue it belongs or which providers may see it.
 pub struct Labelled<'a> {
     inner: &'a dyn ModelClient,
     lane: Lane,
     label: &'static str,
+    task: Purpose,
 }
 
 impl<'a> Labelled<'a> {
+    /// The task starts as [`Purpose::Other`], which never leaves the machine.
     #[must_use]
     pub fn new(inner: &'a dyn ModelClient, lane: Lane, label: &'static str) -> Self {
-        Self { inner, lane, label }
+        Self {
+            inner,
+            lane,
+            label,
+            task: Purpose::Other,
+        }
+    }
+
+    #[must_use]
+    pub fn task(mut self, task: Purpose) -> Self {
+        self.task = task;
+        self
     }
 }
 
 #[async_trait]
 impl ModelClient for Labelled<'_> {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
-        let (lane, label) = (self.lane, self.label);
+        let (lane, label, task) = (self.lane, self.label, self.task);
         self.inner
             .chat(ChatRequest {
                 lane,
                 label,
+                task,
                 ..request
             })
             .await
+    }
+
+    async fn describe(&self, image: &Image, prompt: &str) -> Result<String, ModelError> {
+        self.inner.describe(image, prompt).await
     }
 }
 
@@ -190,4 +300,12 @@ pub type ChatStream = Pin<Box<dyn Stream<Item = Result<ChatEvent, ModelError>> +
 #[async_trait]
 pub trait ModelClient: Send + Sync {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError>;
+
+    /// A description of a picture from a public post, including any text in it. Only the router
+    /// can do this; a plain text model says so.
+    async fn describe(&self, _image: &Image, _prompt: &str) -> Result<String, ModelError> {
+        Err(ModelError::Unavailable(
+            "this model cannot read images".to_owned(),
+        ))
+    }
 }

@@ -35,6 +35,19 @@ impl Store {
         .await
     }
 
+    /// Replaces what a stored item says, for a post whose pictures have been described since it
+    /// was first stored.
+    pub async fn set_news_summary(&self, url: String, summary: String) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE news_items SET summary = ?2 WHERE url = ?1",
+                params![url, summary],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Stores unseen items, attaching each to a recent story with a matching headline or
     /// starting a new one. Returns the number of new items.
     pub async fn record_news(&self, items: Vec<NewsItem>) -> Result<usize, StoreError> {

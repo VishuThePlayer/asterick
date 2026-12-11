@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0018_tasks.sql"),
     include_str!("../../migrations/0019_reply_attempts.sql"),
     include_str!("../../migrations/0020_drop_write_only.sql"),
+    include_str!("../../migrations/0021_providers.sql"),
 ];
 
 pub(super) fn apply(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -237,5 +238,35 @@ mod tests {
         let indexes =
             one("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'post_attempts_open%'");
         assert_eq!(indexes, 2);
+    }
+
+    #[test]
+    fn providers_add_tables_and_keep_posts() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (index, sql) in MIGRATIONS[..20].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", index + 1).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO posts (id, handle, created_precision, text, has_link, is_reply, is_repost,
+                                first_seen_at)
+             VALUES ('42', 'big', 'exact', 'hi', 0, 0, 0, '2026-12-01T10:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        apply(&mut conn).unwrap();
+
+        let (images, quoted): (String, Option<String>) = conn
+            .query_row(
+                "SELECT images, quoted_text FROM posts WHERE id = '42'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((images.as_str(), quoted), ("[]", None));
+        assert_eq!(columns(&conn, "provider_calls").len(), 7 + 2);
+        assert_eq!(columns(&conn, "image_notes").len(), 4);
     }
 }

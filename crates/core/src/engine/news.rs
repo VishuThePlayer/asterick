@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use url::Url;
 
+use super::seen::{self, Seen};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::store::ReadPurpose;
 use crate::xlab::{Post, Timeline};
@@ -147,13 +148,14 @@ fn x_items(source: &str, timeline: Timeline) -> Vec<NewsItem> {
         .filter(|post| {
             !post.is_reply && !post.is_repost && !post.is_ad && !post.text.trim().is_empty()
         })
-        .map(|post| x_item(source, &post, timeline.captured_at))
+        .map(|post| x_item(source, &post, &seen::unseen(&post), timeline.captured_at))
         .collect()
 }
 
-/// An X post as a news item: the post is both headline and source text.
+/// An X post as a news item: the post is both headline and source text. `seen` is what its
+/// pictures and quote add, or admit the writer cannot see.
 #[must_use]
-pub fn x_item(source: &str, post: &Post, fetched_at: DateTime<Utc>) -> NewsItem {
+pub fn x_item(source: &str, post: &Post, seen: &Seen, fetched_at: DateTime<Utc>) -> NewsItem {
     let first_line = post
         .text
         .lines()
@@ -165,7 +167,10 @@ pub fn x_item(source: &str, post: &Post, fetched_at: DateTime<Utc>) -> NewsItem 
         url: format!("https://x.com/{}/status/{}", post.handle, post.id),
         title: format!("@{}: {title}", post.handle),
         // The author line lets checks see who is speaking: "Anthropic: …" is a quote.
-        summary: format!("{} (@{}) posted:\n{}", post.author, post.handle, post.text),
+        summary: format!(
+            "{} (@{}) posted:\n{}{}",
+            post.author, post.handle, post.text, seen.text
+        ),
         points: post.likes.and_then(|likes| i64::try_from(likes).ok()),
         published_at: post.created_at,
         fetched_at,

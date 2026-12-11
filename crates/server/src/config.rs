@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 use asterick_core::engine::authors::Schedule;
 use asterick_core::engine::backlog::Plan;
 use asterick_core::engine::news::{Source, SourceKind};
+use asterick_core::providers::{Keys, ProvidersConfig, RoutingConfig};
 use chrono::{FixedOffset, NaiveTime, TimeDelta};
 use serde::Deserialize;
 
@@ -19,6 +20,12 @@ pub struct Config {
     pub web_dir: PathBuf,
     pub system_prompt: String,
     pub model: ModelConfig,
+    /// Gemini and Groq, which take over from the local model; see `[routing]`.
+    #[serde(default)]
+    pub providers: ProvidersConfig,
+    /// For each kind of work, the providers to try in order.
+    #[serde(default)]
+    pub routing: RoutingConfig,
     pub comma: CommaConfig,
     pub engine: EngineConfig,
     pub x: XConfig,
@@ -332,6 +339,22 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading config {}", path.display()))?;
         toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))
+    }
+}
+
+impl Config {
+    /// The keys for the cloud providers, from the environment variables `[providers]` names. A
+    /// missing or empty variable leaves that provider out of every route.
+    pub fn provider_keys(&self) -> Keys {
+        let read = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .filter(|key| !key.trim().is_empty())
+        };
+        Keys {
+            gemini: read(&self.providers.gemini.key_env),
+            groq: read(&self.providers.groq.key_env),
+        }
     }
 }
 

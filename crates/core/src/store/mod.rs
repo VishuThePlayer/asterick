@@ -11,6 +11,7 @@ mod migrations;
 mod news;
 mod own;
 mod projects;
+mod providers;
 mod reads;
 mod report;
 mod sessions;
@@ -41,6 +42,7 @@ pub use projects::{
     Commit, EPISODE_URL_PREFIX, EpisodeProgress, MAX_NOTE_CHARS, NeverTerm, NewProject, Project,
     ProjectPatch,
 };
+pub use providers::{ModelTotals, NewCall, Outcome, TaskTotals, Window};
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use report::{DraftOutcome, KindReport, Report};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};

@@ -159,6 +159,8 @@ export type ReplySuggestions = {
   post: { id: string; handle: string; text: string; views: number | null; replies: number | null };
   replies: ReplySuggestion[];
   rejected: { text: string; reason: string }[];
+  /** What the writer could not see ("has an image I can't see"); the options are then reactions or questions only. */
+  notes: string[];
 };
 
 /** A post by a watched account that is still young enough for a reply to be seen. */
@@ -183,6 +185,38 @@ export type FreshPost = {
   quote: Task<EngineReport | null> | null;
   /** The reply sent from here that Asterick is looking for on X. */
   reply: ReplyAttempt | null;
+  /** How many pictures the post has. */
+  images: number;
+  /** The post it quotes; `quoted_text` is empty when the page did not show it. */
+  quoted_id: string | null;
+  quoted_handle: string | null;
+  quoted_text: string | null;
+};
+
+export type ModelUsage = {
+  provider: "glm" | "gemini" | "groq";
+  model: string;
+  /** Free and unlimited, on this machine. */
+  local: boolean;
+  key_set: boolean;
+  requests: number;
+  tokens_in: number;
+  tokens_out: number;
+  errors: number;
+  last_rate_limit: string | null;
+  avg_latency_ms: number | null;
+  requests_minute: number;
+  /** What Asterick holds itself to: requests a minute, tokens a minute, requests a day; 0 is none. */
+  limit: { rpm: number; tpm: number; rpd: number } | null;
+};
+
+export type ProviderUsage = {
+  day_started: string;
+  /** Midnight US Pacific, when the daily counters reset. */
+  resets_at: string;
+  models: ModelUsage[];
+  by_task: { task: string; provider: string; model: string; requests: number }[];
+  routes: { task: string; public: boolean; steps: string[] }[];
 };
 
 export type ReplyStage = "posting" | "possible" | "unseen";
@@ -513,6 +547,7 @@ export const api = {
   authSession: () => request<AuthSession>("/api/auth/session"),
   login: (code: string) => post<{ ok: boolean }>("/api/auth/login", { code }),
   system: () => request<SystemSnapshot>("/api/system"),
+  providerUsage: () => request<ProviderUsage>("/api/providers/usage"),
   skills: () => request<SkillList>("/api/skills"),
   skill: (name: string, file?: string) =>
     request<{ text: string }>(`/api/skills/${encodeURIComponent(name)}${file ? `?file=${encodeURIComponent(file)}` : ""}`),

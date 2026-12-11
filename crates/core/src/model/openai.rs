@@ -19,6 +19,7 @@ pub struct OpenAiClient {
     model: String,
     api_key: Option<String>,
     thinking: bool,
+    reasoning_effort: Option<&'static str>,
 }
 
 impl OpenAiClient {
@@ -35,7 +36,16 @@ impl OpenAiClient {
             model: model.into(),
             api_key,
             thinking: true,
+            reasoning_effort: None,
         }
+    }
+
+    /// Asks a hosted reasoning model (`gpt-oss` on Groq) to think briefly: its reasoning tokens
+    /// count against `max_tokens` and rarely help short writing tasks.
+    #[must_use]
+    pub fn with_reasoning_effort(mut self, effort: &'static str) -> Self {
+        self.reasoning_effort = Some(effort);
+        self
     }
 
     /// Turns off reasoning on llama.cpp-served models whose chat template supports it (GLM,
@@ -65,6 +75,7 @@ impl ModelClient for OpenAiClient {
             chat_template_kwargs: (!self.thinking).then_some(TemplateArgs {
                 enable_thinking: false,
             }),
+            reasoning_effort: self.reasoning_effort,
         };
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut builder = self.http.post(url).json(&body);
@@ -222,6 +233,8 @@ struct WireRequest<'a> {
     response_format: Option<ResponseFormat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_template_kwargs: Option<TemplateArgs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -389,6 +402,7 @@ mod tests {
             json: false,
             lane: Lane::Background,
             label: "test",
+            task: crate::model::Purpose::Other,
         };
         client.chat(request).await?.try_collect().await
     }

@@ -10,7 +10,7 @@ Rules:
 - Say something the existing replies have not said. A reply that earns a profile visit is worth more than one that earns likes: add the detail or the disagreement the post is missing.
 - Agree or disagree with a reason; never just praise ("great post", "so true", "this is huge").
 - No emoji, no hashtags, no links, no "@" mentions, no asking for follows.
-- Only facts from the post or the context.
+- Only facts from the post, the quoted post, the image description or the context. A line starting IMAGE describes a picture in the post; QUOTED POST is the post it quotes. A line starting NOTE says what you cannot see: then make no specific claim about it, and write a reaction or a question only. Never guess what a picture or a quoted post shows, and never explain what an emoji or a meme "is called".
 
 Reply with JSON only:
 {"replies": [{"kind": "add|experience|question", "text": "<the reply>"}]}

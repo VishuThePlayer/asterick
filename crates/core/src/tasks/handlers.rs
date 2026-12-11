@@ -13,7 +13,7 @@ use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::engine::pipeline::{self, PipelineError};
 use crate::engine::reply::{self, ReplyError};
 use crate::engine::write::WriteError;
-use crate::model::{CompleteError, Labelled, Lane, ModelClient, ModelError};
+use crate::model::{CompleteError, Labelled, Lane, ModelClient, ModelError, Purpose};
 use crate::skills::SkillLibrary;
 use crate::store::{
     DraftId, NewTask, OwnHandle, Pool, PublishInfo, ReadPurpose, ReplyAttempt, Store, Write,
@@ -254,12 +254,14 @@ impl Handler for Suggest {
 
     async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
         let env = &self.env;
-        let model = Labelled::new(&*env.model, ctx.task().lane, "Suggesting replies");
+        let model =
+            Labelled::new(&*env.model, ctx.task().lane, "Suggesting replies").task(Purpose::Reply);
         ctx.progress("Reading the post and writing options").await;
         let suggestions = if self.url {
             let UrlPayload { url } = ctx.payload()?;
             reply::suggest(
                 &model,
+                &env.http,
                 &env.bridge,
                 &env.store,
                 &env.skills,
@@ -271,6 +273,7 @@ impl Handler for Suggest {
             let PostPayload { post_id } = ctx.payload()?;
             reply::suggest_for_candidate(
                 &model,
+                &env.http,
                 &env.bridge,
                 &env.store,
                 &env.skills,
@@ -310,7 +313,8 @@ impl Handler for Quote {
     async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
         let PostPayload { post_id } = ctx.payload()?;
         let env = &self.0;
-        let model = Labelled::new(&*env.model, ctx.task().lane, "Drafting a quote");
+        let model =
+            Labelled::new(&*env.model, ctx.task().lane, "Drafting a quote").task(Purpose::Quote);
         ctx.progress("Writing quote drafts").await;
         let report =
             pipeline::draft_candidate_quote(&model, &env.http, &env.store, &env.skills, &post_id)
@@ -349,7 +353,13 @@ impl Handler for Engine {
             EPISODE => "Drafting a build-in-public episode",
             _ => "Drafting a story",
         };
-        let model = Labelled::new(&*env.model, ctx.task().lane, label);
+        // Quoting someone's post may use the cloud; writing from a story, with the profile, may not.
+        let task = if self.kind == STORY_QUOTE {
+            Purpose::Quote
+        } else {
+            Purpose::Post
+        };
+        let model = Labelled::new(&*env.model, ctx.task().lane, label).task(task);
         ctx.progress("Writing and checking drafts").await;
         let report = if self.kind == NEXT {
             match pipeline::draft_next(&model, &env.http, &env.store, &env.skills).await {

@@ -12,6 +12,7 @@ use super::media;
 use super::news;
 use super::rank;
 use super::review::{self, MEDIA_GATE, Review, ReviewError};
+use super::seen;
 use super::verify;
 use super::write::{self, Media, MediaKind, Version, WriteError, Written};
 use crate::model::{CompleteError, ModelClient};
@@ -123,9 +124,17 @@ pub async fn draft_candidate_quote(
         .candidate_post(post_id.to_owned())
         .await?
         .ok_or_else(|| StoreError::Invalid("that post is no longer in the list".into()))?;
-    let item = news::x_item(&format!("https://x.com/{}", post.handle), &post, Utc::now());
-    let url = item.url.clone();
+    // The pictures are described now, so the drafts react to what the post shows.
+    let seen = seen::look(model, http, store, &post).await;
+    let item = news::x_item(
+        &format!("https://x.com/{}", post.handle),
+        &post,
+        &seen,
+        Utc::now(),
+    );
+    let (url, summary) = (item.url.clone(), item.summary.clone());
     store.record_news(vec![item]).await?;
+    store.set_news_summary(url.clone(), summary).await?;
     let story_id = store
         .story_for_url(url)
         .await?

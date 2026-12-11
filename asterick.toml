@@ -6,8 +6,8 @@ You are a research assistant for growing an audience on X. Use tools to read rea
 never invent numbers. Be concise."""
 
 [model]
-# Any OpenAI-compatible endpoint. Local llama.cpp shown; for Groq use
-# base_url = "https://api.groq.com/openai/v1" and api_key_env = "GROQ_API_KEY".
+# The local model: any OpenAI-compatible endpoint, llama.cpp shown. It sees everything, including
+# what must stay private. Gemini and Groq are set up under [providers].
 base_url = "http://127.0.0.1:8080/v1"
 name = "glm-4.7-flash"
 window = 16384
@@ -15,6 +15,62 @@ output = 2048
 max_steps = 12
 # GLM and Qwen spend output tokens on hidden reasoning; off is faster and fits JSON budgets.
 thinking = false
+
+# Cloud providers that take over from the model above. Keys are never in this file: each table
+# names the environment variable that holds its key, and a provider without a key is left out of
+# every route. Both are free tiers that the provider may use to improve its products, so they only
+# ever see public X posts, web pages and images (see [routing]).
+[providers.gemini]
+key_env = "GEMINI_API_KEY"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+timeout_seconds = 60
+# What Asterick holds itself to per model: requests a minute, tokens a minute, requests a day
+# (0 is no limit). Google shows the real per-project numbers only at aistudio.google.com/rate-limit
+# behind a sign-in, so these are cautious guesses: raise them to what that page says. The daily
+# count resets at midnight US Pacific time, 13:30 IST in winter.
+[providers.gemini.limits]
+"gemini-3.5-flash" = { rpm = 10, tpm = 200000, rpd = 200 }
+"gemini-3.5-flash-lite" = { rpm = 15, tpm = 200000, rpd = 500 }
+"gemini-3.1-flash-lite" = { rpm = 15, tpm = 200000, rpd = 500 }
+"gemini-embedding-2" = { rpm = 20, tpm = 100000, rpd = 1000 }
+
+# A named exception to the rule above, chosen by the user on 2026-12-12: job-application data
+# (resume, profile, form answers and screenshots) may go to Gemini and Groq. Chats, notes, what
+# Asterick learns and the never-mention list still stay on the local model, and a never-mention
+# term still keeps any request at home. Set to false to put job data back under the rule.
+[providers.privacy]
+job_data_to_cloud = true
+
+[providers.groq]
+key_env = "GROQ_API_KEY"
+base_url = "https://api.groq.com/openai/v1"
+timeout_seconds = 30
+[providers.groq.limits]
+"openai/gpt-oss-120b" = { rpm = 20, tpm = 6000, rpd = 500 }
+"qwen/qwen3.8-27b" = { rpm = 20, tpm = 6000, rpd = 500 }
+"openai/gpt-oss-20b" = { rpm = 20, tpm = 6000, rpd = 500 }
+
+# For each kind of work, the providers to try in order. "glm" is the local model above; the others
+# are "gemini:<model>" and "groq:<model>". A provider is skipped when it fails (429, 5xx, a timeout,
+# a model that is down) or is at its own limit above, and the next one is tried.
+#
+# The privacy rule is enforced in code, not here. Only reply, quote, vision, embed, scene and
+# job_read work may name a cloud provider, and what they send is public X content, web pages and
+# images: chats, notes, the profile and the never-mention list stay on glm. job_private (resume,
+# profile, form answers) may name one only because of [providers.privacy] above. Naming a cloud
+# provider for chat, post or learn stops Asterick from starting. A kind left out keeps its default.
+[routing]
+chat = ["glm"]
+post = ["glm"]
+learn = ["glm"]
+# Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
+reply = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"]
+quote = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"]
+# Job engine kinds, used only when the job engine sends its model traffic through Asterick.
+job_read = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
+job_private = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
+vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite"]
+embed = ["gemini:gemini-embedding-2"]
 
 [x]
 handle = "vishubissa1"

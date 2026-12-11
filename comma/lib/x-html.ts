@@ -9,6 +9,10 @@ export type XPost = {
   replies: number | null; reposts: number | null; likes: number | null; bookmarks: number | null; views: number | null;
   media_type: 'none' | 'image' | 'video' | 'gif' | 'card'; has_link: boolean; is_pinned: boolean; is_repost: boolean;
   reposted_by: string | null; is_reply: boolean; quoted_id: string | null; is_ad: boolean;
+  /** The post's own pictures (pbs.twimg.com/media), so a reader can describe them. */
+  images: string[];
+  /** The quoted post as the embedded copy shows it; null when the page did not carry it. */
+  quoted_handle: string | null; quoted_text: string | null; quoted_images: string[];
 };
 export type XTimeline = { page: string; captured_at: string; profile_followers: number | null; stopped_by_wall: boolean; posts: XPost[] };
 
@@ -92,6 +96,21 @@ function textOf(html: string): string {
   return decodeEntities(flat).trim();
 }
 
+/** Picture URLs on X's media host inside a piece of html, in page order and without repeats. */
+export function mediaImages(html: string): string[] {
+  const urls = [...html.matchAll(/<img\b[^>]*?\bsrc="(https:\/\/pbs\.twimg\.com\/media\/[^"]+)"/g)].map(m => decodeEntities(m[1]!));
+  return [...new Set(urls)];
+}
+
+/** What an embedded quoted post shows: its author, text and pictures. */
+function quotedPost(frame: string | undefined): { handle: string | null; text: string | null; images: string[] } {
+  if (!frame) return { handle: null, text: null, images: [] };
+  const handle = frame.match(/data-href="\/([^/"]+)\/status\/\d+"/)?.[1] ?? null;
+  const at = frame.search(/<div\b[^>]*\blang="/);
+  const text = at >= 0 ? textOf(elementAt(frame, at)) : '';
+  return { handle, text: text || null, images: mediaImages(frame) };
+}
+
 function parseArticle(raw: string): XPost | null {
   const permalink = raw.match(/data-href="\/([^/"]+)\/status\/(\d+)"/);
   if (!permalink) return null;
@@ -105,6 +124,7 @@ function parseArticle(raw: string): XPost | null {
   // Quoted posts are embedded inside the article; take only the link out of them.
   const { rest: own, cut: quotes } = cutElements(html, 'data-slot="embedded-tweet-frame"');
   const quotedId = quotes[0]?.match(/\/status\/(\d+)/)?.[1] ?? null;
+  const quoted = quotedPost(quotes[0]);
 
   const author = elementById(own, `${prefix}-author`);
   const displayName = textOf(author.match(/<div\b[^>]*\bdir="auto"[^>]*>[\s\S]*?<\/div>/)?.[0] ?? '');
@@ -142,6 +162,8 @@ function parseArticle(raw: string): XPost | null {
     reposted_by: repostLine ? repostLine.replace(/\s*reposted$/i, '').trim() : null,
     is_reply: /Replying to/i.test(textOf(elementById(own, `${prefix}-reply`))),
     quoted_id: quotedId,
+    images: mediaImages(attachments),
+    quoted_handle: quoted.handle, quoted_text: quoted.text, quoted_images: quoted.images,
     is_ad: textOf(elementById(own, `${prefix}-promoted`)) !== '',
   };
 }

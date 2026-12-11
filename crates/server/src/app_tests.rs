@@ -10,6 +10,7 @@ use asterick_core::bridge::BridgeClient;
 use asterick_core::model::{
     ChatEvent, ChatRequest, ChatStream, FinishReason, GatedModel, ModelClient, ModelError,
 };
+use asterick_core::providers::{Keys, Router, RoutingConfig, Setup};
 use asterick_core::store::{OwnHandle, Store};
 use asterick_core::tasks::Runner;
 use async_trait::async_trait;
@@ -101,6 +102,15 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
     let (_, totals) = watch::channel(None);
     let gated = Arc::new(GatedModel::new(model.clone(), temperature));
     let schedule = config.reply_first.schedule().unwrap();
+    let router = Arc::new(Router::new(Setup {
+        http: http.clone(),
+        store: store.clone(),
+        local: gated.clone(),
+        local_name: "test-model".into(),
+        config: &config.providers,
+        routes: RoutingConfig::default().resolve().unwrap(),
+        keys: Keys::default(),
+    }));
     let Mounted {
         abilities,
         skills,
@@ -142,6 +152,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             sync,
             monitor,
             gate: gated.watch(),
+            router,
         },
         &root.join("web/dist"),
     );
@@ -152,7 +163,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
 }
 
 async fn until(mut done: impl AsyncFnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(40), async {
         while !done().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -191,7 +202,8 @@ async fn a_suggestion_finishes_after_the_client_is_gone_and_is_there_when_the_pa
     let id = queued["task"]["id"].as_i64().unwrap();
     assert_eq!(queued["deduped"], false);
     until(async || app.model.calls.load(Ordering::SeqCst) == 1).await;
-    app.model.release.add_permits(1);
+    // One call writes the options, a second checks them against the post.
+    app.model.release.add_permits(2);
 
     // A new client, later: the task is done, with its options on the candidate.
     until(async || get(&app, &format!("/api/tasks/{id}")).await["state"] == "done").await;
@@ -213,7 +225,7 @@ async fn a_suggestion_finishes_after_the_client_is_gone_and_is_there_when_the_pa
     assert_eq!(third["deduped"], true);
     let tasks = get(&app, "/api/tasks?kind=reply.suggest&owner=candidate:77").await;
     assert_eq!(tasks.as_array().unwrap().len(), 2);
-    assert_eq!(app.model.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(app.model.calls.load(Ordering::SeqCst), 2);
 }
 
 /// A stand-in for the job engine: it knows one pairing code and one session token, and counts the

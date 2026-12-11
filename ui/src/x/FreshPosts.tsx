@@ -88,6 +88,8 @@ function FreshRow({ post, now }: { post: FreshPost; now: number }) {
           @{post.handle}
         </a>
         {post.followers !== null && <Chip tone="muted">{count(post.followers)} followers</Chip>}
+        {post.images > 0 && <Chip tone="muted">{post.images === 1 ? "image" : `${post.images} images`}</Chip>}
+        {post.quoted_id && <Chip tone="muted">{post.quoted_text ? `quotes @${post.quoted_handle ?? "someone"}` : "quotes a post"}</Chip>}
         {post.replies_sent > 0 && (
           <Chip tone="accent-soft" title="Your replies to this account">
             you: {post.replies_sent} {post.replies_sent === 1 ? "reply" : "replies"}, median {count(post.median_views)}, best {count(post.max_views)} views
@@ -119,6 +121,7 @@ function FreshRow({ post, now }: { post: FreshPost; now: number }) {
             ))}
           </ul>
           {options.replies.length === 0 && <p className="quiet">Every option broke the house rules. Try again.</p>}
+          <Blindness notes={options.notes} />
         </>
       )}
       <ReplyStatus post={post} />
@@ -131,6 +134,16 @@ export function TaskLine({ progress, state }: { progress: string | null; state: 
   return (
     <p className="quiet" role="status">
       {progress ?? (state === "queued" ? "Waiting its turn…" : "Working…")}
+    </p>
+  );
+}
+
+/** Says what the writer could not see, so a reaction or a question is understood to be all it offers. */
+export function Blindness({ notes }: { notes: string[] | undefined }) {
+  if (!notes || notes.length === 0) return null;
+  return (
+    <p className="quiet" role="note">
+      This post {notes.join(" and ")}, so the options only react or ask and make no claim about it.
     </p>
   );
 }
