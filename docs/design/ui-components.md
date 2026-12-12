@@ -69,6 +69,18 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** Keys 1 to 3, E, R, T, H, S and the arrows; Use this one, Edit, Write again per version; Retry with a reason; Hold or Release, Post now, Approve and schedule, Reject story; "I cancelled it"; the plan (open by itself while nothing is chosen), each retry with its plan and versions, the strict editor's verdicts, earlier rounds with Use this one, why this story, the facts, the steps.
 - **Changed place.** The status chip beside the title is gone: the status line says the same and now carries the shape. The plan and the retry notes moved from above the versions to the accordion under them.
 
+## 4. Reply approval card
+
+- **Job.** One reply that passed every check and waits for a yes or a no.
+- **Seen first.** The words that would go out (serif 17/26), under the post they answer. Then the decision at the foot: Dismiss and Send, both always visible, because an approval is a yes or a no and the no should not hide behind a hover.
+- **Space.** At most two cards across (26 rem minimum). Inside: the record line (who, when; the time left at the far end), the post quoted behind a 1.5 px rule and clamped to two lines, the reply, a 28 px row of other drafts and tools, then a 48 px last row over a hairline. 16 px side padding throughout; the middle alone changes height.
+- **Colour.** Ink. The quoted post is `--text-2` (7.2:1) behind the rule so "theirs" and "mine" differ by face, size and position, not by a box. The time left turns amber in the last ten minutes. Send is the one filled button of the card. The receipt's tick sits on the green wash: the one place green appears, and only after it is sent.
+- **States.** Other drafts: a row of small buttons, the one shown filled. Editing: click the words or press E and they become a field in the same box, so nothing moves; it grows with the text; the hint says "Ctrl+Enter sends, Esc is done"; the count shows from 240 characters and turns red past 280 with Send disabled; an edited draft says so and gains a "back to the draft as written" tool. Writing again: the tool spins and a task line shows. Sending: the draft dims. Sent: the card folds to one line, "Sent under @handle". Dismiss: the last row asks why, with the five reasons, No reason and Keep it. Details: the kind, reach, count, the link to the post and the steps.
+- **Motion.** The middle follows its content's height in 360 ms on the shared curve; a newly chosen draft fades in over 280 ms; the receipt rises 4 px. Reduced motion removes all three.
+- **Library.** `kit/affect/DraftCard.tsx` + `draft-card.css`: affectUI's Email Draft (MIT), with the email parts (recipient menu, attachment) taken out and every slot ours.
+- **Kept.** Ctrl+Enter, E, R; the choice of draft; Write again; Dismiss with a reason; Details with the steps; "Already replied from X?"; the amber time left with its tooltip.
+- **Changed place.** Edit, Write again and Dismiss were icons that appeared on hover; Dismiss is now a visible button beside Send and the other two sit under the words. Editing no longer has Done and Cancel: the words are simply edited, and one tool goes back to the draft as written.
+
 <!-- today: entries 4 to 7 go above this line -->
 
 ---

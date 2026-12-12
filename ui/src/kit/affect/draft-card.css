@@ -1,0 +1,67 @@
+/* affectUI's Email Draft (MIT), re-inked. One card, no tray: the record it answers heads it, the words follow,
+   the last row holds the decision. Only the middle glides to a new height. */
+.draft-card { position: relative; container-type: inline-size; display: flex; flex-direction: column; min-width: 0; border-radius: var(--r-md); background: var(--surface); color: var(--text); font: var(--t-caption); transition: box-shadow var(--dur-exit) var(--ease-out); }
+.draft-card:focus-visible { outline: none; box-shadow: 0 0 0 1.5px var(--text-3); }
+
+/* The record: who and when, and at the far end the one fact that changes with time */
+.draft-card__record { display: flex; align-items: baseline; gap: var(--s-2); min-width: 0; padding: 14px var(--s-4) 0; }
+.draft-card__who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }
+.draft-card__when { flex: none; color: var(--text-3); white-space: nowrap; }
+.draft-card__due { flex: none; margin-left: auto; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Draft <-> receipt: the outer box follows the inner box's height, with a transition after the first frame */
+.draft-card__outer { position: relative; overflow: hidden; overflow: clip; }
+.draft-card__outer[data-smooth] { transition: height 360ms var(--ease-out); }
+.draft-card__draft { transition: opacity var(--dur-exit) var(--ease-out); }
+.draft-card__draft[data-sending] { opacity: 0.6; pointer-events: none; }
+
+/* What it answers: set back behind a rule, two lines until the card is hovered or holds the focus */
+.draft-card__subject { margin: var(--s-2) var(--s-4) 0; padding-left: 10px; border-left: 1.5px solid var(--line); color: var(--text-2); }
+.draft-card__subject p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.draft-card:hover .draft-card__subject p, .draft-card:focus-within .draft-card__subject p { -webkit-line-clamp: 6; }
+
+/* The words: click to edit. The edit field is the same box, so nothing moves when it opens */
+.draft-card__body { padding: var(--s-3) var(--s-4) 0; }
+.draft-card__text, .draft-card__edit { display: block; width: calc(100% + 12px); margin: -4px -6px; padding: 4px 6px; border: 0; border-radius: var(--r-sm); font: var(--t-draft); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.draft-card__text { background: none; text-align: left; cursor: text; transition: background-color 160ms ease; animation: draft-card-fade 280ms ease both; }
+.draft-card__text:hover { background: var(--hover); }
+.draft-card__edit { background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); outline: none; resize: none; overflow: hidden; }
+.draft-card__edit:focus-visible { box-shadow: inset 0 0 0 1px var(--text-3); }
+.draft-card__edit[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--danger); }
+
+/* Variants and the quiet tools */
+.draft-card__tune { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-height: 28px; padding: var(--s-3) var(--s-3) var(--s-3) var(--s-4); }
+.draft-card__tones { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; margin-left: -6px; }
+.draft-card__tones > button { display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; box-shadow: inset 0 0 0 1px var(--line); color: var(--text-2); font: var(--t-caption); font-weight: 500; white-space: nowrap; transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease; }
+.draft-card__tones > button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.draft-card__tones > button[aria-pressed="true"], .draft-card__tones > button[aria-checked="true"] { background: var(--hover); box-shadow: inset 0 0 0 1px transparent; color: var(--text); }
+.draft-card__tones > button:disabled { opacity: 0.45; cursor: default; }
+/* Tools: ghost icon buttons */
+.draft-card__tones > .draft-card__tool { width: 28px; padding: 0; box-shadow: none; color: var(--text-3); }
+.draft-card__tones > .draft-card__tool svg { width: 15px; height: 15px; }
+.draft-card__hint { flex: none; color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.draft-card__hint[data-over] { color: var(--danger); }
+
+/* Receipt after the decision */
+.draft-card__receipt { display: flex; align-items: center; gap: 10px; padding: var(--s-3) var(--s-3) var(--s-3) var(--s-4); color: var(--text-2); animation: draft-card-in 320ms var(--ease-out) both; }
+.draft-card__receipt b { color: var(--text); font-weight: 500; }
+.draft-card__receipt-icon { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: var(--r-sm); background: var(--hover); color: var(--text-2); }
+.draft-card__receipt-icon[data-tone="ok"] { background: var(--accent-soft); color: var(--accent); }
+.draft-card__receipt-icon svg { width: 14px; height: 14px; }
+.draft-card__receipt-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The last row: its state, and the decision. The buttons drop to their own row when the row runs out of room */
+.draft-card__foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); min-height: 48px; padding: var(--s-2) var(--s-3) var(--s-2) var(--s-4); border-top: 1px solid var(--line); }
+.draft-card__state { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); min-width: 0; color: var(--text-2); }
+.draft-card__buttons { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2); margin-left: auto; }
+.draft-card__buttons .approval-reasons { justify-content: flex-end; width: auto; }
+.draft-card__below { display: grid; gap: var(--s-2); padding: 0 var(--s-4); }
+.draft-card__below:not(:empty) > :last-child { margin-bottom: var(--s-3); }
+.draft-card__below > .fold:not([data-open]) { margin-bottom: 0; }
+
+@keyframes draft-card-in { from { opacity: 0; transform: translateY(4px); } }
+@keyframes draft-card-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .draft-card__outer[data-smooth] { transition: none; }
+  .draft-card__draft, .draft-card__receipt, .draft-card__text { animation: none; }
+}
