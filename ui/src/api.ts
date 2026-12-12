@@ -487,8 +487,9 @@ export const LOCKED_EVENT = "asterick:locked";
 export class ApiError extends Error {}
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  // A file upload sets its own content type, with the form's boundary.
-  const headers = init.body instanceof FormData ? init.headers : { "content-type": "application/json", ...init.headers };
+  // Only a JSON body gets the JSON content type: a body-less POST that claims JSON fails to parse on
+  // the server. A file upload sets its own content type, with the form's boundary.
+  const headers = typeof init.body === "string" ? { "content-type": "application/json", ...init.headers } : init.headers;
   const response = await fetch(path, { ...init, headers });
   const body = await response.text();
   // A phone whose pairing was revoked: the phone app asks for the code again.
