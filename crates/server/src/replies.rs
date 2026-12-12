@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -154,17 +154,25 @@ async fn resume_loop(State(state): State<AppState>) -> Result<StatusCode, ApiErr
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Minutes before pictures that could not be read are tried again.
+const DESCRIBE_RETRY_MINUTES: i64 = 5;
+
 /// The fresh posts. A post shown with pictures nobody has read yet gets them read by the vision
-/// route once, in the background, so its card can say what they show.
+/// route in the background, so its card can say what they show. A read that ended with pictures
+/// still unread (every vision model out of quota) is tried again after a few minutes.
 async fn fresh_posts(State(state): State<AppState>) -> Result<Json<Vec<FreshPost>>, ApiError> {
     let store = &state.agent.store;
     let posts = store.fresh_posts(state.handle.clone()).await?;
+    let retry_before = Utc::now() - TimeDelta::minutes(DESCRIBE_RETRY_MINUTES);
     for post in &posts {
         let unread = post
             .pictures
             .iter()
             .any(|picture| picture.description.is_none());
-        if unread && post.describe.is_none() {
+        let due = post.describe.as_ref().is_none_or(|task| {
+            task.finished_at.is_some_and(|finished| finished < retry_before)
+        });
+        if unread && due {
             store.enqueue(handlers::describe_task(&post.id)).await?;
         }
     }
