@@ -24,7 +24,8 @@ export function SegmentedControl<T extends string>({ label, value, options, onCh
       {options.map((option) => (
         <button key={option.value} type="button" role="radio" aria-checked={option.value === value} tabIndex={option.value === value ? 0 : -1} onClick={() => onChange(option.value)}>
           {option.label}
-          {option.count !== undefined && <span className="mono">{option.count}</span>}
+          {/* A count of none is not printed. */}
+          {option.count !== undefined && option.count > 0 && <span className="mono">{option.count}</span>}
         </button>
       ))}
     </div>

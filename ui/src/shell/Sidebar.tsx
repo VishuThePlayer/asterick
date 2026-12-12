@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AtSign, Briefcase, FolderGit2, Library, Moon, PanelLeftClose, Search, Settings, SquarePen, Sun, Trash2 } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
 
 import { api, type SystemSnapshot } from "../api";
@@ -97,17 +97,44 @@ export function Sidebar({ open, onClose }: Props) {
   );
 }
 
-/** Model and Bridge come from the server and the job engine from its own health check; each opens System in Settings. */
+/**
+ * Model and Bridge come from the server and the job engine from its own health check. A service that is up is not
+ * listed: one quiet line says all is well, and only what is down gets its own line. Each opens System in Settings.
+ */
 function ServiceDots() {
   const status = useServiceStatus();
   const engine = useEngineHealth();
   const system = useQuery({ queryKey: ["system"], queryFn: api.system, refetchInterval: 10_000, retry: false });
   const known = (up: boolean | undefined): Status => (up === undefined ? "unknown" : up ? "done" : "failed");
+  const services: { label: string; status: Status; extra?: string }[] = [
+    { label: "Model", status: known(status.data?.model), extra: modelReadout(system.data) },
+    { label: "Bridge", status: known(status.data?.bridge) },
+    { label: "Job engine", status: engine.isError ? "failed" : engine.data ? "done" : "unknown" },
+  ];
+  const down = services.filter((service) => service.status === "failed");
+  const summary = services.map((service) => `${service.label}: ${STATE_WORD[service.status] ?? service.status}${service.extra ? ` (${service.extra})` : ""}`).join(" · ");
   return (
     <ul className="service-dots" aria-label="Services">
-      <ServiceDot label="Model" status={known(status.data?.model)} extra={modelReadout(system.data)} />
-      <ServiceDot label="Bridge" status={known(status.data?.bridge)} />
-      <ServiceDot label="Job engine" status={engine.isError ? "failed" : engine.data ? "done" : "unknown"} />
+      {down.map((service) => (
+        <li key={service.label}>
+          <Tooltip label={summary}>
+            <NavLink to="/settings#system" className="service-dot" data-down="true" aria-label={`${service.label}: not connected`}>
+              <StatusDot status="failed" />
+              {service.label} is not connected
+            </NavLink>
+          </Tooltip>
+        </li>
+      ))}
+      {down.length === 0 && (
+        <li>
+          <Tooltip label={summary}>
+            <NavLink to="/settings#system" className="service-dot" aria-label={summary}>
+              <StatusDot status={services.every((service) => service.status === "done") ? "done" : "unknown"} />
+              {services.every((service) => service.status === "done") ? "Services connected" : "Checking services…"}
+            </NavLink>
+          </Tooltip>
+        </li>
+      )}
     </ul>
   );
 }
@@ -120,20 +147,6 @@ function modelReadout(system: SystemSnapshot | undefined): string | undefined {
   const speed = system.model.tok_s ?? system.model.last_tok_s;
   const parts = [system.gpu.temp_c === null ? null : `${system.gpu.temp_c} °C`, speed === null ? null : `${Math.round(speed)} tok/s`];
   return parts.filter(Boolean).join(" · ") || undefined;
-}
-
-function ServiceDot({ label, status, extra }: { label: string; status: Status; extra?: string }): ReactNode {
-  const state = STATE_WORD[status] ?? status;
-  return (
-    <li>
-      <Tooltip label={`${label}: ${state}${extra ? ` · ${extra}` : ""}`}>
-        <NavLink to="/settings#system" className="service-dot" aria-label={`${label}: ${state}`}>
-          <StatusDot status={status} />
-          {label}
-        </NavLink>
-      </Tooltip>
-    </li>
-  );
 }
 
 function RecentItem({ id, title }: { id: number; title: string | null }) {

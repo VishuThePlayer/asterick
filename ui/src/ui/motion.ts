@@ -1,7 +1,7 @@
 import type { Transition, Variants } from "motion/react";
 
 /**
- * The motion tokens of styles.css, for `motion` components. The numbers are the ones transitions.dev (MIT) uses:
+ * The motion tokens of styles.css, for `motion` components. The numbers are the ones transitions.dev uses (its own licence: free to use and modify):
  * one ease-out curve, 250 ms in, 150 ms out, 300 ms for a change of size, and small distances.
  */
 export const EASE_OUT = [0.22, 1, 0.36, 1] as const;
