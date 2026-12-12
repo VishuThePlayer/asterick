@@ -1,0 +1,99 @@
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, extname, isAbsolute, join, resolve } from "node:path";
+import { DATA_DIR } from "./paths.js";
+import { readEnv } from "./env.js";
+
+/**
+ * Bridge side of the gemini_web tool: turns the caller's images (file paths, http(s) URLs, data URLs) into files
+ * the browser can attach, and saves the pictures Gemini made under DATA_DIR/gemini-web/<client>/.
+ */
+export const GEMINI_CLIENTS: ReadonlySet<string> = new Set(["asterick", "asterick-auto", "relay"]);
+export const GEMINI_TIMEOUT_MS = 240_000;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+const EXTENSIONS: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" };
+
+export const geminiDir = (client: string, dataDir = DATA_DIR) => join(dataDir, "gemini-web", client);
+
+const stamp = () => `${new Date().toISOString().replace(/[:.]/g, "-")}-${Math.random().toString(36).slice(2, 6)}`;
+
+/** Settings the extension needs on every call: the Google account index and the pool size (see README). */
+export function geminiDefaults(env: Record<string, string | undefined> = process.env) {
+  const user = Number(readEnv("GEMINI_WEB_USER", env) ?? 1);
+  const pool = Number(readEnv("GEMINI_WEB_POOL", env) ?? 4);
+  return {
+    user: Number.isInteger(user) && user >= 0 && user < 10 ? user : 1,
+    pool: Number.isFinite(pool) ? Math.min(8, Math.max(1, Math.floor(pool))) : 4,
+  };
+}
+
+/** Writes the bytes of one input image under <client>/in/ and returns the absolute path. */
+async function saveInput(client: string, bytes: Buffer, mime: string, dataDir: string): Promise<string> {
+  if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) throw new Error(`An image must be 1 byte to ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`);
+  const dir = join(geminiDir(client, dataDir), "in");
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, `${stamp()}${EXTENSIONS[mime] ?? ".png"}`);
+  await writeFile(path, bytes);
+  return path;
+}
+
+/** Every image as an absolute file path: a local image file is used where it is, anything else is saved first. */
+export async function resolveImages(client: string, images: unknown, dataDir = DATA_DIR, fetcher: typeof fetch = fetch): Promise<string[]> {
+  if (images === undefined) return [];
+  if (!Array.isArray(images) || images.some((item) => typeof item !== "string" || !item)) throw new Error("images must be a list of file paths or URLs.");
+  const paths: string[] = [];
+  for (const item of images as string[]) {
+    const data = /^data:(image\/[a-z+.-]+);base64,(.*)$/is.exec(item);
+    if (data) { paths.push(await saveInput(client, Buffer.from(data[2]!, "base64"), data[1]!.toLowerCase(), dataDir)); continue; }
+    if (/^https?:\/\//i.test(item)) {
+      const response = await fetcher(item);
+      const mime = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+      if (!response.ok || !EXTENSIONS[mime]) throw new Error(`Could not fetch an image from ${item.slice(0, 80)}.`);
+      paths.push(await saveInput(client, Buffer.from(await response.arrayBuffer()), mime, dataDir));
+      continue;
+    }
+    if (!isAbsolute(item) || !TYPES[extname(item).toLowerCase()]) throw new Error(`"${item.slice(0, 80)}" is not an absolute path to a png, jpg, webp or gif.`);
+    const info = await stat(item).catch(() => null);
+    if (!info?.isFile() || info.size === 0 || info.size > MAX_IMAGE_BYTES) throw new Error(`"${item.slice(0, 80)}" is not a readable image of at most ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`);
+    paths.push(resolve(item));
+  }
+  return paths;
+}
+
+/** Saves the data-URL pictures Gemini made and returns their paths. */
+export async function saveOutputs(client: string, images: string[], dataDir = DATA_DIR): Promise<string[]> {
+  const dir = geminiDir(client, dataDir);
+  await mkdir(dir, { recursive: true });
+  const base = stamp();
+  return Promise.all(images.map(async (image, index) => {
+    const mime = /^data:([^;,]+)/.exec(image)?.[1]?.toLowerCase() ?? "image/png";
+    const path = join(dir, `${base}-${index + 1}${EXTENSIONS[mime] ?? ".png"}`);
+    await writeFile(path, Buffer.from(image.replace(/^data:[^,]*,/, ""), "base64"));
+    return path;
+  }));
+}
+
+/** The file for GET /v1/comma/gemini-files/<client>/<name>, or null. Only plain names inside the client's folder. */
+export async function readOutput(client: string, name: string, dataDir = DATA_DIR): Promise<{ bytes: Buffer; type: string } | null> {
+  if (!/^[a-z0-9-]{1,40}$/.test(client) || name !== basename(name) || !/^[\w.-]+$/.test(name)) return null;
+  const type = TYPES[extname(name).toLowerCase()];
+  if (!type) return null;
+  try { return { bytes: await readFile(join(geminiDir(client, dataDir), name)), type }; } catch { return null; }
+}
+
+export type GeminiToolReply = { ok: boolean; result?: Record<string, unknown>; error?: { code: string; message: string } };
+
+/** The extension's answer as one shape: `result` (with `images` as saved paths) or `error {code, message}`. */
+export async function shapeReply(client: string, output: { text: string; isError?: boolean; ok?: boolean; images?: string[] }, dataDir = DATA_DIR): Promise<GeminiToolReply> {
+  const failed = output.isError === true || output.ok === false;
+  let parsed: Record<string, unknown> | null = null;
+  try { parsed = JSON.parse(output.text) as Record<string, unknown>; } catch { parsed = null; }
+  if (failed) {
+    const code = typeof parsed?.error === "string" ? parsed.error : "failed";
+    const message = typeof parsed?.message === "string" ? parsed.message : output.text;
+    return { ok: false, error: { code, message } };
+  }
+  if (!parsed) return { ok: false, error: { code: "failed", message: "The browser sent an answer that is not JSON." } };
+  const images = output.images?.length ? await saveOutputs(client, output.images, dataDir) : [];
+  return { ok: true, result: { ...parsed, images } };
+}

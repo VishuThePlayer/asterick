@@ -1,0 +1,234 @@
+/**
+ * Page scripts for gemini.google.com. Each function is injected on its own (chrome.scripting), so it must not
+ * use anything outside itself. They drive the page from script (events, click(), MutationObserver); the
+ * orchestrator falls back to real CDP input only where a script action is ignored.
+ * The selectors follow Gemini's accessible names, which change less often than its class names.
+ */
+
+export type GeminiSample = {
+  url: string; chatId: string;
+  composer: boolean; loginNeeded: boolean;
+  streaming: boolean; thinking: boolean;
+  responses: number; textLength: number; text: string;
+  attached: number; notice: string;
+};
+
+/** What the page shows right now. */
+export function geminiSample(): GeminiSample {
+  // A page without layout (a test document) shows everything; a real one hides what has no size.
+  const laidOut = document.documentElement.getBoundingClientRect().width > 0;
+  const visible = (el: Element) => { const r = el.getBoundingClientRect(); return !laidOut || (r.width > 0 && r.height > 0); };
+  const norm = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const composer = document.querySelector('div[role="textbox"][aria-label*="prompt" i], rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]');
+  const responses = [...document.querySelectorAll('model-response')];
+  const list = responses.length ? responses : [...document.querySelectorAll('message-content')];
+  const last = list.at(-1) ?? null;
+  const body = last?.querySelector('.markdown, .model-response-text') ?? last;
+  const text = norm(body?.textContent);
+  const streaming = [...document.querySelectorAll('button[aria-label*="Stop" i], button.stop')].some(visible);
+  const thinking = !!last?.querySelector('[aria-label*="thinking" i][aria-busy="true"], .thinking-indicator, [class*="loading-indicator"], [class*="progress-indicator"], mat-progress-bar, .avatar_spinner_animation');
+  const notice = norm([...document.querySelectorAll('[role="alert"], snack-bar-container, simple-snack-bar, .error-message, [data-test-id="error-message"]')].map(el => el.textContent).join(' '));
+  const loginNeeded = location.hostname === 'accounts.google.com' || (!composer && !!document.querySelector('a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/signin"]'));
+  const attached = document.querySelectorAll('uploader-file-preview, [data-test-id="file-preview"], .attachment-preview, button[aria-label*="Remove file" i]').length;
+  return { url: location.href, chatId: /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname)?.[1] ?? '', composer: !!composer, loginNeeded, streaming, thinking, responses: list.length, textLength: text.length, text: text.slice(0, 400), attached, notice };
+}
+
+/**
+ * Resolves when an answer after `baseline` responses is finished: the stop button gone, nothing thinking and the
+ * text unchanged for `quietMs` (or the page shows an error notice, or the page needs a login). Watches with a
+ * MutationObserver and a slow tick, so it never needs screenshots.
+ */
+export function geminiWaitDone(baseline: number, timeoutMs: number, quietMs = 1_500): Promise<{ done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample }> {
+  return new Promise(resolve => {
+    const startedAt = Date.now();
+    let lastLength = -1;
+    let stableSince = Date.now();
+    let observer: MutationObserver | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (reason: 'done' | 'timeout' | 'notice' | 'login', sample: GeminiSample) => {
+      observer?.disconnect();
+      if (timer) clearTimeout(timer);
+      resolve({ done: reason === 'done', reason, sample });
+    };
+    const check = () => {
+      const sample = geminiSample();
+      if (sample.loginNeeded) return finish('login', sample);
+      const answered = sample.responses > baseline;
+      if (sample.textLength !== lastLength || sample.streaming || sample.thinking) { lastLength = sample.textLength; stableSince = Date.now(); }
+      if (answered && !sample.streaming && !sample.thinking && sample.textLength > 0 && Date.now() - stableSince >= quietMs) return finish('done', sample);
+      if (!answered && !sample.streaming && sample.notice && Date.now() - startedAt > 1_500) return finish('notice', sample);
+      if (Date.now() - startedAt > timeoutMs) return finish('timeout', sample);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(check, 400);
+    };
+    if (typeof MutationObserver !== 'undefined') { observer = new MutationObserver(() => { if (!timer) check(); }); observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-busy'] }); }
+    check();
+  });
+}
+
+/** The last answer as markdown, and the addresses of the pictures in it. */
+export function geminiRead(): { text: string; images: string[] } {
+  const responses = [...document.querySelectorAll('model-response')];
+  const list = responses.length ? responses : [...document.querySelectorAll('message-content')];
+  const last = list.at(-1);
+  if (!last) return { text: '', images: [] };
+  const body = last.querySelector('.markdown, .model-response-text') ?? last;
+  const walk = (node: Node, listDepth: number): string => {
+    if (node.nodeType === 3) return (node.textContent ?? '').replace(/\s+/g, ' ');
+    if (node.nodeType !== 1) return '';
+    const el = node as Element;
+    const tag = el.tagName.toLowerCase();
+    if (['script', 'style', 'button', 'mat-icon', 'svg', 'img', 'source-footnote', 'sources-carousel-inline'].includes(tag)) return '';
+    const kids = () => [...el.childNodes].map(child => walk(child, listDepth)).join('');
+    switch (tag) {
+      case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': return `\n\n${'#'.repeat(Number(tag[1]))} ${kids().trim()}\n\n`;
+      case 'p': return `\n\n${kids().trim()}\n\n`;
+      case 'br': return '\n';
+      case 'hr': return '\n\n---\n\n';
+      case 'strong': case 'b': return `**${kids().trim()}**`;
+      case 'em': case 'i': return `*${kids().trim()}*`;
+      case 'a': { const href = el.getAttribute('href'); const label = kids().trim(); return href && label ? `[${label}](${href})` : label; }
+      case 'code': return el.closest('pre') ? (el.textContent ?? '') : `\`${el.textContent ?? ''}\``;
+      case 'pre': { const code = el.querySelector('code'); const lang = /language-([\w+-]+)/.exec(code?.className ?? '')?.[1] ?? el.closest('code-block')?.querySelector('.code-block-decoration span')?.textContent?.trim().toLowerCase() ?? ''; return `\n\n\`\`\`${lang}\n${(code ?? el).textContent?.replace(/\n$/, '') ?? ''}\n\`\`\`\n\n`; }
+      case 'code-block': return [...el.childNodes].map(child => walk(child, listDepth)).join('');
+      case 'blockquote': return `\n\n${kids().trim().split('\n').map(line => `> ${line}`).join('\n')}\n\n`;
+      case 'ul': case 'ol': {
+        const items = [...el.children].filter(child => child.tagName.toLowerCase() === 'li');
+        const lines = items.map((item, index) => `${'  '.repeat(listDepth)}${tag === 'ol' ? `${index + 1}.` : '-'} ${[...item.childNodes].map(child => walk(child, listDepth + 1)).join('').trim().replace(/\n{2,}/g, '\n')}`);
+        return `\n${lines.join('\n')}\n${listDepth === 0 ? '\n' : ''}`;
+      }
+      case 'table': {
+        const rows = [...el.querySelectorAll('tr')].map(row => [...row.children].map(cell => (cell.textContent ?? '').replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|')));
+        if (!rows.length) return '';
+        const width = Math.max(...rows.map(row => row.length));
+        const pad = (row: string[]) => `| ${[...row, ...Array(width - row.length).fill('')].join(' | ')} |`;
+        return `\n\n${[pad(rows[0]!), `| ${Array(width).fill('---').join(' | ')} |`, ...rows.slice(1).map(pad)].join('\n')}\n\n`;
+      }
+      default: return kids();
+    }
+  };
+  const text = walk(body, 0).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const images = [...last.querySelectorAll('img')]
+    .filter(img => !img.closest('button') && !/avatar|logo|icon/i.test(`${img.className} ${img.alt}`) && (img.naturalWidth || 256) >= 128 && /^(https?:|blob:|data:image)/.test(img.getAttribute('src') ?? ''))
+    .map(img => img.getAttribute('src') as string);
+  return { text, images: [...new Set(images)] };
+}
+
+/** Fetches pictures with the page's own session (blob: and googleusercontent addresses) as data URLs. */
+export async function geminiFetchImages(srcs: string[]): Promise<{ images: string[]; failed: number }> {
+  const toData = (blob: Blob) => new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('read failed')); reader.readAsDataURL(blob); });
+  const images: string[] = [];
+  let failed = 0;
+  for (const src of srcs) {
+    // Gemini shows a small copy; the same address with =s0 is the original size.
+    const full = /^https:\/\/[^/]*googleusercontent\.com\/.*=s\d+/.test(src) ? src.replace(/=s\d+[^/]*$/, '=s0') : src;
+    let got = false;
+    for (const url of full === src ? [src] : [full, src]) {
+      try {
+        const response = await fetch(url, { credentials: 'include' });
+        if (!response.ok) continue;
+        const blob = await response.blob();
+        if (!blob.type.startsWith('image/') || blob.size < 1_000) continue;
+        images.push(await toData(blob)); got = true; break;
+      } catch { /* try the next address */ }
+    }
+    if (!got) failed += 1;
+  }
+  return { images, failed };
+}
+
+type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option'; name?: string } | { op: 'point'; kind: 'composer' | 'send' | 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'escape' };
+export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[] };
+
+/** One small action on the page. `click` presses from script; `point` says where a real click would land. */
+export function geminiAct(action: Op): GeminiActResult {
+  const norm = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const laidOut = document.documentElement.getBoundingClientRect().width > 0;
+  const shown = (el: Element) => { const r = el.getBoundingClientRect(); return !laidOut || (r.width > 0 && r.height > 0); };
+  /** Text of a control without its icon ligature ("delete" inside a mat-icon). */
+  const label = (el: Element) => { const clone = el.cloneNode(true) as Element; clone.querySelectorAll('mat-icon, .mat-icon, svg').forEach(icon => icon.remove()); return norm(clone.textContent); };
+  const named = (el: Element) => norm(el.getAttribute('aria-label')) || label(el);
+  const all = (selector: string) => [...document.querySelectorAll(selector)].filter(shown);
+  const composer = () => document.querySelector('div[role="textbox"][aria-label*="prompt" i], rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]') as HTMLElement | null;
+  const menuItems = () => all('[role="menuitem"], [role="menuitemradio"], [role="option"], button.bard-mode-list-button, .mat-mdc-menu-item');
+  const first = (found: Element[], test: (el: Element) => boolean) => found.find(test) ?? null;
+  const titleOf = (item: Element) => {
+    const part = [...item.querySelectorAll('span, div')].map(label).find(Boolean);
+    const lines = part ? [part] : ((item as HTMLElement).innerText ?? label(item)).split('\n');
+    return norm(lines.find(line => norm(line)) ?? '');
+  };
+  const pickerButton = () => first(all('button'), el => /mode picker|model picker|choose.*model|select.*model|switch model/i.test(el.getAttribute('aria-label') ?? '') || el.getAttribute('data-test-id') === 'bard-mode-menu-button');
+  const upload = () => first(all('button'), el => /upload|add files?|open upload/i.test(el.getAttribute('aria-label') ?? ''));
+  const dialog = () => all('[role="dialog"], mat-dialog-container').find(el => /delete chat/i.test(el.textContent ?? '')) ?? null;
+  const chatLink = (id: string) => [...document.querySelectorAll('a[href]')].find(a => new RegExp(`/app/${id}/?$`).test(a.getAttribute('href') ?? '')) ?? null;
+  /** The "More options for <title>" button of exactly this chat's sidebar entry, or null. */
+  const moreFor = (id: string) => {
+    const link = id ? chatLink(id) : null;
+    if (!link) return null;
+    const title = norm(link.getAttribute('title') ?? '') || label(link);
+    if (!title) return null;
+    const wanted = `more options for ${title}`.toLowerCase();
+    const row = link.closest('[data-test-id="conversation"], .conversation-items-container, conversations-list > *, .conversation') ?? link.parentElement;
+    const inRow = [...(row?.querySelectorAll('button[aria-label]') ?? [])].find(button => norm(button.getAttribute('aria-label')).toLowerCase() === wanted);
+    return inRow ?? [...document.querySelectorAll('button[aria-label]')].find(button => norm(button.getAttribute('aria-label')).toLowerCase() === wanted && (button.closest('[data-test-id="conversation"], .conversation') ?? link.parentElement)?.contains(link)) ?? null;
+  };
+  const target = (kind: string, name?: string, chatId = ''): Element | null => {
+    switch (kind) {
+      case 'composer': return composer();
+      case 'send': return first(all('button'), el => /^send message$/i.test(el.getAttribute('aria-label') ?? '') || el.classList.contains('send-button'));
+      case 'upload-menu': return upload();
+      case 'upload-item': return first(menuItems(), el => /upload (files?|from computer)|^files?$/i.test(label(el)));
+      case 'picker': return pickerButton();
+      case 'option': return first(menuItems(), el => titleOf(el).toLowerCase() === (name ?? '').toLowerCase());
+      case 'more': return moreFor(chatId);
+      case 'menu-delete': return first(menuItems(), el => /^delete$/i.test(label(el)));
+      case 'dialog-delete': return first([...(dialog()?.querySelectorAll('button') ?? [])], el => /^delete$/i.test(label(el)));
+      default: return null;
+    }
+  };
+  switch (action.op) {
+    case 'type': {
+      const box = composer();
+      if (!box) return { ok: false, text: 'no composer' };
+      box.focus();
+      const selection = window.getSelection?.();
+      if (selection) { selection.removeAllRanges(); const range = document.createRange(); range.selectNodeContents(box); selection.addRange(range); }
+      const inserted = document.execCommand?.('insertText', false, action.text) ?? false;
+      if (!inserted && !norm(box.textContent)) { box.textContent = action.text; box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: action.text })); }
+      return { ok: true, text: inserted ? 'execCommand' : 'input event' };
+    }
+    case 'composer-text': return { ok: true, text: norm(composer()?.textContent) };
+    case 'send': {
+      const button = target('send') as HTMLElement | null;
+      if (!button || button.getAttribute('aria-disabled') === 'true' || (button as HTMLButtonElement).disabled) return { ok: false, text: 'send button missing or disabled' };
+      button.click();
+      return { ok: true, text: 'clicked' };
+    }
+    case 'click': {
+      const chatId = /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname)?.[1] ?? '';
+      const el = target(action.kind, action.name, chatId) as HTMLElement | null;
+      if (!el) return { ok: false, text: `no ${action.kind}` };
+      el.click();
+      return { ok: true, text: 'clicked' };
+    }
+    case 'point': {
+      const chatId = /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname)?.[1] ?? '';
+      const el = target(action.kind, action.name, chatId) as HTMLElement | null;
+      if (!el) return { ok: false, text: `no ${action.kind}` };
+      el.scrollIntoView?.({ block: 'center' });
+      const r = el.getBoundingClientRect();
+      return { ok: true, text: 'found', x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    }
+    case 'picker-names': {
+      const names = [...new Set(menuItems().filter(item => !item.closest('[role="dialog"]')).map(titleOf).filter(Boolean))];
+      return { ok: names.length > 0, text: names.join(', '), names };
+    }
+    case 'picker-current': {
+      const button = pickerButton();
+      return { ok: !!button, text: button ? label(button) : '' };
+    }
+    case 'chat-menu': return { ok: !!moreFor(action.chatId), text: moreFor(action.chatId)?.getAttribute('aria-label') ?? '' };
+    case 'chat-listed': return { ok: !!chatLink(action.chatId), text: '' };
+    case 'escape': { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); return { ok: true, text: '' }; }
+  }
+}

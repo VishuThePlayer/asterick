@@ -35,6 +35,10 @@ export const BrowserToolNameSchema = z.enum([
   'download',
   /** Capture up to 12 frames of the page's video (muted, seeked), returned as images. */
   'video_frames',
+  /** Ask Gemini's web chat (the user's own signed-in tab) and return the answer and any pictures. Asterick and Relay only. */
+  'gemini_web',
+  /** The model names in Gemini's picker (read once, cached). */
+  'gemini_models',
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 
