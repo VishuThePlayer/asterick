@@ -17,7 +17,7 @@ export function useShortcuts() {
   useEffect(() => {
     let armedAt = 0;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target) || document.querySelector("dialog[open], [cmdk-root]")) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target) || document.querySelector("dialog[open]")) return;
       const key = event.key.toLowerCase();
       if (event.key === "?") {
         event.preventDefault();

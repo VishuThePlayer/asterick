@@ -14,7 +14,6 @@
   .scrim { display: block; position: fixed; inset: 0; z-index: 20; border: 0; background: var(--scrim); }
 }
 .sidebar .tooltip-anchor { display: flex; min-width: 0; }
-.sidebar kbd { white-space: nowrap; }
 .sidebar-top { display: flex; align-items: center; justify-content: space-between; height: 32px; }
 .brand { padding-left: var(--s-2); font: 500 17px/24px var(--serif); white-space: nowrap; }
 .sidebar-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
@@ -75,20 +74,12 @@ a.working-title:hover { text-decoration: underline; text-underline-offset: 3px; 
 .shortcut-row dd { display: flex; gap: var(--s-1); margin: 0; }
 
 /* command palette */
-/* The palette's shape and timing follow Kobra's command menu: radius 14, a 2 px blur behind it. */
-.palette-overlay { position: fixed; inset: 0; z-index: 50; background: var(--scrim); backdrop-filter: blur(2px); }
-.palette { position: fixed; top: 15vh; left: 50%; z-index: 50; width: min(92vw, 36rem); translate: -50% 0; overflow: hidden; border-radius: var(--r-lg); background: var(--bg); box-shadow: var(--shadow-dialog); }
-.palette-input-row { display: flex; align-items: center; gap: var(--s-2); padding: 0 var(--s-4); border-bottom: 1px solid var(--line); color: var(--text-3); }
-.palette-input-row svg { width: 16px; height: 16px; }
-.palette-input { width: 100%; height: 48px; border: 0; background: transparent; font: var(--t-body); outline: none; }
-.palette-input::placeholder { color: var(--text-3); }
-.palette-list { max-height: min(60vh, 26rem); overflow-y: auto; padding: var(--s-2); }
-.palette-empty { padding: var(--s-5) var(--s-3); text-align: center; font: var(--t-ui); color: var(--text-3); }
-[cmdk-group-heading] { padding: var(--s-3) var(--s-3) var(--s-1); font: var(--t-meta); color: var(--text-3); }
-[cmdk-item] { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); font: var(--t-ui); color: var(--text-2); cursor: pointer; }
-[cmdk-item] svg { width: 16px; height: 16px; flex: none; color: var(--text-3); }
-[cmdk-item][data-selected="true"] { background: var(--hover); color: var(--text); }
-.palette-keys { display: flex; gap: var(--s-1); margin-left: auto; }
+/* Arc's palette (kit/arc/CommandPalette) in a native dialog: the dialog brings the focus trap and the top layer, the
+   palette brings its own enter and exit. The scrim keeps Kobra's 2 px blur and fades with the palette. */
+.palette-dialog { position: fixed; inset: 0; margin: 14vh auto auto; width: min(92vw, 38rem); max-width: none; max-height: none; padding: 0; border: 0; background: none; overflow: visible; outline: none; }
+.palette-dialog::backdrop { background: var(--scrim); backdrop-filter: blur(2px); opacity: 1; transition: opacity var(--dur-enter) var(--ease-out); }
+@starting-style { .palette-dialog[open]::backdrop { opacity: 0; } }
+.palette-dialog[data-closing]::backdrop { opacity: 0; transition-duration: var(--dur-exit); }
 
 .workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 

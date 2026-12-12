@@ -6,6 +6,7 @@ import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
 
 import { api, type SystemSnapshot } from "../api";
+import { Kbd } from "../kit/affect/Kbd";
 import { Collapsible, RailItem } from "../kit/board/SidebarRail";
 import { ThemeIcon } from "../kit/kobra/ThemeIcon";
 import { Badge } from "../ui/Badge";
@@ -66,7 +67,7 @@ export function Sidebar({ open, wide, onOpen, onClose }: Props) {
             <RailItem to="/" end icon={SquarePen} label="New chat" collapsed={rail} />
           </Tip>
           <Tip label="Search (Ctrl K)" rail={rail}>
-            <RailItem icon={Search} label="Search" collapsed={rail} keyshortcuts="Control+K Meta+K" trailing={<kbd>Ctrl K</kbd>} onClick={() => emit(OPEN_PALETTE_EVENT)} />
+            <RailItem icon={Search} label="Search" collapsed={rail} keyshortcuts="Control+K Meta+K" trailing={<Kbd keys={["mod", "K"]} size="md" />} onClick={() => emit(OPEN_PALETTE_EVENT)} />
           </Tip>
           <Tip label="Skills" rail={rail}>
             <RailItem to="/skills" icon={Library} label="Skills" collapsed={rail} />
