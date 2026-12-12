@@ -9,6 +9,13 @@ Work in progress. This file is the log of decisions as they are made.
 | 2 | `press = "post"` changed to `press = "schedule"` in asterick.toml (commit 11eeb3c) | Hard rule |
 | 3 | Work on branch `feat/x-pipeline-review`, cut from main at e9959ca | Hard rule: feature branch only |
 | 4 | Owner, in chat during the run: auto-replies or anything switched off may be switched back on if a test needs it. Dry runs stay the default, and every switch-on is logged here | Owner's later instruction narrows the brief's hard rule |
+| 6 | Followed Fable's plan as written (docs/design/x-pipeline-plan-fable-review.md): no table drops, modes Off/Draft/Auto with Draft as the default, voice corpus, search and learner tables kept | Its evidence shows the review's delete lists would break Build in public and the reply voice the owner asked for |
+| 7 | Database backup B0 with VACUUM INTO: data/backups/asterick-pre-night-20261212-2354.sqlite (integrity ok, v37) | Plan step 0 |
+| 8 | The UI's "Remix a viral format" button is removed along with remix (step 3a). The owner said removals are fine when justified, and he doesn't need a removal list | The remix route is cut, so the button would only fail. "Make today's ship log" stays |
+| 9 | Kept the UI agent's new `ModeSwitch` instead of reusing `SegmentedControl` | SegmentedControl changes value on arrow keys, which could switch to Auto by accident |
+| 10 | Owner, during the run: installing libraries is allowed. Sent the UI agent back for a polish pass that may add MIT-licensed dependencies (charts, affectui components), but no wholesale Tailwind or shadcn conversion | A wholesale conversion is a restyle of every page, not a polish, and risks the night's other work |
+| 11 | Owner, during the run: "the UI looks noisy, revamp the whole project with those libraries". Started a fresh Fable (high effort): it writes an honest critique first (docs/design/ui-revamp-critique.md), then picks a direction (keep our tokens, or adopt Tailwind and shadcn so the listed libraries can be used directly) and revamps every page. No code from horizonx (paid only) or kobra (personal-use license) | The owner allowed a full restyle; a fresh critic avoids the first agent's bias toward its own work |
+| 12 | Owner: kobra may be used (his personal project fits its personal-use tier); horizonx ideas may be rebuilt in our own code (no copying its paid code) | Owner's explicit permission |
 | 5 | Ran the UI library vetting in parallel with Fable's Phase 0 (Sonnet) | It does not depend on the plan, and running it now saves time |
 
 ## Model choices
@@ -16,6 +23,10 @@ Work in progress. This file is the log of decisions as they are made.
 |---|---|---|
 | Phase 0 challenge | Fable, high effort | Architecture and judgment, as the brief requires |
 | UI library vetting | Sonnet | Web reading plus a judgment of fit with the stack; no taste-level design work |
+| Step 0: baseline and inventory | Haiku | Mechanical: run builds and tests, grep routes, keys and shortcuts |
+| Step 1: safety layer (worktree A) | Sonnet | Multi-file Rust: modes, caps, migration 0038, dry run, API |
+| Step 2: three-tab UI (worktree B) | Fable | The whole UI and taste, as the brief requires |
+| Whole-app UI revamp | Fable, high effort | Taste and a full design system across every page |
 
 ## UI libraries (see ui-libraries-vetting.md)
 - Use: affectui.com (free MIT single-file components; we'll take ideas from the Approval Card, Tool Call Card and Agent Monitor patterns) and transitions.dev (MIT easing and duration values go into our tokens).
