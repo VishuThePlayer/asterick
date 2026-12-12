@@ -20,7 +20,7 @@ use super::config::{HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, Re
 use super::day;
 use super::gemini::{GeminiClient, GeminiModel, Generated};
 use super::guard;
-use super::keys::{Key, KeyBook, Keys, hold_for};
+use super::keys::{Hold, Key, KeyBook, Keys, hold_for};
 use super::openrouter::OpenRouterClient;
 use super::relay::RelayClient;
 use crate::model::{
@@ -30,6 +30,7 @@ use crate::model::{
 use crate::store::{
     KeyTotals, ModelTotals, NewCall, Outcome, Store, StoreError, TaskTotals, Window,
 };
+use crate::trace;
 
 /// After a 429 a model is left alone this long, whatever the counters say.
 const RATE_LIMIT_COOLDOWN: TimeDelta = TimeDelta::seconds(60);
@@ -85,6 +86,46 @@ enum Miss {
     /// Not tried: the provider may not see this, has no key or is full.
     Skipped(String),
     Failed(ModelError),
+    /// Every key was refused; each refusal is already on the open step.
+    Refused(ModelError),
+}
+
+/// How a failure reads on the open step: "rate limited", "timed out after 30 s".
+fn failure_words(provider: Provider, error: &ModelError) -> String {
+    match error {
+        ModelError::Status { status: 429, .. } => "rate limited".to_owned(),
+        ModelError::Status { status: 402, .. } => "is out of quota".to_owned(),
+        ModelError::Status {
+            status: 401 | 403, ..
+        } => "refused the key".to_owned(),
+        ModelError::Status { status, .. } => format!("answered {status}"),
+        ModelError::Timeout(seconds) => format!("timed out after {seconds} s"),
+        ModelError::Transport(error) if error.is_timeout() => "timed out".to_owned(),
+        ModelError::Transport(_) if matches!(provider, Provider::Glm | Provider::Relay) => {
+            "is not running".to_owned()
+        }
+        ModelError::Transport(_) => "could not be reached".to_owned(),
+        ModelError::Stream(_) => "broke off its answer".to_owned(),
+        ModelError::Decode(_) => "answered something unreadable".to_owned(),
+        ModelError::Unavailable(reason) => reason.clone(),
+    }
+}
+
+/// How long a refused key is left alone, in words.
+fn hold_words(hold: &Hold, now: DateTime<Utc>) -> String {
+    match hold {
+        Hold::Until(until) => {
+            let seconds = (*until - now).num_seconds().max(0);
+            if seconds <= 120 {
+                format!("left alone for {seconds} s")
+            } else if seconds <= 2 * 3600 {
+                format!("left alone for {} min", seconds / 60)
+            } else {
+                "left alone until the provider's day resets".to_owned()
+            }
+        }
+        Hold::Session(_) => "left alone until restart".to_owned(),
+    }
 }
 
 /// Whether the next provider should get a go when this one failed.
@@ -259,6 +300,51 @@ impl Router {
         }
     }
 
+    /// A key's place among its provider's keys, from 1; `None` when the provider has one key.
+    #[must_use]
+    pub fn key_number(&self, provider: &str, env: &str) -> Option<usize> {
+        let keys: Vec<&String> = self
+            .keys
+            .iter()
+            .filter(|(owner, _)| owner.as_str() == provider)
+            .map(|(_, key)| key)
+            .collect();
+        if keys.len() < 2 {
+            return None;
+        }
+        keys.iter().position(|key| *key == env).map(|at| at + 1)
+    }
+
+    /// "Gemini · gemini-3.5-flash-lite (key 2)": a hop as the work steps name it.
+    fn hop_label(&self, hop: &Hop, key: &str) -> String {
+        let model = match hop.provider {
+            Provider::Glm => "local",
+            Provider::Relay => hop.model.strip_prefix("claude:").unwrap_or(&hop.model),
+            _ => &hop.model,
+        };
+        let number = self
+            .key_number(hop.provider.as_str(), key)
+            .map(|n| format!(" (key {n})"))
+            .unwrap_or_default();
+        format!("{} · {model}{number}", hop.provider.label())
+    }
+
+    /// Notes on the open step that a hop was passed over or failed, before the next is tried.
+    async fn note_miss(&self, hop: &Hop, miss: &Miss) {
+        let text = match miss {
+            // A provider with no key is how it is set up, not something that happened.
+            Miss::Skipped(reason) if reason.ends_with("has no API key") => return,
+            Miss::Skipped(reason) => format!("{}: {reason}", self.hop_label(hop, "")),
+            Miss::Failed(error) => format!(
+                "{} {}",
+                self.hop_label(hop, ""),
+                failure_words(hop.provider, error)
+            ),
+            Miss::Refused(_) => return,
+        };
+        trace::fallback(text).await;
+    }
+
     fn book(&self) -> MutexGuard<'_, KeyBook> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -348,11 +434,7 @@ impl Router {
     {
         let slots = self.ready(hop, estimate).await;
         if slots.is_empty() {
-            return Err(Miss::Skipped(format!(
-                "no key of {} is ready for {}",
-                hop.provider.as_str(),
-                hop.model
-            )));
+            return Err(Miss::Skipped("no key is ready".to_owned()));
         }
         let mut last = None;
         for slot in slots {
@@ -370,7 +452,8 @@ impl Router {
                 Ok(value) => return Ok((value, id)),
                 Err(error) => error,
             };
-            let hold = hold_for(&error, hop.provider, Utc::now());
+            let refused_at = Utc::now();
+            let hold = hold_for(&error, hop.provider, refused_at);
             match hold.filter(|_| !slot.key.is_empty()) {
                 Some(hold) => {
                     tracing::warn!(
@@ -380,6 +463,13 @@ impl Router {
                         ?hold,
                         "key refused; leaving it alone"
                     );
+                    trace::fallback(format!(
+                        "{} {}, {}",
+                        self.hop_label(hop, &slot.key),
+                        failure_words(hop.provider, &error),
+                        hold_words(&hold, refused_at)
+                    ))
+                    .await;
                     self.book().hold(&slot.key, &hop.model, hold);
                     last = Some(error);
                 }
@@ -388,7 +478,7 @@ impl Router {
         }
         Err(last.map_or_else(
             || Miss::Skipped("no key was tried".to_owned()),
-            Miss::Failed,
+            Miss::Refused,
         ))
     }
 
@@ -407,6 +497,7 @@ impl Router {
             key: key.to_owned(),
             outcome,
             latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            step: trace::step_id(),
         };
         match self.store.record_call(call).await {
             Ok(id) => Some(id),
@@ -681,12 +772,16 @@ impl ModelClient for Router {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
         let mut last = None;
         for hop in self.route(request.task) {
-            match self.try_hop(hop, &request).await {
+            let miss = match self.try_hop(hop, &request).await {
                 Ok(stream) => return Ok(stream),
-                Err(Miss::Skipped(reason)) => {
+                Err(miss) => miss,
+            };
+            self.note_miss(hop, &miss).await;
+            match miss {
+                Miss::Skipped(reason) => {
                     tracing::debug!(model = hop.model, reason, "skipped a provider");
                 }
-                Err(Miss::Failed(error)) if falls_back(&error) => {
+                Miss::Failed(error) | Miss::Refused(error) if falls_back(&error) => {
                     tracing::warn!(
                         provider = hop.provider.as_str(),
                         model = hop.model,
@@ -695,7 +790,7 @@ impl ModelClient for Router {
                     );
                     last = Some(error);
                 }
-                Err(Miss::Failed(error)) => return Err(error),
+                Miss::Failed(error) | Miss::Refused(error) => return Err(error),
             }
         }
         Err(last.unwrap_or_else(|| {
@@ -709,16 +804,20 @@ impl ModelClient for Router {
     async fn describe(&self, image: &Image, prompt: &str) -> Result<String, ModelError> {
         let mut last = None;
         for hop in self.route(Purpose::Vision) {
-            match self.describe_with(hop, image, prompt).await {
+            let miss = match self.describe_with(hop, image, prompt).await {
                 Ok(text) => return Ok(text),
-                Err(Miss::Skipped(reason)) => {
+                Err(miss) => miss,
+            };
+            self.note_miss(hop, &miss).await;
+            match miss {
+                Miss::Skipped(reason) => {
                     tracing::debug!(model = hop.model, reason, "skipped a vision model");
                 }
-                Err(Miss::Failed(error)) if falls_back(&error) => {
+                Miss::Failed(error) | Miss::Refused(error) if falls_back(&error) => {
                     tracing::warn!(model = hop.model, %error, "vision model failed; trying the next");
                     last = Some(error);
                 }
-                Err(Miss::Failed(error)) => return Err(error),
+                Miss::Failed(error) | Miss::Refused(error) => return Err(error),
             }
         }
         Err(last
@@ -738,7 +837,7 @@ impl ModelClient for Only {
         match self.router.try_hop(&self.hop, &request).await {
             Ok(stream) => Ok(stream),
             Err(Miss::Skipped(reason)) => Err(ModelError::Unavailable(reason)),
-            Err(Miss::Failed(error)) => Err(error),
+            Err(Miss::Failed(error) | Miss::Refused(error)) => Err(error),
         }
     }
 }
@@ -1540,6 +1639,71 @@ mod tests {
             "from groq"
         );
         assert_eq!(keys_seen(&server).await, ["v1", "v2"]);
+    }
+
+    #[tokio::test]
+    async fn a_step_shows_each_key_and_provider_passed_over_and_who_answered() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FLASH))
+            .respond_with(ResponseTemplate::new(429).set_body_string("slow down"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/groq/chat/completions"))
+            .respond_with(groq_answer("from groq"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let mut keys = gemini_keys(2);
+        keys.groq = vec![key("GROQ_API_KEY", "q")];
+        let glm = local(false);
+        let steps = routes_for(&["gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]);
+        let router = router_with(&store, &glm, &config(&server), keys, steps);
+        trace::scope(&store, "reply:1".into(), async {
+            let step = trace::begin(trace::Kind::Writer).await;
+            ask(&router, Purpose::Reply, "a").await.unwrap();
+            step.end(trace::State::Ok, "wrote", None, vec![]).await;
+            // The next pass finds both keys cooling and says so.
+            let step = trace::begin(trace::Kind::Writer).await;
+            ask(&router, Purpose::Reply, "b").await.unwrap();
+            step.end(trace::State::Ok, "wrote", None, vec![]).await;
+        })
+        .await;
+        let recorded = store.steps_of(vec!["reply:1".into()]).await.unwrap();
+        assert_eq!(
+            recorded[0].fallbacks,
+            [
+                "Gemini · gemini-3.5-flash (key 1) rate limited, left alone for 60 s",
+                "Gemini · gemini-3.5-flash (key 2) rate limited, left alone for 60 s",
+            ]
+        );
+        assert_eq!(
+            recorded[1].fallbacks,
+            ["Gemini · gemini-3.5-flash: no key is ready"]
+        );
+        // Every attempt is stamped with its step; the one that answered says so.
+        let outcomes: Vec<(&str, &str, &str)> = recorded[0]
+            .calls
+            .iter()
+            .map(|call| {
+                (
+                    call.provider.as_str(),
+                    call.key_env.as_str(),
+                    call.outcome.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                ("gemini", "GEMINI_KEY_1", "rate_limited"),
+                ("gemini", "GEMINI_KEY_2", "rate_limited"),
+                ("groq", "GROQ_API_KEY", "ok"),
+            ]
+        );
+        assert_eq!(router.key_number("gemini", "GEMINI_KEY_2"), Some(2));
+        assert_eq!(router.key_number("groq", "GROQ_API_KEY"), None);
     }
 
     #[tokio::test]

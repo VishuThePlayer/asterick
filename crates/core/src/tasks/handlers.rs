@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Done, Handler, Spec, TaskCtx, TaskError};
+use crate::autopilot::{self, Press, posts, replies};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::engine::pipeline::{self, PipelineError};
 use crate::engine::reflect;
@@ -20,6 +21,7 @@ use crate::store::{
     DraftId, NewTask, OwnHandle, Pool, PublishInfo, REFLECT_KIND, ReadPurpose, ReplyAttempt, Store,
     Write,
 };
+use crate::trace;
 use crate::xlab::publish::{Composer, PublishMode, Published, Publisher, compose_reply};
 use crate::xlab::{self, RefreshError};
 
@@ -33,6 +35,8 @@ pub const NEXT: &str = "engine.next";
 pub const EPISODE: &str = "engine.episode";
 pub const REFRESH_OWN: &str = "x.refresh_own";
 pub const PUBLISH: &str = "draft.publish";
+pub const SEND: &str = "reply.send";
+pub const PRESS: &str = "draft.press";
 
 /// Comma says this when it is spacing X reads out; a moment later it works.
 const TOO_MANY_READS: &str = "Too many X reads";
@@ -130,6 +134,28 @@ pub fn compose_task(post_id: &str, text: &str, suggestion_id: Option<i64>) -> Ne
         .deduped_on(format!("compose:{post_id}"))
 }
 
+/// Send now: Comma presses Reply with the text he chose. Pressing twice would reply twice.
+#[must_use]
+pub fn send_task(post_id: &str, text: &str, suggestion_id: Option<i64>) -> NewTask {
+    NewTask::new(SEND, "Sending your reply", Lane::User, Pool::Io)
+        .payload(json!({ "post_id": post_id, "text": text, "suggestion_id": suggestion_id }))
+        .owned_by(format!("candidate:{post_id}"))
+        .deduped_on(format!("send:{post_id}"))
+}
+
+/// Schedule now or Post now on a draft.
+#[must_use]
+pub fn press_task(draft: DraftId, text: Option<&str>, press: Press) -> NewTask {
+    let title = match press {
+        Press::Schedule => "Scheduling your post on X",
+        Press::Post => "Posting on X",
+    };
+    NewTask::new(PRESS, title, Lane::User, Pool::Io)
+        .payload(json!({ "draft_id": draft, "text": text, "press": press }))
+        .owned_by(format!("draft:{draft}"))
+        .deduped_on(format!("press:{draft}"))
+}
+
 #[must_use]
 pub fn publish_task(draft: DraftId, mode: PublishMode) -> NewTask {
     NewTask::new(PUBLISH, "Opening X to post", Lane::User, Pool::Io)
@@ -189,6 +215,8 @@ pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
             publisher,
             store: env.store.clone(),
         }),
+        Arc::new(SendNow(env.clone())),
+        Arc::new(PressNow(env.clone())),
     ]
 }
 
@@ -274,7 +302,8 @@ impl Handler for Suggest {
             .await
         } else {
             let PostPayload { post_id } = ctx.payload()?;
-            reply::suggest_for_candidate(
+            // The options he asked for show their work too, under the post's own trace.
+            let work = reply::suggest_for_candidate(
                 &model,
                 &env.http,
                 &env.bridge,
@@ -282,8 +311,8 @@ impl Handler for Suggest {
                 &env.skills,
                 &env.handle,
                 &post_id,
-            )
-            .await
+            );
+            trace::scope(&env.store, format!("reply:{post_id}"), work).await
         }
         .map_err(|error| reply_error(&error))?;
         let kept = suggestions
@@ -295,6 +324,7 @@ impl Handler for Suggest {
         done.write = Some(Write::ReplySuggestions {
             parent_id: suggestions.post.id,
             kept,
+            step_id: suggestions.step,
         });
         Ok(done)
     }
@@ -319,9 +349,9 @@ impl Handler for Quote {
         let model =
             Labelled::new(&*env.model, ctx.task().lane, "Drafting a quote").task(Purpose::Quote);
         ctx.progress("Writing quote drafts").await;
-        let report =
-            pipeline::draft_candidate_quote(&model, &env.http, &env.store, &env.skills, &post_id)
-                .await?;
+        let work =
+            pipeline::draft_candidate_quote(&model, &env.http, &env.store, &env.skills, &post_id);
+        let report = trace::scope(&env.store, format!("reply:{post_id}"), work).await?;
         Done::of(&report)
     }
 }
@@ -507,6 +537,91 @@ impl<C: Composer> Handler for Compose<C> {
             published,
             attempt: self.store.reply_attempt(post_id).await?,
         })
+    }
+}
+
+#[derive(Deserialize)]
+struct SendPayload {
+    post_id: String,
+    text: String,
+    suggestion_id: Option<i64>,
+}
+
+/// Send now: Comma presses Reply under the replies grant, with only the checks that are not his
+/// call. A failed press fails the task, which the page shows.
+struct SendNow(Env);
+
+#[async_trait]
+impl Handler for SendNow {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: SEND,
+            requeue: false,
+            cancellable: false,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let SendPayload {
+            post_id,
+            text,
+            suggestion_id,
+        } = ctx.payload()?;
+        let env = &self.0;
+        let send = replies::SendCtx {
+            store: &env.store,
+            hands: &env.background_bridge,
+            handle: &env.handle,
+        };
+        ctx.progress("Pressing Reply on X").await;
+        let row = replies::send_for_you(&send, &post_id, &text, suggestion_id)
+            .await
+            .map_err(|error| TaskError::Fatal(error.to_string()))?;
+        Done::of(&row)
+    }
+}
+
+#[derive(Deserialize)]
+struct PressPayload {
+    draft_id: DraftId,
+    text: Option<String>,
+    press: Press,
+}
+
+/// Schedule now or Post now: Comma presses Schedule or Post under the posts grant.
+struct PressNow(Env);
+
+#[async_trait]
+impl Handler for PressNow {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: PRESS,
+            requeue: false,
+            cancellable: false,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let PressPayload {
+            draft_id,
+            text,
+            press,
+        } = ctx.payload()?;
+        let env = &self.0;
+        let settings = autopilot::published_settings();
+        let posts_ctx = posts::Ctx {
+            model: &*env.model,
+            store: &env.store,
+            hands: &env.background_bridge,
+            http: &env.http,
+            handle: &env.handle,
+            settings: &settings,
+        };
+        ctx.progress("Pressing on X").await;
+        let row = posts::press_for_you(&posts_ctx, draft_id, text, press, chrono::Utc::now())
+            .await
+            .map_err(|error| TaskError::Fatal(error.to_string()))?;
+        Done::of(&row)
     }
 }
 

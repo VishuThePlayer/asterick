@@ -18,4 +18,5 @@ pub mod skills;
 pub mod store;
 pub mod tasks;
 pub mod tools;
+pub mod trace;
 pub mod xlab;

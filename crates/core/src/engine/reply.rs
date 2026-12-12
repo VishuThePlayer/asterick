@@ -18,6 +18,7 @@ use crate::privacy;
 use crate::providers::guard;
 use crate::skills::SkillLibrary;
 use crate::store::{OwnHandle, ReadPurpose, Store, StoreError};
+use crate::trace::{self, Kind, Line, State};
 use crate::xlab::{Post, Timeline};
 
 const REPLY: &str = include_str!("../../prompts/reply.md");
@@ -49,6 +50,9 @@ pub struct Suggestions {
     /// What the writer could not see: "has an image I can't see", "quotes a post I couldn't read".
     /// The options are then reactions and questions only.
     pub notes: Vec<String>,
+    /// The writer step that wrote the options, when the work was recorded.
+    #[serde(skip)]
+    pub step: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,9 +119,7 @@ pub async fn suggest(
     post_url: &str,
 ) -> Result<Suggestions, ReplyError> {
     let id = status_id(post_url).ok_or_else(|| ReplyError::NotAPost(post_url.to_owned()))?;
-    let page = bridge
-        .read_timeline(XRead::by_user(ReadPurpose::ReplyThread), post_url, 1, false)
-        .await?;
+    let page = read_thread(bridge, post_url).await?;
     let post = page
         .posts
         .iter()
@@ -148,14 +150,47 @@ pub async fn suggest_for_candidate(
         .is_some_and(|replies| replies >= THREAD_READ_FROM)
     {
         let url = format!("https://x.com/{}/status/{post_id}", post.handle);
-        let page = bridge
-            .read_timeline(XRead::by_user(ReadPurpose::ReplyThread), &url, 1, false)
-            .await?;
+        let page = read_thread(bridge, &url).await?;
         thread_replies(&page, post_id)
     } else {
         Vec::new()
     };
     generate(model, http, bridge, store, skills, handle, &post, &others).await
+}
+
+/// Reads a post's page, as one read step.
+async fn read_thread(bridge: &BridgeClient, url: &str) -> Result<Timeline, BridgeError> {
+    let step = trace::begin(Kind::Read).await;
+    match bridge
+        .read_timeline(XRead::by_user(ReadPurpose::ReplyThread), url, 1, false)
+        .await
+    {
+        Ok(page) => {
+            let replies = page.posts.len().saturating_sub(1);
+            let summary = if replies == 1 {
+                "The thread: 1 reply".to_owned()
+            } else {
+                format!("The thread: {replies} replies")
+            };
+            step.end(State::Ok, summary, None, vec![]).await;
+            Ok(page)
+        }
+        Err(error) => {
+            let why = if error.is_wall() {
+                "X is showing its login page".to_owned()
+            } else {
+                error.to_string()
+            };
+            step.end(
+                State::Failed,
+                format!("Could not read the thread: {why}"),
+                None,
+                vec![],
+            )
+            .await;
+            Err(error)
+        }
+    }
 }
 
 /// `(handle, text)` of the replies already under the post.
@@ -309,19 +344,22 @@ async fn generate(
         .take(12)
         .collect::<Vec<_>>()
         .join(" ");
-    let context = match web_search(bridge, &query).await {
-        Ok(results) => results,
-        Err(error) => {
-            tracing::debug!(%error, "reply context search failed");
-            Vec::new()
-        }
-    };
+    let context = search(bridge, &query).await;
 
     // The writer sees only text, so what the post shows is put into words first.
     let seen = seen::look(model, http, store, post).await;
+    let step = trace::begin(Kind::Writer).await;
+    let writer_step = step.id();
     let written =
-        write_options(model, store, skills, handle, post, others, &context, &seen).await?;
+        match write_options(model, store, skills, handle, post, others, &context, &seen).await {
+            Ok(written) => written,
+            Err(error) => {
+                step_failed(step, format!("The writer could not run: {error}")).await;
+                return Err(error);
+            }
+        };
     let (prompt, options, style) = (written.prompt, written.options, written.style);
+    let wrote = options.len();
 
     let mut known = store.recent_post_texts(COPY_WINDOW).await?;
     known.push((post.id.clone(), post.text.clone()));
@@ -362,7 +400,13 @@ async fn generate(
     let verdicts = if texts.is_empty() {
         Vec::new()
     } else {
-        verify::unsupported_in_replies(model, &prompt, &texts).await?
+        match verify::unsupported_in_replies(model, &prompt, &texts).await {
+            Ok(verdicts) => verdicts,
+            Err(error) => {
+                step_failed(step, format!("The fact check could not run: {error}")).await;
+                return Err(error.into());
+            }
+        }
     };
     let mut replies = Vec::new();
     for (suggestion, verdict) in passing.into_iter().zip(verdicts) {
@@ -382,6 +426,7 @@ async fn generate(
             }
         }
     }
+    end_writer(step, wrote, &replies, &rejected).await;
     Ok(Suggestions {
         post: PostPreview {
             id: post.id.clone(),
@@ -393,7 +438,82 @@ async fn generate(
         replies,
         rejected,
         notes: seen.notes,
+        step: writer_step,
     })
+}
+
+/// A web search for context, as one read step. A failed search leaves the post itself to reply to.
+async fn search(bridge: &BridgeClient, query: &str) -> Vec<SearchResult> {
+    let step = trace::begin(Kind::Read).await;
+    match web_search(bridge, query).await {
+        Ok(results) => {
+            let lines = results
+                .iter()
+                .take(SEARCH_RESULTS)
+                .map(|result| Line::new(None, result.url.clone(), result.title.clone()))
+                .collect();
+            let count = results.len().min(SEARCH_RESULTS);
+            step.end(
+                State::Ok,
+                format!("Web search: {count} results"),
+                None,
+                lines,
+            )
+            .await;
+            results
+        }
+        Err(error) => {
+            tracing::debug!(%error, "reply context search failed");
+            step.end(
+                State::Skipped,
+                "Web search failed; wrote without it",
+                None,
+                vec![],
+            )
+            .await;
+            Vec::new()
+        }
+    }
+}
+
+async fn step_failed(step: trace::Step, summary: String) {
+    step.end(State::Failed, summary, None, vec![]).await;
+}
+
+/// Ends the writer step with each kept option and each dropped one with its reason.
+async fn end_writer(
+    step: trace::Step,
+    wrote: usize,
+    replies: &[Suggestion],
+    rejected: &[RejectedReply],
+) {
+    let mut lines: Vec<Line> = replies
+        .iter()
+        .map(|reply| Line::new(Some(true), reply.kind.clone(), reply.text.clone()))
+        .collect();
+    lines.extend(rejected.iter().map(|reply| {
+        Line::new(
+            Some(false),
+            "dropped",
+            format!("{} ({})", reply.text, reply.reason),
+        )
+    }));
+    if replies.is_empty() {
+        step.end(State::Failed, "Every option broke your rules", None, lines)
+            .await;
+    } else {
+        let options = if wrote == 1 { "option" } else { "options" };
+        step.end(
+            State::Ok,
+            format!(
+                "Wrote {wrote} {options}, {} passed your rules",
+                replies.len()
+            ),
+            None,
+            lines,
+        )
+        .await;
+    }
 }
 
 /// The numeric status ID of an x.com or twitter.com post URL.

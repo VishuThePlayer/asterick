@@ -8,9 +8,8 @@ use asterick_core::model::{GateSnapshot, Lane, Message};
 use asterick_core::providers::{Router as ModelRouter, Usage};
 use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{
-    Draft, DraftId, FeedItem, FeedKind, NewTask, OwnHandle, PostSummary, ReadMeter, Report, Rule,
-    SessionId, SessionSummary, Stage, SyncTrigger, Task, TaskEvent, TaskFilter, TaskState,
-    TimedMessage,
+    Draft, DraftId, FeedItem, FeedKind, NewTask, OwnHandle, ReadMeter, Report, Rule, SessionId,
+    SessionSummary, Stage, SyncTrigger, Task, TaskEvent, TaskFilter, TaskState, TimedMessage,
 };
 use asterick_core::tasks::{CancelError, Runner, handlers};
 use asterick_core::xlab::checker::{self, Rehearsal};
@@ -89,7 +88,6 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
             patch(update_rule).delete(delete_rule),
         )
         .route("/api/learning/ledger", get(rule_ledger))
-        .route("/api/me/posts", get(my_posts))
         .route("/api/me/refresh", post(refresh_my_posts))
         .route("/api/engine/next", post(engine_next))
         .route("/api/replies/suggest", post(suggest_replies))
@@ -98,12 +96,12 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/x/report", get(x_report))
         .merge(crate::replies::routes())
         .merge(crate::autopilot::routes())
+        .merge(crate::xpages::routes())
         .merge(crate::knowledge::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
         )
-        .route("/api/drafts", get(list_drafts))
         .route("/api/drafts/{id}/approve", post(approve_draft))
         .route("/api/drafts/{id}/reject", post(reject_draft))
         .route("/api/drafts/{id}/publish", post(publish_draft))
@@ -175,10 +173,6 @@ async fn send_message(
 
     let stream = ReceiverStream::new(receiver).map(|event| Event::default().json_data(event));
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
-}
-
-async fn list_drafts(State(state): State<AppState>) -> Result<Json<Vec<Draft>>, ApiError> {
-    Ok(Json(state.agent.store.open_drafts().await?))
 }
 
 #[derive(Deserialize)]
@@ -374,16 +368,6 @@ async fn list_sessions(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<SessionSummary>>, ApiError> {
     Ok(Json(state.agent.store.recent_sessions(LIST_LIMIT).await?))
-}
-
-async fn my_posts(State(state): State<AppState>) -> Result<Json<Vec<PostSummary>>, ApiError> {
-    Ok(Json(
-        state
-            .agent
-            .store
-            .own_posts(state.handle.clone(), LIST_LIMIT)
-            .await?,
-    ))
 }
 
 /// Queues a read of the user's own profile through the browser extension.

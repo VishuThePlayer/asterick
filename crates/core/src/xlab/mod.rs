@@ -63,6 +63,12 @@ pub struct Post {
     pub quoted_text: Option<String>,
     #[serde(default)]
     pub quoted_images: Vec<String>,
+    /// The author's picture, from `pbs.twimg.com/profile_images`, when the page showed it.
+    #[serde(default)]
+    pub avatar: Option<String>,
+    /// The verified mark beside the name; `None` when the markup did not say.
+    #[serde(default)]
+    pub verified: Option<bool>,
 }
 
 impl Timeline {

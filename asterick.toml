@@ -258,12 +258,23 @@ utc_offset_minutes = 330
 # and pauses itself on an X wall, a failed press, two items in a row that never turned up on X, or
 # a post you deleted from X's scheduled list. enabled = false here removes a channel altogether.
 #
-# Posts are scheduled through X's own "Schedule post", at least an hour ahead, so you can still
-# delete them in X's scheduled list. A draft is scheduled only when it clears every check: reviewer
-# total, voice, grounding and risk, house rules, no copied wording, one post per story, fresh at
-# the minute it goes out, claims checked again against the source, and a second model reading it.
+# Originals and quotes go out on their own (the user's rule, 2026-12-12: "I don't want to click to
+# post anymore"). A draft first rests hold_minutes in Suggestions, where Hold is one tap; then, if
+# it clears the gate, Comma presses Post at once (press = "post", chosen by the user on 2026-12-12)
+# or schedules it through X's own "Schedule post" at least an hour ahead (press = "schedule"). A
+# post that went out is looked for on the profile like a reply, and a failed press pauses the
+# channel.
+#
+# The gate: until the rebuilt reviewer says it is calibrated, its numbers decide nothing. The
+# interim gate is pass/fail checks only (house rules, no copied wording, one post per story, fresh
+# at the minute it goes out, the source readable and understood, claims checked again against the
+# source, and a second model reading it) at interim_per_day. Once the reviewer is calibrated, the
+# min_* bars below and per_day apply.
 [autopilot.posts]
 enabled = true
+press = "post"
+hold_minutes = 30
+interim_per_day = 1
 min_score = 8.0
 min_voice = 8
 min_grounding = 10

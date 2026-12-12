@@ -21,6 +21,7 @@ use crate::model::{CompleteError, ModelClient};
 use crate::privacy::{self, NeverMention};
 use crate::skills::SkillLibrary;
 use crate::store::{CandidateState, DraftContext, DraftId, EngineDraft, Store, StoreError};
+use crate::trace::{self, Kind, Line, State};
 use crate::xlab::verify::tokens;
 use chrono::{TimeDelta, Utc};
 
@@ -194,7 +195,19 @@ impl PipelineError {
     }
 }
 
+/// Writes one story, recording the work under `story:{id}`.
 async fn run(
+    model: &dyn ModelClient,
+    http: &reqwest::Client,
+    store: &Store,
+    skills: &SkillLibrary,
+    story_id: i64,
+) -> Result<Report, PipelineError> {
+    let work = write_story(model, http, store, skills, story_id);
+    trace::scope(store, format!("story:{story_id}"), work).await
+}
+
+async fn write_story(
     model: &dyn ModelClient,
     http: &reqwest::Client,
     store: &Store,
@@ -248,6 +261,7 @@ async fn run(
 
     let mut feedback = String::new();
     for round in 1..=ROUNDS {
+        trace::round(round);
         let ranked = match attempt(model, &writing, &feedback, &mut report).await? {
             Attempt::Skipped(reason) => {
                 store
@@ -330,20 +344,21 @@ async fn attempt(
 ) -> Result<Attempt, PipelineError> {
     let Writing {
         source,
-        playbook,
-        learned,
         standalone,
         never,
         guidance,
         ..
     } = *writing;
-    let versions = match write::write(model, source, playbook, learned, feedback, guidance).await? {
+    let versions = match write_step(model, writing, feedback).await? {
         Written::Skipped(reason) => return Ok(Attempt::Skipped(reason)),
         Written::Versions { angle, versions } => {
             report.angle = Some(angle);
             versions
         }
     };
+    let step = trace::begin(Kind::Checks).await;
+    let dropped = report.rejected.len();
+    let written = versions.len();
     let passing = keep_passing(
         versions,
         source,
@@ -351,10 +366,37 @@ async fn attempt(
         guidance.style,
         &mut report.rejected,
     );
+    let lines = report.rejected[dropped..]
+        .iter()
+        .map(|item| Line::new(Some(false), item.reason.clone(), item.text.clone()))
+        .collect();
     if passing.is_empty() {
+        step.end(
+            State::Failed,
+            "Every version broke your rules",
+            Some("house_rules"),
+            lines,
+        )
+        .await;
         return Ok(Attempt::Ranked(Vec::new()));
     }
-    let reviews = review::review(model, source, &passing, guidance).await?;
+    step.end(
+        State::Ok,
+        format!("{} of {written} versions passed your rules", passing.len()),
+        None,
+        lines,
+    )
+    .await;
+    // learner-v3's reviewer opens its own step; this one stands in until it does.
+    let step = trace::begin(Kind::Review).await;
+    let reviews = match review::review(model, source, &passing, guidance).await {
+        Ok(reviews) => reviews,
+        Err(error) => {
+            step.end(State::Failed, "The reviewer could not run", None, vec![])
+                .await;
+            return Err(error.into());
+        }
+    };
     let mut ranked = Vec::new();
     for (index, version) in passing.into_iter().enumerate() {
         let Some(review) = reviews.iter().find(|review| review.index == index).cloned() else {
@@ -373,7 +415,94 @@ async fn attempt(
         }
     }
     ranked.sort_by(|left, right| right.2.total_cmp(&left.2));
+    end_review(step, &ranked).await;
     Ok(Attempt::Ranked(ranked))
+}
+
+/// The writer, as one step.
+async fn write_step(
+    model: &dyn ModelClient,
+    writing: &Writing<'_>,
+    feedback: &str,
+) -> Result<Written, PipelineError> {
+    let Writing {
+        source,
+        playbook,
+        learned,
+        guidance,
+        ..
+    } = *writing;
+    let step = trace::begin(Kind::Writer).await;
+    match write::write(model, source, playbook, learned, feedback, guidance).await {
+        Ok(Written::Skipped(reason)) => {
+            step.end(
+                State::Skipped,
+                format!("Did not write: {reason}"),
+                None,
+                vec![],
+            )
+            .await;
+            Ok(Written::Skipped(reason))
+        }
+        Ok(Written::Versions { angle, versions }) => {
+            let lines = versions
+                .iter()
+                .map(|version| Line::new(None, "version", version.text.clone()))
+                .collect();
+            step.end(
+                State::Ok,
+                format!("Wrote {} versions", versions.len()),
+                None,
+                lines,
+            )
+            .await;
+            Ok(Written::Versions { angle, versions })
+        }
+        Err(error) => {
+            step.end(
+                State::Failed,
+                format!("The writer could not run: {error}"),
+                None,
+                vec![],
+            )
+            .await;
+            Err(error.into())
+        }
+    }
+}
+
+/// Ends the reviewer's step: each version's total, and whether any reached the bar.
+async fn end_review(step: trace::Step, ranked: &[(Version, Review, f64)]) {
+    let lines = ranked
+        .iter()
+        .map(|(version, _, total)| {
+            Line::new(
+                Some(*total >= MIN_SCORE),
+                format!("{total:.1}"),
+                version.text.clone(),
+            )
+        })
+        .collect();
+    match ranked.first() {
+        Some((_, _, best)) if *best >= MIN_SCORE => {
+            step.end(
+                State::Ok,
+                format!("Best version scored {best:.1}"),
+                None,
+                lines,
+            )
+            .await;
+        }
+        _ => {
+            step.end(
+                State::Failed,
+                format!("No version scored {MIN_SCORE} or more"),
+                Some("score"),
+                lines,
+            )
+            .await;
+        }
+    }
 }
 
 /// What the writer is told before its second try: the rejected texts with reasons and the
@@ -435,18 +564,36 @@ async fn keep(
     } else {
         review.fix.clone()
     };
+    let step = trace::begin(Kind::Checks).await;
     match verify::unsupported_claim(model, source, &version.text).await {
-        Ok(None) => {}
+        Ok(None) => {
+            step.end(
+                State::Ok,
+                "Every claim is backed by the source",
+                None,
+                vec![],
+            )
+            .await;
+        }
         Ok(Some(claim)) => {
             tracing::info!(
                 claim,
                 "dropped a draft whose claim the source does not support"
             );
+            step.end(
+                State::Failed,
+                format!("Failed: \"{claim}\" is not in the source"),
+                Some("claims_verified"),
+                vec![Line::new(Some(false), "dropped", version.text.clone())],
+            )
+            .await;
             return Ok(None);
         }
         Err(error) => {
             // Unverifiable is not verified: never store a draft the check could not run on.
             tracing::warn!(%error, "claim verification failed");
+            step.end(State::Failed, "The claim check could not run", None, vec![])
+                .await;
             return Ok(None);
         }
     }
@@ -549,6 +696,36 @@ fn keep_passing(
 /// Applies the reviewer's fix once. The revision must pass the same house rules, otherwise the
 /// original stands. Returns whether the fix was applied.
 async fn improve(
+    model: &dyn ModelClient,
+    source: &str,
+    never: &NeverMention,
+    guidance: &Guidance,
+    version: Version,
+    fix: &str,
+) -> (Version, bool) {
+    let step = trace::begin(Kind::Writer).await;
+    let (version, applied) = revise_once(model, source, never, guidance, version, fix).await;
+    if applied {
+        step.end(
+            State::Ok,
+            "Revised the best version",
+            None,
+            vec![Line::new(None, "revised", version.text.clone())],
+        )
+        .await;
+    } else {
+        step.end(
+            State::Skipped,
+            "Kept the best version as it was",
+            None,
+            vec![],
+        )
+        .await;
+    }
+    (version, applied)
+}
+
+async fn revise_once(
     model: &dyn ModelClient,
     source: &str,
     never: &NeverMention,

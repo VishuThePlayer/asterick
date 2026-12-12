@@ -26,9 +26,18 @@ pub(super) fn write_timeline(
     {
         let mut insert_post = conn.prepare_cached(
             "INSERT INTO posts (id, handle, created_at, created_precision, text, media_type,
-                                has_link, is_reply, is_repost, quoted_id, first_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                                has_link, is_reply, is_repost, quoted_id, first_seen_at,
+                                author_name, avatar_url, verified)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT (id) DO NOTHING",
+        )?;
+        // A post stored before the card's details were read gains them; a read that did not
+        // see one keeps what is there.
+        let mut fix_author = conn.prepare_cached(
+            "UPDATE posts SET author_name = COALESCE(?2, author_name),
+                              avatar_url = COALESCE(?3, avatar_url),
+                              verified = COALESCE(?4, verified)
+             WHERE id = ?1",
         )?;
         // A post already stored may have been read before the reader told a quote from its own link.
         let mut fix_quote = conn.prepare_cached(
@@ -47,6 +56,11 @@ pub(super) fn write_timeline(
             };
             // No post quotes itself; a reader that says so has taken the post's own link for a quote.
             let quoted_id = post.quoted_id.as_ref().filter(|quoted| **quoted != post.id);
+            let name = Some(post.author.trim()).filter(|name| !name.is_empty());
+            let avatar = post
+                .avatar
+                .as_deref()
+                .filter(|url| url.starts_with("https://pbs.twimg.com/profile_images/"));
             let inserted = insert_post.execute(params![
                 post.id,
                 post.handle,
@@ -59,9 +73,15 @@ pub(super) fn write_timeline(
                 post.is_repost,
                 quoted_id,
                 timeline.captured_at,
+                name,
+                avatar,
+                post.verified,
             ])?;
             if let (0, Some(quoted)) = (inserted, quoted_id) {
                 fix_quote.execute(params![post.id, quoted])?;
+            }
+            if inserted == 0 {
+                fix_author.execute(params![post.id, name, avatar, post.verified])?;
             }
             if inserted > 0 {
                 new_posts.push(post.id.clone());

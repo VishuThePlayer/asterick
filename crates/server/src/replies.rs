@@ -4,7 +4,7 @@
 use asterick_core::bridge::{READS_PER_DAY, SCHEDULED_READS_PER_DAY};
 use asterick_core::engine::authors::{self, Pause};
 use asterick_core::engine::reply::ReplyError;
-use asterick_core::store::{AuthorsPanel, CandidateState, FreshPost, ReadMeter, ReplyAttempt};
+use asterick_core::store::{AuthorsPanel, FreshPost, ReadMeter, ReplyAttempt};
 use asterick_core::tasks::handlers;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -185,15 +185,20 @@ async fn quote(
     queue(&state, handlers::quote_task(&id, &handle)).await
 }
 
+#[derive(Deserialize, Default)]
+struct Dismissal {
+    /// Why, for the learner: `not my topic`, `nothing to add`, `bad options`, `too late`,
+    /// `sensitive`. A second call with only the reason sets it.
+    reason: Option<String>,
+}
+
 async fn dismiss(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    body: Option<Json<Dismissal>>,
 ) -> Result<StatusCode, ApiError> {
-    state
-        .agent
-        .store
-        .set_candidate_state(id, CandidateState::Dismissed)
-        .await?;
+    let reason = body.and_then(|Json(body)| body.reason);
+    state.agent.store.dismiss_candidate(id, reason).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

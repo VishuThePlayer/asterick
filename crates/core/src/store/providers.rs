@@ -45,6 +45,8 @@ pub struct NewCall {
     pub key: String,
     pub outcome: Outcome,
     pub latency_ms: u64,
+    /// The work step the call served (see `crate::trace`), when one was open.
+    pub step: Option<i64>,
 }
 
 /// What one model has been asked lately, for deciding whether to ask it again.
@@ -95,8 +97,9 @@ impl Store {
     pub async fn record_call(&self, call: NewCall) -> Result<i64, StoreError> {
         self.call(move |conn| {
             conn.execute(
-                "INSERT INTO provider_calls (at, provider, model, task, outcome, latency_ms, key_env)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO provider_calls (at, provider, model, task, outcome, latency_ms, key_env,
+                                             step_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     Utc::now(),
                     call.provider,
@@ -105,6 +108,7 @@ impl Store {
                     call.outcome.as_str(),
                     i64::try_from(call.latency_ms).unwrap_or(i64::MAX),
                     call.key,
+                    call.step,
                 ],
             )?;
             Ok(conn.last_insert_rowid())
@@ -263,13 +267,12 @@ impl Store {
         .await
     }
 
-    /// Forgets calls older than the ledger keeps.
+    /// Forgets calls older than the ledger keeps, and the work steps they served.
     pub async fn prune_provider_calls(&self) -> Result<usize, StoreError> {
         self.call(move |conn| {
-            Ok(conn.execute(
-                "DELETE FROM provider_calls WHERE at < ?1",
-                [Utc::now() - KEPT],
-            )?)
+            let before = Utc::now() - KEPT;
+            conn.execute("DELETE FROM work_steps WHERE started_at < ?1", [before])?;
+            Ok(conn.execute("DELETE FROM provider_calls WHERE at < ?1", [before])?)
         })
         .await
     }
@@ -282,6 +285,23 @@ impl Store {
                     "SELECT description FROM image_notes WHERE url = ?1",
                     [url],
                     |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .await
+    }
+
+    /// The description of a picture with the model that wrote it and when.
+    pub async fn image_note_with_source(
+        &self,
+        url: String,
+    ) -> Result<Option<(String, String, DateTime<Utc>)>, StoreError> {
+        self.call(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT description, model, described_at FROM image_notes WHERE url = ?1",
+                    [url],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?)
         })
@@ -322,6 +342,7 @@ mod tests {
             key: key.to_owned(),
             outcome,
             latency_ms: 100,
+            step: None,
         }
     }
 
