@@ -86,7 +86,6 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/system/stream", get(system_stream))
         .route("/api/providers/usage", get(provider_usage))
         .route("/api/me/refresh", post(refresh_my_posts))
-        .route("/api/engine/next", post(engine_next))
         .route("/api/replies/suggest", post(suggest_replies))
         .route("/api/engine/stories/{id}", post(engine_story))
         .route("/api/engine/stories/{id}/quote", post(engine_quote))
@@ -381,12 +380,6 @@ async fn list_sessions(
 /// Queues a read of the user's own profile through the browser extension.
 async fn refresh_my_posts(State(state): State<AppState>) -> Result<Response, ApiError> {
     queue(&state, handlers::refresh_own_task(Lane::User)).await
-}
-
-/// Queues drafting the best story the engine has not handled yet. A minute or two on a local
-/// model.
-async fn engine_next(State(state): State<AppState>) -> Result<Response, ApiError> {
-    queue(&state, handlers::next_task(Lane::User)).await
 }
 
 async fn engine_story(

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::drafts::{DraftId, DraftStatus, log_event, require_status};
 use super::outcomes::{DAY_AGE, EARLY_AGE, HOUR_AGE, views_near};
-use super::{OwnHandle, Standing, Store, StoreError};
+use super::{OwnHandle, Store, StoreError};
 use crate::autopilot::{Channel, Check, LOST_AFTER};
 use crate::engine::review::Scores;
 use crate::xlab::publish::PublishMode;
@@ -102,8 +102,6 @@ pub struct PostCandidate {
     pub created_at: DateTime<Utc>,
     /// He pressed Hold, or edited it: the autopilot leaves it alone.
     pub held: bool,
-    /// How it stood against known posts, once the reviewer has compared them.
-    pub reviewer: Option<Standing>,
     /// The content-mix bucket it counts toward (`engine::mix`).
     pub mix_bucket: Option<String>,
 }
@@ -133,7 +131,7 @@ type LastLog = (i64, String, Option<String>, Option<DateTime<Utc>>);
 const CANDIDATE_SELECT: &str = "SELECT d.id, d.text, d.score, d.scores, d.story_id, s.title,
         (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
         s.first_seen_at, d.media_kind, d.media_query, d.created_at, d.held_at IS NOT NULL,
-        d.reviewer, d.hook_type, d.mix_bucket
+        d.hook_type, d.mix_bucket
  FROM drafts d LEFT JOIN stories s ON s.id = d.story_id";
 
 fn candidate_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PostCandidate> {
@@ -153,10 +151,7 @@ fn candidate_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PostCandidate
         media_query: row.get(9)?,
         created_at: row.get(10)?,
         held: row.get(11)?,
-        reviewer: row
-            .get::<_, Option<String>>(12)?
-            .and_then(|json| serde_json::from_str(&json).ok()),
-        mix_bucket: row.get(14)?,
+        mix_bucket: row.get(13)?,
     })
 }
 

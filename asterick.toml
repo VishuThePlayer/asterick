@@ -141,106 +141,6 @@ skills_dir = "jobs/skills"
 [comma]
 endpoint = "http://127.0.0.1:8787/v1/comma/call"
 
-[engine]
-# One story per run. Writing runs on cloud models now (GLM only as a fallback), so the GPU no
-# longer sets the pace; drafts wait in the queue for approval. 0 stops the news engine drafting
-# (2026-12-13: the safety layer's first night; posts come from his own projects).
-draft_every_minutes = 0
-
-# News the engine watches. More sources come from research/round2/sources.md.
-[[engine.sources]]
-kind = "hacker_news"
-every_minutes = 30
-
-[[engine.sources]]
-kind = "feed"
-url = "https://techcrunch.com/feed/"
-every_minutes = 30
-
-[[engine.sources]]
-kind = "feed"
-url = "https://github.blog/feed/"
-every_minutes = 60
-
-[[engine.sources]]
-kind = "feed"
-url = "https://openai.com/news/rss.xml"
-every_minutes = 60
-
-[[engine.sources]]
-kind = "feed"
-url = "https://deepmind.google/blog/rss.xml"
-every_minutes = 120
-
-[[engine.sources]]
-kind = "feed"
-url = "https://blog.google/technology/ai/rss/"
-every_minutes = 120
-
-[[engine.sources]]
-kind = "feed"
-url = "https://huggingface.co/blog/feed.xml"
-every_minutes = 120
-
-[[engine.sources]]
-kind = "feed"
-url = "https://simonwillison.net/atom/everything/"
-every_minutes = 60
-
-[[engine.sources]]
-kind = "feed"
-url = "https://tldr.tech/api/rss/ai"
-every_minutes = 120
-
-[[engine.sources]]
-kind = "feed"
-url = "https://www.theverge.com/rss/index.xml"
-every_minutes = 30
-
-[[engine.sources]]
-kind = "feed"
-url = "https://arstechnica.com/feed/"
-every_minutes = 60
-
-[[engine.sources]]
-kind = "feed"
-url = "https://vercel.com/atom"
-every_minutes = 180
-
-[[engine.sources]]
-kind = "feed"
-url = "https://bun.sh/rss.xml"
-every_minutes = 240
-
-[[engine.sources]]
-kind = "feed"
-url = "https://www.producthunt.com/feed"
-every_minutes = 60
-
-# X accounts, read through the extension at a human pace (one page each, every 4 hours, without opening a tab).
-# Better: make a private X List of the accounts you want and put its URL here as one source.
-# Swapped 2026-12-12: AnthropicAI and OpenAI yielded no kept draft from 15 ingested stories (OpenAI's
-# news is also in the RSS feed above); WatcherGuru and ramxcodes are accounts he replies to twice each.
-[[engine.sources]]
-kind = "x"
-url = "https://x.com/WatcherGuru"
-every_minutes = 240
-
-[[engine.sources]]
-kind = "x"
-url = "https://x.com/ramxcodes"
-every_minutes = 240
-
-[[engine.sources]]
-kind = "x"
-url = "https://x.com/karankendre"
-every_minutes = 240
-
-[[engine.sources]]
-kind = "x"
-url = "https://x.com/TestingCatalog"
-every_minutes = 240
-
 # The reply loop reads the accounts pinned on /x/replies for fresh posts to answer, all day, aiming at
 # every 2 hours per account; it stretches the gap to stay inside its share of the read budget
 # (reads are spaced 32 s apart; the daily ceilings of 1,200 scheduled and 1,500 in all only stop
@@ -314,9 +214,8 @@ summary = "My local OpenAI-compatible endpoint that lets my projects use Claude.
 
 # Posts from his own work (docs/design/todo-x-growth-voice.md): each evening the day's commits,
 # numbers from commit messages and design notes, and media (Vider renders, screenshots of this
-# app) become one ship-log story, drafted in his voice through the normal gate. Mondays a "what I
-# built" thread for a Tue-Thu morning (Suggestions only: Comma posts one post at a time), Sundays a
-# week plan of up to 7 angles, monthly an encore of his best posts of 30-90 days ago. A sharp fall
+# app) become one ship-log story, drafted in his voice through the normal gate. Switches below bring back the Monday post, the
+# Sunday week plan of up to 7 angles and the monthly encore. A sharp fall
 # in his 7-day median views pauses the posts autopilot and says why.
 [ship_log]
 enabled = true
@@ -328,13 +227,12 @@ utc_offset_minutes = 330
 chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 app_url = "http://127.0.0.1:8790"
 shots_dir = "data/shots"
-# The viral remix beta: outliers (5x their author's median) broken down and rebuilt around his own
-# work, for Suggestions only, a pass this often.
-# Off 2026-12-13 with the safety layer: fewer reads and nothing that is not his own work.
-remix = false
-remix_every_hours = 6
-# Read his home timeline for the format library, every 10 minutes, behind every other reader.
-home_feed = false
+# The Monday post about last week, the Sunday week plan and the monthly encore are off (2026-12-13,
+# with the safety layer): only the day's ship log and the episodes are made. Set to true to bring
+# one back.
+weekly_post = false
+week_plan = false
+encore = false
 
 # The safety layer (docs/design/x-pipeline-plan-fable-review.md, a.2). Each channel has a mode in
 # X Manager: Off, Draft or Auto. Draft, the default, runs the whole pipeline and stops before the
@@ -365,10 +263,8 @@ dry_run = false
 # posts below drafts, and no draft ever cleared the old bars (total 8, voice 8, grounding 10,
 # risk 2).
 #
-# Which passing draft goes out is the reviewer's choice once it is measured and trusted: it must
-# choose the better of two known posts at least 70% of the time on comparisons it was not shown
-# the answer to (see the Learned page). Until then the newest passing draft goes, at most
-# interim_per_day a day; after, at most per_day.
+# Which passing draft goes out: the newest one that clears the checks, at most interim_per_day a
+# day (the reviewer that could choose among them was removed, so the checks are the only gate).
 [autopilot.posts]
 enabled = true
 press = "schedule"
@@ -381,7 +277,6 @@ project_gap_minutes = 240
 # In Auto, only a post about his own projects with at least this mark out of ten goes out on its
 # own; any other draft waits for his approval.
 auto_min_score = 8.5
-per_day = 2
 min_gap_hours = 3
 window_start = "09:00"
 window_end = "23:00"

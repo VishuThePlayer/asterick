@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use asterick_core::engine::authors::Schedule;
-use asterick_core::engine::news::{Source, SourceKind};
 use asterick_core::providers::{Keys, ProvidersConfig, RoutingConfig};
 use chrono::{FixedOffset, NaiveTime, TimeDelta};
 use serde::Deserialize;
@@ -30,7 +29,6 @@ pub struct Config {
     #[serde(default)]
     pub routing: RoutingConfig,
     pub comma: CommaConfig,
-    pub engine: EngineConfig,
     pub x: XConfig,
     pub jobs: JobsConfig,
     #[serde(default)]
@@ -41,7 +39,7 @@ pub struct Config {
     pub skills: SkillsConfig,
     #[serde(default)]
     pub projects: ProjectsConfig,
-    /// Posts from his own work, the playbook and the remix beta.
+    /// Posts from his own work, and the playbook.
     #[serde(default)]
     pub ship_log: ShipLogConfig,
     /// Scheduling posts and replying on its own; both channels are on unless switched off.
@@ -141,6 +139,10 @@ pub struct RepoConfig {
 /// `[ship_log]`: posts from his own work (`docs/design/todo-x-growth-voice.md`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "a flat file section of on/off switches"
+)]
 pub struct ShipLogConfig {
     pub enabled: bool,
     /// From this local time the day's own ship log is made; before it, yesterday's.
@@ -151,11 +153,12 @@ pub struct ShipLogConfig {
     /// The app the screenshots are taken of.
     pub app_url: String,
     pub shots_dir: PathBuf,
-    /// The viral remix beta: outliers broken down and rebuilt for Suggestions.
-    pub remix: bool,
-    pub remix_every_hours: i64,
-    /// Read his home timeline for the format library.
-    pub home_feed: bool,
+    /// The Monday post about last week. Off while the safety layer settles.
+    pub weekly_post: bool,
+    /// The Sunday week plan of up to seven angles. Off, as above.
+    pub week_plan: bool,
+    /// The monthly encore of his best posts of 30 to 90 days ago. Off, as above.
+    pub encore: bool,
 }
 
 impl Default for ShipLogConfig {
@@ -167,9 +170,9 @@ impl Default for ShipLogConfig {
             chrome: String::new(),
             app_url: "http://127.0.0.1:8790".into(),
             shots_dir: "data/shots".into(),
-            remix: true,
-            remix_every_hours: 6,
-            home_feed: true,
+            weekly_post: false,
+            week_plan: false,
+            encore: false,
         }
     }
 }
@@ -289,60 +292,6 @@ pub struct JobsConfig {
 
 fn default_job_skills() -> PathBuf {
     "jobs/skills".into()
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EngineConfig {
-    /// Minutes between automatic drafting runs; 0 drafts only on request.
-    pub draft_every_minutes: u64,
-    sources: Vec<SourceConfig>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum SourceConfig {
-    Feed {
-        url: String,
-        every_minutes: u64,
-    },
-    HackerNews {
-        every_minutes: u64,
-    },
-    /// An X profile or list URL, read through the browser extension.
-    X {
-        url: String,
-        every_minutes: u64,
-    },
-}
-
-impl EngineConfig {
-    pub fn draft_every(&self) -> Option<Duration> {
-        (self.draft_every_minutes > 0).then(|| minutes(self.draft_every_minutes))
-    }
-
-    pub fn sources(&self) -> Vec<Source> {
-        self.sources
-            .iter()
-            .map(|source| match source {
-                SourceConfig::Feed { url, every_minutes } => Source {
-                    kind: SourceKind::Feed,
-                    url: url.clone(),
-                    every: minutes(*every_minutes),
-                },
-                SourceConfig::X { url, every_minutes } => Source {
-                    kind: SourceKind::X,
-                    url: url.clone(),
-                    every: minutes(*every_minutes),
-                },
-                SourceConfig::HackerNews { every_minutes } => Source {
-                    kind: SourceKind::HackerNews,
-                    url: String::new(),
-                    every: minutes(*every_minutes),
-                },
-            })
-            .collect()
-    }
 }
 
 fn minutes(count: u64) -> Duration {

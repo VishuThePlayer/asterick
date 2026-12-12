@@ -277,9 +277,6 @@ impl Store {
                 })
             })
             .await?;
-        if refreshed.decisions > 0 {
-            self.queue_reflection().await?;
-        }
         Ok(refreshed)
     }
 

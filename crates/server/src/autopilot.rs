@@ -12,7 +12,7 @@
 //! that clear the bar. The off switch always wins over the mode. Draft is the default.
 //!
 //! `GET /api/autopilot` (the old fields stay: `posts`, `replies`, `settings`, `scheduled`,
-//! `posts_next_slot`, `posts_gate`, `x_scheduled_url`, `low_reach`) now also returns:
+//! `posts_next_slot`, `x_scheduled_url`, `low_reach`) now also returns:
 //!
 //! ```json
 //! {
@@ -286,9 +286,6 @@ struct Panel {
     scheduled: Vec<LogRow>,
     /// When the next automatic post can go out.
     posts_next_slot: Option<chrono::DateTime<Utc>>,
-    /// The gate in force for originals and quotes: `interim`, where pass/fail checks and the
-    /// second reader decide alone, or `full`, where the measured reviewer chooses; and why.
-    posts_gate: autopilot::gate::Gate,
     x_scheduled_url: &'static str,
     /// Autopilot replies that had under 5 views an hour in, out of those read at that age: the
     /// review's early sign of replies nobody sees.
@@ -374,7 +371,6 @@ async fn panel(State(state): State<AppState>) -> Result<Json<Panel>, ApiError> {
         dry_run: file.dry_run,
         scheduled: store.autopilot_scheduled_list().await?,
         posts_next_slot: outlook.next_slot,
-        posts_gate: outlook.gate,
         settings: file,
         x_scheduled_url: X_SCHEDULED_URL,
         low_reach: store.low_reach_replies().await?,

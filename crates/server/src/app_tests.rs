@@ -638,9 +638,6 @@ async fn the_build_in_public_tab_shows_a_storys_versions_and_takes_his_choice() 
 fn the_committed_file_holds_the_safety_layers_ceilings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = Config::load(&root.join("asterick.toml")).unwrap();
-    assert_eq!(config.engine.draft_every_minutes, 0);
-    assert!(!config.ship_log.remix);
-    assert!(!config.ship_log.home_feed);
     assert!(!config.autopilot.dry_run);
     assert_eq!(
         config.autopilot.posts.press,

@@ -2,15 +2,12 @@
 //! through X's own "Schedule post" a safe hour ahead or, when `press = "post"`, at once. A draft
 //! first rests in Suggestions, where Hold is one tap.
 //!
-//! The gate has two modes. Until the reviewer has been measured and is trusted, pass/fail checks
-//! and the second reader decide alone, the newest draft goes first and at most
-//! `interim_per_day` posts go out a day. Once it is trusted, the reviewer chooses which of the
-//! passing drafts goes out (or none), and `per_day` is the pace.
+//! The gate is the pass/fail checks and the second reader: the newest draft that clears them goes
+//! first and at most `interim_per_day` posts go out a day.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
-use super::gate::{self, Mode};
 use super::safety::{self, ChannelMode, MAX_WAITING};
 use super::{
     Channel, Check, Composed, Hands, HandsError, PostInput, Press, SLOT, Settings, SourceKind,
@@ -20,7 +17,6 @@ use crate::engine::checks;
 use crate::engine::dedupe::Corpus;
 use crate::engine::material;
 use crate::engine::mix;
-use crate::engine::reviewer;
 use crate::engine::verify;
 use crate::model::{Labelled, Lane, ModelClient, Purpose};
 use crate::privacy;
@@ -122,7 +118,7 @@ pub async fn next_slot(
     now: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, StoreError> {
     let posts = &settings.posts;
-    let per_day = gate::current(store, posts).await?.per_day(posts);
+    let per_day = posts.interim_per_day;
     let busy = store
         .autopilot_busy_times(handle.clone(), now - TimeDelta::days(2))
         .await?;
@@ -318,8 +314,7 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     {
         return Ok(Tick::Idle("five drafts are waiting for you"));
     }
-    let gate = gate::current(ctx.store, settings).await?;
-    let per_day = gate.per_day(settings);
+    let per_day = settings.interim_per_day;
     let (slot, project_slot) = class_slots(ctx, now, per_day).await?;
     if slot.is_none() && project_slot.is_none() {
         return Ok(Tick::Idle(match settings.press {
@@ -370,19 +365,6 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     if ready.is_empty() {
         return Ok(Tick::Idle("no draft clears the checks"));
     }
-    if gate.mode == Mode::Full {
-        // The reviewer chooses among the drafts that passed, or says none is good enough.
-        let passing: Vec<PostCandidate> = ready.iter().map(|(draft, ..)| draft.clone()).collect();
-        match review_step(ctx, &passing).await? {
-            Some((chosen, why)) => {
-                ready.retain(|(draft, ..)| draft.id == chosen);
-                for (_, _, found, _) in &mut ready {
-                    found.push(Check::new("reviewer", true, why.clone()));
-                }
-            }
-            None => return Ok(Tick::Idle("the reviewer passed none of the waiting drafts")),
-        }
-    }
     for (candidate, kind, found, slot) in ready.into_iter().take(EXPENSIVE_PER_PASS) {
         let trace_id = format!("draft:{}", candidate.id);
         let done = trace::scope(
@@ -396,87 +378,6 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         }
     }
     Ok(Tick::Idle("the model checks stopped every draft"))
-}
-
-/// The reviewer's choice among the drafts that passed, as a Review step on the drafts'
-/// timelines. Its model calls are recorded under the newest draft it has not judged yet; each
-/// draft judged in this pass gets the step with its own standing, and so does the one chosen.
-/// `None` when it chose none or could not run.
-async fn review_step(
-    ctx: &Ctx<'_>,
-    passing: &[PostCandidate],
-) -> Result<Option<(DraftId, String)>, StoreError> {
-    let started = Utc::now();
-    // Only a draft without a standing costs model calls; the step for them opens under the first.
-    let lead = passing.iter().find(|draft| draft.reviewer.is_none());
-    let (lead_step, picked) = match lead {
-        Some(lead) => {
-            trace::scope(ctx.store, format!("draft:{}", lead.id), async {
-                let step = trace::begin(Kind::Review).await;
-                (
-                    Some(step),
-                    reviewer::pick(ctx.model, ctx.store, passing).await,
-                )
-            })
-            .await
-        }
-        None => (None, reviewer::pick(ctx.model, ctx.store, passing).await),
-    };
-    let mut lead_step = lead_step;
-    let chosen = match picked {
-        Ok(chosen) => chosen,
-        Err(error) => {
-            tracing::warn!(%error, "autopilot's reviewer could not run");
-            if let Some(step) = lead_step {
-                step.end(
-                    State::Failed,
-                    format!("The reviewer could not run: {error}"),
-                    None,
-                    vec![],
-                )
-                .await;
-            }
-            return Ok(None);
-        }
-    };
-    for draft in passing {
-        let is_lead = lead.is_some_and(|lead| lead.id == draft.id);
-        let was_chosen = chosen.as_ref().is_some_and(|(id, _)| *id == draft.id);
-        // The standing it was given now, or the one it kept from an earlier pass.
-        let standing = ctx.store.autopilot_candidate(draft.id).await?.reviewer;
-        let fresh = standing
-            .as_ref()
-            .is_some_and(|standing| standing.judged_at >= started);
-        if !(is_lead || was_chosen || fresh) {
-            continue;
-        }
-        let (state, summary) = match (&chosen, &standing) {
-            (Some((_, why)), _) if was_chosen => (State::Ok, format!("Chosen to go out. {why}")),
-            (_, Some(standing)) => (
-                State::Failed,
-                format!("Not chosen. {}", reviewer::why(standing)),
-            ),
-            (_, None) => (
-                State::Skipped,
-                "Not compared: too few drafts you decided on to compare it with".to_owned(),
-            ),
-        };
-        let lines = standing
-            .iter()
-            .flat_map(|standing| standing.lines.iter())
-            .map(|line| Line::new(None, "standing", line.clone()))
-            .collect();
-        let step = if is_lead { lead_step.take() } else { None };
-        trace::scope(ctx.store, format!("draft:{}", draft.id), async {
-            let step = match step {
-                Some(step) => step,
-                None => trace::begin(Kind::Review).await,
-            };
-            step.end(state, summary, None, lines).await;
-        })
-        .await;
-    }
-    Ok(chosen)
 }
 
 /// The checks as one step: "9 of 9 passed", or the first that failed.
@@ -1398,46 +1299,6 @@ mod pass_tests {
         assert!(matches!(setup.tick().await, Tick::Scheduled { .. }));
     }
 
-    async fn trusted_reviewer(store: &Store, standing: f64) {
-        store
-            .save_reviewer_run(crate::store::NewReviewerRun {
-                judge: "judge route".into(),
-                pairs: 40,
-                correct: 31,
-                bar: 0.7,
-                trusted: true,
-                detail: json!({}),
-                summary: "Reviewer right on 31 of 40".into(),
-            })
-            .await
-            .unwrap();
-        store
-            .save_standing(
-                DraftId(1),
-                crate::store::Standing {
-                    score: standing,
-                    beat: 3,
-                    of: 4,
-                    lines: vec!["beat 3 of 3 drafts you turned down".into()],
-                    judged_at: Utc::now(),
-                },
-            )
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_trusted_reviewer_keeps_back_a_draft_under_its_pass_mark() {
-        let setup = Setup::new(TEXT).await;
-        trusted_reviewer(&setup.store, 0.3).await;
-        assert!(matches!(
-            setup.tick().await,
-            Tick::Idle("the reviewer passed none of the waiting drafts")
-        ));
-        assert!(setup.fake.requests.lock().unwrap().is_empty());
-        assert!(setup.model.seen.lock().unwrap().is_empty());
-    }
-
     #[tokio::test]
     async fn the_post_press_posts_at_once_and_is_looked_for_after() {
         let mut setup = Setup::new(TEXT).await;
@@ -1513,29 +1374,6 @@ mod pass_tests {
         .await;
         assert!(matches!(refused, Err(ActError::Refused(_))));
         assert_eq!(setup.fake.requests.lock().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_trusted_reviewer_chooses_the_draft_and_says_why_in_the_log() {
-        let setup = Setup::new(TEXT).await;
-        trusted_reviewer(&setup.store, 0.75).await;
-        assert!(matches!(setup.tick().await, Tick::Scheduled { .. }));
-        let rows = setup.store.autopilot_scheduled_list().await.unwrap();
-        let reviewer = rows[0]
-            .checks
-            .iter()
-            .find(|check| check.name == "reviewer")
-            .unwrap();
-        assert!(reviewer.detail.starts_with("The reviewer put it above "));
-        assert!(
-            reviewer
-                .detail
-                .contains("beat 3 of 3 drafts you turned down")
-        );
-        // The reviewer's choice is a step on the draft's timeline, before its checks.
-        let steps = setup.store.steps_of(vec!["draft:1".into()]).await.unwrap();
-        assert_eq!(steps[0].kind, "review");
-        assert!(steps[0].summary.starts_with("Chosen to go out."));
     }
 
     #[tokio::test]
