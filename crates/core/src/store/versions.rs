@@ -20,6 +20,12 @@ pub struct StoryPlan {
     pub number: String,
     /// Which picture goes with it and what it proves, or why none does.
     pub picture: String,
+    /// What the project is, in plain words, when this was its first post and had to introduce it.
+    #[serde(default)]
+    pub intro: String,
+    /// `account` (the account's own intro), `project` (a project's first post) or `normal`.
+    #[serde(default)]
+    pub mode: String,
 }
 
 /// How a version stood after the checks, the bar and the strict editor.
@@ -97,6 +103,8 @@ pub struct StoryVersion {
     pub picture_why: String,
     /// The file found for it, when it needs one.
     pub picture: Option<String>,
+    /// Which retry wrote it; 0 is the first writing.
+    pub retry: u32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -111,7 +119,7 @@ pub struct Carried {
 
 const VERSION_SELECT: &str = "SELECT id, story_id, round, slot, angle, format, text, written, why,
         score, scores, verdict, reason, chosen_by, edited, created_at, updated_at,
-        needs_picture, picture_why, picture
+        needs_picture, picture_why, picture, retry
      FROM story_versions";
 
 fn version_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoryVersion> {
@@ -137,20 +145,21 @@ fn version_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoryVersion> {
         needs_picture: row.get(17)?,
         picture_why: row.get(18)?,
         picture: row.get(19)?,
+        retry: row.get(20)?,
     })
 }
 
 /// The versions of a story, oldest round first.
 pub(super) fn versions_of(conn: &Connection, story_id: i64) -> rusqlite::Result<Vec<StoryVersion>> {
     let mut statement = conn.prepare_cached(&format!(
-        "{VERSION_SELECT} WHERE story_id = ?1 ORDER BY round, slot, id"
+        "{VERSION_SELECT} WHERE story_id = ?1 ORDER BY retry, round, slot, id"
     ))?;
     statement.query_map([story_id], version_from_row)?.collect()
 }
 
 pub(super) fn plan_of(conn: &Connection, story_id: i64) -> rusqlite::Result<Option<StoryPlan>> {
     conn.query_row(
-        "SELECT changed, why_care, number, picture FROM story_plans WHERE story_id = ?1",
+        "SELECT changed, why_care, number, picture, intro, mode FROM story_plans WHERE story_id = ?1",
         [story_id],
         |row| {
             Ok(StoryPlan {
@@ -158,6 +167,8 @@ pub(super) fn plan_of(conn: &Connection, story_id: i64) -> rusqlite::Result<Opti
                 why_care: row.get(1)?,
                 number: row.get(2)?,
                 picture: row.get(3)?,
+                intro: row.get(4)?,
+                mode: row.get(5)?,
             })
         },
     )
@@ -175,7 +186,7 @@ fn version_row(conn: &Connection, id: i64) -> Result<StoryVersion, StoreError> {
 }
 
 /// The story's drafts he can still decide on.
-fn open_drafts(conn: &Connection, story_id: i64) -> rusqlite::Result<Vec<i64>> {
+pub(super) fn open_drafts(conn: &Connection, story_id: i64) -> rusqlite::Result<Vec<i64>> {
     let mut statement = conn.prepare_cached(
         "SELECT id FROM drafts WHERE story_id = ?1 AND status IN ('proposed', 'approved')
          AND expired_at IS NULL ORDER BY id",
@@ -184,7 +195,7 @@ fn open_drafts(conn: &Connection, story_id: i64) -> rusqlite::Result<Vec<i64>> {
 }
 
 /// Refuses a change to a story whose post is already on its way to X or on it.
-fn require_not_out(conn: &Connection, story_id: i64) -> Result<(), StoreError> {
+pub(super) fn require_not_out(conn: &Connection, story_id: i64) -> Result<(), StoreError> {
     let out: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM drafts WHERE story_id = ?1 AND status = 'posted')
              OR EXISTS (SELECT 1 FROM autopilot_log WHERE story_id = ?1 AND channel = 'posts'
@@ -303,17 +314,25 @@ impl Store {
     pub async fn save_story_plan(&self, story_id: i64, plan: StoryPlan) -> Result<(), StoreError> {
         self.call(move |conn| {
             conn.execute(
-                "INSERT INTO story_plans (story_id, changed, why_care, number, picture, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO story_plans (story_id, changed, why_care, number, picture, created_at,
+                                          intro, mode)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (story_id) DO UPDATE SET changed = ?2, why_care = ?3, number = ?4,
-                                                      picture = ?5, created_at = ?6",
+                                                      picture = ?5, created_at = ?6, intro = ?7,
+                                                      mode = ?8",
                 params![
                     story_id,
                     plan.changed,
                     plan.why_care,
                     plan.number,
                     plan.picture,
-                    Utc::now()
+                    Utc::now(),
+                    plan.intro,
+                    if plan.mode.is_empty() {
+                        "normal"
+                    } else {
+                        plan.mode.as_str()
+                    }
                 ],
             )?;
             Ok(())
@@ -332,6 +351,18 @@ impl Store {
         round: u32,
         versions: Vec<NewVersion>,
     ) -> Result<Vec<i64>, StoreError> {
+        self.save_retry_versions(story_id, (0, round), versions)
+            .await
+    }
+
+    /// Stores the versions one write round of a retry made. `(retry, round)`: retry 0 is the
+    /// first writing.
+    pub async fn save_retry_versions(
+        &self,
+        story_id: i64,
+        (retry, round): (u32, u32),
+        versions: Vec<NewVersion>,
+    ) -> Result<Vec<i64>, StoreError> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
             let now = Utc::now();
@@ -344,9 +375,9 @@ impl Store {
                 tx.execute(
                     "INSERT INTO story_versions (story_id, round, slot, angle, format, text,
                          written, why, score, scores, verdict, reason, created_at, updated_at,
-                         needs_picture, picture_why, picture)
+                         needs_picture, picture_why, picture, retry)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13,
-                             ?14, ?15)",
+                             ?14, ?15, ?16)",
                     params![
                         story_id,
                         round,
@@ -363,6 +394,7 @@ impl Store {
                         version.picture.needed,
                         version.picture.why,
                         version.picture.path,
+                        retry,
                     ],
                 )?;
                 ids.push(tx.last_insert_rowid());
@@ -433,7 +465,24 @@ impl Store {
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 let version = version_row(&tx, id)?;
+                // A choice other than the editor's pick teaches the learner what he prefers.
+                let picked: Option<String> = tx
+                    .query_row(
+                        "SELECT text FROM story_versions
+                         WHERE story_id = ?1 AND verdict = 'picked' AND id != ?2 LIMIT 1",
+                        params![version.story_id, id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
                 let carried = carry(&tx, &version)?;
+                if let Some(picked) = picked {
+                    super::retries::record_signal(
+                        &tx,
+                        version.story_id,
+                        "prefer",
+                        (&picked, &version.text),
+                    )?;
+                }
                 tx.commit()?;
                 Ok(carried)
             })
@@ -457,6 +506,12 @@ impl Store {
                 return Ok(());
             }
             let now = Utc::now();
+            super::retries::record_signal(
+                &tx,
+                version.story_id,
+                "edit",
+                (version.text.trim(), text.trim()),
+            )?;
             if version.chosen_by.is_some() {
                 require_not_out(&tx, version.story_id)?;
                 tx.execute(
@@ -730,5 +785,75 @@ mod tests {
             db.edit_version(ids[0], "something else".into()).await,
             Err(StoreError::Invalid(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn his_edit_of_a_version_is_kept_as_a_correction_for_the_learner() {
+        let db = Store::open_in_memory().unwrap();
+        let story_id = story(&db).await;
+        let ids = db
+            .save_versions(
+                story_id,
+                1,
+                vec![new(
+                    "asterick's prompt is 1,155 tokens now",
+                    9.0,
+                    VersionVerdict::Cleared,
+                )],
+            )
+            .await
+            .unwrap();
+        assert_eq!(db.recent_corrections(4).await.unwrap().len(), 0);
+        db.edit_version(ids[0], "asterick's prompt is down to 1,155 tokens".into())
+            .await
+            .unwrap();
+        // Saving the same words again changes nothing and teaches nothing.
+        db.edit_version(ids[0], "asterick's prompt is down to 1,155 tokens".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            db.recent_corrections(4).await.unwrap(),
+            [
+                "he changed \"asterick's prompt is 1,155 tokens now\" to \"asterick's prompt is down to 1,155 tokens\""
+            ]
+        );
+        // It is also a scoped line the writer reads on later posts.
+        let learned = db.learned_prompt("original", "").await.unwrap();
+        assert!(learned.text.contains("he reworded"), "{}", learned.text);
+    }
+
+    #[tokio::test]
+    async fn choosing_another_than_the_editors_pick_is_kept_as_a_preference() {
+        let db = Store::open_in_memory().unwrap();
+        let story_id = story(&db).await;
+        let ids = db
+            .save_versions(
+                story_id,
+                1,
+                vec![
+                    new(
+                        "cut asterick's prompt to 1,155 tokens",
+                        9.0,
+                        VersionVerdict::Picked,
+                    ),
+                    new(
+                        "asterick's prompt is 1,155 tokens now",
+                        8.6,
+                        VersionVerdict::Cleared,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        // Choosing the editor's own pick says nothing.
+        db.choose_version(ids[0]).await.unwrap();
+        assert_eq!(db.recent_corrections(4).await.unwrap().len(), 0);
+        db.choose_version(ids[1]).await.unwrap();
+        assert_eq!(
+            db.recent_corrections(4).await.unwrap(),
+            [
+                "he preferred \"asterick's prompt is 1,155 tokens now\" over \"cut asterick's prompt to 1,155 tokens\""
+            ]
+        );
     }
 }

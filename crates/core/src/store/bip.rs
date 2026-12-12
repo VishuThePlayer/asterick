@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::params;
 use serde::Serialize;
 
+use super::retries::{ScheduledOnX, StoryRetry, retries_and_stage};
 use super::versions::{plan_of, versions_of};
 use super::{DraftId, MediaFile, Store, StoreError, StoryPlan, StoryVersion};
 
@@ -71,6 +72,12 @@ pub struct BipStory {
     pub plan: Option<StoryPlan>,
     /// Every version written, oldest round first.
     pub versions: Vec<StoryVersion>,
+    /// The times he asked for it again, with his reasons.
+    pub retries: Vec<StoryRetry>,
+    /// The post X still holds scheduled for this story, which a retry leaves alone.
+    pub scheduled_on_x: Option<ScheduledOnX>,
+    /// Why it cannot be retried, when it cannot.
+    pub retry_blocked: Option<String>,
 }
 
 /// What a project's posts came to.
@@ -177,6 +184,9 @@ impl Store {
                     drafts: Vec::new(),
                     plan: None,
                     versions: Vec::new(),
+                    retries: Vec::new(),
+                    scheduled_on_x: None,
+                    retry_blocked: Some("nothing was written to retry".to_owned()),
                 })
             })?;
             let mut stories = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -224,6 +234,10 @@ impl Store {
                     .collect::<rusqlite::Result<_>>()?;
                 story.plan = plan_of(conn, id)?;
                 story.versions = versions_of(conn, id)?;
+                let state = retries_and_stage(conn, id)?;
+                story.retries = state.retries;
+                story.scheduled_on_x = state.scheduled;
+                story.retry_blocked = state.blocked;
             }
             Ok(stories)
         })

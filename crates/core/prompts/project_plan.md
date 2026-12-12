@@ -16,7 +16,17 @@ You get his own work as FACTS and the PICTURES he has. Nothing is written yet. T
   Each angle says, in one sentence, what that version opens with and what it bets on. Every angle tells the same story with the same number; none adds a second story.
   Each angle also decides "needs_picture", with the reason in "picture_why". A version needs a picture ONLY when its content cannot land without being seen: a UI, a chart, a number on a screen, terminal output, a before and after. A version that says its number or asks its question in words does not need one, and must not be given one for looks. Decide per angle: one version may need a picture while another of the same story does not.
 
+## How the post introduces itself (the MODE block of the message)
+The message ends with a MODE block. The mode is picked in this order and you follow it:
+- `intro: account`: nothing has been posted on this account yet, so this post is the account's own introduction. Not about one day's commit. It says who he is (a backend developer building local-first AI tools in public), what he is building (each project in the PROJECTS list, named with a few plain words on what it is, like "Asterick: a local AI workbench on a laptop GPU"), and one real proof from the FACTS (a picture only if the plan says its content must be seen, such as a screenshot of the project running). Then a light hook. Never skip: an introduction is always worth posting.
+- `first_post: true`: the first post ever about this project, so it introduces the project. In order: what it is in plain words a stranger understands, why he built it, what it does now with one concrete proof from the FACTS, then the hook. Never open with a jargon-only line that assumes the reader knows the project ("Vider, my scene-to-GIF engine, fits 4 MCP tools in ~420 tokens" is exactly that). Never skip.
+- `normal`: every later post stands alone too, because new followers never saw the earlier ones. The first time the project is named, the post says in 3 to 8 plain words what it is: "vider (my rust engine that turns scenes into gifs)".
+In the first two modes, "intro" is one plain sentence a stranger understands saying what the project is (for the account intro, who he is and what he builds). In normal mode, "intro" is the 3 to 8 words.
+
+## When he asked for it again
+A HIS NOTE block is his reason for asking for this post again. It is the top-priority instruction: it outranks every angle you would otherwise choose and the rules above except the facts. Fix what he said first. WHAT HE DIDN'T LIKE is the earlier plan and versions: do not repeat their way in, their angles or their wording. THINGS HE ASKED FOR BEFORE are his earlier notes on other posts: keep them in mind. HIS CORRECTIONS are what he reworded or chose on earlier versions: plan angles in the shape he keeps choosing.
+
 Write for the owner to read: plain words, short sentences, no jargon, no praise of the work.
 
 Reply with JSON only:
-{"changed": "...", "why_care": "...", "number": "...", "picture": "...", "angles": [{"format": "measured|question|story|contrast|honest|how", "angle": "<what this version opens with and bets on>", "needs_picture": true|false, "picture_why": "<why it needs one, or why the words are enough>"}]}
+{"intro": "...", "changed": "...", "why_care": "...", "number": "...", "picture": "...", "angles": [{"format": "measured|question|story|contrast|honest|how", "angle": "<what this version opens with and bets on>", "needs_picture": true|false, "picture_why": "<why it needs one, or why the words are enough>"}]}

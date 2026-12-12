@@ -3,6 +3,8 @@
 //! or none. Every version is stored with its marks and the reasons given, so he can read them
 //! side by side and choose another before anything is posted.
 
+use std::fmt::Write as _;
+
 use super::{
     Editor, PROJECT_MIN_SCORE, PipelineError, Rejected, Report, Thought, Writing, ask_editor,
     improve, keep, material, review, voice, with_formats, write,
@@ -10,14 +12,19 @@ use super::{
 use crate::engine::checks;
 use crate::engine::dedupe::Corpus;
 use crate::engine::guidance::Guidance;
-use crate::engine::project::{self as craft, Brief, Plan, Planned, Take};
+use crate::engine::project::{
+    self as craft, ASKED_BEFORE, Ask, Brief, CORRECTIONS, Plan, Planned, PostMode, Take,
+};
 use crate::engine::review::{Review, Scores};
 use crate::engine::write::Version;
 use crate::model::ModelClient;
 use crate::privacy::{self, NeverMention};
 use crate::shiplog::{self, capture::Capture};
 use crate::skills::SkillLibrary;
-use crate::store::{Made, MediaFile, NewVersion, PictureCall, Store, StoryVersion, VersionVerdict};
+use crate::store::{
+    Made, MediaFile, NewVersion, PictureCall, Store, StoryPlan, StoryVersion, VersionVerdict,
+    XStage,
+};
 use crate::trace::{self, Kind, Line, State};
 
 /// Write rounds for a project story: the second is told why the first fell short.
@@ -31,6 +38,109 @@ const KEEP_HIS_TYPING: &str = "Keep his typing exactly as it is: the same capita
 /// projects. A remix borrows someone's format and a thread is long, so they keep their own path.
 pub(super) fn planned(made: &Made) -> bool {
     !matches!(made.kind.as_str(), "remix" | "thread")
+}
+
+/// A retry being run: his reason is the top-priority instruction.
+pub struct RetryRun {
+    pub id: i64,
+    pub round: u32,
+    pub reason: String,
+}
+
+/// The owned side of an [`Ask`].
+#[derive(Default)]
+pub(super) struct AskData {
+    mode: PostMode,
+    project: Option<String>,
+    projects: Vec<(String, String)>,
+    reason: Option<String>,
+    earlier: String,
+    before: Vec<String>,
+    corrections: Vec<String>,
+}
+
+impl AskData {
+    pub(super) fn ask(&self) -> Ask<'_> {
+        Ask {
+            mode: self.mode,
+            project: self.project.as_deref(),
+            projects: &self.projects,
+            reason: self.reason.as_deref(),
+            earlier: &self.earlier,
+            before: &self.before,
+            corrections: &self.corrections,
+        }
+    }
+}
+
+/// A story's earlier plan and versions, in the words he is shown as what he did not like.
+fn earlier_of(plan: Option<&StoryPlan>, versions: &[StoryVersion]) -> String {
+    const SHOWN: usize = 6;
+    const CHARS: usize = 400;
+    let latest = versions.iter().map(|version| version.retry).max();
+    let mut earlier = String::new();
+    if let Some(plan) = plan {
+        let _ = writeln!(
+            earlier,
+            "plan: {} | why a stranger cares: {} | number: {}",
+            plan.changed, plan.why_care, plan.number
+        );
+    }
+    for version in versions
+        .iter()
+        .filter(|version| Some(version.retry) == latest)
+        .take(SHOWN)
+    {
+        let text: String = version.text.chars().take(CHARS).collect();
+        let _ = writeln!(earlier, "- ({}) {text}", version.format);
+    }
+    earlier.trim_end().to_owned()
+}
+
+/// How a post must introduce itself, in this order: the account's intro while nothing has been
+/// posted, a project's first post, then every later post, which stands alone too.
+pub(super) async fn ask_data(
+    store: &Store,
+    made: Option<&Made>,
+    retry: Option<&RetryRun>,
+) -> Result<AskData, PipelineError> {
+    let mut data = AskData::default();
+    let Some((made, project)) = made
+        .filter(|made| planned(made))
+        .and_then(|made| Some((made, made.project.clone()?)))
+    else {
+        return Ok(data);
+    };
+    data.mode = if !store.account_introduced().await? {
+        PostMode::Account
+    } else if !store.project_introduced(&project).await? {
+        PostMode::Project
+    } else {
+        PostMode::Normal
+    };
+    if data.mode == PostMode::Account {
+        data.projects = store
+            .projects()
+            .await?
+            .into_iter()
+            .filter(|project| project.status == "active" && project.may_post)
+            .map(|project| (project.name, project.summary))
+            .collect();
+    }
+    data.project = Some(project);
+    data.before = store.recent_retry_reasons(ASKED_BEFORE + 1).await?;
+    data.corrections = store.recent_corrections(CORRECTIONS).await?;
+    if let Some(retry) = retry {
+        data.before.retain(|reason| *reason != retry.reason);
+        data.reason = Some(retry.reason.clone());
+        if let Some(story_id) = made.story_id {
+            let plan = store.retry_prior_plan(retry.id).await?;
+            let versions = store.story_versions(story_id).await?;
+            data.earlier = earlier_of(plan.as_ref(), &versions);
+        }
+    }
+    data.before.truncate(ASKED_BEFORE);
+    Ok(data)
 }
 
 /// Why the editor's pick was not kept after all.
@@ -168,7 +278,8 @@ fn check_one(version: &Version, writing: &Writing<'_>) -> Result<(), String> {
     if let Some(reason) = privacy::violation(&version.text, writing.never) {
         return Err(reason);
     }
-    craft::humanized(&version.text)
+    craft::humanized(&version.text)?;
+    craft::introduced(&version.text, &writing.ask)
 }
 
 /// Thinks the post through, as a step on the story's timeline.
@@ -183,7 +294,7 @@ async fn plan_step(
         .map(|file| format!("{}: {}", file.kind, file.why))
         .collect();
     let step = trace::begin(Kind::Writer).await;
-    match craft::plan(model, writing.source, &pictures).await {
+    match craft::plan(model, writing.source, &pictures, &writing.ask).await {
         Ok(Planned::Skip(reason)) => {
             step.end(
                 State::Skipped,
@@ -319,6 +430,7 @@ async fn write_round(
         learned: writing.learned,
         feedback,
         guidance: writing.guidance,
+        ask: writing.ask,
     };
     let step = trace::begin(Kind::Writer).await;
     let written = match craft::write_versions(model, writing.source, plan, &brief).await {
@@ -585,6 +697,12 @@ async fn write(
     report: &mut Report,
 ) -> Result<Option<String>, PipelineError> {
     let story_id = report.story_id;
+    if writing.ask.mode == PostMode::Account && store.account_intro_pending(story_id).await? {
+        return Ok(Some(
+            "it waits: the account's intro post has not gone out yet, and no project post goes first"
+                .to_owned(),
+        ));
+    }
     let plan = match plan_step(model, writing, made).await? {
         Planned::Skip(reason) => return Ok(Some(reason)),
         Planned::Plan(plan) => plan,
@@ -592,6 +710,9 @@ async fn write(
     store
         .save_story_plan(story_id, plan.summary.clone())
         .await?;
+    if let Some((retry, _)) = writing.retry {
+        store.save_retry_plan(retry, plan.summary.clone()).await?;
+    }
     report.angle = Some(plan.summary.changed.clone());
     let mut pictures = Pictures {
         store,
@@ -609,9 +730,9 @@ async fn write(
         let shared = (&mut *report, &mut pictures);
         let entries = write_round(model, writing, &plan, &feedback, shared).await?;
         let ids = store
-            .save_versions(
+            .save_retry_versions(
                 story_id,
-                number,
+                (writing.retry.map_or(0, |(_, round)| round), number),
                 entries.iter().map(Entry::stored).collect(),
             )
             .await?;
@@ -637,7 +758,16 @@ async fn write(
             .collect();
         let picture = pictures_said(&round);
         let source = writing.source;
-        let asked = ask_editor(model, store, story_id, source, &texts, Some(&picture)).await?;
+        let editor_note = writing.ask.editor_note();
+        let asked = ask_editor(
+            model,
+            store,
+            story_id,
+            source,
+            &texts,
+            (Some(&picture), &editor_note),
+        )
+        .await?;
         let why = match asked {
             Ok(chosen) => {
                 if settle(model, store, corpus, writing, &round, chosen, report).await? {
@@ -654,6 +784,59 @@ async fn write(
         note = Some(why);
     }
     Ok(note)
+}
+
+/// Writes the story again with his reason first: the plan and every version, through the same
+/// checks, editor and bar. A waiting or held draft is replaced by the new pick. A post already
+/// scheduled on X is left alone: the new pick is held, and the retry says which one is still
+/// there.
+///
+/// # Errors
+/// The retry is not there, the story cannot be written, or the model could not answer.
+pub async fn retry_story(
+    model: &dyn ModelClient,
+    http: &reqwest::Client,
+    store: &Store,
+    skills: &SkillLibrary,
+    retry_id: i64,
+) -> Result<super::Report, PipelineError> {
+    let retry = store.story_retry(retry_id).await?;
+    let story_id = retry.story_id;
+    let run = RetryRun {
+        id: retry.id,
+        round: retry.round,
+        reason: retry.reason,
+    };
+    let old = store.open_story_drafts(story_id).await?;
+    let stage = store.story_stage(story_id).await?;
+    let result = super::run(model, http, store, skills, story_id, Some(&run)).await;
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => {
+            store
+                .finish_retry(retry_id, Some(error.to_string()), None)
+                .await?;
+            return Err(error);
+        }
+    };
+    let mut held = None;
+    if !report.drafts.is_empty() {
+        match stage {
+            XStage::Open => store.replace_drafts(old).await?,
+            XStage::Scheduled(on_x) => {
+                // X is not touched: the old post stays scheduled there, and this one waits.
+                for draft in &report.drafts {
+                    store.hold_draft(*draft, true).await?;
+                }
+                held = Some(on_x);
+            }
+            XStage::Out => {}
+        }
+    }
+    store
+        .finish_retry(retry_id, report.skipped.clone(), held)
+        .await?;
+    Ok(report)
 }
 
 /// The reviewer's marks for one version on its own, and why it falls short when it does.
@@ -713,6 +896,15 @@ async fn rewrite(
         .await?;
     let never = store.never_mention().await?;
     let summary = store.story_plan(story_id).await?.unwrap_or_default();
+    let made = store.made_for_story(story_id).await?;
+    let retries = store.story_retries(story_id).await?;
+    let project = made.and_then(|made| made.project);
+    let asked = AskData {
+        mode: PostMode::parse(&summary.mode),
+        project,
+        reason: retries.last().map(|retry| retry.reason.clone()),
+        ..AskData::default()
+    };
     let plan = Plan {
         summary,
         angles: vec![craft::Angle {
@@ -725,7 +917,7 @@ async fn rewrite(
     let siblings = store.story_versions(story_id).await?;
     let others: Vec<String> = siblings
         .iter()
-        .filter(|version| version.round == old.round)
+        .filter(|version| version.round == old.round && version.retry == old.retry)
         .map(|version| version.text.clone())
         .collect();
     let feedback = if old.reason.is_empty() {
@@ -738,9 +930,17 @@ async fn rewrite(
         learned: &learned,
         feedback: &feedback,
         guidance: &guidance,
+        ask: asked.ask(),
     };
     let take = again_step(model, &source, &plan, &others, &brief).await?;
-    let mut new = judged_alone(model, (&source, &guidance, &never), take, &others).await?;
+    let mut new = judged_alone(
+        model,
+        (&source, &guidance, &never),
+        &asked.ask(),
+        take,
+        &others,
+    )
+    .await?;
     // The same call on a picture as the version it replaces, and the same file.
     new.picture.path.clone_from(&old.picture);
     if new.picture.needed && new.picture.path.is_none() && new.verdict != VersionVerdict::Failed {
@@ -782,6 +982,7 @@ async fn again_step(
 async fn judged_alone(
     model: &dyn ModelClient,
     (source, guidance, never): (&str, &Guidance, &NeverMention),
+    ask: &Ask<'_>,
     take: Take,
     others: &[String],
 ) -> Result<NewVersion, PipelineError> {
@@ -796,7 +997,8 @@ async fn judged_alone(
     .map_err(|reason| reason.to_string())
     .and_then(|()| checks::check_subject(text).map_err(|reason| reason.to_string()))
     .and_then(|()| privacy::violation(text, never).map_or(Ok(()), Err))
-    .and_then(|()| craft::humanized(text));
+    .and_then(|()| craft::humanized(text))
+    .and_then(|()| craft::introduced(text, ask));
     let copy = others
         .iter()
         .any(|other| craft::alike(other, text))
@@ -849,11 +1051,23 @@ mod tests {
     use crate::shiplog::capture::Capture;
     use crate::store::NewMade;
 
-    const MEASURED: &str = "Cut Asterick's system prompt from 4,000 to 1,155 tokens\n\ndrafts on my local model went from 40 s to 12 s";
+    const MEASURED: &str = "Cut the system prompt in Asterick (my local AI app) from 4,000 to 1,155 tokens\n\ndrafts on my local model went from 40 s to 12 s";
+    /// The same story told without saying what Asterick is.
+    const BARE: &str = "Cut Asterick's system prompt from 4,000 to 1,155 tokens\n\ndrafts on my local model went from 40 s to 12 s";
     const QUESTION: &str = "Asterick, my local AI app, waited 40 s on every draft. the system prompt was 4,000 tokens\n\nwhat do you guys keep in yours?";
     const HYPE: &str = "Huge day for Asterick, the system prompt is 1,155 tokens now";
-    const AGAIN: &str =
-        "Asterick drafts in 12 s now. the fix was deleting text from a 4,000 token system prompt";
+    const AGAIN: &str = "Asterick (my local AI app) drafts in 12 s now. the fix was deleting text from a 4,000 token system prompt";
+    const ACCOUNT: [&str; 3] = [
+        "I'm a backend dev building local-first ai tools in public\n\nasterick (my local AI workbench) drafts my posts on a laptop gpu, a draft went from 40 s to 12 s\nportfolio (my personal site) is the small one\n\nwhat are you building locally?",
+        "Backend dev here, building in public\n\nasterick (my local AI workbench) is the one i work on. portfolio (my personal site) is the other\n\nasterick drafts took 40 s once, not sure which to write about",
+        "Who am i? a backend dev who builds local-first ai tools\n\nasterick (my local AI workbench) and portfolio (my personal site) are what i am building right now\n\nthe one proof so far is 12 s per draft",
+    ];
+    /// What the writer gives when he asked for the story again.
+    const RETRIED: [&str; 3] = [
+        "Asterick (my local AI workbench) used to wait 40 s on every draft\n\nnow it takes 12 s after cutting the system prompt from 4,000 to 1,155 tokens",
+        "Anyone running a local model knows the wait. Asterick (my local AI workbench) read 4,000 tokens of system prompt before every draft, now it reads 1,155\n\nwhat do you keep in yours?",
+        "Still not sure why the system prompt in Asterick (my local AI workbench) was so big\n\ncutting it to 1,155 tokens was the whole fix",
+    ];
 
     // A fresh store asks for a capital first letter until his own posts say otherwise, so these
     // start with one; the rest is typed the way he types.
@@ -867,6 +1081,12 @@ mod tests {
         plans: AtomicUsize,
         writes: AtomicUsize,
         edits: AtomicUsize,
+        /// Write the account's introduction.
+        account: bool,
+        /// Leave what the project is out of the first version.
+        bare: bool,
+        /// Every prompt asked: the system prompt and the message.
+        prompts: std::sync::Mutex<Vec<(String, String)>>,
     }
 
     impl Script {
@@ -877,7 +1097,20 @@ mod tests {
                 plans: AtomicUsize::new(0),
                 writes: AtomicUsize::new(0),
                 edits: AtomicUsize::new(0),
+                account: false,
+                bare: false,
+                prompts: std::sync::Mutex::default(),
             }
+        }
+
+        /// The messages sent to the model whose system prompt starts with `system`.
+        fn asked(&self, system: &str) -> Vec<String> {
+            let prompts = self.prompts.lock().unwrap();
+            prompts
+                .iter()
+                .filter(|(one, _)| one.starts_with(system))
+                .map(|(_, asked)| asked.clone())
+                .collect()
         }
 
         fn post(angle: usize, format: &str, text: &str) -> Value {
@@ -892,6 +1125,10 @@ mod tests {
         async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
             let system = request.messages[0].text();
             let asked = request.messages[1].text();
+            self.prompts
+                .lock()
+                .unwrap()
+                .push((system.to_string(), asked.to_string()));
             let reply = if system.starts_with("You plan one X post") {
                 self.plans.fetch_add(1, Ordering::SeqCst);
                 json!({
@@ -911,9 +1148,19 @@ mod tests {
                 self.writes.fetch_add(1, Ordering::SeqCst);
                 if asked.contains("Write ONE new version") {
                     json!({"reasoning": "", "posts": [Self::post(0, "story", AGAIN)]})
+                } else if self.account {
+                    json!({"reasoning": "Three ways in.",
+                           "posts": [Self::post(0, "measured", ACCOUNT[0]),
+                                     Self::post(1, "question", ACCOUNT[1]),
+                                     Self::post(2, "story", ACCOUNT[2])]})
+                } else if asked.contains("HIS NOTE") {
+                    json!({"reasoning": "Fixed what he said.",
+                           "posts": [Self::post(0, "measured", RETRIED[0]),
+                                     Self::post(1, "question", RETRIED[1]),
+                                     Self::post(2, "story", RETRIED[2])]})
                 } else {
                     json!({"reasoning": "The first leads with the number, the second asks.",
-                           "posts": [Self::post(0, "measured", MEASURED),
+                           "posts": [Self::post(0, "measured", if self.bare { BARE } else { MEASURED }),
                                      Self::post(1, "question", QUESTION),
                                      Self::post(2, "story", HYPE)]})
                 }
@@ -983,7 +1230,49 @@ mod tests {
             .unwrap()
     }
 
+    /// A story of `project` that went out. `account` makes it the account's introduction.
+    async fn posted(store: &Store, key: &str, project: &str, account: bool) {
+        let story_id = store
+            .record_made(NewMade {
+                kind: "shiplog",
+                key: key.into(),
+                title: format!("{project}: an earlier post"),
+                brief: "Write it as him.".into(),
+                facts: vec!["Shipped something".into()],
+                not_before: None,
+                source_post_id: None,
+                media: Vec::new(),
+                project: Some(project.into()),
+                thinking: String::new(),
+            })
+            .await
+            .unwrap();
+        let mode = if account { "account" } else { "normal" };
+        store
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO drafts (text, hook_type, status, created_at, story_id)
+                     VALUES ('an earlier post', 'measured', 'posted', ?1, ?2)",
+                    rusqlite::params![chrono::Utc::now(), story_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO story_plans (story_id, created_at, mode) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![story_id, chrono::Utc::now(), mode],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The account and Asterick have both been introduced, so a new post stands alone.
+    async fn introduced(store: &Store) {
+        posted(store, "shiplog:2026-11-01", "Asterick", true).await;
+        posted(store, "shiplog:2026-11-02", "Asterick", false).await;
+    }
+
     async fn drafted(store: &Store, model: &Script) -> (i64, Report) {
+        introduced(store).await;
         let story_id = project_story(store).await;
         let skills = SkillLibrary::empty();
         let report = draft_story(model, &reqwest::Client::new(), store, &skills, story_id)
@@ -1091,6 +1380,7 @@ mod tests {
     async fn a_text_only_post_passes_without_a_picture_and_one_that_needs_it_is_dropped_alone() {
         // No file in his clone, no proof picture, and no Comma hook in a test: nothing to show.
         let store = Store::open_in_memory().unwrap();
+        introduced(&store).await;
         let story_id = story_with(&store, Vec::new()).await;
         let model = Script::picking(Some(0));
         let skills = SkillLibrary::empty();
@@ -1243,5 +1533,292 @@ mod tests {
         assert_eq!(open.len(), 1);
         assert_ne!(open[0].id, report.drafts[0]);
         assert!(open[0].held, "a version that did not clear waits for him");
+    }
+
+    #[tokio::test]
+    async fn with_nothing_posted_the_next_story_is_the_account_intro_and_a_project_intro_waits() {
+        let store = Store::open_in_memory().unwrap();
+        let model = Script {
+            account: true,
+            ..Script::picking(Some(0))
+        };
+        let story_id = project_story(&store).await;
+        let skills = SkillLibrary::empty();
+        let http = reqwest::Client::new();
+        let report = draft_story(&model, &http, &store, &skills, story_id)
+            .await
+            .unwrap();
+
+        // The plan was told it is the account's introduction, with the projects he builds.
+        let plan_asked = &model.asked("You plan one X post")[0];
+        assert!(plan_asked.contains("MODE: intro: account"), "{plan_asked}");
+        assert!(plan_asked.contains("- Portfolio:"), "{plan_asked}");
+        assert!(model.asked("You plan one X post")[0].len() > 100);
+        let plan = store.story_plan(story_id).await.unwrap().unwrap();
+        assert_eq!(plan.mode, "account");
+        assert_eq!(report.drafts.len(), 1, "{:?}", report.rejected);
+        let draft = store.draft(report.drafts[0]).await.unwrap();
+        assert_eq!(draft.text, ACCOUNT[0]);
+        let editor_asked = &model.asked("You are the strict final editor")[0];
+        assert!(
+            editor_asked.contains("account's introduction"),
+            "{editor_asked}"
+        );
+
+        // The card says so.
+        let shown = store
+            .bip_stories(chrono::Utc::now() - chrono::TimeDelta::days(1), 5)
+            .await
+            .unwrap();
+        assert_eq!(shown[0].plan.as_ref().unwrap().mode, "account");
+
+        // Another project's story waits: the account intro has not gone out yet.
+        let second = story_with_key(&store, "shiplog:2026-12-13").await;
+        let waits = draft_story(&model, &http, &store, &skills, second)
+            .await
+            .unwrap();
+        assert_eq!(waits.drafts.len(), 0);
+        assert!(waits.skipped.unwrap().contains("waits"));
+        assert_eq!(
+            model.plans.load(Ordering::SeqCst),
+            1,
+            "it was not even planned"
+        );
+
+        // Once the intro is posted, the next story is the project's own intro.
+        let posted_draft = report.drafts[0].0;
+        store
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE drafts SET status = 'posted' WHERE id = ?1",
+                    [posted_draft],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let second_model = Script::picking(Some(0));
+        let intro = draft_story(&second_model, &http, &store, &skills, second)
+            .await
+            .unwrap();
+        let asked = &second_model.asked("You plan one X post")[0];
+        assert!(asked.contains("first_post: true"), "{asked}");
+        assert_eq!(
+            store.story_plan(second).await.unwrap().unwrap().mode,
+            "project"
+        );
+        assert_eq!(intro.drafts.len(), 1, "{:?}", intro.rejected);
+        let editor_asked = &second_model.asked("You are the strict final editor")[0];
+        assert!(
+            editor_asked.contains("FIRST POST about Asterick"),
+            "{editor_asked}"
+        );
+        // Posting the account intro did not count as a post about Asterick.
+        assert!(!store.project_introduced("Asterick").await.unwrap());
+    }
+
+    async fn story_with_key(store: &Store, key: &str) -> i64 {
+        store
+            .record_made(NewMade {
+                kind: "shiplog",
+                key: key.into(),
+                title: "Asterick: cut the system prompt".into(),
+                brief: "Write it as him.".into(),
+                facts: vec![
+                    "Shipped: cut the system prompt from 4,000 to 1,155 tokens".into(),
+                    "Drafts on the local model went from 40 s to 12 s".into(),
+                ],
+                not_before: None,
+                source_post_id: None,
+                media: Vec::new(),
+                project: Some("Asterick".into()),
+                thinking: String::new(),
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_later_post_that_skips_what_the_project_is_fails_and_the_editor_is_told() {
+        let store = Store::open_in_memory().unwrap();
+        let model = Script {
+            bare: true,
+            ..Script::picking(Some(0))
+        };
+        let (story_id, report) = drafted(&store, &model).await;
+        assert!(model.asked("You plan one X post")[0].contains("MODE: normal"));
+        let versions = store.story_versions(story_id).await.unwrap();
+        assert_eq!(versions[0].verdict, "failed");
+        assert!(
+            versions[0].reason.contains("without saying what it is"),
+            "{}",
+            versions[0].reason
+        );
+        assert_eq!(report.drafts.len(), 1);
+        let editor_asked = &model.asked("You are the strict final editor")[0];
+        assert!(editor_asked.contains("stands alone"), "{editor_asked}");
+        assert!(editor_asked.contains("Reject any candidate that names Asterick"));
+    }
+
+    #[tokio::test]
+    async fn a_retry_passes_his_reason_into_the_plan_and_the_writer_and_replaces_the_draft() {
+        let store = Store::open_in_memory().unwrap();
+        let model = Script::picking(Some(1));
+        let (story_id, report) = drafted(&store, &model).await;
+        let old_draft = report.drafts[0];
+        let versions = store.story_versions(story_id).await.unwrap();
+        // An earlier edit of his is one of the corrections the prompts are shown.
+        store
+            .edit_version(
+                versions[0].id,
+                "Asterick (my local AI app) got a shorter prompt".into(),
+            )
+            .await
+            .unwrap();
+
+        let short = store.begin_retry(story_id, "too generic".into()).await;
+        assert!(short.is_err(), "a reason needs a few words");
+        let reason = "nobody knows what this project is";
+        let retry = store.begin_retry(story_id, reason.into()).await.unwrap();
+        assert_eq!(retry.round, 1);
+        let (http, skills) = (reqwest::Client::new(), SkillLibrary::empty());
+        let done = retry_story(&model, &http, &store, &skills, retry.id)
+            .await
+            .unwrap();
+
+        // The reason leads the plan's message and the writer's, with what he did not like.
+        let plan_asked = model.asked("You plan one X post");
+        let writer_asked = model.asked("You write X posts as Vitthal");
+        for asked in [&plan_asked[1], &writer_asked[1]] {
+            assert!(asked.contains("HIS NOTE"), "{asked}");
+            assert!(asked.contains(reason), "{asked}");
+            assert!(asked.contains("WHAT HE DIDN'T LIKE"), "{asked}");
+            assert!(
+                asked.contains("Asterick, my local AI app, waited 40 s"),
+                "{asked}"
+            );
+            assert!(asked.contains("HIS CORRECTIONS"), "{asked}");
+            assert!(asked.contains("got a shorter prompt"), "{asked}");
+        }
+        assert!(!plan_asked[0].contains("HIS NOTE"));
+        let editor_asked = model.asked("You are the strict final editor");
+        assert!(editor_asked[1].contains(reason));
+
+        // The new versions are kept under the retry, the old ones stay, and the draft is new.
+        assert_eq!(done.drafts.len(), 1, "{:?}", done.rejected);
+        let versions = store.story_versions(story_id).await.unwrap();
+        assert_eq!(versions.iter().filter(|v| v.retry == 0).count(), 3);
+        let now: Vec<&str> = versions
+            .iter()
+            .filter(|v| v.retry == 1)
+            .map(|v| v.text.as_str())
+            .collect();
+        assert_eq!(now, RETRIED);
+        let old = store.draft(old_draft).await.unwrap();
+        assert_eq!(old.status, crate::store::DraftStatus::Rejected);
+        let open = store.open_story_drafts(story_id).await.unwrap();
+        assert_eq!(open, done.drafts);
+        let shown = store
+            .bip_stories(chrono::Utc::now() - chrono::TimeDelta::days(1), 5)
+            .await
+            .unwrap();
+        let retries = &shown[0].retries;
+        assert_eq!((retries.len(), retries[0].reason.as_str()), (1, reason));
+        assert!(retries[0].finished_at.is_some() && retries[0].plan.is_some());
+        assert_eq!(retries[0].held_for_x, None);
+
+        // The reason is a lesson for later project posts, and the plan sees it as asked before.
+        let learned = store.learned_prompt("original", "").await.unwrap();
+        assert!(
+            learned.text.contains("he asked for a retry: nobody knows"),
+            "{}",
+            learned.text
+        );
+        assert_eq!(store.recent_retry_reasons(5).await.unwrap(), [reason]);
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_story_is_retried_held_and_x_is_left_alone() {
+        let store = Store::open_in_memory().unwrap();
+        let model = Script::picking(Some(1));
+        let (story_id, report) = drafted(&store, &model).await;
+        let old_draft = report.drafts[0];
+        let at = chrono::Utc::now() + chrono::TimeDelta::hours(5);
+        let log: i64 = store
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE drafts SET status = 'approved' WHERE id = ?1",
+                    [old_draft.0],
+                )?;
+                conn.execute(
+                    "INSERT INTO autopilot_log (channel, draft_id, story_id, text, mode, checks,
+                                                status, scheduled_for, acted_at)
+                     VALUES ('posts', ?1, ?2, 'old', 'post', '[]', 'scheduled', ?3, ?3)",
+                    rusqlite::params![old_draft.0, story_id, at],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .await
+            .unwrap();
+
+        let retry = store
+            .begin_retry(story_id, "the angle is wrong for me".into())
+            .await
+            .unwrap();
+        let (http, skills) = (reqwest::Client::new(), SkillLibrary::empty());
+        let done = retry_story(&model, &http, &store, &skills, retry.id)
+            .await
+            .unwrap();
+        assert_eq!(done.drafts.len(), 1, "{:?}", done.rejected);
+
+        // The new draft waits for him; the old one and its scheduled post are as they were.
+        let shown = store
+            .bip_stories(chrono::Utc::now() - chrono::TimeDelta::days(1), 5)
+            .await
+            .unwrap();
+        let card = &shown[0];
+        let new = card.drafts.iter().find(|d| d.id == done.drafts[0]).unwrap();
+        assert!(new.held);
+        let old = card.drafts.iter().find(|d| d.id == old_draft).unwrap();
+        assert_eq!(
+            (old.status.as_str(), old.autopilot.as_deref()),
+            ("approved", Some("scheduled"))
+        );
+        let held = card.retries[0].held_for_x.unwrap();
+        assert_eq!(held.log_id, log);
+        assert_eq!(card.scheduled_on_x.unwrap().log_id, log);
+
+        // Once he cancels it on X, nothing is scheduled and he can release the new one.
+        assert!(store.autopilot_cancelled(log).await.unwrap());
+        let shown = store
+            .bip_stories(chrono::Utc::now() - chrono::TimeDelta::days(1), 5)
+            .await
+            .unwrap();
+        assert!(shown[0].scheduled_on_x.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_posted_story_refuses_a_retry() {
+        let store = Store::open_in_memory().unwrap();
+        let model = Script::picking(Some(1));
+        let (story_id, report) = drafted(&store, &model).await;
+        let draft = report.drafts[0].0;
+        store
+            .call(move |conn| {
+                conn.execute("UPDATE drafts SET status = 'posted' WHERE id = ?1", [draft])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let refused = store
+            .begin_retry(story_id, "nobody knows what this is".into())
+            .await;
+        assert!(matches!(refused, Err(crate::store::StoreError::Invalid(_))));
+        let shown = store
+            .bip_stories(chrono::Utc::now() - chrono::TimeDelta::days(1), 5)
+            .await
+            .unwrap();
+        assert!(shown[0].retry_blocked.is_some());
+        assert!(shown[0].retries.is_empty());
     }
 }

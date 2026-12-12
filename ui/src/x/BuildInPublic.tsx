@@ -24,7 +24,7 @@ const IDLE_POLL_MS = 60_000;
 export function BuildInPublic() {
   const toast = useToast();
   const queryClient = useQueryClient();
-  const writing = useTasksRunning(["engine.made", "engine.version", "draft.press"]);
+  const writing = useTasksRunning(["engine.made", "engine.version", "engine.retry", "draft.press"]);
   const data = useQuery({ queryKey: ["build-in-public"], queryFn: api.buildInPublic, refetchInterval: writing ? WRITING_POLL_MS : IDLE_POLL_MS });
   const sync = useMutation({
     mutationFn: api.syncGithub,

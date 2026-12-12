@@ -27,6 +27,231 @@ const ALIKE: f64 = 0.6;
 /// The opening words compared to tell two versions that start the same way.
 const OPENING_WORDS: usize = 5;
 
+/// Words the "what it is" beside a project's name takes, at the least and the most.
+const GLOSS_WORDS: std::ops::RangeInclusive<usize> = 3..=8;
+/// The most earlier reasons the plan is shown as "things he asked for before".
+pub const ASKED_BEFORE: usize = 5;
+/// The most corrections of his the prompts are shown.
+pub const CORRECTIONS: usize = 4;
+
+/// How the post stands to a reader who knows nothing about him.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PostMode {
+    /// The account's own introduction: who he is, what he builds, one proof. The first post.
+    Account,
+    /// The first post about one project: what it is, why he built it, what it does now.
+    Project,
+    /// Every later post. It still stands alone.
+    #[default]
+    Normal,
+}
+
+impl PostMode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Project => "project",
+            Self::Normal => "normal",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "account" => Self::Account,
+            "project" => Self::Project,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// What a plan and a writer are told beyond the facts: how the post must introduce itself, his
+/// note when he asked for a retry, what the story was before, and what he asked for before.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ask<'a> {
+    pub mode: PostMode,
+    /// The project the post is about.
+    pub project: Option<&'a str>,
+    /// The projects he may post about, each with what it is.
+    pub projects: &'a [(String, String)],
+    /// His reason for the retry: the top-priority instruction.
+    pub reason: Option<&'a str>,
+    /// The plan and versions he did not like.
+    pub earlier: &'a str,
+    /// Reasons he gave on earlier retries.
+    pub before: &'a [String],
+    /// What he changed or chose on earlier posts: his voice.
+    pub corrections: &'a [String],
+}
+
+impl Ask<'_> {
+    /// What the strict editor is told about this post in particular.
+    #[must_use]
+    pub fn editor_note(&self) -> String {
+        let project = self.project.unwrap_or("the project");
+        let mut note = match self.mode {
+            PostMode::Account => "This is the account's introduction, the first post on it. Reject any candidate that does not say who he is (a backend developer), name what he builds with a few plain words on each, and give one real proof.".to_owned(),
+            PostMode::Project => format!(
+                "FIRST POST about {project}. It must introduce it: what {project} is in plain words a stranger understands, why he built it, what it does now with one concrete proof, then the hook. Reject any candidate that does not say what {project} is, or that opens with a line that assumes the reader knows it."
+            ),
+            PostMode::Normal => format!(
+                "Every post stands alone, because new followers never saw the earlier ones. Reject any candidate that names {project} without saying in plain words what it is, or that opens with jargon that assumes prior knowledge."
+            ),
+        };
+        if let Some(reason) = self.reason {
+            let _ = write!(
+                note,
+                "\nHe asked for this post again and said: {reason}. A candidate that does not fix that is not good enough."
+            );
+        }
+        note
+    }
+
+    /// The block both prompts get: his note first, then how the post introduces itself.
+    #[must_use]
+    pub fn block(&self) -> String {
+        let mut block = String::new();
+        if let Some(reason) = self.reason {
+            let _ = write!(
+                block,
+                "\nHIS NOTE (top priority: do this before anything else, even over the angles \
+                 you would otherwise pick)\nHe asked for this post again and said: {reason}\n"
+            );
+            if !self.earlier.is_empty() {
+                let _ = write!(
+                    block,
+                    "\nWHAT HE DIDN'T LIKE (do not repeat its plan, its first lines or its wording)\n{}\n",
+                    self.earlier
+                );
+            }
+        }
+        if !self.before.is_empty() {
+            block.push_str("\nTHINGS HE ASKED FOR BEFORE (on other posts, keep them in mind)\n");
+            for reason in self.before {
+                let _ = writeln!(block, "- {reason}");
+            }
+        }
+        if !self.corrections.is_empty() {
+            block.push_str(
+                "\nHIS CORRECTIONS (what he changed or chose on earlier posts: this is his voice, follow it)\n",
+            );
+            for correction in self.corrections {
+                let _ = writeln!(block, "- {correction}");
+            }
+        }
+        let project = self.project.unwrap_or("the project");
+        match self.mode {
+            PostMode::Account => {
+                block.push_str(
+                    "\nMODE: intro: account\nNothing has been posted on this account yet. This post \
+                     is the account's introduction: who he is (a backend developer building \
+                     local-first AI tools in public), what he is building (name each project below \
+                     with a few plain words on what it is), and one real proof from the FACTS. \
+                     Then a light hook. Do not make it about one day's commit.\nPROJECTS\n",
+                );
+                for (name, what) in self.projects {
+                    let _ = writeln!(block, "- {name}: {what}");
+                }
+            }
+            PostMode::Project => {
+                let _ = write!(
+                    block,
+                    "\nMODE: first_post: true\nThis is the first post ever about {project}. It \
+                     introduces it: what it is in plain words a stranger understands, why he built \
+                     it, what it does now with one concrete proof, then the hook. Never open with a \
+                     line that assumes the reader knows {project}.\n"
+                );
+            }
+            PostMode::Normal => {
+                let _ = write!(
+                    block,
+                    "\nMODE: normal\nThe post stands alone: new followers never saw the earlier \
+                     ones. The first time {project} is named, say in 3 to 8 plain words what it is, \
+                     like \"vider (my rust engine that turns scenes into gifs)\".\n"
+                );
+            }
+        }
+        block
+    }
+}
+
+/// The words after a project's name that say what it is: ", my local AI app,", " (my local AI
+/// app)" or " is my local AI app.".
+fn gloss(after: &str) -> Option<usize> {
+    let after = after.strip_prefix("'s").unwrap_or(after);
+    let (body, closers): (&str, &[char]) = if let Some(rest) = after.strip_prefix(" (") {
+        (rest, &[')', '\n'])
+    } else {
+        let rest = after
+            .strip_prefix(", ")
+            .or_else(|| after.strip_prefix(" is "))?;
+        (rest, &[',', '\n', '.', ')'])
+    };
+    let first = body.split_whitespace().next()?;
+    if !matches!(first, "my" | "a" | "an" | "the" | "our") {
+        return None;
+    }
+    let end = body.find(closers).unwrap_or(body.len());
+    Some(body[..end].split_whitespace().count())
+}
+
+/// Whether the first mention of `name` in `text` says what it is. The reason it does not, in
+/// plain words, otherwise. A text that never names it is left to the subject check.
+fn says_what_it_is(text: &str, name: &str) -> Result<(), String> {
+    let lower = text.to_lowercase();
+    let name = name.to_lowercase();
+    let Some(at) = lower.match_indices(&name).map(|(at, _)| at).find(|at| {
+        let before = lower[..*at].chars().next_back();
+        let after = lower[at + name.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    }) else {
+        return Ok(());
+    };
+    match gloss(&lower[at + name.len()..]) {
+        Some(words) if GLOSS_WORDS.contains(&words) => Ok(()),
+        Some(words) => Err(format!(
+            "says what {name} is in {words} words; it takes 3 to 8, like \"{name} (my local AI app)\""
+        )),
+        None => Err(format!(
+            "names {name} without saying what it is, so a stranger cannot follow; say it in 3 to 8 words, like \"{name} (my local AI app)\""
+        )),
+    }
+}
+
+/// Whether `text` introduces what it has to, for its mode. The reason it does not otherwise.
+///
+/// # Errors
+/// The post names a project without saying what it is, or, as the account's intro, does not say
+/// who he is and what he builds.
+pub fn introduced(text: &str, ask: &Ask<'_>) -> Result<(), String> {
+    match ask.mode {
+        PostMode::Normal | PostMode::Project => ask
+            .project
+            .map_or(Ok(()), |project| says_what_it_is(text, project)),
+        PostMode::Account => {
+            let lower = text.to_lowercase();
+            if !lower.contains("backend") {
+                return Err(
+                    "the account intro never says who he is: a backend developer".to_owned(),
+                );
+            }
+            let named: Vec<&str> = ask
+                .projects
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .filter(|name| lower.contains(&name.to_lowercase()))
+                .collect();
+            if named.len() < ask.projects.len().min(2) {
+                return Err("the account intro names too few of the projects he builds".to_owned());
+            }
+            named
+                .iter()
+                .try_for_each(|name| says_what_it_is(text, name))
+        }
+    }
+}
+
 /// One way to tell the story.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Angle {
@@ -68,10 +293,12 @@ struct PlanReply {
     #[serde(default)]
     picture: String,
     #[serde(default)]
+    intro: String,
+    #[serde(default)]
     angles: Vec<Angle>,
 }
 
-fn planned(reply: PlanReply) -> Planned {
+fn planned(reply: PlanReply, mode: PostMode) -> Planned {
     if let Some(reason) = reply.skip.filter(|reason| !reason.trim().is_empty()) {
         return Planned::Skip(reason.trim().to_owned());
     }
@@ -101,6 +328,8 @@ fn planned(reply: PlanReply) -> Planned {
             why_care: reply.why_care.trim().to_owned(),
             number: reply.number.trim().to_owned(),
             picture: reply.picture.trim().to_owned(),
+            intro: reply.intro.trim().to_owned(),
+            mode: mode.as_str().to_owned(),
         },
         angles,
     })
@@ -114,6 +343,7 @@ pub async fn plan(
     model: &dyn ModelClient,
     facts: &str,
     pictures: &[String],
+    ask: &Ask<'_>,
 ) -> Result<Planned, WriteError> {
     let mut prompt = format!("{facts}\nPICTURES\n");
     if pictures.is_empty() {
@@ -122,13 +352,17 @@ pub async fn plan(
     for picture in pictures {
         let _ = writeln!(prompt, "- {picture}");
     }
+    prompt.push_str(&ask.block());
     let messages = [
         Message::System {
             content: PLANNER.to_owned(),
         },
         Message::User { content: prompt },
     ];
-    Ok(planned(complete_json(model, &messages, PLAN_TOKENS).await?))
+    Ok(planned(
+        complete_json(model, &messages, PLAN_TOKENS).await?,
+        ask.mode,
+    ))
 }
 
 /// One version as the writer returned it.
@@ -190,9 +424,13 @@ pub fn writer_prompt(guidance: &Guidance) -> String {
 fn plan_block(plan: &Plan) -> String {
     let summary = &plan.summary;
     let mut block = format!(
-        "PLAN\nwhat changed: {}\nwhy a stranger would care: {}\nthe one number: {}\nthe picture: {}\n\nANGLES\n",
+        "PLAN\nwhat changed: {}\nwhy a stranger would care: {}\nthe one number: {}\nthe picture: {}\n",
         summary.changed, summary.why_care, summary.number, summary.picture
     );
+    if !summary.intro.is_empty() {
+        let _ = writeln!(block, "what the project is: {}", summary.intro);
+    }
+    block.push_str("\nANGLES\n");
     for (index, angle) in plan.angles.iter().enumerate() {
         let picture = if angle.needs_picture { "yes" } else { "no" };
         let _ = writeln!(
@@ -253,6 +491,7 @@ pub struct Brief<'a> {
     /// Empty on the first round; why the round before fell short after.
     pub feedback: &'a str,
     pub guidance: &'a Guidance,
+    pub ask: Ask<'a>,
 }
 
 /// Writes one version per angle of the plan.
@@ -265,7 +504,7 @@ pub async fn write_versions(
     plan: &Plan,
     brief: &Brief<'_>,
 ) -> Result<Takes, WriteError> {
-    let mut prompt = format!("{facts}\n{}", plan_block(plan));
+    let mut prompt = format!("{facts}\n{}{}", plan_block(plan), brief.ask.block());
     if !brief.feedback.is_empty() {
         let _ = write!(prompt, "\nFEEDBACK\n{}", brief.feedback);
     }
@@ -293,10 +532,11 @@ pub async fn write_again(
     brief: &Brief<'_>,
 ) -> Result<Take, WriteError> {
     let mut prompt = format!(
-        "{facts}\n{}\nWrite ONE new version, for angle 0 only. He asked for another take: start \
+        "{facts}\n{}{}\nWrite ONE new version, for angle 0 only. He asked for another take: start \
          from a different first line and a different shape than these, and reuse none of their \
          wording.\n",
-        plan_block(plan)
+        plan_block(plan),
+        brief.ask.block()
     );
     for other in others {
         let _ = writeln!(prompt, "ALREADY WRITTEN\n{other}");
@@ -457,8 +697,9 @@ mod tests {
 
     #[test]
     fn a_plan_keeps_two_or_three_different_angles_or_skips() {
-        let Planned::Plan(plan) = planned(reply(
-            r#"{"changed": "Asterick's prompt got shorter", "why_care": "local models are slow",
+        let Planned::Plan(plan) = planned(
+            reply(
+                r#"{"changed": "Asterick's prompt got shorter", "why_care": "local models are slow",
                 "number": "1,155 tokens", "picture": "the token counter",
                 "angles": [
                   {"format": "Measured", "angle": "open with the token count and what it is"},
@@ -467,7 +708,9 @@ mod tests {
                    "needs_picture": false, "picture_why": "the question carries it"},
                   {"format": "story", "angle": "the draft took too long, so he cut the prompt"},
                   {"format": "how", "angle": "one line on which parts he removed"}]}"#,
-        )) else {
+            ),
+            PostMode::Normal,
+        ) else {
             panic!("a plan was expected");
         };
         let formats: Vec<&str> = plan.angles.iter().map(|a| a.format.as_str()).collect();
@@ -478,15 +721,100 @@ mod tests {
         assert_eq!(plan.angles[1].picture_why, "the question carries it");
 
         assert!(matches!(
-            planned(reply(r#"{"skip": "only a refactor"}"#)),
+            planned(reply(r#"{"skip": "only a refactor"}"#), PostMode::Normal),
             Planned::Skip(reason) if reason == "only a refactor"
         ));
         assert!(matches!(
-            planned(reply(
-                r#"{"changed": "x", "angles": [{"format": "measured", "angle": "the number"}]}"#
-            )),
+            planned(
+                reply(
+                    r#"{"changed": "x", "angles": [{"format": "measured", "angle": "the number"}]}"#
+                ),
+                PostMode::Normal
+            ),
             Planned::Skip(_)
         ));
+    }
+
+    fn alone(mode: PostMode) -> Ask<'static> {
+        Ask {
+            mode,
+            project: Some("Vider"),
+            ..Ask::default()
+        }
+    }
+
+    #[test]
+    fn every_post_says_what_the_project_is_the_first_time_it_names_it() {
+        let normal = alone(PostMode::Normal);
+        for fine in [
+            "vider (my rust engine that turns scenes into gifs) fits 4 tools in 420 tokens",
+            "Vider, my scene to gif engine, fits 4 tools in 420 tokens",
+            "vider is my rust gif engine. it fits 4 tools in 420 tokens",
+        ] {
+            assert_eq!(introduced(fine, &normal), Ok(()), "{fine}");
+        }
+        for jargon in [
+            "Vider fits 4 MCP tools in ~420 tokens",
+            "cut vider's prompt to 420 tokens",
+            "vider (engine) fits 4 tools",
+            "vider (my rust engine that turns scenes into gifs for people on laptops) is small",
+        ] {
+            assert!(introduced(jargon, &normal).is_err(), "{jargon}");
+        }
+        // Only the first mention has to say it.
+        assert_eq!(
+            introduced(
+                "my gif tool vider, a rust scene engine, is fast. vider is small",
+                &normal
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn the_account_intro_says_who_he_is_and_names_what_he_builds() {
+        let projects = [
+            ("Asterick".to_owned(), "a local AI workbench".to_owned()),
+            ("Vider".to_owned(), "a gif engine".to_owned()),
+        ];
+        let ask = Ask {
+            mode: PostMode::Account,
+            projects: &projects,
+            ..Ask::default()
+        };
+        assert_eq!(
+            introduced(
+                "i'm a backend dev building local ai tools in public\n\nasterick (my local AI workbench) runs on a laptop gpu\nvider (my rust gif engine) is next",
+                &ask
+            ),
+            Ok(())
+        );
+        assert!(introduced("asterick (my local AI workbench) runs fast", &ask).is_err());
+        assert!(
+            introduced(
+                "backend dev. asterick (my local AI workbench) and vider are mine",
+                &ask
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_prompt_block_puts_his_note_first_and_names_the_mode() {
+        let before = ["too generic".to_owned()];
+        let ask = Ask {
+            reason: Some("nobody knows what this is"),
+            earlier: "- (story) old text",
+            before: &before,
+            ..alone(PostMode::Project)
+        };
+        let block = ask.block();
+        assert!(block.starts_with("\nHIS NOTE"));
+        assert!(block.contains("nobody knows what this is"));
+        assert!(block.contains("WHAT HE DIDN'T LIKE"));
+        assert!(block.contains("THINGS HE ASKED FOR BEFORE"));
+        assert!(block.contains("first_post: true"));
+        assert!(alone(PostMode::Normal).block().contains("MODE: normal"));
     }
 
     #[test]
