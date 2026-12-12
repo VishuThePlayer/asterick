@@ -75,6 +75,34 @@ impl Schedule {
     }
 }
 
+/// An account that posts this often an hour is read three times as often as the base cadence.
+const BUSY_PER_HOUR: f64 = 1.0;
+const ACTIVE_PER_HOUR: f64 = 0.4;
+/// Below these it is read half and a third as often.
+const SLOW_PER_HOUR: f64 = 0.15;
+const QUIET_PER_HOUR: f64 = 0.05;
+/// Comma spaces X reads about 30 s apart, so no account is read faster than this.
+const FASTEST: TimeDelta = TimeDelta::minutes(20);
+const SLOWEST: TimeDelta = TimeDelta::hours(6);
+
+/// The gap before an account is read again: shorter for one that posts often, longer for a quiet
+/// one, around `base` (the schedule's cadence after any stretching to the budget). An account
+/// nothing is known about yet gets `base`.
+#[must_use]
+pub fn cadence_for_rate(base: TimeDelta, per_hour: Option<f64>) -> TimeDelta {
+    let factor = match per_hour {
+        Some(rate) if rate >= BUSY_PER_HOUR => 1.0 / 3.0,
+        Some(rate) if rate >= ACTIVE_PER_HOUR => 2.0 / 3.0,
+        Some(rate) if rate < QUIET_PER_HOUR => 3.0,
+        Some(rate) if rate < SLOW_PER_HOUR => 2.0,
+        Some(_) | None => 1.0,
+    };
+    #[allow(clippy::cast_precision_loss, reason = "minutes in a day")]
+    let minutes = (base.num_minutes() as f64 * factor).round();
+    #[allow(clippy::cast_possible_truncation, reason = "a few hundred minutes")]
+    TimeDelta::minutes(minutes as i64).clamp(FASTEST, SLOWEST)
+}
+
 /// Whether the reply loop may read, after X's walls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", content = "until", rename_all = "snake_case")]
@@ -163,7 +191,8 @@ pub async fn read_next(
         return Ok(Step::Idle(Idle::NothingDue));
     };
 
-    let cadence = schedule.cadence_for(active);
+    let rate = store.author_post_rate(handle.clone(), now).await?;
+    let cadence = cadence_for_rate(schedule.cadence_for(active), rate);
     let url = format!("https://x.com/{handle}");
     let read = bridge
         .read_timeline(XRead::scheduled(ReadPurpose::ReplyTier), &url, 0, true)
@@ -254,6 +283,26 @@ mod tests {
         assert_eq!(schedule.cadence_for(0), TimeDelta::minutes(90));
         assert_eq!(schedule.cadence_for(100), TimeDelta::minutes(90));
         assert!(schedule.cadence_for(200) > TimeDelta::minutes(90));
+    }
+
+    #[test]
+    fn busy_accounts_are_read_often_and_quiet_ones_rarely() {
+        let base = TimeDelta::minutes(90);
+        assert_eq!(cadence_for_rate(base, None), base);
+        assert_eq!(cadence_for_rate(base, Some(2.0)), TimeDelta::minutes(30));
+        assert_eq!(cadence_for_rate(base, Some(0.5)), TimeDelta::minutes(60));
+        assert_eq!(cadence_for_rate(base, Some(0.2)), base);
+        assert_eq!(cadence_for_rate(base, Some(0.1)), TimeDelta::minutes(180));
+        assert_eq!(cadence_for_rate(base, Some(0.0)), TimeDelta::minutes(270));
+        // Never faster than Comma's spacing allows, never slower than six hours.
+        assert_eq!(
+            cadence_for_rate(TimeDelta::minutes(30), Some(5.0)),
+            TimeDelta::minutes(20)
+        );
+        assert_eq!(
+            cadence_for_rate(TimeDelta::hours(5), Some(0.0)),
+            TimeDelta::hours(6)
+        );
     }
 
     #[test]

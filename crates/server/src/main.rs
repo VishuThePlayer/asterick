@@ -15,6 +15,7 @@ mod replies;
 mod routes;
 mod scheduler;
 mod system;
+mod voice;
 mod xpages;
 
 use std::path::PathBuf;
@@ -143,6 +144,8 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(scheduler::projects_loop(store.clone(), every));
     }
 
+    let voice_dir = Arc::new(config.voice_imports_dir());
+    tokio::spawn(voice::import_loop(store.clone(), voice_dir.clone()));
     let sync = LearningSync::new(store.clone(), model.clone(), own_handle.clone()).await?;
     let calibrate = Arc::new(calibrate::CalibrateTask {
         store: store.clone(),
@@ -168,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
             monitor,
             gate: gated.watch(),
             router,
+            voice_dir,
         },
         &config.web_dir,
     );

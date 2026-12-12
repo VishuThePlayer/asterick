@@ -60,6 +60,8 @@ pub struct AppState {
     pub reply_schedule: Schedule,
     /// Chooses the model provider for each request, and keeps the usage counters.
     pub router: Arc<ModelRouter>,
+    /// Where exports are dropped for the voice corpus.
+    pub voice_dir: Arc<std::path::PathBuf>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -90,6 +92,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::autopilot::routes())
         .merge(crate::learning::routes())
         .merge(crate::xpages::routes())
+        .merge(crate::voice::routes())
         .merge(crate::knowledge::routes())
         .route(
             "/api/sessions/{id}/messages",

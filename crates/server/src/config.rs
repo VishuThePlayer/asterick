@@ -17,6 +17,10 @@ use serde::Deserialize;
 pub struct Config {
     pub bind: SocketAddr,
     pub database: PathBuf,
+    /// Where exports are dropped for the voice corpus: `WhatsApp` chats, the X archive and
+    /// `LinkedIn`'s data copy. Defaults to `voice-imports` beside the database.
+    #[serde(default)]
+    pub voice_imports: Option<PathBuf>,
     pub web_dir: PathBuf,
     pub system_prompt: String,
     pub model: ModelConfig,
@@ -43,6 +47,19 @@ pub struct Config {
     /// Scheduling posts and replying on its own; both channels are on unless switched off.
     #[serde(default)]
     pub autopilot: asterick_core::autopilot::Settings,
+}
+
+impl Config {
+    /// The folder the voice corpus imports from.
+    #[must_use]
+    pub fn voice_imports_dir(&self) -> PathBuf {
+        self.voice_imports.clone().unwrap_or_else(|| {
+            self.database
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("voice-imports")
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]

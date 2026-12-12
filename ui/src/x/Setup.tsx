@@ -15,28 +15,30 @@ import { SegmentedControl } from "../ui/SegmentedControl";
 import { SkeletonList } from "../ui/Skeleton";
 import { Switch } from "../ui/Switch";
 import { useAuthors, useRules } from "./hooks";
+import { ToneProfiles, VoiceReview } from "./VoiceCorpus";
 import { becauseText, RuleRow } from "./RuleRow";
 
-type Segment = "learned" | "accounts";
+type Segment = "learned" | "accounts" | "voice";
 
 /** What it has learned about his writing, and the accounts the reply loop reads. `#accounts` opens the second. */
 export function Setup() {
   const { hash } = useLocation();
   const navigate = useNavigate();
-  const segment: Segment = hash === "#accounts" ? "accounts" : "learned";
+  const segment: Segment = hash === "#accounts" ? "accounts" : hash === "#voice" ? "voice" : "learned";
 
   return (
     <ScrollPage>
       <SegmentedControl
         label="Setup"
         value={segment}
-        onChange={(next) => void navigate({ hash: next === "accounts" ? "accounts" : "" }, { replace: true })}
+        onChange={(next) => void navigate({ hash: next === "learned" ? "" : next }, { replace: true })}
         options={[
           { value: "learned", label: "What it learned" },
+          { value: "voice", label: "Your voice" },
           { value: "accounts", label: "Accounts" },
         ]}
       />
-      {segment === "learned" ? <Learned /> : <Accounts />}
+      {segment === "learned" ? <Learned /> : segment === "voice" ? <VoiceReview /> : <Accounts />}
     </ScrollPage>
   );
 }
@@ -169,6 +171,7 @@ function Learned() {
     <>
       <LearningSync />
       <IsItLearning />
+      <ToneProfiles />
       {change.error && <p className="error">{change.error.message}</p>}
 
       {noticed.length > 0 && (

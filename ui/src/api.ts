@@ -375,6 +375,8 @@ export type ReplyLoop = {
   reads: { total: number; scheduled: number; in_tab: number; walls: number };
   read_limit: number;
   scheduled_limit: number;
+  /** Posts young enough to reply to that the reading found, per hour over the last six. */
+  fresh_per_hour: number;
 };
 
 export type Authors = { authors: Author[]; suggested: SuggestedAuthor[]; reply_loop: ReplyLoop };
@@ -725,7 +727,38 @@ export type ReplyOpened = { attempt: ReplyAttempt | null } & ComposeResult;
 
 export type AuthSession = { remote: boolean; authed: boolean };
 
+export type VoiceSourceName = "x_post" | "x_reply" | "x_dm" | "linkedin" | "whatsapp";
+export type VoiceSource = {
+  source: VoiceSourceName;
+  tone: string;
+  enabled: boolean;
+  lines: number;
+  last_run_at: string | null;
+  last_added: number | null;
+  note: string | null;
+  own_name: string | null;
+  sample: { id: number; text: string; context: string | null; added_at: string }[];
+};
+export type ToneProfile = { tone: string; lines: number; summary: string };
+export type VoicePanel = {
+  sources: VoiceSource[];
+  profiles: ToneProfile[];
+  check: { at: string; tone: string; pairs: number; correct: number; note: string | null } | null;
+  folder: string;
+};
+export type ImportScan = { files: number; added: number; waiting: string[] };
+export type VoiceCheckResult = { pairs: number; correct: number; accuracy: number; near_chance: boolean; note: string };
+
 export const api = {
+  voice: () => request<VoicePanel>("/api/voice"),
+  setVoiceSource: (source: VoiceSourceName, on: boolean) => request<null>(`/api/voice/sources/${source}/on`, { method: "PUT", body: JSON.stringify({ on }) }),
+  deleteVoiceSource: (source: VoiceSourceName) => request<number>(`/api/voice/sources/${source}`, { method: "DELETE" }),
+  deleteVoiceLine: (id: number) => request<null>(`/api/voice/lines/${id}`, { method: "DELETE" }),
+  setVoiceName: (source: VoiceSourceName, name: string) =>
+    request<ImportScan>(`/api/voice/sources/${source}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
+  scanVoiceFolder: () => post<ImportScan>("/api/voice/scan"),
+  uploadVoiceFile: (file: File) => request<ImportScan>(`/api/voice/upload?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file }),
+  checkVoice: () => post<VoiceCheckResult>("/api/voice/check"),
   sessions: () => request<SessionSummary[]>("/api/sessions"),
   createSession: () => post<number>("/api/sessions"),
   deleteSession: (id: number) => request<null>(`/api/sessions/${id}`, { method: "DELETE" }),
