@@ -34,7 +34,7 @@ use futures_util::{StreamExt, stream};
 const KEPT: usize = 2;
 /// A draft at or above this is left as written; below it the reviewer's fix is applied once.
 /// A post about his own work must score this to be considered at all; a day with none gets none.
-const PROJECT_MIN_SCORE: f64 = 8.0;
+const PROJECT_MIN_SCORE: f64 = 8.5;
 const READY_SCORE: f64 = 8.5;
 /// Drafts below this are not worth the user's time and are not stored.
 const MIN_SCORE: f64 = 6.5;
@@ -1245,7 +1245,7 @@ mod tests {
                 serde_json::json!({"choice": 0, "critique": "", "reasons": []})
             } else if system.starts_with("You are a blunt X editor") {
                 serde_json::json!({"reviews": [{
-                    "index": 0, "hook": 8, "specificity": 8, "context": 8, "voice": 8,
+                    "index": 0, "hook": 9, "specificity": 9, "context": 9, "voice": 9,
                     "shareability": 8, "replyability": 6, "risk": 9, "grounding": 9, "fix": ""
                 }]})
             } else {
