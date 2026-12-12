@@ -91,3 +91,17 @@ Output:
 2. Voice corpus from X posts, replies and DMs (Comma), then LinkedIn, then WhatsApp exports he chooses.
 3. Automation playbook bits (section 3): best hours and days from his data, the morning thread, engagement rate and follower change on Your posts.
 4. Decide on the GLM fine-tune only if the profile and examples fall short.
+
+## 6. Beta, after the current builders: a viral remix engine
+
+The user's idea (2026-12-12): an engine that takes a viral post, with its images, and makes his own version of it, through personalising layers, so his account can ride what is working.
+
+How it fits the rules already agreed (Parker's "steal formats, never words", X's original-content rule, the copy guard):
+1. **Find:** outlier posts (5x or more their author's median views) from the format library planned in the viral playbook.
+2. **Break down:** a model describes the format: hook type, structure, length, layout, and what the images do (a chart, a screenshot, a meme template, a before/after). The vision route reads the images.
+3. **Personalise:** rebuild it around his own material, using his ship log, numbers and opinions (section 2) and his voice (section 4). The words are his and the facts are his.
+4. **Images:** never reuse the original images. Make new ones in the same style: a screenshot of his own app, a chart from his own numbers, a Vider clip or GIF, or a meme template filled with his own text where the template itself is a common format.
+5. **Guard:** the copy guard (wording overlap with the source), the fact checks, the reviewer, then the normal autopilot gate. In Suggestions the source post is shown beside the remix, so he sees what it was modelled on.
+6. **Learn:** remixes are tagged, and their views at 2 h and 24 h tell the learner which formats work for his audience.
+
+Start as a beta: remixes land in Suggestions for his approval, not on autopilot, until they hold his median.
