@@ -99,6 +99,8 @@ export function DraftCard({ label, who, when, due, subject, text, onText, editin
                     onKeyDown={(event) => {
                       if (event.key !== "Escape") return;
                       event.stopPropagation();
+                      // The card takes the focus back, so its keys keep working.
+                      event.currentTarget.closest<HTMLElement>(".draft-card")?.focus({ preventScroll: true });
                       onEditing(false);
                     }}
                     onBlur={() => onEditing(false)}
