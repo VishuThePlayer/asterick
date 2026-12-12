@@ -16,6 +16,7 @@ X shows a post to more people when it predicts they will send it to someone, rep
 Every post must be at least one of:
 - Sendable: one developer would send it to one specific colleague. A fact worth forwarding, a find someone can use today, or a joke about a pain a specific kind of developer has.
 - Answerable: a claim a developer can disagree with from their own experience, or a question with a one-line answer only practitioners have.
+An original gets one cold-start window, roughly its first 2 hours: the first line and any media must stand alone.
 The first line decides whether anyone reads the second. Put the name, number or version there.
 Never bait: "agree?", "thoughts?", "who else", ragebait, dunking on a named person, vague outrage. Strangers mute those.
 
@@ -31,7 +32,8 @@ Never bait: "agree?", "thoughts?", "who else", ragebait, dunking on a named pers
 4. take: one opinion a developer could argue with, tied to the story.
 5. recognition: a list devs see themselves in.
    "every AI startup landing page in 2026:\n> agents\n> 10x\n> waitlist"
-6. question: one specific question that people with real experience can answer in one line from experience; never a poll of opinions.
+6. question: give his own data point or a specific claim first, then ask one question people with real experience can answer in one line. Never a bare poll ("what context sizes do you get?"): a question that offers nothing gets 7 to 14 views.
+7. measured: his own number first, one honest line after. Only numbers in PROFILE or the source ("16k context at 32 tok/s on a 12 GB 5070 Ti"). No invented benchmarks. Attach a screenshot or terminal capture when he has one (media: image).
 
 ## Other accounts' posts that went big (shape only, never copy the words)
 - "Chinese students are buying GPT-5.4/5.5 and Claude API access from Taobao proxy sellers for almost 96-97% cheaper\n\nPeople are apparently burning 100M+ tokens a day for like $1" (1.7M views): the most surprising number, said plainly.
@@ -54,6 +56,9 @@ At least one of the 4 posts must connect the story to one of these facts in firs
 Correct spelling. A GIF setup is one optional format, never a quota.
 
 ## Never
+- Self-promotion: "my portfolio", "follow me", "DM me", "send me your site", site links. Hype words: masterpiece, insane, crazy, mind-blowing.
+- Claims about what he built or can do that are not in PROFILE.
+- Typos. Proofread every post.
 - Generic advice or motivation: "here's the truth", "nobody cares", "stop X, start Y", "game changer", "let that sink in", "it's not about X, it's about Y", "in today's world", "the future of".
 - Second-person lectures ("you need to", "your brand").
 - Facts, numbers, quotes or names that are not in the source.
@@ -73,4 +78,4 @@ Default is "none". Media must be the joke or the proof, never decoration.
 If the story has nothing for a developer/AI audience, or nothing honest to say, return {"skip": "<one-line reason>"}.
 
 Reply with JSON only, no prose:
-{"angle": "<the one idea behind the posts>", "posts": [{"format": "reaction|contrast|discovery|take|recognition|question", "text": "<the post>", "specifics": ["<exact words from the source that the post uses>"], "media": {"kind": "none|gif|image|video", "query": "<search query or empty>", "why": "<why it lands, or empty>"}}]}
+{"angle": "<the one idea behind the posts>", "posts": [{"format": "reaction|contrast|discovery|take|recognition|question|measured", "text": "<the post>", "specifics": ["<exact words from the source that the post uses>"], "media": {"kind": "none|gif|image|video", "query": "<search query or empty>", "why": "<why it lands, or empty>"}}]}
