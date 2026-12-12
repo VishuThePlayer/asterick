@@ -96,8 +96,8 @@ timeout_seconds = 60
 chat = ["glm"]
 # Free cloud models first, direct; Claude (through Relay) only after them, since it shares the
 # user's plan; GLM last.
-post = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
-learn = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
+post = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
+learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
 reply = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 quote = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]

@@ -12,11 +12,14 @@ const REVIEWER: &str = include_str!("../../prompts/reviewer.md");
 /// The reviewer as it was before it was calibrated on his own posts.
 const BASELINE_REVIEWER: &str = include_str!("../../prompts/baseline/reviewer.md");
 const REVIEWER_TOKENS: u32 = 1_000;
-/// Below this a draft is dropped whatever its other scores: invented facts are never worth it.
-const GROUNDING_GATE: u8 = 7;
-const SPECIFICITY_GATE: u8 = 5;
+/// Gates for the queue, which the user reads before anything is posted. Invented numbers and claims
+/// are already dropped by code before review; the reviewer's own grounding score marks his kind of
+/// personal reaction down (it scored his real posts below drafts 83% of the time), so these gates
+/// only drop clear misses. Autopilot keeps its own strict bar (`[autopilot.posts]`).
+const GROUNDING_GATE: u8 = 5;
+const SPECIFICITY_GATE: u8 = 4;
 /// A post strangers cannot follow gets no engagement however clever it is.
-const CONTEXT_GATE: u8 = 6;
+const CONTEXT_GATE: u8 = 5;
 /// Media is kept only when the reviewer calls it a banger; otherwise the post goes out as text.
 pub const MEDIA_GATE: u8 = 8;
 
@@ -215,12 +218,13 @@ mod tests {
 
     #[test]
     fn gates_drop_ungrounded_or_generic_drafts() {
-        assert_eq!(scores(6, 9).total(true), None);
-        assert_eq!(scores(9, 4).total(true), None);
+        assert_eq!(scores(4, 9).total(true), None);
+        assert_eq!(scores(9, 3).total(true), None);
+        assert!(scores(5, 4).total(true).is_some());
         let total = scores(9, 9).total(true).unwrap();
         assert!((total - 8.15).abs() < 1e-9);
         let lost = Scores {
-            context: 5,
+            context: 4,
             ..scores(9, 9)
         };
         assert_eq!(lost.total(true), None);
