@@ -153,6 +153,14 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             monitor,
             gate: gated.watch(),
             router,
+            ship_log: Arc::new(
+                crate::shiplog::ShipLog::new(
+                    &crate::config::ShipLogConfig::default(),
+                    store.clone(),
+                    OwnHandle::from("me"),
+                )
+                .unwrap(),
+            ),
         },
         &root.join("web/dist"),
     );

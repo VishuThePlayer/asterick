@@ -79,6 +79,64 @@ pub struct WeekFollowers {
     pub week_start: NaiveDate,
     /// The highest count read that week.
     pub followers: i64,
+    /// Against the week before it; `None` for the first week read.
+    pub change: Option<i64>,
+}
+
+/// Whether his reach has fallen sharply: the median views of his posts of the last week (a day
+/// old or more, so their views have mostly come in) against the four weeks before.
+#[derive(Debug, Clone, Serialize)]
+pub struct Reach {
+    pub median_7d: Option<f64>,
+    pub n_7d: usize,
+    pub baseline: Option<f64>,
+    pub n_baseline: usize,
+    /// Under half the baseline, with 5 posts or more on each side.
+    pub fell: bool,
+    pub detail: String,
+}
+
+/// Posts each side needs before a fall is called.
+const REACH_MIN_POSTS: usize = 5;
+/// The week's median under this share of the baseline is a sharp fall.
+const REACH_FALL: f64 = 0.5;
+
+#[must_use]
+fn reach_of(posts: &[(DateTime<Utc>, i64)], now: DateTime<Utc>) -> Reach {
+    let views = |from: TimeDelta, to: TimeDelta| -> Vec<f64> {
+        posts
+            .iter()
+            .filter(|(at, _)| *at >= now - from && *at < now - to)
+            .map(|(_, views)| as_f64(*views))
+            .collect()
+    };
+    let week = views(TimeDelta::days(8), TimeDelta::days(1));
+    let before = views(TimeDelta::days(36), TimeDelta::days(8));
+    let median_7d = median(week.iter().copied());
+    let baseline = median(before.iter().copied());
+    let enough = week.len() >= REACH_MIN_POSTS && before.len() >= REACH_MIN_POSTS;
+    let fell = enough
+        && matches!((median_7d, baseline), (Some(now), Some(base)) if base > 0.0 && now < REACH_FALL * base);
+    let detail = match (median_7d, baseline) {
+        (Some(now), Some(base)) if enough => format!(
+            "your posts of the last week have a median of {now:.0} views against {base:.0} in the four weeks before (n={}, {})",
+            week.len(),
+            before.len()
+        ),
+        _ => format!(
+            "not enough posts to tell yet ({} last week, {} before; {REACH_MIN_POSTS} each needed)",
+            week.len(),
+            before.len()
+        ),
+    };
+    Reach {
+        median_7d,
+        n_7d: week.len(),
+        baseline,
+        n_baseline: before.len(),
+        fell,
+        detail,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -120,6 +178,8 @@ pub struct Analytics {
     pub heatmap: Option<Vec<HourCell>>,
     /// The most viewed of the last 28 days.
     pub top: Vec<TopPost>,
+    /// A sharp fall in his views, which pauses the posts autopilot.
+    pub reach: Reach,
 }
 
 fn own_posts(
@@ -307,9 +367,13 @@ fn followers(
         .map(|(week_start, followers)| WeekFollowers {
             week_start,
             followers,
+            change: None,
         })
         .collect();
     list.sort_by_key(|week| week.week_start);
+    for index in 1..list.len() {
+        list[index].change = Some(list[index].followers - list[index - 1].followers);
+    }
     Ok(list)
 }
 
@@ -389,6 +453,10 @@ impl Store {
             let now = Utc::now();
             let offset = TimeDelta::minutes(i64::from(offset_minutes));
             let posts = own_posts(conn, &handle, now - TimeDelta::days(56))?;
+            let viewed: Vec<(DateTime<Utc>, i64)> = posts
+                .iter()
+                .filter_map(|post| Some((post.posted, post.views?)))
+                .collect();
             let mut top: Vec<&Own> = posts
                 .iter()
                 .filter(|post| post.posted >= now - TimeDelta::days(28) && post.views.is_some())
@@ -413,7 +481,22 @@ impl Store {
                         posted_at: post.posted,
                     })
                     .collect(),
+                reach: reach_of(&viewed, now),
             })
+        })
+        .await
+    }
+
+    /// The reach check alone, for the autopilot.
+    pub async fn reach(&self, handle: OwnHandle) -> Result<Reach, StoreError> {
+        self.call(move |conn| {
+            let now = Utc::now();
+            let posts = own_posts(conn, &handle, now - TimeDelta::days(40))?;
+            let viewed: Vec<(DateTime<Utc>, i64)> = posts
+                .iter()
+                .filter_map(|post| Some((post.posted, post.views?)))
+                .collect();
+            Ok(reach_of(&viewed, now))
         })
         .await
     }
@@ -465,5 +548,21 @@ mod tests {
         assert!(numbers.heatmap.is_none(), "too few settled posts");
         let rate = numbers.engagement.rate_7d.unwrap();
         assert!((rate - 10.0 / 150.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_sharp_fall_in_the_weeks_median_is_called_and_a_small_one_is_not() {
+        let now = Utc::now();
+        let posts = |recent: i64, earlier: i64| -> Vec<(DateTime<Utc>, i64)> {
+            (0..6)
+                .map(|day| (now - TimeDelta::days(2 + day % 5) - TimeDelta::hours(day), recent))
+                .chain((0..6).map(|day| (now - TimeDelta::days(10 + day * 3), earlier)))
+                .collect()
+        };
+        let fell = reach_of(&posts(10, 60), now);
+        assert!(fell.fell);
+        assert!(fell.detail.contains("median of 10 views against 60"));
+        assert!(!reach_of(&posts(40, 60), now).fell);
+        assert!(!reach_of(&posts(10, 60)[..3], now).fell, "too few posts");
     }
 }

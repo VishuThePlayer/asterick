@@ -60,6 +60,8 @@ pub struct AppState {
     pub reply_schedule: Schedule,
     /// Chooses the model provider for each request, and keeps the usage counters.
     pub router: Arc<ModelRouter>,
+    /// The ship log: where screenshots go, and whether the home feed is read.
+    pub ship_log: Arc<crate::shiplog::ShipLog>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -91,6 +93,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::learning::routes())
         .merge(crate::xpages::routes())
         .merge(crate::knowledge::routes())
+        .merge(crate::shiplog::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),

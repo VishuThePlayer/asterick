@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use asterick_core::autopilot::{self, Press, gate, posts};
 use asterick_core::engine::reply::{ReplyError, status_id as x_status_id};
 use asterick_core::store::{
-    Analytics, Draft, DraftAuto, DraftId, LogRow, PostOutcome, PostSummary, StoredStep, XAuthor,
-    XPost,
+    Analytics, Draft, DraftAuto, DraftId, LogRow, MADE_URL_PREFIX, MediaFile, PostOutcome,
+    PostSummary, StoredStep, XAuthor, XPost,
 };
 use asterick_core::tasks::handlers;
 use axum::extract::{Path, Query, State};
@@ -351,6 +351,20 @@ struct DraftView {
     /// The post a quote answers, as its card.
     target: Option<XPost>,
     auto: Option<DraftAuto>,
+    /// What a story made from his own work is: a ship log, thread, week plan, encore or remix.
+    made: Option<MadeView>,
+}
+
+#[derive(Clone, Serialize)]
+struct MadeView {
+    kind: String,
+    not_before: Option<DateTime<Utc>>,
+    /// The files of his a post of it may carry; the draft's own is in `media_query`.
+    media: Vec<MediaFile>,
+    /// The post an encore rewrites or a remix borrows the format of, as its card.
+    source: Option<XPost>,
+    /// A remix: what the model said the source's format is.
+    breakdown: Option<serde_json::Value>,
 }
 
 async fn list_drafts(State(state): State<AppState>) -> Result<Json<Vec<DraftView>>, ApiError> {
@@ -365,11 +379,47 @@ async fn list_drafts(State(state): State<AppState>) -> Result<Json<Vec<DraftView
         .filter_map(|draft| draft.story_url.as_deref().and_then(x_status_id))
         .map(str::to_owned)
         .collect();
-    let cards = store.x_cards(quoted).await?;
+    let keys: Vec<String> = drafts
+        .iter()
+        .filter_map(|draft| draft.story_url.as_deref()?.strip_prefix(MADE_URL_PREFIX))
+        .map(str::to_owned)
+        .collect();
+    let made = store.made_by_keys(keys).await?;
+    let sources: Vec<String> = made
+        .values()
+        .filter_map(|made| made.source_post_id.clone())
+        .collect();
+    let mut cards = store.x_cards(quoted).await?;
+    cards.extend(store.x_cards(sources).await?);
+    let mut views = HashMap::new();
+    for one in made.into_values() {
+        let breakdown = match (&one.source_post_id, one.kind.as_str()) {
+            (Some(id), "remix") => store.remix_format(id.clone()).await?,
+            _ => None,
+        };
+        views.insert(
+            one.key.clone(),
+            MadeView {
+                source: one
+                    .source_post_id
+                    .as_ref()
+                    .and_then(|id| cards.get(id).cloned()),
+                kind: one.kind,
+                not_before: one.not_before,
+                media: one.media,
+                breakdown,
+            },
+        );
+    }
     Ok(Json(
         drafts
             .into_iter()
             .map(|draft| DraftView {
+                made: draft
+                    .story_url
+                    .as_deref()
+                    .and_then(|url| url.strip_prefix(MADE_URL_PREFIX))
+                    .and_then(|key| views.get(key).cloned()),
                 target: draft
                     .story_url
                     .as_deref()

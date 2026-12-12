@@ -22,6 +22,7 @@ use crate::engine::reviewer;
 use crate::engine::verify;
 use crate::model::{Labelled, Lane, ModelClient, Purpose};
 use crate::privacy;
+use crate::shiplog::timing::{self, Timing};
 use crate::store::{DraftId, LogRow, NewEntryOwned, OwnHandle, PostCandidate, Store, StoreError};
 use crate::trace::{self, Kind, Line, State};
 use crate::xlab::publish::{PublishMode, x_status_id};
@@ -65,7 +66,12 @@ pub enum Tick {
 #[must_use]
 pub fn kind_of(source_url: Option<&str>) -> SourceKind {
     match source_url {
-        Some(url) if url.starts_with(crate::store::EPISODE_URL_PREFIX) => SourceKind::Episode,
+        Some(url)
+            if url.starts_with(crate::store::EPISODE_URL_PREFIX)
+                || url.starts_with(crate::store::MADE_URL_PREFIX) =>
+        {
+            SourceKind::Episode
+        }
         Some(url) if material::is_x_post(url) => SourceKind::XPost,
         _ => SourceKind::News,
     }
@@ -110,16 +116,30 @@ pub async fn next_slot(
     let busy = store
         .autopilot_busy_times(handle.clone(), now - TimeDelta::days(2))
         .await?;
+    let timing = timing(store, handle, posts).await?;
     Ok(match posts.press {
-        Press::Schedule => plan_slot(now, &busy, posts, per_day),
+        Press::Schedule => plan_slot(now, &busy, posts, per_day, &timing),
         Press::Post => {
             let mut at = now;
-            while at <= now + LOOK_AHEAD && !may_post_now(at, &busy, posts, per_day) {
+            while at <= now + LOOK_AHEAD && !may_post_now(at, &busy, posts, per_day, &timing) {
                 at += SLOT;
             }
             (at <= now + LOOK_AHEAD).then_some(at)
         }
     })
+}
+
+/// His best hours and days, from what his own posts earned.
+///
+/// # Errors
+/// The database failed.
+pub async fn timing(
+    store: &Store,
+    handle: &OwnHandle,
+    settings: &super::PostSettings,
+) -> Result<Timing, StoreError> {
+    let samples = store.posting_samples(handle.clone()).await?;
+    Ok(timing::learn(&samples, settings.utc_offset_minutes))
 }
 
 /// "Sat 19:30" in his own clock.
@@ -167,6 +187,18 @@ async fn cheap_checks(
         held: candidate.held,
     };
     let mut found = post_checks(&input, settings);
+    // A week-plan post or the thread waits for the day it was planned for.
+    if let Some(story) = candidate.story_id
+        && let Some(made) = ctx.store.made_for_story(story).await?
+        && let Some(not_before) = made.not_before
+    {
+        let when = local_when(not_before, settings.utc_offset_minutes);
+        found.push(Check::new(
+            "planned_day",
+            slot >= not_before,
+            format!("planned for {when}"),
+        ));
+    }
     if kind == SourceKind::XPost {
         found.push(source_post_check(ctx.store, candidate.source_url.as_deref()).await?);
     }
@@ -188,15 +220,16 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         .store
         .autopilot_busy_times(ctx.handle.clone(), now - TimeDelta::days(2))
         .await?;
+    let timing = timing(ctx.store, ctx.handle, settings).await?;
     let slot = match settings.press {
-        Press::Schedule => match plan_slot(now, &busy, settings, per_day) {
+        Press::Schedule => match plan_slot(now, &busy, settings, per_day, &timing) {
             Some(slot) => slot,
             None => return Ok(Tick::Idle("no free slot in the next day and a half")),
         },
-        Press::Post if may_post_now(now, &busy, settings, per_day) => now,
+        Press::Post if may_post_now(now, &busy, settings, per_day, &timing) => now,
         Press::Post => {
             return Ok(Tick::Idle(
-                "not a minute to post: outside the hours, too soon after the last, or the day is full",
+                "not a minute to post: outside his best hours, too soon after the last, or the day is full",
             ));
         }
     };
@@ -581,10 +614,18 @@ fn request_for(
         .then(|| candidate.media_query.as_deref().map(str::trim))
         .flatten()
         .filter(|query| !query.is_empty());
-    let request = match press {
+    let mut request = match press {
         Press::Schedule => schedule_request(&candidate.text, quote_url, gif, slot),
         Press::Post => post_request(&candidate.text, quote_url, gif),
     };
+    if candidate.media_kind.as_deref() == Some("file")
+        && let Some(path) = candidate.media_query.as_deref()
+    {
+        match super::media_upload(path) {
+            Ok(media) => request["media"] = media,
+            Err(why) => tracing::warn!(path, why, "the draft's file is left off"),
+        }
+    }
     (mode, request)
 }
 
@@ -763,7 +804,7 @@ pub async fn press_for_you(
                 .store
                 .autopilot_busy_times(ctx.handle.clone(), now - TimeDelta::days(2))
                 .await?;
-            plan_slot(now, &busy, settings, u32::MAX).ok_or_else(|| {
+            plan_slot(now, &busy, settings, u32::MAX, &Timing::any()).ok_or_else(|| {
                 ActError::Refused("no free slot on X in the next day and a half".to_owned())
             })?
         }

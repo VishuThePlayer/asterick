@@ -219,13 +219,19 @@ impl Store {
         self.call(move |conn| {
             let now = Utc::now();
             conn.execute(
+                // A draft planned for a later day (the week plan, the thread) keeps until then.
                 "UPDATE drafts SET expired_at = ?1, closed_reason = 'stale'
-                 WHERE status = 'proposed' AND expired_at IS NULL AND created_at < ?2",
+                 WHERE status = 'proposed' AND expired_at IS NULL AND created_at < ?2
+                   AND NOT EXISTS (SELECT 1 FROM made_stories m WHERE m.story_id = drafts.story_id
+                                   AND m.not_before > ?2)",
                 params![now, now - max_age],
             )?;
+            // Drafts planned for later are not waiting for him yet, so they do not hold up the news.
             let waiting: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM drafts WHERE status = 'proposed' AND expired_at IS NULL",
-                [],
+                "SELECT COUNT(*) FROM drafts d WHERE d.status = 'proposed' AND d.expired_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM made_stories m WHERE m.story_id = d.story_id
+                                   AND m.not_before > ?1)",
+                [now],
                 |row| row.get(0),
             )?;
             Ok(usize::try_from(waiting).unwrap_or(0))

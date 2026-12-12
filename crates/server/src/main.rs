@@ -14,6 +14,7 @@ mod remote;
 mod replies;
 mod routes;
 mod scheduler;
+mod shiplog;
 mod system;
 mod xpages;
 
@@ -139,8 +140,23 @@ async fn main() -> anyhow::Result<()> {
         checker,
     } = abilities::mount(&config, &own_handle, schedule, services)?;
     abilities.spawn_loops();
+    shiplog::seed_repos(&store, &config.projects.repos).await?;
     if let Some(every) = config.projects.read_every() {
         tokio::spawn(scheduler::projects_loop(store.clone(), every));
+    }
+    let ship_log = Arc::new(shiplog::ShipLog::new(
+        &config.ship_log,
+        store.clone(),
+        own_handle.clone(),
+    )?);
+    if config.ship_log.enabled {
+        tokio::spawn(shiplog::run((*ship_log).clone()));
+    }
+    if config.ship_log.home_feed {
+        tokio::spawn(shiplog::feed_loop(
+            store.clone(),
+            bridge.named("asterick-auto"),
+        ));
     }
 
     let sync = LearningSync::new(store.clone(), model.clone(), own_handle.clone()).await?;
@@ -168,6 +184,7 @@ async fn main() -> anyhow::Result<()> {
             monitor,
             gate: gated.watch(),
             router,
+            ship_log,
         },
         &config.web_dir,
     );

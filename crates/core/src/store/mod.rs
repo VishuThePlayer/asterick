@@ -11,6 +11,7 @@ mod feed;
 mod learning;
 mod ledger;
 mod lessons;
+mod made;
 mod migrations;
 mod news;
 mod outcomes;
@@ -35,7 +36,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
 
-pub use analytics::Analytics;
+pub use analytics::{Analytics, Reach};
 pub use attempts::{
     Attempt, AttemptState, Claim, Owner, PostRef, PublishInfo, ReplyAttempt, ReplyStage, Schedule,
 };
@@ -50,6 +51,7 @@ pub use feed::{FeedItem, FeedKind};
 pub use learning::{Learned, MAX_RULE_CHARS, Rule};
 pub use ledger::LedgerRow;
 pub use lessons::{LessonsRefreshed, Tidied};
+pub use made::{MADE_URL_PREFIX, Made, MediaFile, NewMade, Outlier, TopOwnPost};
 pub use news::StorySummary;
 #[cfg(test)]
 pub(crate) use outcomes::seed_replies;

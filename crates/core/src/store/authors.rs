@@ -137,7 +137,7 @@ impl CandidateState {
 }
 
 /// A stored post from a row of the columns `candidate_post` selects, in that order.
-fn stored_post(row: &rusqlite::Row<'_>) -> rusqlite::Result<Post> {
+pub(super) fn stored_post(row: &rusqlite::Row<'_>) -> rusqlite::Result<Post> {
     let handle: String = row.get(1)?;
     Ok(Post {
         id: row.get(0)?,

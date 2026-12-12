@@ -30,7 +30,7 @@ pub struct Timeline {
     pub posts: Vec<Post>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "mirrors the extension's JSON"

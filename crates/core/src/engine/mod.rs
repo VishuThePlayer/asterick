@@ -5,6 +5,7 @@ pub mod backlog;
 pub mod checks;
 pub mod dedupe;
 pub mod guidance;
+pub mod home;
 pub mod learn;
 pub mod material;
 pub mod media;
