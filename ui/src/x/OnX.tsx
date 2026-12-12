@@ -1,11 +1,11 @@
 import { ArrowUpRight, Undo2 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import type { Draft } from "../api";
+import { DecisionItem, DecisionList } from "../kit/affect/DecisionInbox";
 import { Button, buttonClass } from "../ui/Button";
 import { Input } from "../ui/Field";
 import { StatusDot, type Status } from "../ui/Status";
-import { cx } from "../ui/cx";
 import { composerUrl } from "./composer";
 import { useNow } from "./hooks";
 import type { OnX } from "./stories";
@@ -31,23 +31,13 @@ function inSeconds(iso: string | null, now: number): string | null {
   return seconds < 90 ? `next check in ${seconds} s` : `next check in ${Math.round(seconds / 60)} min`;
 }
 
-type RowProps = { tone?: "attention" | "info"; status: Status; title: ReactNode; text: string; note?: ReactNode; actions: ReactNode; children?: ReactNode };
+type RowProps = { tone?: "attention" | "info"; status: Status; title: ReactNode; text: string; note?: ReactNode; actions: ReactNode; children?: ReactNode; leaving?: boolean; onGone?: () => void };
 
-function Row({ tone, status, title, text, note, actions, children }: RowProps) {
+function Row({ tone, status, title, text, note, actions, children, leaving, onGone }: RowProps) {
   return (
-    <li className={cx("feed-row", "onx-row", tone && `feed-row-${tone}`)}>
-      <span className="feed-leading">
-        <StatusDot status={status} />
-      </span>
-      <div className="feed-main">
-        <div className="feed-title">
-          <b>{title}</b> <span className="onx-text">{text}</span>
-        </div>
-        {note && <div className="feed-meta mono">{note}</div>}
-        {children}
-      </div>
-      <div className="onx-actions">{actions}</div>
-    </li>
+    <DecisionItem className="onx-row" mark={<StatusDot status={status} />} title={<span className={tone === "attention" ? "attention-text" : undefined}>{title}</span>} detail={text} note={note} actions={actions} leaving={leaving} onGone={onGone}>
+      {children}
+    </DecisionItem>
   );
 }
 
@@ -156,15 +146,17 @@ function Posted({ row, onDone }: { row: OnX; onDone: () => void }) {
   const { restore } = usePostActions();
   const archived = draft.publish?.archived ?? 0;
   const url = draft.publish?.post_url;
-  const done = useRef(onDone);
-  done.current = onDone;
+  // It has had its time: the row folds away, and only then is it forgotten.
+  const [leaving, setLeaving] = useState(false);
   useEffect(() => {
-    const timer = window.setTimeout(() => done.current(), POSTED_SHOWN_MS);
+    const timer = window.setTimeout(() => setLeaving(true), POSTED_SHOWN_MS);
     return () => window.clearTimeout(timer);
   }, []);
   return (
     <Row
       status="done"
+      leaving={leaving}
+      onGone={onDone}
       title={archived > 0 ? `Posted · ${archived === 1 ? "1 other version" : `${archived} other versions`} archived` : "Posted"}
       text={firstLine(draft)}
       actions={
@@ -191,7 +183,7 @@ export function OnXStrip({ rows }: { rows: OnX[] }) {
   return (
     <section className="onx" aria-label="On X">
       <h2 className="sr-only">On X</h2>
-      <ul>
+      <DecisionList label="Posts in flight and just confirmed">
         {shown.map((row) => {
           const { draft } = row;
           if (draft.stage === "unseen") return <Unseen key={draft.id} row={row} />;
@@ -207,7 +199,7 @@ export function OnXStrip({ rows }: { rows: OnX[] }) {
             />
           );
         })}
-      </ul>
+      </DecisionList>
     </section>
   );
 }

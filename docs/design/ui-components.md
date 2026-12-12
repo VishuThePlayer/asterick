@@ -92,6 +92,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/affect/DecisionInbox.tsx` + `decision-inbox.css`: affectUI's Decision Inbox (MIT). Its white card and its fixed pair of answers are gone; the row mechanics are its own.
 - **Kept.** Everything in the opened row (the post as on X, the options with Edit and Send, Write again, Draft a quote, what the writer saw in the pictures, the steps, "Already replied from X?"), Dismiss on hover or focus, the tooltips on the time.
 
+## 7. "On X now" list
+
+- **Job.** Say what of his is in flight on X: a post Asterick is looking for, one it could not find, one it found and is unsure of, one just confirmed; and his own posts in their first hour.
+- **Seen first.** The shape and the two or three words that name the state ("Not seen on X yet", "Is this your post?", "Checking X…", "Posted"), then the first line of the post. The answers stand at the end of the row.
+- **Space.** One row per post under a hairline, 10 px above and below, the mark in a 24 px column so first lines align. A second quiet line only when there is something to say (why it was not found, when the next check is). A form or the older versions open under the line, inside the row. The whole section is absent when there is nothing in flight.
+- **Colour.** The mark carries the state: amber square and amber title for the two that need him, green running dot while it checks, a grey tick for "Posted" (a tick that says only "done" is not coloured). The amber left bar and the tinted row ground are gone: the title's colour and the shape say it once.
+- **States.** Needs you (two kinds), checking, posted. A posted row stays ten seconds, then folds away in 460 ms instead of vanishing. Buttons show their own spinners. "Mark as posted" opens its link field in the row.
+- **Motion.** The fold-away only. Reduced motion: the row leaves at once.
+- **Library.** `kit/affect/DecisionInbox.tsx`: `DecisionItem`, the row of affectUI's Decision Inbox (MIT) for a decision with nothing to open.
+- **Kept.** Check now, Check again, Open composer, Mark as posted (with or without the link), I didn't post it, Yes that's it / No, View on X, Restore versions, the other versions fold, the reasons for a failed read, "Your live posts" with Refresh numbers and Open on X.
+
 <!-- today: entries 4 to 7 go above this line -->
 
 ---

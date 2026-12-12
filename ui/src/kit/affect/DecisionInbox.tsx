@@ -38,31 +38,37 @@ type Props = {
 const CONFIRM_MS = 1100;
 const FOLD_MS = 460;
 
-export function DecisionRow({ title, end, open, onOpenChange, answered, onGone, className, children }: Props) {
-  const body = useId();
+/** Confirm for a moment, fold away, then tell the caller. `leaving` skips the confirmation. */
+function useFoldAway(answered: string | undefined, leaving: boolean, onGone: (() => void) | undefined) {
   const [gone, setGone] = useState(false);
   const left = useRef(onGone);
   left.current = onGone;
   const told = useRef(false);
-
-  // Show the confirmation for a moment, then fold the row away, then let the caller drop it.
+  const active = Boolean(answered) || leaving;
   useEffect(() => {
-    if (!answered) return;
+    if (!active) return;
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const tell = () => {
       if (told.current) return;
       told.current = true;
       left.current?.();
     };
-    const fold = window.setTimeout(() => setGone(true), CONFIRM_MS);
-    const leave = window.setTimeout(tell, CONFIRM_MS + (still ? 0 : FOLD_MS));
+    const wait = leaving ? 0 : CONFIRM_MS;
+    const fold = window.setTimeout(() => setGone(true), wait);
+    const leave = window.setTimeout(tell, wait + (still ? 0 : FOLD_MS));
     return () => {
       window.clearTimeout(fold);
       window.clearTimeout(leave);
       // Leaving the page mid-confirmation still counts as answered.
-      tell();
+      if (answered) tell();
     };
-  }, [answered]);
+  }, [active, leaving, answered]);
+  return gone;
+}
+
+export function DecisionRow({ title, end, open, onOpenChange, answered, onGone, className, children }: Props) {
+  const body = useId();
+  const gone = useFoldAway(answered, false, onGone);
 
   return (
     <li className={className ? `decision ${className}` : "decision"} data-open={open || undefined} data-answered={answered ? "" : undefined} data-gone={gone || undefined} inert={gone}>
@@ -85,6 +91,58 @@ export function DecisionRow({ title, end, open, onOpenChange, answered, onGone, 
         </div>
         <div id={body} className="decision-body" data-open={(open && !answered) || undefined} inert={!open || Boolean(answered)}>
           <div className="decision-body-inner">{children}</div>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+type ItemProps = {
+  /** The state of the thing, as a shape. */
+  mark?: ReactNode;
+  /** What it is, in a few words. */
+  title: ReactNode;
+  /** The thing itself, on the same line, truncated. */
+  detail?: ReactNode;
+  /** A quiet second line. */
+  note?: ReactNode;
+  /** The answers, at the end of the row. */
+  actions?: ReactNode;
+  answered?: string;
+  /** Fold away now, without a confirmation: for a row that has simply had its time. */
+  leaving?: boolean;
+  onGone?: () => void;
+  className?: string;
+  /** Under the line: a form the answer needs, older versions. */
+  children?: ReactNode;
+};
+
+/** A decision that is all on its row: nothing to open. Same hairline, same confirmation, same fold away. */
+export function DecisionItem({ mark, title, detail, note, actions, answered, leaving = false, onGone, className, children }: ItemProps) {
+  const gone = useFoldAway(answered, leaving, onGone);
+  return (
+    <li className={className ? `decision ${className}` : "decision"} data-answered={answered ? "" : undefined} data-gone={gone || undefined} inert={gone}>
+      <div className="decision-inner">
+        <div className="decision-item">
+          {mark && <span className="decision-mark">{mark}</span>}
+          <div className="decision-main">
+            <p className="decision-what">
+              <b>{title}</b>
+              {detail && <span>{detail}</span>}
+            </p>
+            {note && <p className="decision-note">{note}</p>}
+            {children}
+          </div>
+          <div className="decision-end decision-answers">
+            {answered ? (
+              <span className="decision-done" role="status">
+                <Check aria-hidden="true" />
+                <span>{answered}</span>
+              </span>
+            ) : (
+              actions
+            )}
+          </div>
         </div>
       </div>
     </li>

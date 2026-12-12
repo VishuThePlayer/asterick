@@ -17,20 +17,16 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 .onx { min-width: 0; }
 .onx { display: grid; gap: var(--s-1); }
 .onx ul { display: grid; gap: var(--s-1); list-style: none; padding: 0; }
-.onx-row { flex-wrap: wrap; border-top: 1px solid var(--line); border-radius: 0; padding-left: 0; padding-right: 0; }
-.onx-row:hover { background: none; }
-.onx-row .feed-main { flex: 1 1 16rem; }
-.onx-row .feed-title { display: flex; gap: var(--s-2); min-width: 0; }
-.onx-row .feed-title b { flex: none; font-weight: 500; }
+/* On X now: kit/affect/DecisionInbox items. A tick that only says "posted" is not a state to colour. */
 .onx-row .status-done { color: var(--text-3); }
-.onx-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
-.onx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); margin-left: auto; }
+.onx-row .attention-text { color: var(--attention); }
+/* The section rule stands above the first row already. */
+.onx > .decisions { border-top: 0; margin-top: calc(-1 * var(--s-2)); }
 .onx-others { color: var(--text-3); font: var(--t-caption); }
 .onx-others summary { cursor: pointer; }
 .onx-others ul { margin-top: var(--s-1); }
 .onx-mark { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); margin-top: var(--s-2); }
 .onx-mark .field { flex: 1; min-width: 12rem; }
-@media (max-width: 639px) { .onx-row .onx-actions { flex-basis: 100%; } }
 
 /* up next and the end of the queue */
 
