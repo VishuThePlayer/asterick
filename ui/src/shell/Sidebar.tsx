@@ -1,10 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AtSign, Briefcase, FolderGit2, Library, Moon, PanelLeftClose, Search, Settings, SquarePen, Sun, Trash2 } from "lucide-react";
+import { AtSign, Briefcase, FolderGit2, Library, PanelLeftClose, PanelLeftOpen, Search, Settings, SquarePen, Trash2 } from "lucide-react";
+import { LayoutGroup, motion } from "motion/react";
 import { useTheme } from "next-themes";
-import { useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
 
 import { api, type SystemSnapshot } from "../api";
+import { Collapsible, RailItem } from "../kit/board/SidebarRail";
+import { ThemeIcon } from "../kit/kobra/ThemeIcon";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
@@ -23,11 +26,18 @@ function useIsDark(): boolean {
   return useTheme().resolvedTheme !== "light" || !mounted;
 }
 
-type Props = { open: boolean; onClose: () => void };
+type Props = {
+  open: boolean;
+  /** Wide screens keep a rail of icons when it is closed; narrow ones hide it and show it as an overlay. */
+  wide: boolean;
+  onOpen: () => void;
+  onClose: () => void;
+};
 
-export function Sidebar({ open, onClose }: Props) {
+export function Sidebar({ open, wide, onOpen, onClose }: Props) {
   const { setTheme } = useTheme();
   const isDark = useIsDark();
+  const rail = wide && !open;
   const waiting = useReviewCount() ?? 0;
   const needsYou = useNeedsYouCount();
   const jobsToDecide = (useJobs().data ?? []).filter(isToDecide).length;
@@ -36,64 +46,101 @@ export function Sidebar({ open, onClose }: Props) {
 
   // Narrow screens show the sidebar as an overlay, so picking something should close it.
   const closeOnNarrow = () => {
-    if (!window.matchMedia("(min-width: 1024px)").matches) onClose();
+    if (!wide) onClose();
   };
+  const jobsName = needsYou > 0 ? `${needsYou} need you` : jobsToDecide > 0 ? `${jobsToDecide} jobs to decide` : null;
+  const themeLabel = isDark ? "Switch to light theme" : "Switch to dark theme";
 
   return (
-    <aside className="sidebar" data-open={open} aria-label="Sidebar" inert={!open}>
-      <div className="sidebar-top">
-        <span className="brand"><span className="brand-mark" aria-hidden="true">*</span>Asterick</span>
-        <IconButton icon={PanelLeftClose} label="Collapse sidebar" onClick={onClose} />
-      </div>
-
-      <nav className="sidebar-nav" aria-label="Main" onClick={closeOnNarrow}>
-        <NavLink to="/" end className="nav-item">
-          <SquarePen aria-hidden="true" /> New chat
-        </NavLink>
-        <button type="button" className="nav-item" aria-keyshortcuts="Control+K Meta+K" onClick={() => emit(OPEN_PALETTE_EVENT)}>
-          <Search aria-hidden="true" /> Search <kbd>Ctrl K</kbd>
-        </button>
-        <NavLink to="/skills" className="nav-item">
-          <Library aria-hidden="true" /> Skills
-        </NavLink>
-        <NavLink to="/projects" className="nav-item">
-          <FolderGit2 aria-hidden="true" /> Projects
-        </NavLink>
-      </nav>
-
-      <nav className="sidebar-nav" aria-label="Workspaces" onClick={closeOnNarrow}>
-        <h2 className="section-label">Workspaces</h2>
-        <NavLink to="/x" className="nav-item">
-          <AtSign aria-hidden="true" /> X Manager
-          {waiting > 0 && <Badge count={waiting} label={`${waiting} to review`} />}
-        </NavLink>
-        <NavLink to="/jobs" className="nav-item">
-          <Briefcase aria-hidden="true" /> Job Manager
-          {needsYou > 0 ? <Badge count={needsYou} tone="attention" label={`${needsYou} need you`} /> : jobsToDecide > 0 && <Badge count={jobsToDecide} label={`${jobsToDecide} jobs to decide`} />}
-        </NavLink>
-      </nav>
-
-      <div className="recents">
-        <h2 className="section-label">Recents</h2>
-        <ul onClick={closeOnNarrow}>
-          {recents.map((session) => (
-            <RecentItem key={session.id} id={session.id} title={session.title} />
-          ))}
-        </ul>
-        {sessions.data && recents.length === 0 && <p className="quiet recents-empty">No chats yet.</p>}
-      </div>
-
-      <div className="sidebar-footer" onClick={closeOnNarrow}>
-        <WorkingOn />
-        <ServiceDots />
-        <div className="sidebar-bottom">
-          <NavLink to="/settings" className="nav-item">
-            <Settings aria-hidden="true" /> Settings
-          </NavLink>
-          <IconButton icon={isDark ? Sun : Moon} label={isDark ? "Switch to light theme" : "Switch to dark theme"} onClick={() => setTheme(isDark ? "light" : "dark")} />
+    <aside className="sidebar" data-open={open} data-rail={rail || undefined} aria-label="Sidebar" inert={!open && !wide}>
+      <LayoutGroup id="sidebar">
+        <div className="sidebar-top">
+          <Collapsible collapsed={rail}>
+            <span className="brand"><span className="brand-mark" aria-hidden="true">*</span>Asterick</span>
+          </Collapsible>
+          <IconButton icon={rail ? PanelLeftOpen : PanelLeftClose} label={rail ? "Open sidebar" : "Collapse sidebar"} aria-expanded={!rail} onClick={rail ? onOpen : onClose} />
         </div>
-      </div>
+
+        <nav className="sidebar-nav" aria-label="Main" onClick={closeOnNarrow}>
+          <Tip label="New chat" rail={rail}>
+            <RailItem to="/" end icon={SquarePen} label="New chat" collapsed={rail} />
+          </Tip>
+          <Tip label="Search (Ctrl K)" rail={rail}>
+            <RailItem icon={Search} label="Search" collapsed={rail} keyshortcuts="Control+K Meta+K" trailing={<kbd>Ctrl K</kbd>} onClick={() => emit(OPEN_PALETTE_EVENT)} />
+          </Tip>
+          <Tip label="Skills" rail={rail}>
+            <RailItem to="/skills" icon={Library} label="Skills" collapsed={rail} />
+          </Tip>
+          <Tip label="Projects" rail={rail}>
+            <RailItem to="/projects" icon={FolderGit2} label="Projects" collapsed={rail} />
+          </Tip>
+        </nav>
+
+        <nav className="sidebar-nav" aria-label="Workspaces" onClick={closeOnNarrow}>
+          <h2 className="section-label">
+            <Collapsible collapsed={rail}>Workspaces</Collapsible>
+          </h2>
+          <Tip label={waiting > 0 ? `X Manager: ${waiting} to review` : "X Manager"} rail={rail}>
+            <RailItem
+              to="/x"
+              icon={AtSign}
+              label="X Manager"
+              name={waiting > 0 ? `X Manager, ${waiting} to review` : undefined}
+              collapsed={rail}
+              mark={waiting > 0 ? "neutral" : null}
+              trailing={waiting > 0 && <Badge count={waiting} label={`${waiting} to review`} />}
+            />
+          </Tip>
+          <Tip label={jobsName ? `Job Manager: ${jobsName}` : "Job Manager"} rail={rail}>
+            <RailItem
+              to="/jobs"
+              icon={Briefcase}
+              label="Job Manager"
+              name={jobsName ? `Job Manager, ${jobsName}` : undefined}
+              collapsed={rail}
+              mark={needsYou > 0 ? "attention" : jobsToDecide > 0 ? "neutral" : null}
+              trailing={needsYou > 0 ? <Badge count={needsYou} tone="attention" label={`${needsYou} need you`} /> : jobsToDecide > 0 && <Badge count={jobsToDecide} label={`${jobsToDecide} jobs to decide`} />}
+            />
+          </Tip>
+        </nav>
+
+        <div className="recents" inert={rail}>
+          <h2 className="section-label">Recents</h2>
+          <motion.ul layoutScroll className="recents-list" onClick={closeOnNarrow}>
+            {recents.map((session) => (
+              <RecentItem key={session.id} id={session.id} title={session.title} />
+            ))}
+          </motion.ul>
+          {sessions.data && recents.length === 0 && <p className="quiet recents-empty">No chats yet.</p>}
+        </div>
+
+        <div className="sidebar-footer" onClick={closeOnNarrow}>
+          <WorkingOn rail={rail} />
+          <ServiceLine rail={rail} />
+          <div className="sidebar-bottom">
+            <Tip label="Settings" rail={rail}>
+              <RailItem to="/settings" icon={Settings} label="Settings" collapsed={rail} />
+            </Tip>
+            <span className="theme-toggle">
+              <Tooltip label={themeLabel} side={rail ? "right" : "top"}>
+                <button type="button" className="icon-btn icon-btn-md" aria-label={themeLabel} onClick={() => setTheme(isDark ? "light" : "dark")}>
+                  <ThemeIcon dark={!isDark} />
+                </button>
+              </Tooltip>
+            </span>
+          </div>
+        </div>
+      </LayoutGroup>
     </aside>
+  );
+}
+
+/** In the rail a row has no words, so its name comes as a tooltip beside it. With the words on screen it has none. */
+function Tip({ label, rail, children }: { label: string; rail: boolean; children: ReactNode }) {
+  return (
+    <Tooltip label={label} side="right" disabled={!rail}>
+      {children}
+    </Tooltip>
   );
 }
 
@@ -101,7 +148,7 @@ export function Sidebar({ open, onClose }: Props) {
  * Model and Bridge come from the server and the job engine from its own health check. A service that is up is not
  * listed: one quiet line says all is well, and only what is down gets its own line. Each opens System in Settings.
  */
-function ServiceDots() {
+function ServiceLine({ rail }: { rail: boolean }) {
   const status = useServiceStatus();
   const engine = useEngineHealth();
   const system = useQuery({ queryKey: ["system"], queryFn: api.system, refetchInterval: 10_000, retry: false });
@@ -112,25 +159,26 @@ function ServiceDots() {
     { label: "Job engine", status: engine.isError ? "failed" : engine.data ? "done" : "unknown" },
   ];
   const down = services.filter((service) => service.status === "failed");
+  const allUp = services.every((service) => service.status === "done");
   const summary = services.map((service) => `${service.label}: ${STATE_WORD[service.status] ?? service.status}${service.extra ? ` (${service.extra})` : ""}`).join(" · ");
   return (
-    <ul className="service-dots" aria-label="Services">
+    <ul className="service-lines" aria-label="Services">
       {down.map((service) => (
         <li key={service.label}>
-          <Tooltip label={summary}>
-            <NavLink to="/settings#system" className="service-dot" data-down="true" aria-label={`${service.label}: not connected`}>
-              <StatusDot status="failed" />
-              {service.label} is not connected
+          <Tooltip label={summary} side={rail ? "right" : "top"}>
+            <NavLink to="/settings#system" className="service-line" data-down="true" aria-label={`${service.label}: not connected`}>
+              <span className="service-mark"><StatusDot status="failed" /></span>
+              <Collapsible collapsed={rail}><span className="truncate">{service.label} is not connected</span></Collapsible>
             </NavLink>
           </Tooltip>
         </li>
       ))}
       {down.length === 0 && (
         <li>
-          <Tooltip label={summary}>
-            <NavLink to="/settings#system" className="service-dot" aria-label={summary}>
-              <StatusDot status={services.every((service) => service.status === "done") ? "done" : "unknown"} />
-              {services.every((service) => service.status === "done") ? "Services connected" : "Checking services…"}
+          <Tooltip label={summary} side={rail ? "right" : "top"}>
+            <NavLink to="/settings#system" className="service-line" aria-label={summary}>
+              <span className="service-mark"><StatusDot status={allUp ? "done" : "unknown"} /></span>
+              <Collapsible collapsed={rail}><span className="truncate">{allUp ? "Services connected" : "Checking services…"}</span></Collapsible>
             </NavLink>
           </Tooltip>
         </li>
@@ -165,10 +213,8 @@ function RecentItem({ id, title }: { id: number; title: string | null }) {
   const [confirming, setConfirming] = useState(false);
 
   return (
-    <li className="recent">
-      <NavLink to={`/c/${id}`} className="nav-item" title={name}>
-        <span className="truncate">{name}</span>
-      </NavLink>
+    <li className="recent" title={name}>
+      <RailItem to={`/c/${id}`} label={name} collapsed={false} className="[.recent:focus-within_&]:pr-8 [.recent:hover_&]:pr-8" />
       <span className="recent-delete" data-armed={confirming || undefined}>
         {confirming ? (
           <Button size="sm" variant="danger" aria-label={`Confirm deleting ${name}`} loading={remove.isPending} onClick={() => remove.mutate()} onBlur={() => setConfirming(false)} autoFocus>

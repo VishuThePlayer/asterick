@@ -66,7 +66,8 @@
 /* A count is a number. Only a count of things that wait for him is filled. */
 .badge { display: inline-flex; align-items: center; justify-content: center; font: var(--t-meta); font-variant-numeric: tabular-nums; }
 .badge-neutral { color: var(--text-3); }
-.badge-attention { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--attention-soft); color: var(--attention); font-weight: 600; }
+/* Amber on its own tint was 4.0:1 on the sidebar in light; the fill is 5.0:1 (light) and 8.1:1 (dark). */
+.badge-attention { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--attention); color: var(--on-solid); font-weight: 600; }
 
 .score { font: var(--t-caption); font-weight: 500; font-variant-numeric: tabular-nums; }
 .score-high { color: var(--text); }

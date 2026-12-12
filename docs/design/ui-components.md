@@ -87,7 +87,19 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 
 # Shell
 
-<!-- shell: entries go under this heading -->
+## 1. Sidebar
+
+- **Job.** Go anywhere in one press, see at a glance what waits for him and what is running, and give the width back when he wants the page.
+- **Seen first.** The row he is on (the only filled row), then an amber count if something needs him. Everything else is ink at two strengths.
+- **Space.** 248 px open, 56 px closed. Rows are 32 px on a 12 px inset, icons in one column at 20 px, words at 46 px; the collapse control, the counts and the theme button share the right edge. Groups are 12 px apart with a 28 px label. The footer reads bottom-up: Settings and theme, the services line, what is running. Before, closing the sidebar removed it and left one floating button; now closed is a rail of the same icons in the same places, so the page gains 192 px and nothing has to be found again.
+- **Colour.** Ground `--surface-2`, no line. Labels `--text-2` (6.9:1 light, 8.0:1 dark), group names and idle icons `--text-3` (4.7:1, 5.2:1), the current row `--text` on a `--hover` wash. A plain count is a number in `--text-3`. A count of things that need him is the one filled mark: it was amber on its own tint (4.0:1 in light, under AA) and is now the page ground on amber (5.0:1, 8.1:1). A service that is down is a red cross and a red sentence; all up is one quiet line with a green tick. The spinner of "working on" is green, the only motion that loops here.
+- **States.** Open; rail (wide screens: icons only, each with its name as a tooltip to the right, a count shown as a dot on the icon, amber if it needs him, the number in the tooltip and the accessible name; group names become a short rule; recents are hidden); overlay under 1024 px (as before, with the scrim and the floating open button). A recent chat shows its bin on hover or focus, and the bin asks "Delete?" before it deletes. Working on: absent when idle; one title or "Working on 2"; it opens a panel with each task, its progress line and Cancel. The rail choice is remembered on this computer.
+- **Motion.** The highlight of the current row glides to the next one (one shared layout element, Arc's morph spring, 0.42 s, no bounce). Open to rail: the width moves in 300 ms while each label, count and key hint shrinks, fades and blurs out of its slot, so icons stay where they are; the theme button rides the edge in and rises over Settings in the same 300 ms. The sun turns into the moon (0.6 s spring, the rays draw back one after the other). A count pops in when it appears and its number changes with the text swap. The panel grows out of its line (0.3 s spring, rows a beat later) and leaves in 120 ms. All of it is off under `prefers-reduced-motion`.
+- **Library.** `kit/board/SidebarRail.tsx`: BoardUI's dashboard sidebar under its app shell (MIT), its `Collapsible` slot and row with their class strings; the selected row is the gliding highlight of Arc's Tabs (MIT). `kit/kobra/ThemeIcon.tsx`: Kobra's morphing theme icon (free tier, personal use). `kit/arc/Popover.tsx`: the panel of Arc's User Menu (MIT). `kit/transitions/transitions.css`: transitions.dev "Notification badge", for the dot in the rail and the count's pop.
+- **Kept.** New chat, Search (Ctrl K), Skills, Projects, X Manager with its review count, Job Manager with "need you" before "to decide", every recent chat with its two-step delete, the working-on list with links and Cancel, the services line with its tooltip (each service, the GPU temperature and the speed) and its link to System, Settings, the theme toggle, the collapse control, closing the overlay after a pick on a narrow screen.
+- **Changed place.** Closed on a wide screen is the rail, not an empty edge: the open control is at the top of the rail instead of floating over the page. The working-on list opens as a panel over the sidebar instead of pushing the footer up. In the rail, recents are reached by opening the sidebar or from Ctrl K.
+
+<!-- shell: more entries go above this line -->
 
 ---
 
