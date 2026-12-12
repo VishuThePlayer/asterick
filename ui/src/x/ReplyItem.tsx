@@ -86,7 +86,7 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
         {label && <Chip tone={label === "Reach" ? "info" : "accent-soft"}>{label}</Chip>}
         {post.replies_sent > 0 && (
           <Chip tone="accent-soft" title="Your replies to this account">
-            you: {post.replies_sent} {post.replies_sent === 1 ? "reply" : "replies"}, median {count(post.median_views)}, best {count(post.max_views)} views
+            {post.replies_sent} {post.replies_sent === 1 ? "reply" : "replies"} here · usual {count(post.median_views)} views
           </Chip>
         )}
         <Button size="sm" variant="ghost" onClick={() => onDismiss(post)}>
@@ -163,10 +163,14 @@ function Seen({ post }: { post: FreshPost }) {
 
 /** The first line that applies: why autopilot held back, or why it has not written anything yet. */
 function StateLine({ post }: { post: FreshPost }) {
-  const replies = useAutopilot().data?.replies;
+  const autopilot = useAutopilot().data;
+  const replies = autopilot?.replies;
   if (post.held) return <span>Autopilot did not send: {post.held.why}.</span>;
-  if (post.options.length > 0 || !replies) return null;
-  if (replies.running) return <span>Autopilot has not reached this post yet.</span>;
+  if (post.options.length > 0 || !replies || !autopilot) return null;
+  if (replies.running) {
+    const tooOld = Date.now() - new Date(post.posted_at).getTime() > autopilot.settings.replies.max_age_minutes * 60_000;
+    return <span>{tooOld ? "Too old for autopilot. Write one yourself?" : "Autopilot has not reached this post yet."}</span>;
+  }
   return (
     <Link className="link" to="/x/automation">
       {replies.paused ? `Autopilot replies is paused: ${replies.paused}.` : "Autopilot replies is off."}

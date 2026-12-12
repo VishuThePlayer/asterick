@@ -7,9 +7,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::ledger::{self, Entry};
+use super::lessons::TOOK;
 use super::{Store, StoreError};
-use crate::engine::checks::{Mode, Style};
-use crate::engine::voice::Derived;
+use crate::engine::checks::{Mode, Style, is_emoji};
+use crate::engine::voice::{Derived, EmojiVerdicts};
 
 /// An automatic pass builds a profile at most this often; a person asking for one is not held to it.
 const MIN_AGE: TimeDelta = TimeDelta::days(7);
@@ -130,6 +131,12 @@ impl Store {
         .await
     }
 
+    /// How he decided on the drafts that had an emoji in them: taken, or turned down (a duplicate
+    /// says nothing about wording).
+    pub async fn emoji_verdicts(&self) -> Result<EmojiVerdicts, StoreError> {
+        self.call(|conn| Ok(emoji_verdicts(conn)?)).await
+    }
+
     /// Puts the defaults his data supports to use as house rules, each replacing the one it
     /// supersedes. A default that is already there with the same mode is left alone, with its
     /// counts brought up to date. Returns how many changed.
@@ -149,6 +156,16 @@ impl Store {
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
+                // Two live rules for one check and kind contradict each other: only the newest
+                // stays.
+                if let Some((newest, ..)) = &current {
+                    tx.execute(
+                        "UPDATE rules SET status = 'archived', merged_into = ?3, updated_at = ?4
+                         WHERE file = 'house' AND check_key = ?1 AND scope_kind = ?2
+                           AND status = 'active' AND id != ?3",
+                        params![row.check_key, row.scope_kind, newest, now],
+                    )?;
+                }
                 if let Some((id, mode, _)) = &current
                     && mode == row.mode.as_str()
                 {
@@ -196,6 +213,32 @@ impl Store {
     }
 }
 
+/// Counts the drafts he decided on that carry an emoji.
+pub(super) fn emoji_verdicts(conn: &rusqlite::Connection) -> rusqlite::Result<EmojiVerdicts> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT d.text, {TOOK} FROM drafts d
+         WHERE {TOOK} OR EXISTS (SELECT 1 FROM draft_events e WHERE e.draft_id = d.id
+                                 AND e.kind = 'rejected'
+                                 AND COALESCE(e.reason, '') NOT LIKE 'duplicate%')"
+    ))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut verdicts = EmojiVerdicts::default();
+    for (text, took) in rows {
+        if text.chars().any(is_emoji) {
+            if took {
+                verdicts.took += 1;
+            } else {
+                verdicts.turned_down += 1;
+            }
+        }
+    }
+    Ok(verdicts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +277,71 @@ mod tests {
                 .summary
                 .starts_with("Your own posts set a style default")
         );
+    }
+
+    #[tokio::test]
+    async fn two_live_house_rules_for_one_check_are_cut_to_the_newest() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .call(|conn| {
+                for (mode, text) in [
+                    ("off", "emoji are fine in originals"),
+                    ("warn", "emoji show no gain"),
+                ] {
+                    conn.execute(
+                        "INSERT INTO rules (file, text, status, origin, check_key, mode, scope_kind,
+                             activated_at, updated_at)
+                         VALUES ('house', ?1, 'active', 'own_posts', 'emoji', ?2, 'original',
+                                 ?3, ?3)",
+                        params![text, mode, Utc::now()],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let again = emoji(Mode::Warn, "emoji show no gain (2 of 30)");
+        store.file_style_defaults(vec![again]).await.unwrap();
+        let live: Vec<_> = store
+            .rules()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|rule| rule.status == "active" && rule.text.contains("emoji"))
+            .collect();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].text, "emoji show no gain (2 of 30)");
+    }
+
+    #[tokio::test]
+    async fn emoji_drafts_he_turned_down_are_counted_against_those_he_took() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .call(|conn| {
+                for (id, text) in [
+                    (1, "launch day 🔥"),
+                    (2, "another 🔥 one"),
+                    (3, "plain"),
+                    (4, "third 🔥"),
+                ] {
+                    conn.execute(
+                        "INSERT INTO drafts (id, text, status, created_at)
+                         VALUES (?1, ?2, 'rejected', ?3)",
+                        params![id, text, Utc::now()],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO draft_events (draft_id, kind, original_text, created_at)
+                         VALUES (?1, 'rejected', ?2, ?3)",
+                        params![id, text, Utc::now()],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let verdicts = store.emoji_verdicts().await.unwrap();
+        assert_eq!((verdicts.took, verdicts.turned_down), (0, 3));
+        assert!(verdicts.overrule());
     }
 
     #[tokio::test]

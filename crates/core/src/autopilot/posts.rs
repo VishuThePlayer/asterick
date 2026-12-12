@@ -737,7 +737,7 @@ async fn fail(ctx: &Ctx<'_>, log: i64, press: Press, why: String) -> Result<Tick
     trace::event(
         Kind::Action,
         State::Failed,
-        format!("Comma could not press {}: {why}", press_name(press)),
+        super::press_failure(press_name(press), &why),
     )
     .await;
     let reason = match press {
@@ -841,7 +841,7 @@ pub async fn press_for_you(
                 trace::event(
                     Kind::Action,
                     State::Failed,
-                    format!("Comma could not press {}: {why}", press_name(press)),
+                    super::press_failure(press_name(press), &why),
                 )
                 .await;
                 if wall {

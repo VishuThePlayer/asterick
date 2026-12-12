@@ -400,6 +400,34 @@ pub fn first_failed(checks: &[Check]) -> Option<&Check> {
     checks.iter().find(|check| !check.passed)
 }
 
+/// What the writer could not see, in a few words: the note says "has a video I can't see".
+fn unseen(note: &str) -> &str {
+    match note {
+        "has a video I can't see" => "the video",
+        "has an image I can't see" => "the picture",
+        "quotes a post I couldn't read" => "the quoted post",
+        "its quoted post has an image I can't see" => "the quoted post's picture",
+        other => other,
+    }
+}
+
+/// What the screen says when a press did not work. Comma answers a missing button as
+/// `Not scheduled: No "Schedule post" button.`; the person only needs to know X showed no such
+/// button and that nothing went out.
+#[must_use]
+pub fn press_failure(name: &str, why: &str) -> String {
+    let missing = why
+        .split_once("No \"")
+        .and_then(|(_, rest)| rest.split_once("\" button"));
+    match missing {
+        Some((button, _)) => format!(
+            "X showed no {} button. Nothing was posted.",
+            button.split_whitespace().next().unwrap_or(button)
+        ),
+        None => format!("Comma could not press {name}: {why}"),
+    }
+}
+
 /// Where a post's story comes from, which decides how long it stays fresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -657,7 +685,8 @@ pub fn reply_checks(input: &ReplyInput<'_>, settings: &ReplySettings) -> Vec<Che
         "understood",
         input.notes.is_empty() && (reaction || !input.first_frame_only),
         if !input.notes.is_empty() {
-            format!("the writer could not see: {}", input.notes.join("; "))
+            let seen: Vec<&str> = input.notes.iter().map(|note| unseen(note)).collect();
+            format!("could not see {}", seen.join(", "))
         } else if input.first_frame_only && !reaction {
             "only the video's first frame was seen, so only a reaction fits".to_owned()
         } else {
@@ -957,6 +986,18 @@ pub fn local_day(at: DateTime<Utc>, offset_minutes: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_button_is_said_in_plain_words() {
+        assert_eq!(
+            super::press_failure("Schedule", "Not scheduled: No \"Schedule post\" button."),
+            "X showed no Schedule button. Nothing was posted."
+        );
+        assert_eq!(
+            super::press_failure("Reply", "the page timed out"),
+            "Comma could not press Reply: the page timed out"
+        );
+    }
+
     use chrono::TimeZone;
 
     use super::*;

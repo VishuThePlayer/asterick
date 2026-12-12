@@ -243,32 +243,28 @@ impl Store {
         let Some(run) = self.reviewer_runs(1).await?.into_iter().next() else {
             return Ok(Calibration {
                 ready: false,
-                detail: "The reviewer has not been measured yet, so it decides nothing.".to_owned(),
+                detail: "Reviewer: not measured yet. Not used yet.".to_owned(),
             });
         };
         let fresh = Utc::now() - run.at <= FRESH_FOR;
         let measured = match run.accuracy {
             Some(accuracy) => format!(
-                "Between a draft you took and one you turned down, the reviewer chose yours \
-                 {:.0}% of the time ({} of {}; it needs {:.0}%)",
+                "Reviewer: right {:.0}% of the time, needs {:.0}%",
                 accuracy * 100.0,
-                run.correct,
-                run.pairs,
                 run.bar * 100.0
             ),
-            None => "There are too few decided drafts to measure the reviewer".to_owned(),
+            None => "Reviewer: too few decided drafts to measure".to_owned(),
         };
         let detail = match (run.trusted, fresh) {
             (true, true) => format!("{measured}. It chooses which draft goes out."),
             (true, false) => format!(
-                "{measured}, but that was {} days ago. It decides nothing until it is measured again.",
+                "{measured}, but that was {} days ago. Not used until it is measured again.",
                 (Utc::now() - run.at).num_days()
             ),
-            (false, _) if run.accuracy.is_some_and(|accuracy| accuracy >= run.bar) => format!(
-                "{measured}. That is too few pairs to trust: it needs {MIN_PAIRS}. Until then it \
-                 decides nothing."
-            ),
-            (false, _) => format!("{measured}. Until it does better it decides nothing."),
+            (false, _) if run.accuracy.is_some_and(|accuracy| accuracy >= run.bar) => {
+                format!("{measured}. Too few pairs to trust: it needs {MIN_PAIRS}. Not used yet.")
+            }
+            (false, _) => format!("{measured}. Not used yet."),
         };
         Ok(Calibration {
             ready: run.trusted && fresh,
@@ -443,8 +439,7 @@ mod tests {
         assert!(!weak.ready);
         assert_eq!(
             weak.detail,
-            "Between a draft you took and one you turned down, the reviewer chose yours 55% of \
-             the time (22 of 40; it needs 70%). Until it does better it decides nothing."
+            "Reviewer: right 55% of the time, needs 70%. Not used yet."
         );
         // Measured a moment ago with nothing new since: not due.
         assert!(!store.reviewer_due().await.unwrap());

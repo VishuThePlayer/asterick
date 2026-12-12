@@ -129,10 +129,12 @@ pub struct Attempt {
     pub checks: i64,
     pub last_error: Option<String>,
     pub claim: Claim,
+    /// The post it found, once it has.
+    pub post_id: Option<String>,
 }
 
 const ATTEMPT_SELECT: &str = "SELECT id, state, checks, last_error, draft_id, mode, target_id,
-            text, started_at, COALESCE(declined, '') FROM post_attempts";
+            text, started_at, COALESCE(declined, ''), post_id FROM post_attempts";
 
 fn attempt_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
     let declined: String = row.get(9)?;
@@ -155,6 +157,7 @@ fn attempt_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attempt> {
         state: row.get(1)?,
         checks: row.get(2)?,
         last_error: row.get(3)?,
+        post_id: row.get(10)?,
         claim: Claim {
             owner,
             mode: row.get(5)?,

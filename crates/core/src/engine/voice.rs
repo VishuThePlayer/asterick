@@ -23,6 +23,14 @@ pub const PROFILE_CHARS: usize = 1_200;
 const TABLE_CHARS: usize = 640;
 /// A group smaller than this says nothing: it is shown as a count only, and drives no default.
 const MIN_GROUP: usize = 5;
+/// A style claim about a kind of post (emoji, say) needs at least this many of his own posts of
+/// that kind: with fewer, one outlier makes a "pattern".
+pub const MIN_STYLE_POSTS: usize = 20;
+/// Both groups of a comparison need this many posts before their views are set side by side.
+const MIN_COMPARE: usize = 10;
+/// Drafts he turned down with an emoji, at least this many and more than twice those he took,
+/// override whatever his own posts seem to say.
+const MIN_TURNED_DOWN: usize = 3;
 /// His usage of a feature that makes it his style, not an accident.
 const COMMON_SHARE: f64 = 0.2;
 /// A majority this clear sets a default.
@@ -290,12 +298,40 @@ fn views(group: &[&Sample]) -> Vec<i64> {
     group.iter().filter_map(|sample| sample.views).collect()
 }
 
-/// The style defaults his posts support. A default may relax a rule on data alone and never adds
-/// a block, so every mode here is `off` or `warn`.
+/// How he decided on drafts that had an emoji in them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EmojiVerdicts {
+    pub took: usize,
+    pub turned_down: usize,
+}
+
+impl EmojiVerdicts {
+    /// He turned such drafts down often and took few: what he says beats what his posts show.
+    #[must_use]
+    pub fn overrule(self) -> bool {
+        self.turned_down >= MIN_TURNED_DOWN && self.turned_down > self.took * 2
+    }
+}
+
+/// The style defaults his posts support. A default relaxes a rule on data alone, except that
+/// drafts he keeps turning down for an emoji put the ban back: his decisions beat his old posts.
 #[must_use]
-pub fn derive(samples: &[Sample]) -> Vec<Derived> {
+pub fn derive(samples: &[Sample], verdicts: EmojiVerdicts) -> Vec<Derived> {
     let mut derived = Vec::new();
     for kind in ["original", "quote", "reply"] {
+        if verdicts.overrule() {
+            derived.push(Derived {
+                check_key: "emoji",
+                scope_kind: kind.to_owned(),
+                mode: Mode::Block,
+                text: format!(
+                    "no emoji in {}: he turned down {} drafts with one and took {}",
+                    kind_name(kind),
+                    verdicts.turned_down,
+                    verdicts.took
+                ),
+            });
+        }
         let group = of_kind(samples, kind);
         if group.len() < MIN_GROUP {
             continue;
@@ -317,11 +353,14 @@ pub fn derive(samples: &[Sample]) -> Vec<Derived> {
             .count();
         #[allow(clippy::cast_precision_loss, reason = "a few hundred posts at most")]
         let share = with.len() as f64 / total as f64;
+        let enough = total >= MIN_STYLE_POSTS && with.len() >= MIN_GROUP;
         let not_worse = match (median(&views(&with)), median(&views(&without))) {
             (Some(with), Some(without)) => with >= without,
             _ => false,
         };
-        if (share >= COMMON_SHARE || top_with >= 2) && not_worse {
+        if verdicts.overrule() || !enough {
+            // Either he has said no, or there are too few posts to say anything.
+        } else if (share >= COMMON_SHARE || top_with >= 2) && not_worse {
             derived.push(Derived {
                 check_key: "emoji",
                 scope_kind: kind.to_owned(),
@@ -332,13 +371,13 @@ pub fn derive(samples: &[Sample]) -> Vec<Derived> {
                     with.len()
                 ),
             });
-        } else if !with.is_empty() {
+        } else {
             derived.push(Derived {
                 check_key: "emoji",
                 scope_kind: kind.to_owned(),
                 mode: Mode::Warn,
                 text: format!(
-                    "emoji in {} show no gain ({} of {total} use one)",
+                    "emoji in {} show no gain: use them rarely ({} of {total} use one)",
                     kind_name(kind),
                     with.len()
                 ),
@@ -397,8 +436,8 @@ pub fn feature_table(samples: &[Sample]) -> String {
             .iter()
             .copied()
             .partition(|sample| sample.features.emoji > 0);
-        if with.len() >= MIN_GROUP
-            && without.len() >= MIN_GROUP
+        if with.len() >= MIN_COMPARE
+            && without.len() >= MIN_COMPARE
             && let (Some(with), Some(without)) = (median(&views(&with)), median(&views(&without)))
         {
             let _ = write!(line, " (median {with} views with, {without} without)");
@@ -483,6 +522,12 @@ pub fn contradicts(line: &str, samples: &[Sample]) -> bool {
         ]))
         || (capital <= 1.0 - MAJORITY
             && says(&["starts with a capital", "capitalised", "capitalized"]))
+        // Views follow from many things; a handful of posts cannot show that a feature drives them.
+        || (says(&["emoji"])
+            && says(&[
+                "correlat", "drive", "boost", "higher view", "more view", "better view",
+                "perform better", "do better", "more reach",
+            ]))
         || (emoji < 0.15 && says(&["emoji"]) && !says(&["no emoji", "without emoji", "rarely"]))
         || (emoji >= COMMON_SHARE && says(&["no emoji", "never uses emoji", "without emoji"]))
         || (stop < 0.2 && says(&["ends with a full stop", "ends with a period"]))
@@ -547,17 +592,17 @@ mod tests {
     #[test]
     fn his_emoji_and_capitals_set_defaults_and_small_groups_set_none() {
         let mut samples = Vec::new();
-        for i in 0..6 {
+        for i in 0..10 {
             samples.push(sample("original", 300 + i, 90.0, "Nice one 🔥"));
         }
-        for i in 0..6 {
+        for i in 0..14 {
             samples.push(sample("original", 30 + i, 40.0, "Plain post"));
         }
         // Four replies: too few for any default.
         for _ in 0..4 {
             samples.push(sample("reply", 50, 50.0, "Real 💀"));
         }
-        let derived = derive(&samples);
+        let derived = derive(&samples, EmojiVerdicts::default());
         let find = |key: &str, kind: &str| {
             derived
                 .iter()
@@ -578,15 +623,69 @@ mod tests {
     #[test]
     fn emoji_that_do_no_better_only_warn() {
         let mut samples = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..8 {
             samples.push(sample("reply", 40, 40.0, "Real 💀"));
         }
-        for _ in 0..5 {
+        for _ in 0..14 {
             samples.push(sample("reply", 90, 60.0, "real"));
         }
-        let derived = derive(&samples);
+        let derived = derive(&samples, EmojiVerdicts::default());
         let emoji = derived.iter().find(|row| row.check_key == "emoji").unwrap();
         assert_eq!(emoji.mode, Mode::Warn);
+    }
+
+    #[test]
+    fn a_handful_of_posts_with_an_emoji_set_no_style_claim() {
+        // Eight of nineteen posts have an emoji and did well: still too few posts to say so.
+        let mut samples: Vec<Sample> = (0..8)
+            .map(|_| sample("original", 500, 90.0, "Nice one 🔥"))
+            .collect();
+        samples.extend((0..11).map(|_| sample("original", 30, 40.0, "Plain post")));
+        assert!(
+            derive(&samples, EmojiVerdicts::default())
+                .iter()
+                .all(|row| row.check_key != "emoji")
+        );
+        assert!(!feature_table(&samples).contains("with,"));
+    }
+
+    #[test]
+    fn drafts_he_keeps_turning_down_for_an_emoji_beat_what_his_posts_show() {
+        let mut samples: Vec<Sample> = (0..10)
+            .map(|_| sample("original", 300, 90.0, "Nice one 🔥"))
+            .collect();
+        samples.extend((0..14).map(|_| sample("original", 30, 40.0, "Plain post")));
+        let verdicts = EmojiVerdicts {
+            took: 0,
+            turned_down: 4,
+        };
+        assert!(verdicts.overrule());
+        let derived = derive(&samples, verdicts);
+        let emoji: Vec<&Derived> = derived
+            .iter()
+            .filter(|row| row.check_key == "emoji" && row.scope_kind == "original")
+            .collect();
+        assert_eq!(emoji.len(), 1);
+        assert_eq!(emoji[0].mode, Mode::Block);
+        assert!(
+            !EmojiVerdicts {
+                took: 3,
+                turned_down: 4
+            }
+            .overrule()
+        );
+    }
+
+    #[test]
+    fn a_line_claiming_emoji_drive_views_is_dropped() {
+        let samples: Vec<Sample> = (0..8)
+            .map(|_| sample("original", 100, 50.0, "Nice one 🔥"))
+            .collect();
+        assert!(contradicts(
+            "emoji heavily correlate with higher views",
+            &samples
+        ));
+        assert!(!contradicts("uses an emoji now and then", &samples));
     }
 
     #[test]

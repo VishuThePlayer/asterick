@@ -37,16 +37,18 @@ type Props = {
   thread?: boolean;
   /** Not on X yet: "Draft" where the time would be, and no counts. */
   draft?: boolean;
+  /** What stands where the time would be on a card that is not on X to read: "Sent" for a reply that went out. */
+  label?: string;
   /** Under the text: a draft's editor or media suggestion. */
   children?: ReactNode;
 };
 
 /** One post laid out as X lays it out, in our own markup and tokens. */
-export function XPostCard({ post, thread, draft, children }: Props) {
+export function XPostCard({ post, thread, draft, label = "Draft", children }: Props) {
   const name = post.name ?? post.handle;
-  const time = draft ? "Draft" : post.posted_at ? xTime(post.posted_at) : null;
+  const time = draft ? label : post.posted_at ? xTime(post.posted_at) : null;
   return (
-    <article className={cx("xp", thread && "xp-thread", draft && "xp-draft")} aria-label={draft ? "Your draft" : `Post by @${post.handle}`}>
+    <article className={cx("xp", thread && "xp-thread", draft && "xp-draft")} aria-label={draft ? (label === "Draft" ? "Your draft" : `Your ${label.toLowerCase()} post`) : `Post by @${post.handle}`}>
       <div className="xp-side">
         <Avatar name={name} src={post.avatar_url} />
       </div>

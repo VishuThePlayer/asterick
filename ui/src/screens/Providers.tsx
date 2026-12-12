@@ -122,7 +122,7 @@ export function Providers({ withKeys = true }: { withKeys?: boolean } = {}) {
   return (
     <div className="providers">
       <h3 className="section-title">Who does what</h3>
-      <p className="quiet">Each kind of work tries these in order and moves on after a 429, a 5xx or a timeout.</p>
+      <p className="quiet">Each kind of work tries these in order and moves on when one is busy or down.</p>
       {usage.isError && <p className="error">Could not load the routes.</p>}
       <RouteRows routes={routes.filter((route) => route.task in MAIN_WORK)} names={MAIN_WORK} served={data?.by_task ?? []} />
       {routes.some((route) => !(route.task in MAIN_WORK)) && (

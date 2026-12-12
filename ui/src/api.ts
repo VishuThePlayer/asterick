@@ -493,6 +493,8 @@ export type Autopilot = {
   /** When the next automatic post can go out. */
   posts_next_slot: string | null;
   x_scheduled_url: string;
+  /** Autopilot replies with under 5 views an hour in, out of those read at that age (last 14 days). */
+  low_reach: { read: number; low: number };
 };
 
 /** `x_manager` is the X workspace's own conversation, which the chat lists leave out. */

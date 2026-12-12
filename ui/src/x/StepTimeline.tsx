@@ -6,7 +6,7 @@ import { servedBy } from "./models";
 
 const LABEL: Record<StepKind, string> = {
   read: "Read", vision: "Vision", writer: "Writer", checks: "Checks", review: "Reviewer",
-  reader: "Second reader", action: "Action", pause: "Paused", outcome: "Outcome",
+  reader: "Checked", action: "Action", pause: "Paused", outcome: "Outcome",
 };
 /** A shape per state, so colour is never the only signal. Waiting is the empty ring. */
 const MARK: Record<StepState, ReactNode> = { ok: <Check />, failed: <X />, skipped: <Minus />, waiting: null };
@@ -54,7 +54,27 @@ export function StepTimeline({ steps, verdict = "passed" }: Props) {
   );
 }
 
-/** "Round 1 ✗ adds_something · Round 2 ✗ varied_opener · Round 3 ✓ sent": failed rounds closed, the one that passed open. */
+/** What a failed check says in plain words; the check's own key is for the log, not the screen. */
+const WHY: Record<string, string> = {
+  adds_something: "adds nothing new",
+  varied_opener: "opener repeats",
+  house_rules: "breaks a house rule",
+  not_a_copy: "too close to a past post",
+  duplicate: "says what another post did",
+  claims_verified: "a claim is not in the source",
+  numbers_in_source: "a number is not in the source",
+  not_sensitive: "the post is a touchy one",
+  understood: "could not see the whole post",
+  clean: "odd characters",
+  judge_fits: "does not fit the post",
+  judge_noise: "reads as noise",
+  fresh: "the post is too old",
+  rested: "too soon after the last one",
+};
+/** "no model free to check it" when the checker gave no key; the key in plain words when it did. */
+const whyFailed = (step: Step) => (step.fail ? (WHY[step.fail] ?? step.fail.replaceAll("_", " ")) : step.kind === "reader" ? "no model free to check it" : LABEL[step.kind].toLowerCase());
+
+/** "Try 1: opener repeats · Try 2: adds nothing new · Try 3: sent": failed tries closed, the one that passed open. */
 function Rounds({ rounds, verdict }: { rounds: Round[]; verdict: string }) {
   const last = rounds[rounds.length - 1];
   const [open, setOpen] = useState<string | null>(last && !failedIn(last) ? last.key : null);
@@ -73,15 +93,14 @@ function Rounds({ rounds, verdict }: { rounds: Round[]; verdict: string }) {
             const failed = failedIn(round);
             return (
               <button key={round.key} type="button" className="round-chip" data-state={failed ? "failed" : "ok"} aria-expanded={round.key === open} title={failed?.summary} onClick={() => setOpen(round.key === open ? null : round.key)}>
-                Round {round.n}
                 {failed ? <X aria-label="failed" /> : <Check aria-label="passed" />}
-                {failed ? (failed.fail ?? LABEL[failed.kind].toLowerCase()) : verdict}
+                Try {round.n}: {failed ? whyFailed(failed) : verdict}
               </button>
             );
           })}
         </div>
         {shown && (
-          <ol className="steps round-steps" aria-label={`Round ${shown.n}`}>
+          <ol className="steps round-steps" aria-label={`Try ${shown.n}`}>
             {shown.steps.map((step) => <StepRow key={step.id} step={step} openLines />)}
           </ol>
         )}

@@ -45,7 +45,9 @@ pub use authors::{
     ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshPost, Held,
     MIN_FOLLOWERS, Picture, Pruned, ReplyOption, ReplyResults, SuggestedAuthor,
 };
-pub use autopilot::{ChannelState, DraftAuto, LogRow, NewEntryOwned, PostCandidate, Settled};
+pub use autopilot::{
+    ChannelState, DraftAuto, LogRow, LowReach, NewEntryOwned, PostCandidate, Settled,
+};
 pub use corpus::{Collected, SampleLine, SourceView, VoiceCheck, VoicePanel};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;

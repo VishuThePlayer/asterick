@@ -43,16 +43,15 @@ function stateLine(draft: Draft, autopilot: Autopilot | undefined): { text: stri
   const posts = autopilot?.posts;
   if (!posts || !autopilot) return null;
   if (!posts.running) return { text: `Autopilot posts is ${posts.paused ? `paused: ${posts.paused}` : "off"}. Nothing goes out by itself.` };
-  const verb = autopilot.settings.posts.press === "post" ? "Posts" : "Schedules";
   switch (auto?.state) {
     case "held":
       return { text: "Held. Autopilot will not touch this." };
     case "skipped":
       return { text: `Autopilot did not put this on X: ${auto.why}.`, attention: true };
     case "waiting": {
-      const planned = draft.made?.not_before && new Date(draft.made.not_before).getTime() > Date.now() ? ` Planned for ${slotTime(draft.made.not_before)}.` : "";
-      const next = planned || (autopilot.posts_next_slot ? ` Next free slot on X: ${slotTime(autopilot.posts_next_slot)}.` : "");
-      return { text: `${verb} itself after ${clockTime(auto.looks_at)}, if it clears the checks.${next}` };
+      const planned = draft.made?.not_before && new Date(draft.made.not_before).getTime() > Date.now() ? draft.made.not_before : null;
+      const slot = planned ?? autopilot.posts_next_slot;
+      return { text: slot ? `Goes out ${slotTime(slot)} unless you hold it.` : `Goes out after ${clockTime(auto.looks_at)} unless you hold it.` };
     }
     default:
       return null;
