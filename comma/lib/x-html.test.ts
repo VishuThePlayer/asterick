@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { describe, expect, it, vi } from 'vitest';
-import { mediaImages, countFrom, createdAtFromId, decodeEntities, fastOnlyFailure, parseProfileHtml, profileTarget, readTimelineViaHtml, fastPathMiss } from './x-html';
+import { mediaImages, videoPosters, countFrom, createdAtFromId, decodeEntities, fastOnlyFailure, parseProfileHtml, profileTarget, readTimelineViaHtml, fastPathMiss } from './x-html';
 import fixture from './fixtures/x-profile-logged-out.html?raw';
 
 const timeline = parseProfileHtml(fixture, 'https://x.com/vishubissa1');
@@ -39,7 +39,7 @@ describe('profile fixture', () => {
 
 describe('pictures and quoted posts', () => {
   it('reads the quoted post author and text, and leaves them out of the quoting post', () => {
-    expect(timeline.posts[0]).toMatchObject({ quoted_handle: 'TalPeretz13', quoted_images: [], images: [] });
+    expect(timeline.posts[0]).toMatchObject({ quoted_handle: 'TalPeretz13', quoted_images: [], media_type: 'gif', images: ['https://pbs.twimg.com/tweet_video_thumb/HZQFyUfasAEXBUC?format=jpg&name=large'] });
     expect(timeline.posts[0]!.quoted_text).toMatch(/^When Instinct came out, I was obsessed\./);
     expect(timeline.posts[0]!.quoted_text).toContain('Ember catches both');
     expect(timeline.posts[1]).toMatchObject({ quoted_handle: null, quoted_text: null, quoted_images: [] });
@@ -49,6 +49,13 @@ describe('pictures and quoted posts', () => {
     const html = '<img src="https://pbs.twimg.com/media/A?format=jpg&amp;name=large"/><img src="https://pbs.twimg.com/profile_images/1/a_normal.jpg"/>'
       + '<img src="https://pbs.twimg.com/media/A?format=jpg&amp;name=large"/><img src="https://example.com/x.png"/>';
     expect(mediaImages(html)).toEqual(['https://pbs.twimg.com/media/A?format=jpg&name=large']);
+  });
+
+  it('keeps the poster of a video as its picture and the media type as video', () => {
+    const extra = '<div id="P-attachments"><video poster="https://pbs.twimg.com/amplify_video_thumb/1/img/a.jpg"></video></div>';
+    const [post] = parseProfileHtml(article('', '', extra), 'x').posts;
+    expect(post).toMatchObject({ media_type: 'video', images: ['https://pbs.twimg.com/amplify_video_thumb/1/img/a.jpg'] });
+    expect(videoPosters('<img src="https://pbs.twimg.com/tweet_video_thumb/G.jpg"/><img src="https://pbs.twimg.com/profile_images/1/a.jpg"/>')).toEqual(['https://pbs.twimg.com/tweet_video_thumb/G.jpg']);
   });
 
   it('puts a picture of the post itself in images and a picture of its quote in quoted_images', () => {

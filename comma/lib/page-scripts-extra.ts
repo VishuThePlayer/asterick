@@ -556,6 +556,8 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
       const author = own<HTMLAnchorElement>(`a[href="/${handle}"]`).map(a => (a.textContent ?? '').trim()).find(t => t && !t.startsWith('@')) ?? '';
       const images = own<HTMLImageElement>('img').map(img => img.getAttribute('src') ?? '');
       const videos = own<HTMLVideoElement>('video');
+      // The first frame of a video or GIF, so the writer can be told what it opens on.
+      const posters = [...videos.map(v => v.poster || ''), ...images].filter(src => /^https:\/\/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(src));
       const media_type: XPost['media_type'] = videos.some(v => /tweet_video/.test(v.getAttribute('src') ?? v.poster ?? '')) ? 'gif'
         : videos.length ? 'video' : images.some(src => /pbs\.twimg\.com\/media\//.test(src)) ? 'image'
         : images.some(src => /card_img/.test(src)) ? 'card' : 'none';
@@ -579,7 +581,7 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
         reposted_by: repostLine ? repostLine.replace(/\s*reposted$/i, '').trim() : null,
         is_reply: /Replying to/i.test(head),
         quoted_id: quotedHref.match(/\/status\/(\d+)/)?.[1] ?? null,
-        images: mediaOf(images),
+        images: [...new Set([...mediaOf(images), ...posters])],
         quoted_handle: quotedHref.match(/^\/([^/]+)\/status\//)?.[1] ?? null,
         quoted_text: quotedText || null,
         quoted_images: mediaOf([...(quoteBox?.querySelectorAll('img') ?? [])].map(img => img.getAttribute('src') ?? '')),
