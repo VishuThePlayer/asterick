@@ -802,14 +802,18 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         }
         await wakePage(await ensureTab(context)).catch(() => undefined);
         // Scroll, wait and collect from here: timers inside a background tab's page are throttled.
-        const rounds = Math.min(10, Math.max(0, Math.floor(num('scrolls') ?? 4)));
+        // His home timeline is read deeper, for the format library: up to 30 scrolls, 200 posts or 3 minutes.
+        const home = /^https:\/\/(www\.)?(x|twitter)\.com\/home\/?$/.test(url);
+        const rounds = Math.min(home ? 30 : 10, Math.max(0, Math.floor(num('scrolls') ?? 4)));
+        const readUntil = Date.now() + (home ? 180_000 : 600_000);
+        const maxPosts = home ? 200 : Number.POSITIVE_INFINITY;
         type XRead = { page: string; captured_at: string; profile_followers: number | null; stopped_by_wall: boolean };
         type XPostRef = { id: string; views: number | null };
         const posts = new Map<string, XPostRef>();
         let last: XRead | null = null;
         let stale = 0;
         let failure: PageResult | null = null;
-        for (let round = 0; round <= rounds && stale < 2; round += 1) {
+        for (let round = 0; round <= rounds && stale < 2 && posts.size < maxPosts && Date.now() < readUntil; round += 1) {
           const read = await inPage(context, pageXTimeline, [round > 0]);
           if (!read.ok) { failure = read; break; }
           const payload = JSON.parse(read.text) as XRead & { posts: XPostRef[] };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chipSays, composeUrl, composerHolds, grantFor, isComposerUrl, isScheduleControl, isSendControl, monthIndexOf, parseComposeArgs, schedulerLabels, type ComposeArgs } from './x-compose-rules';
+import { chipSays, composeUrl, composerHolds, grantFor, isComposerUrl, isScheduleControl, isSendControl, monthIndexOf, parseComposeArgs, parseMedia, schedulerLabels, type ComposeArgs } from './x-compose-rules';
 
 describe('send controls', () => {
   it.each(['Post', 'post', ' Post all ', 'Reply', 'Send', 'Tweet'])('%s is refused', name => expect(isSendControl(name)).toBe(true));
@@ -49,7 +49,7 @@ describe('the composer text', () => {
 
 describe('arguments', () => {
   it('defaults to a post and trims the optional fields', () => {
-    expect(parseComposeArgs({ text: 'hi', gif_query: ' cat ' })).toEqual({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: 'cat', autopilot: '', scheduleAt: null, press: '', url: 'https://x.com/intent/post?text=hi' });
+    expect(parseComposeArgs({ text: 'hi', gif_query: ' cat ' })).toEqual({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: 'cat', autopilot: '', scheduleAt: null, press: '', media: null, url: 'https://x.com/intent/post?text=hi' });
   });
   it('explains what is missing', () => {
     expect(parseComposeArgs({})).toMatch(/needs the text/);
@@ -65,7 +65,7 @@ describe('schedule controls', () => {
 describe('the autopilot grant', () => {
   const NOW = Date.UTC(2026, 11, 12, 10, 0, 0);
   const HOUR = 3_600_000;
-  const base = (over: Partial<ComposeArgs> = {}): ComposeArgs => ({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: '', autopilot: '', scheduleAt: null, press: '', ...over });
+  const base = (over: Partial<ComposeArgs> = {}): ComposeArgs => ({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: '', autopilot: '', scheduleAt: null, press: '', media: null, ...over });
   const ASTERICK = 'caller:asterick-auto';
 
   it('gives a plain call nothing, so Post, Reply and Send stay refused', () => {
@@ -149,5 +149,27 @@ describe("X's scheduler wording", () => {
   it('checks the composer line', () => {
     expect(chipSays('Will send on Sun, Jan 3, 2027 at 10:15\u202fAM', at)).toBe(true);
     expect(chipSays('Will send on Sun, Jan 3, 2027 at 10:30 AM', at)).toBe(false);
+  });
+});
+
+describe('a file of his own', () => {
+  const png = { name: 'routing.png', mime: 'image/png', base64: 'iVBORw0KGgo=' };
+  it('takes a PNG, a JPEG, a WebP or a GIF', () => {
+    expect(parseMedia(png)).toEqual(png);
+    expect(parseMedia({ ...png, mime: 'image/jpeg' })).toMatchObject({ mime: 'image/jpeg' });
+    expect(parseMedia({ ...png, name: 'chalk.gif', mime: 'image/gif' })).toMatchObject({ mime: 'image/gif' });
+    expect(parseMedia(undefined)).toBeNull();
+  });
+  it('refuses other files, files over X\'s limits and a GIF search beside it', () => {
+    expect(parseMedia({ ...png, mime: 'application/pdf' })).toContain('cannot be attached');
+    expect(parseMedia({ ...png, base64: 'A'.repeat(8 * 1024 * 1024) })).toContain('over X');
+    expect(parseComposeArgs({ text: 'hi', media: png, gif_query: 'yes' })).toContain('not both');
+    expect(parseComposeArgs({ text: 'hi', media: png })).toMatchObject({ media: png });
+  });
+  it('does not change who may press Post or Schedule', () => {
+    const now = Date.UTC(2026, 11, 12, 6, 0);
+    const args = { mode: 'post' as const, autopilot: '' as const, scheduleAt: null, inReplyTo: '', press: '' as const };
+    expect(grantFor(args, 'caller:someone', now)).toBeNull();
+    expect(typeof grantFor({ ...args, autopilot: 'posts', press: 'post' }, 'caller:someone', now)).toBe('string');
   });
 });

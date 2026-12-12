@@ -14,6 +14,7 @@ pub mod privacy;
 pub mod projects;
 pub mod prompt;
 pub mod providers;
+pub mod shiplog;
 pub mod skills;
 pub mod store;
 pub mod tasks;

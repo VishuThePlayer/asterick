@@ -60,6 +60,8 @@ pub struct AppState {
     pub reply_schedule: Schedule,
     /// Chooses the model provider for each request, and keeps the usage counters.
     pub router: Arc<ModelRouter>,
+    /// The ship log: where screenshots go, and whether the home feed is read.
+    pub ship_log: Arc<crate::shiplog::ShipLog>,
     /// Where exports are dropped for the voice corpus.
     pub voice_dir: Arc<std::path::PathBuf>,
 }
@@ -94,6 +96,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::xpages::routes())
         .merge(crate::voice::routes())
         .merge(crate::knowledge::routes())
+        .merge(crate::shiplog::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),

@@ -44,6 +44,9 @@ pub struct Config {
     pub projects: ProjectsConfig,
     #[serde(default)]
     pub build_in_public: BuildInPublicConfig,
+    /// Posts from his own work, the playbook and the remix beta.
+    #[serde(default)]
+    pub ship_log: ShipLogConfig,
     /// Scheduling posts and replying on its own; both channels are on unless switched off.
     #[serde(default)]
     pub autopilot: asterick_core::autopilot::Settings,
@@ -103,13 +106,73 @@ impl Default for SkillsConfig {
 pub struct ProjectsConfig {
     /// Minutes between reads of each project's git log; 0 reads only on Refresh.
     pub read_every_minutes: u64,
+    /// Repos added as projects at start-up when they are not one yet, readable and postable.
+    pub repos: Vec<RepoConfig>,
 }
 
 impl Default for ProjectsConfig {
     fn default() -> Self {
         Self {
             read_every_minutes: 30,
+            repos: Vec::new(),
         }
+    }
+}
+
+/// One `[[projects.repos]]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoConfig {
+    pub name: String,
+    pub path: String,
+    /// One line, his words: what the project is, for strangers.
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// `[ship_log]`: posts from his own work (`docs/design/todo-x-growth-voice.md`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShipLogConfig {
+    pub enabled: bool,
+    /// From this local time the day's own ship log is made; before it, yesterday's.
+    pub evening: String,
+    pub utc_offset_minutes: i32,
+    /// Chrome, for screenshots of the app; empty takes none.
+    pub chrome: String,
+    /// The app the screenshots are taken of.
+    pub app_url: String,
+    pub shots_dir: PathBuf,
+    /// The viral remix beta: outliers broken down and rebuilt for Suggestions.
+    pub remix: bool,
+    pub remix_every_hours: i64,
+    /// Read his home timeline for the format library.
+    pub home_feed: bool,
+}
+
+impl Default for ShipLogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            evening: "18:00".into(),
+            utc_offset_minutes: 330,
+            chrome: String::new(),
+            app_url: "http://127.0.0.1:8790".into(),
+            shots_dir: "data/shots".into(),
+            remix: true,
+            remix_every_hours: 6,
+            home_feed: true,
+        }
+    }
+}
+
+impl ShipLogConfig {
+    /// The hour of `evening`.
+    pub fn evening_hour(&self) -> anyhow::Result<u32> {
+        let time = NaiveTime::parse_from_str(&self.evening, "%H:%M").with_context(|| {
+            format!("[ship_log] evening {:?} is not an HH:MM time", self.evening)
+        })?;
+        Ok(chrono::Timelike::hour(&time))
     }
 }
 

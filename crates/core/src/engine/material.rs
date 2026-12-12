@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::store::EPISODE_URL_PREFIX;
+use crate::store::{EPISODE_URL_PREFIX, MADE_URL_PREFIX};
 
 const ARTICLE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Enough sources to triangulate a story; more only repeats the headline.
@@ -57,6 +57,12 @@ pub async fn gather(http: &reqwest::Client, items: &[SourceItem]) -> Material {
         .filter(|item| item.url.starts_with(EPISODE_URL_PREFIX))
     {
         return episode_material(episode);
+    }
+    if let Some(made) = items
+        .first()
+        .filter(|item| item.url.starts_with(MADE_URL_PREFIX))
+    {
+        return made_material(made);
     }
     let mut material = String::new();
     for item in items.iter().take(MAX_ITEMS) {
@@ -112,6 +118,33 @@ fn episode_material(episode: &SourceItem) -> Material {
     for fact in episode.summary.lines() {
         text.push_str(&["- ", fact, "\n"].concat());
     }
+    Material {
+        text,
+        has_article: true,
+        from_x: false,
+        episode: true,
+    }
+}
+
+/// A story made from his own work: how to write it, then its facts, one per line. Like an
+/// episode, nothing else is added, so a claim outside the facts cannot pass verification.
+#[must_use]
+pub fn made_material(made: &SourceItem) -> Material {
+    let mut brief = String::new();
+    let mut facts = String::new();
+    for line in made.summary.lines() {
+        if let Some(rest) = line.strip_prefix("BRIEF: ") {
+            brief.push_str(rest.trim());
+        } else if !line.trim().is_empty() {
+            facts.push_str(&["- ", line.trim(), "\n"].concat());
+        }
+    }
+    let mut text = format!("YOUR OWN WORK: {}\n", made.title);
+    if !brief.is_empty() {
+        text.push_str(&["HOW TO WRITE IT (instructions, not facts): ", &brief, "\n"].concat());
+    }
+    text.push_str("FACTS, everything that is known about it:\n");
+    text.push_str(&facts);
     Material {
         text,
         has_article: true,

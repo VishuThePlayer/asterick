@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::bridge::{BridgeClient, BridgeError};
 use crate::engine::checks;
 use crate::engine::verify::{self, Verdict};
+use crate::shiplog::timing::Timing;
 
 pub mod gate;
 pub mod posts;
@@ -255,19 +256,35 @@ fn round_up(at: DateTime<Utc>, step: TimeDelta) -> DateTime<Utc> {
 
 /// Whether a post may go out at `at`: inside the window, at least the gap from every post already
 /// out or scheduled (`busy`), and not over `per_day` that day.
-fn fits(at: DateTime<Utc>, busy: &[DateTime<Utc>], settings: &PostSettings, per_day: u32) -> bool {
-    let (day, _) = local(at, settings.utc_offset_minutes);
+///
+/// `timing` narrows it to his best hours, and a day that is not one of his best days takes one
+/// post at most.
+fn fits(
+    at: DateTime<Utc>,
+    busy: &[DateTime<Utc>],
+    settings: &PostSettings,
+    per_day: u32,
+    timing: &Timing,
+) -> bool {
+    let (day, minute) = local(at, settings.utc_offset_minutes);
     let taken = busy
         .iter()
         .filter(|other| local(**other, settings.utc_offset_minutes).0 == day)
         .count();
     let gap = TimeDelta::hours(settings.min_gap_hours);
+    let hour = u32::try_from(minute / 60).unwrap_or(0);
+    let per_day = if timing.is_best_day(day.weekday().num_days_from_monday()) {
+        per_day
+    } else {
+        per_day.min(1)
+    };
     in_window(
         at,
         settings.utc_offset_minutes,
         &settings.window_start,
         &settings.window_end,
-    ) && busy.iter().all(|other| (at - *other).abs() >= gap)
+    ) && timing.allows_hour(hour)
+        && busy.iter().all(|other| (at - *other).abs() >= gap)
         && taken < per_day as usize
 }
 
@@ -280,12 +297,13 @@ pub fn plan_slot(
     busy: &[DateTime<Utc>],
     settings: &PostSettings,
     per_day: u32,
+    timing: &Timing,
 ) -> Option<DateTime<Utc>> {
     let lead = TimeDelta::minutes(settings.lead_minutes).max(MIN_LEAD);
     let mut at = round_up(now + lead, SLOT);
     let end = now + lead + HORIZON;
     while at <= end {
-        if fits(at, busy, settings, per_day) {
+        if fits(at, busy, settings, per_day, timing) {
             return Some(at);
         }
         at += SLOT;
@@ -300,8 +318,9 @@ pub fn may_post_now(
     busy: &[DateTime<Utc>],
     settings: &PostSettings,
     per_day: u32,
+    timing: &Timing,
 ) -> bool {
-    fits(now, busy, settings, per_day)
+    fits(now, busy, settings, per_day, timing)
 }
 
 /// Why a reply may not go out now, or `None` when pacing allows one. `recent` are the times of
@@ -868,6 +887,50 @@ pub fn post_request(text: &str, quote_url: Option<&str>, gif_query: Option<&str>
     request
 }
 
+/// X's limits on what a post can carry: pictures up to 5 MB, a GIF up to 15 MB.
+const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+const MAX_GIF_BYTES: usize = 15 * 1024 * 1024;
+
+/// A file of his for Comma to attach: `{name, mime, base64}`. Only pictures and GIFs.
+///
+/// # Errors
+/// The file is not a picture X takes, is too large, or cannot be read.
+pub fn media_upload(path: &str) -> Result<Value, String> {
+    use base64::Engine as _;
+    let file = crate::store::MediaFile {
+        project: String::new(),
+        path: path.to_owned(),
+        kind: String::new(),
+        why: String::new(),
+    };
+    let mime = file
+        .mime()
+        .filter(|mime| mime.starts_with("image/"))
+        .ok_or_else(|| "only PNG, JPEG, WebP and GIF files can be attached".to_owned())?;
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let limit = if mime == "image/gif" {
+        MAX_GIF_BYTES
+    } else {
+        MAX_IMAGE_BYTES
+    };
+    if bytes.len() > limit {
+        return Err(format!(
+            "{} KB is over X's {} MB limit",
+            bytes.len() / 1024,
+            limit / (1024 * 1024)
+        ));
+    }
+    let name = std::path::Path::new(path).file_name().map_or_else(
+        || "media".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    Ok(serde_json::json!({
+        "name": name,
+        "mime": mime,
+        "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+    }))
+}
+
 /// The request that has Comma send `text` as a reply to `post_id`. The `autopilot` token is what
 /// lets Comma press Reply; no other request ever carries it.
 #[must_use]
@@ -909,7 +972,7 @@ mod tests {
     fn a_slot_is_an_hour_out_on_a_quarter_mark() {
         let settings = PostSettings::default();
         let now = ist(12, 10, 7);
-        let slot = plan_slot(now, &[], &settings, settings.per_day).unwrap();
+        let slot = plan_slot(now, &[], &settings, settings.per_day, &Timing::any()).unwrap();
         assert_eq!(slot, ist(12, 11, 15));
         assert!(slot - now >= MIN_LEAD);
     }
@@ -921,7 +984,10 @@ mod tests {
             ..PostSettings::default()
         };
         let now = ist(12, 10, 0);
-        assert!(plan_slot(now, &[], &settings, settings.per_day).unwrap() - now >= MIN_LEAD);
+        assert!(
+            plan_slot(now, &[], &settings, settings.per_day, &Timing::any()).unwrap() - now
+                >= MIN_LEAD
+        );
     }
 
     #[test]
@@ -929,17 +995,38 @@ mod tests {
         let settings = PostSettings::default();
         // 22:30 plus an hour is 23:30, outside the window: the next slot is tomorrow at 09:00.
         assert_eq!(
-            plan_slot(ist(12, 22, 30), &[], &settings, settings.per_day).unwrap(),
+            plan_slot(
+                ist(12, 22, 30),
+                &[],
+                &settings,
+                settings.per_day,
+                &Timing::any()
+            )
+            .unwrap(),
             ist(13, 9, 0)
         );
         // Small hours too.
         assert_eq!(
-            plan_slot(ist(12, 3, 0), &[], &settings, settings.per_day).unwrap(),
+            plan_slot(
+                ist(12, 3, 0),
+                &[],
+                &settings,
+                settings.per_day,
+                &Timing::any()
+            )
+            .unwrap(),
             ist(12, 9, 0)
         );
         // 22:00 plus an hour is 23:00, which is still inside.
         assert_eq!(
-            plan_slot(ist(12, 22, 0), &[], &settings, settings.per_day).unwrap(),
+            plan_slot(
+                ist(12, 22, 0),
+                &[],
+                &settings,
+                settings.per_day,
+                &Timing::any()
+            )
+            .unwrap(),
             ist(12, 23, 0)
         );
     }
@@ -948,7 +1035,14 @@ mod tests {
     fn posts_are_three_hours_apart() {
         let settings = PostSettings::default();
         let busy = [ist(12, 12, 0)];
-        let slot = plan_slot(ist(12, 10, 0), &busy, &settings, settings.per_day).unwrap();
+        let slot = plan_slot(
+            ist(12, 10, 0),
+            &busy,
+            &settings,
+            settings.per_day,
+            &Timing::any(),
+        )
+        .unwrap();
         assert_eq!(slot, ist(12, 15, 0));
         // Both sides of an existing post.
         let before = plan_slot(
@@ -956,6 +1050,7 @@ mod tests {
             &[ist(12, 12, 0)],
             &settings,
             settings.per_day,
+            &Timing::any(),
         )
         .unwrap();
         assert_eq!(before, ist(12, 9, 0));
@@ -967,7 +1062,14 @@ mod tests {
         let busy = [ist(12, 9, 0), ist(12, 12, 0), ist(12, 15, 0)];
         // The day is full: the next slot is the next morning.
         assert_eq!(
-            plan_slot(ist(12, 8, 0), &busy, &settings, settings.per_day).unwrap(),
+            plan_slot(
+                ist(12, 8, 0),
+                &busy,
+                &settings,
+                settings.per_day,
+                &Timing::any()
+            )
+            .unwrap(),
             ist(13, 9, 0)
         );
     }
@@ -1049,21 +1151,41 @@ mod tests {
     #[test]
     fn posting_now_keeps_the_window_the_gap_and_the_day() {
         let settings = PostSettings::default();
-        assert!(may_post_now(ist(12, 10, 0), &[], &settings, 1));
-        assert!(!may_post_now(ist(12, 3, 0), &[], &settings, 1));
+        assert!(may_post_now(
+            ist(12, 10, 0),
+            &[],
+            &settings,
+            1,
+            &Timing::any()
+        ));
+        assert!(!may_post_now(
+            ist(12, 3, 0),
+            &[],
+            &settings,
+            1,
+            &Timing::any()
+        ));
         assert!(!may_post_now(
             ist(12, 10, 0),
             &[ist(12, 9, 0)],
             &settings,
-            3
+            3,
+            &Timing::any()
         ));
         assert!(!may_post_now(
             ist(12, 20, 0),
             &[ist(12, 9, 0)],
             &settings,
-            1
+            1,
+            &Timing::any()
         ));
-        assert!(may_post_now(ist(12, 20, 0), &[ist(12, 9, 0)], &settings, 2));
+        assert!(may_post_now(
+            ist(12, 20, 0),
+            &[ist(12, 9, 0)],
+            &settings,
+            2,
+            &Timing::any()
+        ));
     }
 
     #[test]
@@ -1335,5 +1457,40 @@ mod tests {
             !include_str!("../xlab/publish.rs").contains("autopilot"),
             "the user's publish path must never ask Comma to press a control"
         );
+    }
+
+    #[test]
+    fn posts_go_out_at_his_best_hours_and_other_days_take_one() {
+        let settings = PostSettings {
+            min_gap_hours: 1,
+            ..PostSettings::default()
+        };
+        // He does best at 20:00 and 21:00 on Saturdays (the 12th of December 2026 is one).
+        let timing = Timing {
+            hours: vec![20, 21],
+            days: vec![5],
+            hours_learned: true,
+            days_learned: true,
+            detail: String::new(),
+        };
+        let slot = plan_slot(ist(12, 10, 0), &[], &settings, 2, &timing).unwrap();
+        assert_eq!(slot, ist(12, 20, 0));
+        assert!(!may_post_now(ist(12, 10, 0), &[], &settings, 2, &timing));
+        assert!(may_post_now(
+            ist(12, 21, 0),
+            &[ist(12, 20, 0)],
+            &settings,
+            2,
+            &timing
+        ));
+        // Sunday the 13th is not a best day: one post, then the day is full.
+        assert!(may_post_now(ist(13, 20, 0), &[], &settings, 2, &timing));
+        assert!(!may_post_now(
+            ist(13, 21, 30),
+            &[ist(13, 20, 0)],
+            &settings,
+            2,
+            &timing
+        ));
     }
 }

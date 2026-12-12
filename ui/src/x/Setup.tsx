@@ -14,6 +14,7 @@ import { IconButton } from "../ui/IconButton";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { SkeletonList } from "../ui/Skeleton";
 import { Switch } from "../ui/Switch";
+import { FormatsPanel } from "./FormatsPanel";
 import { useAuthors, useRules } from "./hooks";
 import { ToneProfiles, VoiceReview } from "./VoiceCorpus";
 import { becauseText, RuleRow } from "./RuleRow";
@@ -171,6 +172,7 @@ function Learned() {
     <>
       <LearningSync />
       <IsItLearning />
+      <FormatsPanel />
       <ToneProfiles />
       {change.error && <p className="error">{change.error.message}</p>}
 

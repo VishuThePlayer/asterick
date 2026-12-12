@@ -6,6 +6,7 @@ pub mod checks;
 pub mod corpus;
 pub mod dedupe;
 pub mod guidance;
+pub mod home;
 pub mod imports;
 pub mod learn;
 pub mod material;

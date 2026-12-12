@@ -27,6 +27,8 @@ pub enum ReadPurpose {
     ReplyTier,
     /// The agent's `x_read_timeline` tool.
     Chat,
+    /// His home timeline, read for the format library.
+    Home,
 }
 
 impl ReadPurpose {
@@ -38,6 +40,7 @@ impl ReadPurpose {
             Self::News => "news",
             Self::ReplyTier => "reply_tier",
             Self::Chat => "chat",
+            Self::Home => "home",
         }
     }
 }

@@ -9,6 +9,7 @@ type ComposeOp =
   | { op: 'gif-search' }
   | { op: 'gif-result' }
   | { op: 'attachment' }
+  | { op: 'upload'; name: string; mime: string; base64: string }
   | { op: 'describe' }
   | { op: 'sched-open' }
   | { op: 'sched-month' }
@@ -79,6 +80,17 @@ function pageCompose(sendSource: string, scheduleSource: string, allowSource: st
       return first ? point(first, nameOf(first) || 'first GIF') : { ok: false, text: 'No GIF results yet.' };
     }
     case 'attachment': return { ok: photos(composer).length > 0, text: '' };
+    case 'upload': {
+      // X's own file input in the composer; putting a file in it is what "Add photos" does.
+      const input = [...composer.querySelectorAll('input[type=file]')].find(item => (item as HTMLInputElement).accept === '' || /image/.test((item as HTMLInputElement).accept)) as HTMLInputElement | undefined;
+      if (!input) return { ok: false, text: 'No file input in the composer.' };
+      const bytes = Uint8Array.from(atob(request.base64), char => char.charCodeAt(0));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([bytes], request.name, { type: request.mime }));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: (input.files?.length ?? 0) > 0, text: request.name };
+    }
     case 'sched-open': {
       const hit = [...composer.querySelectorAll('button, [role=button]')].find(item => shown(item) && nameOf(item).toLowerCase().startsWith('schedule post'));
       return hit ? point(hit, 'Schedule post') : { ok: false, text: 'No "Schedule post" button.' };
@@ -231,6 +243,20 @@ export async function fillComposer(tabId: number, args: ComposeArgs, grant: Gran
     await sleep(300);
     const again = await page({ op: 'text' });
     if (!composerHolds(again.text, args)) return { ok: false, gif_attached: false, note: 'X changed the text and it could not be put back; check the composer.' };
+  }
+  if (args.media) {
+    const media = args.media;
+    const attach = async (): Promise<string | null> => {
+      const put = await page({ op: 'upload', name: media.name, mime: media.mime, base64: media.base64 });
+      if (!put.ok) return put.text;
+      return (await until({ op: 'attachment' }, 15)).ok ? null : 'the file was given to X but no attachment appeared';
+    };
+    const failure = await attach().catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    if (failure === null) return finish({ ok: true, gif_attached: false, note: `Text and ${media.name} are in the composer.` });
+    // Like a GIF: a post that was meant to carry its picture is not scheduled or sent without it.
+    return grant
+      ? { ok: false, gif_attached: false, note: `Not sent: ${media.name} was not attached: ${failure}` }
+      : { ok: true, gif_attached: false, note: `Text is in the composer, but ${media.name} was not attached: ${failure}` };
   }
   if (!args.gifQuery) return finish({ ok: true, gif_attached: false, note: 'Text is in the composer.' });
 

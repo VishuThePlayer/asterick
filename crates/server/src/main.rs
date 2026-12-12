@@ -14,6 +14,7 @@ mod remote;
 mod replies;
 mod routes;
 mod scheduler;
+mod shiplog;
 mod system;
 mod voice;
 mod xpages;
@@ -50,6 +51,9 @@ async fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "bench") {
         return bench::run(&args[1..]).await;
+    }
+    if args.first().is_some_and(|arg| arg == "shiplog") {
+        return shiplog::cli(&args[1..]).await;
     }
     if args.first().is_some_and(|arg| arg == "calibrate") {
         return calibrate::cli(&args[1..]).await;
@@ -140,8 +144,23 @@ async fn main() -> anyhow::Result<()> {
         checker,
     } = abilities::mount(&config, &own_handle, schedule, services)?;
     abilities.spawn_loops();
+    shiplog::seed_repos(&store, &config.projects.repos).await?;
     if let Some(every) = config.projects.read_every() {
         tokio::spawn(scheduler::projects_loop(store.clone(), every));
+    }
+    let ship_log = Arc::new(shiplog::ShipLog::new(
+        &config.ship_log,
+        store.clone(),
+        own_handle.clone(),
+    )?);
+    if config.ship_log.enabled {
+        tokio::spawn(shiplog::run((*ship_log).clone()));
+    }
+    if config.ship_log.home_feed {
+        tokio::spawn(shiplog::feed_loop(
+            store.clone(),
+            bridge.named("asterick-auto"),
+        ));
     }
 
     let voice_dir = Arc::new(config.voice_imports_dir());
@@ -171,6 +190,7 @@ async fn main() -> anyhow::Result<()> {
             monitor,
             gate: gated.watch(),
             router,
+            ship_log,
             voice_dir,
         },
         &config.web_dir,

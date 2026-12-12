@@ -41,10 +41,16 @@ export function Analytics() {
   const data = numbers.data;
   const [week, month] = data.impressions;
   const followers = data.followers;
-  const lastWeek = followers.length > 1 ? followers[followers.length - 1]!.followers - followers[followers.length - 2]!.followers : null;
+  const lastWeek = followers.length > 0 ? followers[followers.length - 1]!.change : null;
+  const engagedWeek = data.engagement.rate_7d;
 
   return (
     <section className="an" aria-label="How your posts are doing">
+      {data.reach.fell && (
+        <p className="an-warning" role="alert">
+          Your reach fell sharply: {data.reach.detail}. Autopilot posts pause themselves when this happens; resume on the Automation page once you have looked.
+        </p>
+      )}
       <div className="an-stats">
         {month && (
           <div className="an-stat an-lead">
@@ -64,6 +70,16 @@ export function Analytics() {
           <span className="mono">{"Engagement · 28\u00a0d"}</span>
           <span className="an-number">{percent(data.engagement.rate_28d)}</span>
           <Delta now={data.engagement.rate_28d} before={data.engagement.previous_28d} label="28 days" />
+        </div>
+        <div className="an-stat">
+          <span className="mono">{"Engagement · 7\u00a0d"}</span>
+          <span className="an-number">{percent(engagedWeek)}</span>
+          <span className="an-delta">likes, replies and reposts over views; 2% is good for a niche account</span>
+        </div>
+        <div className="an-stat">
+          <span className="mono">{"Median views · 7\u00a0d"}</span>
+          <span className="an-number">{data.reach.median_7d === null ? "–" : count(Math.round(data.reach.median_7d))}</span>
+          <Delta now={data.reach.median_7d} before={data.reach.baseline} label="4 weeks" />
         </div>
         <div className="an-stat">
           <span className="mono">Followers</span>

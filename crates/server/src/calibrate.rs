@@ -131,7 +131,7 @@ fn options(args: &[OsString]) -> anyhow::Result<Options> {
 
 /// The command's own stack: a copy of the database, the local model paced, and the router over
 /// the routes in `asterick.toml`.
-fn connect(config: &Config, db: &Path) -> anyhow::Result<(Store, Arc<Router>)> {
+pub(crate) fn connect(config: &Config, db: &Path) -> anyhow::Result<(Store, Arc<Router>)> {
     let store = Store::open(db).with_context(|| format!("opening {}", db.display()))?;
     let http = reqwest::Client::builder()
         .user_agent(concat!("asterick-calibrate/", env!("CARGO_PKG_VERSION")))

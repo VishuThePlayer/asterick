@@ -2,13 +2,14 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 
-import { api, type Autopilot, type Draft, type DraftAuto, type XAuthor } from "../api";
+import { api, type Autopilot, type Draft, type XAuthor } from "../api";
 import { ago } from "../format";
 import { Button } from "../ui/Button";
 import { useToast } from "../ui/Toast";
 import { DraftEditor } from "./DraftEditor";
 import { clearEdit, useDraftText } from "./draftEdits";
 import { isEpisodeUrl, isXStatus, MediaSuggestion } from "./DraftExtras";
+import { draftMedia, MadeSource, madeLabel, MediaPicker, suggestionsOnly, ThreadParts } from "./MadeExtras";
 import { useAutopilot } from "./hooks";
 import { Work } from "./ReplyItem";
 import type { StoryGroup } from "./stories";
@@ -24,7 +25,7 @@ const slotTime = (iso: string) => new Date(iso).toLocaleString([], { weekday: "s
 function storyLine(story: StoryGroup, draft: Draft): string {
   let host = "";
   try {
-    host = isEpisodeUrl(story.url) ? "build in public" : story.url ? new URL(story.url).hostname.replace(/^www\./, "") : "";
+    host = draft.made ? madeLabel(draft.made) : isEpisodeUrl(story.url) ? "build in public" : story.url ? new URL(story.url).hostname.replace(/^www\./, "") : "";
   } catch {
     host = "";
   }
@@ -32,7 +33,13 @@ function storyLine(story: StoryGroup, draft: Draft): string {
 }
 
 /** What happens to the draft next, in one line, from what the server says and the posts switch. */
-function stateLine(auto: DraftAuto | null | undefined, autopilot: Autopilot | undefined): { text: string; attention?: boolean } | null {
+function stateLine(draft: Draft, autopilot: Autopilot | undefined): { text: string; attention?: boolean } | null {
+  const auto = draft.auto;
+  if (draft.made?.kind === "remix") return { text: "Remix (beta): Suggestions only. Autopilot never posts it; the source is shown below." };
+  if (draft.made?.kind === "thread") {
+    const when = draft.made.not_before ? ` Best slot: ${slotTime(draft.made.not_before)}.` : "";
+    return { text: `A thread: post it yourself on X.${when}` };
+  }
   const posts = autopilot?.posts;
   if (!posts || !autopilot) return null;
   if (!posts.running) return { text: `Autopilot posts is ${posts.paused ? `paused: ${posts.paused}` : "off"}. Nothing goes out by itself.` };
@@ -43,7 +50,8 @@ function stateLine(auto: DraftAuto | null | undefined, autopilot: Autopilot | un
     case "skipped":
       return { text: `Autopilot did not put this on X: ${auto.why}.`, attention: true };
     case "waiting": {
-      const next = autopilot.posts_next_slot ? ` Next free slot on X: ${slotTime(autopilot.posts_next_slot)}.` : "";
+      const planned = draft.made?.not_before && new Date(draft.made.not_before).getTime() > Date.now() ? ` Planned for ${slotTime(draft.made.not_before)}.` : "";
+      const next = planned || (autopilot.posts_next_slot ? ` Next free slot on X: ${slotTime(autopilot.posts_next_slot)}.` : "");
       return { text: `${verb} itself after ${clockTime(auto.looks_at)}, if it clears the checks.${next}` };
     }
     default:
@@ -85,12 +93,14 @@ function DraftCardItem({ draft, others, story, me, onDiscard }: { draft: Draft; 
   });
   const auto = draft.auto;
   const held = auto?.state === "held";
-  const line = stateLine(auto, autopilot);
+  const line = stateLine(draft, autopilot);
+  const made = draft.made ?? null;
+  const thread = made?.kind === "thread";
   const length = [...text].length;
-  const over = length > MAX_CHARS;
+  const over = !thread && length > MAX_CHARS;
   const canPost = autopilot?.settings.posts.press === "post";
   const busy = press.isPending || publish.isPending;
-  const card = draftPost(me, text, quote && draft.target ? asQuoted(draft.target) : null);
+  const card = { ...draftPost(me, text, quote && draft.target ? asQuoted(draft.target) : null), media: draftMedia(draft) };
 
   return (
     <li className="sg-item">
@@ -102,9 +112,15 @@ function DraftCardItem({ draft, others, story, me, onDiscard }: { draft: Draft; 
           </a>
         )}
       </div>
-      <XPostCard post={card} draft>
-        {draft.media_query && <MediaSuggestion kind={draft.media_kind} query={draft.media_query} />}
-      </XPostCard>
+      {thread ? (
+        <ThreadParts text={text} card={(part) => draftPost(me, part)} />
+      ) : (
+        <XPostCard post={card} draft>
+          {draft.media_query && draft.media_kind !== "file" && <MediaSuggestion kind={draft.media_kind} query={draft.media_query} />}
+        </XPostCard>
+      )}
+      {made && !thread && <MediaPicker draft={draft} made={made} />}
+      {made && <MadeSource made={made} />}
       {editing && (
         <DraftEditor
           initial={text}
@@ -119,12 +135,14 @@ function DraftCardItem({ draft, others, story, me, onDiscard }: { draft: Draft; 
       )}
       <div className="sg-state" data-tone={line?.attention ? "attention" : undefined}>
         {line && <span>{line.text}</span>}
-        <span className={over ? "mono over" : "mono"}>
-          {length}/{MAX_CHARS}
-        </span>
+        {!thread && (
+          <span className={over ? "mono over" : "mono"}>
+            {length}/{MAX_CHARS}
+          </span>
+        )}
       </div>
       <div className="sg-option-foot">
-        {auto?.state !== "skipped" && autopilot?.posts.running && (
+        {auto?.state !== "skipped" && autopilot?.posts.running && !suggestionsOnly(made) && (
           <Button size="sm" loading={hold.isPending} onClick={() => hold.mutate(!held)}>
             {held ? "Release" : "Hold"}
           </Button>
@@ -132,14 +150,16 @@ function DraftCardItem({ draft, others, story, me, onDiscard }: { draft: Draft; 
         <Button size="sm" variant="ghost" onClick={() => setEditing(true)} disabled={editing}>
           Edit
         </Button>
-        {canPost && (
+        {canPost && !thread && (
           <Button size="sm" variant="primary" loading={press.isPending && press.variables === "post"} disabled={over || busy} onClick={() => press.mutate("post")}>
             Post now
           </Button>
         )}
-        <Button size="sm" variant={canPost ? "secondary" : "primary"} loading={press.isPending && press.variables === "schedule"} disabled={over || busy} onClick={() => press.mutate("schedule")}>
-          {auto?.state === "skipped" ? "Schedule anyway" : "Schedule now"}
-        </Button>
+        {!thread && (
+          <Button size="sm" variant={canPost ? "secondary" : "primary"} loading={press.isPending && press.variables === "schedule"} disabled={over || busy} onClick={() => press.mutate("schedule")}>
+            {auto?.state === "skipped" ? "Schedule anyway" : "Schedule now"}
+          </Button>
+        )}
         <Button size="sm" variant="ghost" icon={ArrowUpRight} loading={publish.isPending} disabled={over || busy} onClick={() => publish.mutate(quote ? "quote" : "post")}>
           Open in X
         </Button>

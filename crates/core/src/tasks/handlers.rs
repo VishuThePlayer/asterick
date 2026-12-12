@@ -17,6 +17,7 @@ use crate::engine::reply::{self, ReplyError};
 use crate::engine::seen;
 use crate::engine::write::WriteError;
 use crate::model::{CompleteError, Labelled, Lane, ModelClient, ModelError, Purpose};
+use crate::shiplog;
 use crate::skills::SkillLibrary;
 use crate::store::{
     DraftId, NewTask, OwnHandle, Pool, PublishInfo, REFLECT_KIND, ReadPurpose, ReplyAttempt, Store,
@@ -25,6 +26,7 @@ use crate::store::{
 use crate::trace;
 use crate::xlab::publish::{Composer, PublishMode, Published, Publisher, compose_reply};
 use crate::xlab::{self, RefreshError};
+use futures_util::StreamExt;
 
 pub const SUGGEST: &str = "reply.suggest";
 pub const SUGGEST_URL: &str = "reply.suggest_url";
@@ -39,6 +41,10 @@ pub const PUBLISH: &str = "draft.publish";
 pub const SEND: &str = "reply.send";
 pub const PRESS: &str = "draft.press";
 pub const DESCRIBE: &str = "x.describe";
+pub const MADE: &str = "engine.made";
+pub const REMIX: &str = "engine.remix";
+/// Remixes made a pass: a beta, for his approval, so a few at a time.
+const REMIXES_PER_PASS: usize = 2;
 
 /// Comma says this when it is spacing X reads out; a moment later it works.
 const TOO_MANY_READS: &str = "Too many X reads";
@@ -117,6 +123,38 @@ pub fn episode_task(story_id: i64) -> NewTask {
     .payload(json!({ "story_id": story_id }))
     .owned_by(format!("story:{story_id}"))
     .deduped_on(EPISODE)
+}
+
+/// Drafts stories made from his own work: the ship log, the thread, the week plan, an encore.
+#[must_use]
+pub fn made_task(story_ids: &[i64], what: &str) -> NewTask {
+    NewTask::new(
+        MADE,
+        format!("Drafting {what}"),
+        Lane::Background,
+        Pool::Background,
+    )
+    .payload(json!({ "story_ids": story_ids }))
+    .deduped_on(format!(
+        "made:{}",
+        story_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    ))
+}
+
+/// Looks for outlier posts, breaks their formats down and drafts remixes for Suggestions.
+#[must_use]
+pub fn remix_task() -> NewTask {
+    NewTask::new(
+        REMIX,
+        "Remixing a viral format",
+        Lane::Background,
+        Pool::Background,
+    )
+    .deduped_on(REMIX)
 }
 
 /// A read of the user's own profile. Never calls the model, so it has a worker of its own.
@@ -234,6 +272,8 @@ pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
         Arc::new(SendNow(env.clone())),
         Arc::new(PressNow(env.clone())),
         Arc::new(Describe(env.clone())),
+        Arc::new(Made(env.clone())),
+        Arc::new(Remix(env.clone())),
     ]
 }
 
@@ -424,6 +464,104 @@ impl Handler for Engine {
             pipeline::draft_story(&model, &env.http, &env.store, &env.skills, story_id).await
         }?;
         Done::of(&report)
+    }
+}
+
+#[derive(Deserialize)]
+struct MadePayload {
+    story_ids: Vec<i64>,
+}
+
+/// Drafts one made story: a thread by the thread writer, the rest by the story pipeline. A story
+/// that cannot be drafted says why instead of failing the others.
+async fn draft_one(env: &Env, model: &dyn ModelClient, story_id: i64) -> Result<Value, TaskError> {
+    let made = env.store.made_for_story(story_id).await?;
+    if made.is_some_and(|made| made.kind == "thread") {
+        return Ok(
+            match shiplog::thread::draft(model, &env.store, story_id).await {
+                Ok(draft) => {
+                    json!({ "story_id": story_id, "drafts": draft.into_iter().collect::<Vec<_>>() })
+                }
+                Err(error) => json!({ "story_id": story_id, "skipped": error.to_string() }),
+            },
+        );
+    }
+    Ok(
+        match pipeline::draft_story(model, &env.http, &env.store, &env.skills, story_id).await {
+            Ok(report) => serde_json::to_value(report)?,
+            Err(error) => json!({ "story_id": story_id, "skipped": error.to_string() }),
+        },
+    )
+}
+
+/// Drafts made stories, several at once when the post route starts in the cloud.
+async fn draft_made(
+    env: &Env,
+    model: &dyn ModelClient,
+    story_ids: &[i64],
+) -> Result<Vec<Value>, TaskError> {
+    let at_once = model.parallel(Purpose::Post).max(1);
+    let drafting: Vec<_> = story_ids
+        .iter()
+        .map(|&story_id| draft_one(env, model, story_id))
+        .collect();
+    let results: Vec<Result<Value, TaskError>> = futures_util::stream::iter(drafting)
+        .buffer_unordered(at_once)
+        .collect()
+        .await;
+    results.into_iter().collect()
+}
+
+struct Made(Env);
+
+#[async_trait]
+impl Handler for Made {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: MADE,
+            requeue: false,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let env = &self.0;
+        let MadePayload { story_ids } = ctx.payload()?;
+        let model = Labelled::new(&*env.model, ctx.task().lane, "Drafting from your own work")
+            .task(Purpose::Post);
+        ctx.progress("Writing and checking drafts").await;
+        Done::of(&draft_made(env, &model, &story_ids).await?)
+    }
+}
+
+struct Remix(Env);
+
+#[async_trait]
+impl Handler for Remix {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: REMIX,
+            requeue: false,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let env = &self.0;
+        let model = Labelled::new(&*env.model, ctx.task().lane, "Remixing a viral format")
+            .task(Purpose::Post);
+        ctx.progress("Looking for outlier posts").await;
+        let stories = shiplog::remix::run(
+            &model,
+            &env.http,
+            &env.store,
+            &env.handle,
+            chrono::Utc::now(),
+            REMIXES_PER_PASS,
+        )
+        .await?;
+        ctx.progress("Writing remixes").await;
+        Done::of(&draft_made(env, &model, &stories).await?)
     }
 }
 

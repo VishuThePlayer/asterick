@@ -117,6 +117,7 @@ function channelLimit(channel: AutopilotChannel, data: Autopilot): string {
 function AutopilotTop() {
   const { data, error } = useAutopilot();
   const reading = useAuthors().data;
+  const feed = useQuery({ queryKey: ["ship-log"], queryFn: api.shipLog, refetchInterval: 60_000 }).data?.feed;
   const queryClient = useQueryClient();
   const toast = useToast();
   const act = useMutation({
@@ -148,6 +149,13 @@ function AutopilotTop() {
           {readingText}
         </Link>
       </Tooltip>
+      {feed && (
+        <Tooltip label="His home timeline, read for the format library. It gives way to the reply loop and his profile, and slows down after a wall.">
+          <span className="ap-chip" data-tone={feed.includes("slowed") ? "attention" : undefined}>
+            {feed}
+          </span>
+        </Tooltip>
+      )}
       {data.scheduled.length > 0 && (
         <a className="ap-chip" href={data.x_scheduled_url} target="_blank" rel="noreferrer">
           {data.scheduled.length} on X's scheduled list <ArrowUpRight aria-hidden="true" />

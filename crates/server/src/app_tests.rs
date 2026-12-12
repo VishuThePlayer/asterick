@@ -60,6 +60,15 @@ async fn test_app() -> App {
     test_app_with_jobs("http://127.0.0.1:9").await
 }
 
+fn test_ship_log(store: &Store) -> Arc<crate::shiplog::ShipLog> {
+    let config = crate::config::ShipLogConfig::default();
+    Arc::new(crate::shiplog::ShipLog::new(&config, store.clone(), OwnHandle::from("me")).unwrap())
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one fixture builds the whole app, state by state"
+)]
 async fn test_app_with_jobs(jobs_url: &str) -> App {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = Config::load(&root.join("asterick.toml")).unwrap();
@@ -153,6 +162,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             monitor,
             gate: gated.watch(),
             router,
+            ship_log: test_ship_log(&store),
             voice_dir: Arc::new(root.join("voice-imports")),
         },
         &root.join("web/dist"),

@@ -19,8 +19,11 @@ use super::voice;
 use super::write::{self, Media, MediaKind, Version, WriteError, Written};
 use crate::model::{CompleteError, ModelClient, Purpose};
 use crate::privacy::{self, NeverMention};
+use crate::shiplog;
 use crate::skills::SkillLibrary;
-use crate::store::{CandidateState, DraftContext, DraftId, EngineDraft, Store, StoreError};
+use crate::store::{
+    CandidateState, DraftContext, DraftId, EngineDraft, Made, MediaFile, Store, StoreError,
+};
 use crate::trace::{self, Kind, Line, State};
 use crate::xlab::verify::tokens;
 use chrono::{TimeDelta, Utc};
@@ -39,6 +42,8 @@ const GIF_MAX_CHARS: usize = 120;
 const STORY_CANDIDATES: usize = 100;
 /// Stored posts a draft is compared with for copied wording.
 const COPY_WINDOW: TimeDelta = TimeDelta::days(30);
+/// Posts read this recently make up the format library the writer is shown.
+const FORMAT_WINDOW: TimeDelta = TimeDelta::days(30);
 
 #[derive(Debug, Serialize)]
 pub struct Report {
@@ -262,21 +267,15 @@ async fn write_story(
         });
     }
     let standalone = !material.from_x;
-    let mut known = store.recent_post_texts(COPY_WINDOW).await?;
-    if let Some(post) = items.first().filter(|_| material.from_x) {
-        known.push(("the source post".to_owned(), post.summary.clone()));
-    }
-    let corpus = Corpus::new(
-        known
-            .iter()
-            .map(|(label, text)| (label.as_str(), text.as_str())),
-    );
+    let (made, original) = made_context(store, story_id, &material).await?;
+    let corpus = copy_corpus(store, &items, &material, original.clone()).await?;
     let playbook = skills.playbooks(material.skills());
     let source = material.text;
     // A story that is an X post is answered like one; any other starts a post of his own.
     let kind = if material.from_x { "quote" } else { "original" };
     let topic = voice::topic_of(&source);
-    let learned = store.learned_prompt(kind, topic).await?;
+    let mut learned = store.learned_prompt(kind, topic).await?;
+    learned.text = with_formats(store, &learned.text, &source).await?;
     let guidance = Guidance::load(store, kind, topic, &[])
         .await?
         .with_voice_lines(store, &source)
@@ -291,6 +290,12 @@ async fn write_story(
         never: &never,
         guidance: &guidance,
         context: &context,
+        original: original.as_deref(),
+        tag: made
+            .as_ref()
+            .filter(|made| made.kind == "remix")
+            .map(|_| "remix"),
+        attach: made.as_ref().and_then(|made| made.media.first()),
     };
     let mut report = Report::empty(story_id);
 
@@ -349,6 +354,83 @@ async fn write_story(
     Ok(report)
 }
 
+/// A story made from his own work, with the post it rewrites or borrows from. Its material is
+/// put on the timeline as a Read step: each fact and each file of his a post may show.
+async fn made_context(
+    store: &Store,
+    story_id: i64,
+    material: &material::Material,
+) -> Result<(Option<Made>, Option<String>), PipelineError> {
+    let made = store.made_for_story(story_id).await?;
+    if material.episode {
+        let media = made
+            .as_ref()
+            .map(|made| made.media.as_slice())
+            .unwrap_or_default();
+        shiplog::material_step(&material.text, media).await;
+    }
+    let original = match made.as_ref().and_then(|made| made.source_post_id.clone()) {
+        Some(id) => store.stored_post(id).await?.map(|post| post.text),
+        None => None,
+    };
+    Ok((made, original))
+}
+
+/// What a draft may not copy: his recent posts, the post a quote answers, and the post an encore
+/// rewrites or a remix borrows from.
+async fn copy_corpus(
+    store: &Store,
+    items: &[material::SourceItem],
+    material: &material::Material,
+    original: Option<String>,
+) -> Result<Corpus, StoreError> {
+    let source_post = items
+        .first()
+        .filter(|_| material.from_x)
+        .map(|post| post.summary.clone());
+    let mut known = store.recent_post_texts(COPY_WINDOW).await?;
+    known.extend(source_post.map(|text| ("the source post".to_owned(), text)));
+    known.extend(original.map(|text| ("the original post".to_owned(), text)));
+    Ok(Corpus::new(
+        known
+            .iter()
+            .map(|(label, text)| (label.as_str(), text.as_str())),
+    ))
+}
+
+/// What he has been taught, and the shapes working on his feed for posts on this topic: shape
+/// only, never words.
+async fn with_formats(store: &Store, learned: &str, source: &str) -> Result<String, StoreError> {
+    let library =
+        shiplog::formats::library(&store.format_samples(Utc::now() - FORMAT_WINDOW).await?);
+    let formats = shiplog::formats::prompt_for(&library, shiplog::formats::topic_of(source));
+    Ok(if formats.is_empty() {
+        learned.to_owned()
+    } else {
+        [learned.trim_end(), "\n\n", &formats].concat()
+    })
+}
+
+/// Whether a draft copies the post an encore rewrites or a remix borrows from; a Checks step says
+/// so when it does.
+async fn copies_original(writing: &Writing<'_>, text: &str) -> bool {
+    let Some(why) = writing
+        .original
+        .and_then(|original| shiplog::guard::copies(text, original))
+    else {
+        return false;
+    };
+    let step = trace::begin(Kind::Checks).await;
+    step.end(
+        State::Failed,
+        format!("Failed the copy guard: {why}"),
+        Some("not_a_copy"),
+        vec![Line::new(Some(false), "dropped", text.to_owned())],
+    )
+    .await;
+    true
+}
+
 /// What one story's writing, checking and reviewing share.
 struct Writing<'a> {
     source: &'a str,
@@ -362,6 +444,12 @@ struct Writing<'a> {
     guidance: &'a Guidance,
     /// What the drafts were shown, stored beside each one.
     context: &'a DraftContext,
+    /// The post an encore rewrites or a remix borrows from: its wording must not come back.
+    original: Option<&'a str>,
+    /// The format the learner files the drafts under, in place of the writer's (`remix`).
+    tag: Option<&'static str>,
+    /// A file of his own the drafts carry.
+    attach: Option<&'a MediaFile>,
 }
 
 enum Attempt {
@@ -594,6 +682,9 @@ async fn keep(
         tracing::info!(post, "dropped a draft that copies a stored post");
         return Ok(None);
     }
+    if copies_original(writing, &version.text).await {
+        return Ok(None);
+    }
     // The card shows the reviewer's suggestion only when it is still a suggestion.
     let note = if applied || already_said(&version.text, &review.fix) {
         String::new()
@@ -662,7 +753,7 @@ async fn keep(
         .save_engine_draft(EngineDraft {
             story_id,
             text: version.text,
-            format: version.format,
+            format: writing.tag.map_or(version.format, str::to_owned),
             score: total,
             scores: review.scores,
             review_note: note,
@@ -670,6 +761,9 @@ async fn keep(
         })
         .await?;
     store.record_draft_context(id, context.clone()).await?;
+    if let Some(file) = writing.attach {
+        store.set_draft_file(id, Some(file.path.clone())).await?;
+    }
     Ok(Some(id))
 }
 

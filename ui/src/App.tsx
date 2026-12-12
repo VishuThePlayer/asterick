@@ -14,6 +14,7 @@ import { ProjectsPage } from "./projects/ProjectsPage";
 import { Pairing } from "./phone/Pairing";
 import { PhoneApp } from "./phone/PhoneApp";
 import { Settings } from "./screens/Settings";
+import { ShotPage } from "./screens/ShotPage";
 import { Shell } from "./shell/Shell";
 import { SkillsPage } from "./skills/SkillsPage";
 import { Automation } from "./x/Automation";
@@ -46,6 +47,7 @@ export function App() {
 function Laptop() {
   return (
     <Routes>
+      <Route path="shot/:name" element={<ShotPage />} />
       <Route element={<Shell />}>
         <Route index element={<NewChat />} />
         <Route path="c/:id" element={<ChatPage />} />

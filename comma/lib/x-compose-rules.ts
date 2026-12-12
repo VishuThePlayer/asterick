@@ -14,7 +14,27 @@ export type ComposeArgs = {
   scheduleAt: number | null;
   /** `post` asks the posts autopilot to press Post at once (the user's decision, 2026-12-12). */
   press: '' | 'post';
+  /** A picture or GIF of his own to attach (a screenshot of his app, a Vider render); null for none. */
+  media: ComposeMedia | null;
 };
+
+export type ComposeMedia = { name: string; mime: string; base64: string };
+
+/** What X takes on a post: pictures up to 5 MB, a GIF up to 15 MB. */
+const MEDIA_LIMITS: Record<string, number> = { 'image/png': 5, 'image/jpeg': 5, 'image/webp': 5, 'image/gif': 15 };
+
+/** The file to attach, or why it cannot be. Nothing to attach is not an error. */
+export function parseMedia(raw: unknown): ComposeMedia | null | string {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object') return 'media must be { name, mime, base64 }.';
+  const { name, mime, base64 } = raw as Record<string, unknown>;
+  if (typeof name !== 'string' || typeof mime !== 'string' || typeof base64 !== 'string' || !base64) return 'media must be { name, mime, base64 }.';
+  const limit = MEDIA_LIMITS[mime];
+  if (!limit) return `media of type ${mime} cannot be attached; PNG, JPEG, WebP and GIF can.`;
+  const bytes = Math.floor((base64.length * 3) / 4);
+  if (bytes > limit * 1024 * 1024) return `media is ${Math.round(bytes / 1024)} KB, over X's ${limit} MB limit for ${mime}.`;
+  return { name: name.replace(/[\\/]/g, '_').slice(0, 80) || 'media', mime, base64 };
+}
 
 /** Accessible names of the controls that send something. x_compose never touches one. */
 export const SEND_CONTROL = /^(post|post all|reply|send|tweet)$/i;
@@ -120,7 +140,10 @@ export function parseComposeArgs(raw: Record<string, unknown>): (ComposeArgs & {
   const scheduleAt = Number.isFinite(when) ? when : null;
   if (raw.schedule_at !== undefined && scheduleAt === null) return 'schedule_at must be an ISO date and time.';
   const press = raw.press === 'post' ? 'post' : '';
-  const parsed = { text, mode, inReplyTo: pick('in_reply_to'), quoteUrl: pick('quote_url'), gifQuery: pick('gif_query'), autopilot, scheduleAt, press } satisfies ComposeArgs;
+  const media = parseMedia(raw.media);
+  if (typeof media === 'string') return media;
+  if (media && pick('gif_query')) return 'A post carries a GIF from X\'s search or a file of its own, not both.';
+  const parsed = { text, mode, inReplyTo: pick('in_reply_to'), quoteUrl: pick('quote_url'), gifQuery: pick('gif_query'), autopilot, scheduleAt, press, media } satisfies ComposeArgs;
   const url = composeUrl(parsed);
   return url ? { ...parsed, url } : `A ${mode} needs ${mode === 'reply' ? 'in_reply_to (a post id)' : 'quote_url (an x.com post link)'}.`;
 }

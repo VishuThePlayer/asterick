@@ -251,6 +251,9 @@ impl Store {
                  WHERE d.status = 'proposed' AND d.expired_at IS NULL AND d.story_id IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM autopilot_log l
                                    WHERE l.draft_id = d.id AND l.status IN ('skipped', 'failed'))
+                   -- Remixes are a beta for his approval, and a thread is posted by him.
+                   AND NOT EXISTS (SELECT 1 FROM made_stories m WHERE m.story_id = d.story_id
+                                   AND m.kind IN ('remix', 'thread'))
                  ORDER BY d.id DESC LIMIT 12"
             ))?;
             let rows = statement.query_map([], candidate_from_row)?;

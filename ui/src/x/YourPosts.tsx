@@ -12,6 +12,7 @@ import { DataTable, type Column } from "../ui/DataTable";
 import { Stat } from "../ui/StatStrip";
 import { Analytics } from "./Analytics";
 import { useMyPosts, useRefreshMyPosts } from "./hooks";
+import { ShipLogPanel } from "./ShipLogPanel";
 import { XPostCard } from "./XPostCard";
 
 /** How his posts are doing, then every post on his account, each with who wrote it and how it stands among his own. */
@@ -19,6 +20,7 @@ export function YourPosts() {
   return (
     <ScrollPage wide>
       <Analytics />
+      <ShipLogPanel />
       <Posts />
     </ScrollPage>
   );

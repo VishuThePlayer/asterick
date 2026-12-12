@@ -141,7 +141,8 @@ pub async fn backlog_loop(store: Store, plan: Plan, file: PathBuf) {
     loop {
         ticker.tick().await;
         let now = Utc::now();
-        let started = match store.backlog_runs_since(plan.day_start(now)).await {
+        // A day's ship log takes a slot of the series: fresh commits come before the fixed list.
+        let started = match store.series_runs_since(plan.day_start(now)).await {
             Ok(started) => started,
             Err(error) => {
                 tracing::warn!(%error, "reading the backlog schedule failed");
