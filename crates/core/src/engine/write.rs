@@ -233,14 +233,26 @@ pub async fn complete_json<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// Models sometimes wrap JSON in prose or a code fence, so take the outermost object.
+/// Models sometimes wrap JSON in prose or a code fence, or add text after it. Take the first
+/// complete JSON object that fits `T` and ignore whatever follows it.
 pub(super) fn parse<T: serde::de::DeserializeOwned>(reply: &str) -> Result<T, WriteError> {
-    let json = reply
-        .find('{')
-        .zip(reply.rfind('}'))
-        .and_then(|(start, end)| reply.get(start..=end))
-        .ok_or(WriteError::NoJson)?;
-    Ok(serde_json::from_str(json)?)
+    let mut error = None;
+    for (start, _) in reply.match_indices('{') {
+        let Some(rest) = reply.get(start..) else {
+            continue;
+        };
+        match serde_json::Deserializer::from_str(rest)
+            .into_iter::<T>()
+            .next()
+        {
+            Some(Ok(value)) => return Ok(value),
+            Some(Err(found)) => {
+                error.get_or_insert(found);
+            }
+            None => {}
+        }
+    }
+    Err(error.map_or(WriteError::NoJson, WriteError::Shape))
 }
 
 #[cfg(test)]
@@ -264,5 +276,23 @@ mod tests {
         assert!(!cloud.contains("Backend/full-stack TypeScript developer"));
         assert!(!cloud.contains("Chai aur Code"));
         assert!(cloud.contains("You ghost-write X posts"));
+    }
+
+    #[test]
+    fn json_is_taken_from_fences_and_before_trailing_text() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct Out {
+            a: u8,
+        }
+        for reply in [
+            "{\"a\": 1} and that is why",
+            "```json\n{\"a\": 1}\n```\nHope this helps {sorry}",
+            "Sure! {\"a\": 1}{\"a\": 2}",
+            "see {note} then {\"a\": 1} } end",
+        ] {
+            assert_eq!(parse::<Out>(reply).unwrap(), Out { a: 1 }, "{reply}");
+        }
+        assert!(matches!(parse::<Out>("no json"), Err(WriteError::NoJson)));
+        assert!(matches!(parse::<Out>("{\"b\": 1}"), Err(WriteError::Shape(_))));
     }
 }
