@@ -336,8 +336,8 @@ hold_minutes = 30
 interim_per_day = 1
 # Posts about his own projects (ship log, episodes, the weekly post) have their own count and gap,
 # spread over his best hours, so news and remix originals never take their slots.
-project_per_day = 5
-project_gap_minutes = 90
+project_per_day = 2
+project_gap_minutes = 240
 per_day = 2
 min_gap_hours = 3
 window_start = "09:00"
