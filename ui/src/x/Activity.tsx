@@ -26,8 +26,36 @@ const STATUS: Record<AutopilotStatus, { label: string; tone: ChipTone; title: st
   missing: { label: "Deleted or cancelled", tone: "danger", title: "It was not on X after its time. A strong no for the learner." },
   unverified: { label: "Never turned up", tone: "danger", title: "A reply that never showed on your profile" },
   failed: { label: "Failed", tone: "danger", title: "The press did not work, and the channel paused itself" },
-  skipped: { label: "Left to you", tone: "muted", title: "It failed a check, so it stayed a suggestion" },
+  skipped: { label: "Skipped", tone: "muted", title: "It failed a check, so autopilot did not send it" },
 };
+
+/** Why autopilot skipped, in plain words; the raw check is in the details below. */
+const SKIP_REASONS: Record<string, string> = {
+  one_per_author: "already replied to this account in the last 24 hours",
+  one_per_thread: "already replied in this thread",
+  one_per_story: "already posted about this story",
+  understood: "could not see what the post shows (a video or image it could not read)",
+  source_understood: "could not understand the source",
+  source_readable: "could not read the source",
+  not_sensitive: "the post touches a sensitive topic",
+  in_time: "the post was too old by the time it was ready",
+  fresh: "the story is too old",
+  grounding: "the reply claimed something the post does not show",
+  claims_verified: "a claim could not be checked",
+  adds_something: "the reply did not add anything",
+  not_a_copy: "too close to someone else's words",
+  duplicate: "too close to something already posted",
+  risk: "could get muted or reported",
+  score: "the draft scored too low",
+  voice: "did not sound like you",
+  house_rules: "broke one of your rules",
+  agreed: "the second reader did not agree",
+};
+
+function skipReason(detail: string): string {
+  const check = detail.split(":", 1)[0]?.trim() ?? "";
+  return SKIP_REASONS[check] ?? detail;
+}
 
 /** What each switch lets the autopilot do, from asterick.toml; shown on hover. */
 function settingsLine(channel: AutopilotChannel, { settings }: Autopilot): string {
@@ -213,7 +241,7 @@ function LogRow({ row }: { row: AutopilotRow }) {
           )}
         </span>
         {row.text && <p className="autopilot-text">{row.text}</p>}
-        {row.detail && <span className="mono muted">{row.detail}</span>}
+        {row.detail && <span className="muted">{row.status === "skipped" ? `Skipped: ${skipReason(row.detail)}` : row.detail}</span>}
         {row.checks.length > 0 && (
           <details className="autopilot-checks">
             <summary className="mono">
