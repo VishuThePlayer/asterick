@@ -12,6 +12,12 @@ use tokio::time::Instant;
 use crate::store::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose, Store};
 use crate::xlab::Timeline;
 
+/// The job engine treats a state-changing call without `x-asterick: 1` as a cross-site request,
+/// so every call to it goes through this.
+pub fn for_job_engine(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    request.header("x-asterick", "1")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BridgeError {
     #[error("browser bridge unreachable: {0}")]
@@ -128,11 +134,8 @@ impl BridgeClient {
 
     /// Whether the extension is connected and answering.
     pub async fn is_connected(&self) -> bool {
-        let reply = self
-            .http
-            .post(&*self.endpoint)
+        let reply = for_job_engine(self.http.post(&*self.endpoint))
             .timeout(PING_TIMEOUT)
-            .header("x-asterick", "1")
             .json(&json!({ "tool": "tabs_list", "args": {}, "client": self.client }))
             .send()
             .await;
@@ -256,11 +259,8 @@ impl BridgeClient {
         } else {
             None
         };
-        let reply: Reply = self
-            .http
-            .post(&*self.endpoint)
+        let reply: Reply = for_job_engine(self.http.post(&*self.endpoint))
             .timeout(CALL_TIMEOUT)
-            .header("x-asterick", "1")
             .json(&json!({ "tool": tool, "args": args, "client": self.client }))
             .send()
             .await?

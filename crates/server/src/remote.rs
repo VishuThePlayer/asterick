@@ -6,6 +6,7 @@
 //! The job engine keeps the tunnel process, the pairing code and the list of paired phones.
 //! This module decides what a request may do and asks the engine only whether a token is good.
 
+use asterick_core::bridge::for_job_engine;
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -161,17 +162,14 @@ struct Verified {
 /// Asks the job engine whether phone access is on and the token is one it issued. A job engine
 /// that is down answers no, so phone access fails closed.
 async fn verify(state: &AppState, token: &str) -> Result<Verified, ()> {
-    let reply = state
-        .http
-        .post(format!(
-            "{}/remote/verify",
-            state.jobs_url.trim_end_matches('/')
-        ))
-        .header("x-asterick", "1")
-        .json(&json!({ "token": token }))
-        .send()
-        .await
-        .map_err(|_| ())?;
+    let reply = for_job_engine(state.http.post(format!(
+        "{}/remote/verify",
+        state.jobs_url.trim_end_matches('/')
+    )))
+    .json(&json!({ "token": token }))
+    .send()
+    .await
+    .map_err(|_| ())?;
     reply.json().await.map_err(|_| ())
 }
 
@@ -268,16 +266,13 @@ struct Refused {
 
 /// Exchanges the pairing code for a session cookie. The job engine counts wrong codes.
 pub async fn login(State(state): State<AppState>, Json(login): Json<Login>) -> Response {
-    let reply = state
-        .http
-        .post(format!(
-            "{}/remote/exchange",
-            state.jobs_url.trim_end_matches('/')
-        ))
-        .header("x-asterick", "1")
-        .json(&json!({ "code": login.code }))
-        .send()
-        .await;
+    let reply = for_job_engine(state.http.post(format!(
+        "{}/remote/exchange",
+        state.jobs_url.trim_end_matches('/')
+    )))
+    .json(&json!({ "code": login.code }))
+    .send()
+    .await;
     let Ok(reply) = reply else {
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,

@@ -138,13 +138,6 @@ pub fn text_for_cloud(task: Purpose, text: &str, never: &NeverMention) -> Result
 mod tests {
     use super::*;
 
-    fn job_data() -> PrivacyConfig {
-        PrivacyConfig {
-            job_data_to_cloud: true,
-            ..PrivacyConfig::default()
-        }
-    }
-
     fn system(text: &str) -> Message {
         Message::System {
             content: text.to_owned(),
@@ -177,13 +170,7 @@ mod tests {
     #[test]
     fn private_tasks_never_go_to_a_cloud_provider() {
         let never = NeverMention::default();
-        for task in [
-            Purpose::Chat,
-            Purpose::Post,
-            Purpose::Learn,
-            Purpose::JobPrivate,
-            Purpose::Other,
-        ] {
+        for task in [Purpose::Chat, Purpose::Post, Purpose::Learn, Purpose::Other] {
             let refused = for_cloud(task, &[system("a public post")], &never);
             assert_eq!(refused, Err(Refusal::PrivateTask(task)), "{task:?}");
         }
@@ -192,29 +179,40 @@ mod tests {
             Purpose::Reply,
             Purpose::Quote,
             Purpose::Vision,
-            Purpose::Embed,
+            Purpose::Check,
         ] {
             assert!(for_cloud(task, &[system("a public post")], &never).is_ok());
         }
     }
 
     #[test]
-    fn job_data_goes_to_the_cloud_only_with_the_named_exception_and_nothing_else_opens() {
+    fn posts_and_learning_go_to_the_cloud_only_with_their_named_exception() {
         let never = NeverMention::new(["Acme Corp".to_owned()]);
-        let form = [system("resume and form answers")];
-        assert_eq!(
-            for_cloud_with(Purpose::JobPrivate, &form, &never, PrivacyConfig::default()),
-            Err(Refusal::PrivateTask(Purpose::JobPrivate))
-        );
-        assert!(for_cloud_with(Purpose::JobPrivate, &form, &never, job_data()).is_ok());
-        for task in [Purpose::Chat, Purpose::Post, Purpose::Learn, Purpose::Other] {
+        let draft = [system("a public news story")];
+        for task in [Purpose::Post, Purpose::Learn] {
+            assert_eq!(
+                for_cloud_with(task, &draft, &never, PrivacyConfig::default()),
+                Err(Refusal::PrivateTask(task))
+            );
+        }
+        let open = PrivacyConfig {
+            posts_to_cloud: true,
+            learning_to_cloud: true,
+        };
+        for task in [Purpose::Post, Purpose::Learn] {
             assert!(
-                for_cloud_with(task, &form, &never, job_data()).is_err(),
+                for_cloud_with(task, &draft, &never, open).is_ok(),
                 "{task:?}"
             );
         }
-        let listed = [system("applying at acme corp")];
-        assert!(for_cloud_with(Purpose::JobPrivate, &listed, &never, job_data()).is_err());
+        for task in [Purpose::Chat, Purpose::Other] {
+            assert!(
+                for_cloud_with(task, &draft, &never, open).is_err(),
+                "{task:?}"
+            );
+        }
+        let listed = [system("a story about acme corp")];
+        assert!(for_cloud_with(Purpose::Post, &listed, &never, open).is_err());
     }
 
     #[test]
@@ -245,6 +243,6 @@ mod tests {
         // Marked text is not sent, so a term inside it is not a reason to refuse.
         let marked = [system(&private("Acme Corp"))];
         assert!(for_cloud(Purpose::Reply, &marked, &never).is_ok());
-        assert!(text_for_cloud(Purpose::Embed, "acme corp", &never).is_err());
+        assert!(text_for_cloud(Purpose::Reply, "acme corp", &never).is_err());
     }
 }

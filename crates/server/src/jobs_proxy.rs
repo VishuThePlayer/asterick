@@ -2,6 +2,7 @@
 //! so the UI has one origin and one place to add auth. Responses stream through unchanged, which
 //! keeps run event streams live.
 
+use asterick_core::bridge::for_job_engine;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -28,12 +29,7 @@ pub async fn forward(
         return (StatusCode::PAYLOAD_TOO_LARGE, "request too large").into_response();
     };
 
-    let mut upstream = state
-        .http
-        .request(parts.method, url)
-        // The job API treats state-changing calls without this header as cross-site requests.
-        .header("x-asterick", "1")
-        .body(body);
+    let mut upstream = for_job_engine(state.http.request(parts.method, url)).body(body);
     if let Some(content_type) = parts.headers.get(header::CONTENT_TYPE) {
         upstream = upstream.header(header::CONTENT_TYPE, content_type);
     }

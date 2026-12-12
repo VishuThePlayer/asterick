@@ -18,10 +18,7 @@ const MAIN_WORK: Record<string, string> = {
 };
 
 const OTHER_WORK: Record<string, string> = {
-  embed: "Search vectors",
-  scene: "Clip scenes",
-  job_read: "Reading job postings",
-  job_private: "Job work with your profile",
+  check: "Second reader (autopilot)",
   other: "Anything else",
 };
 
