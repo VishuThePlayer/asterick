@@ -41,3 +41,32 @@ One line per item: what it was, why it went, and where its function lives now.
 - Reply drafts that passed every check, each as a card with Send, Edit, Write again, Dismiss with a reason and "How this was made".
 - The limits form with ceilings, the dry-run state, and the Auto flag per account and per search, in Setup.
 - A count of lines in use per voice source.
+
+## Calls removed from `ui/src/api.ts`
+
+Nine calls that no page uses any more. The server routes are untouched by this branch; steps 3a to 3e remove most of them.
+
+| Call | Route | Why it went |
+|---|---|---|
+| `draftNext` | `POST /api/engine/next` | Gone: the "Draft next story" button and command are removed; the route is cut in 3d |
+| `newsFeed` | `GET /api/x/feed?kind=news` | Gone: the stories fold is removed with the news entry points |
+| `ledger` | `GET /api/learning/ledger` | Gone: the ledger list is removed; the route is cut in 3b |
+| `formatLibrary` | `GET /api/learning/formats` | Gone: the Formats panel is removed; the route is cut in 3a |
+| `runRemix` | `POST /api/shiplog/remix` | Gone: the Remix button is removed; the route is cut in 3a |
+| `measureReviewer` | `POST /api/learning/reviewer/measure` | Gone: the reviewer section is removed; the route is cut in 3c |
+| `reviewer` | `GET /api/learning/reviewer` | Gone: nothing called it already; the route is cut in 3c |
+| `checkVoice` | `POST /api/voice/check` | Gone: the judge test is removed; the route is cut in 3e |
+| `setLearningSchedule` | `PUT /api/learning/sync/settings` | Gone: the sync schedule is removed; the route is cut in 3b |
+
+## Now folded or a step further away
+
+Nothing he needs was dropped, but these take one more click than before:
+
+- **The log's posts and step timeline.** Each log row was an open card; it is now a line that opens. Rows after the twelfth are behind "Show all".
+- **Old drafts.** They were in the Suggestions list; they are now in a closed fold at the bottom of Posts.
+- **Setup's sections.** One is open at a time. Watched accounts are under "Accounts and searches", rules under "Voice and rules".
+- **Each channel's limits.** A hover on Automation showed them; now the main ones are on the channel's card on Today and the rest in Setup, Automation.
+- **Projects and History of Build in public.** They were on the same page as the story; they are now in Setup, Projects and Posts, Story history.
+- **The posts on X's scheduled list.** They were rows inside the feed; they now have their own section at the top of Posts, and still show in the log.
+
+Nothing was put back in folded form: every other removal is a control whose server route is cut tonight, so a kept control would only fail.
