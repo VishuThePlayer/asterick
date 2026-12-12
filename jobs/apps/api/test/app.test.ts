@@ -20,13 +20,6 @@ describe('API surface', () => {
     expect(response.headers.get('x-trace-id')).toBe(body.traceId);
   });
 
-  it('exposes registered model roles from the single registry', async () => {
-    const response = await app.request('/v1/ai/registry');
-    const body = await response.json() as { roles: unknown[] };
-    expect(response.status).toBe(200);
-    expect(body.roles).toHaveLength(10);
-  });
-
   it('turns resume text into review-required facts', async () => {
     const response = await app.request('/v1/profile/resume/text', {
       method: 'POST',
@@ -67,31 +60,6 @@ describe('API surface', () => {
     expect(resB.status).toBe(200);
     expect(await resB.json()).toMatchObject({ image: 'data:image/jpeg;base64,run-b' });
     expect(calls.map(c => c.args)).toEqual([{ passive: true, runId: 'run-a' }, { passive: true, runId: 'run-b' }]);
-  });
-
-  it('tracks queued chat turns with unique runIds in chatView and clears waiting messages on deleteChat', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'asterick-chat-q-'));
-    const services = new Services(
-      new JsonStore(join(dir, 'store.json')),
-      new SettingsStore(dir, {}),
-      new CredentialVault(dir),
-      { connected: false } as unknown as ExtensionBridge,
-      new RunManager(),
-      () => undefined,
-    );
-    const meta = await services.createChat('Queue Test');
-    // Seed an active waiting item for this chat and confirm chatView preserves exact runId metadata.
-    (services as unknown as { waitingMessages: Map<string, Array<{ runId: string; text: string }>> }).waitingMessages.set(meta.id, [
-      { runId: 'run-1', text: 'same text' },
-      { runId: 'run-2', text: 'same text' },
-    ]);
-    const view = await services.chatView(meta.id);
-    expect(view).toEqual([
-      { role: 'user', content: 'same text', queued: true, runId: 'run-1' },
-      { role: 'user', content: 'same text', queued: true, runId: 'run-2' },
-    ]);
-    await services.deleteChat(meta.id);
-    expect((services as unknown as { waitingMessages: Map<string, unknown> }).waitingMessages.has(meta.id)).toBe(false);
   });
 
   afterEach(() => {

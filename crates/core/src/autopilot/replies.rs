@@ -212,7 +212,7 @@ async fn judge(
     let text = text.to_owned();
 
     let reader_model =
-        Labelled::new(ctx.model, Lane::Background, "Autopilot: second reader").task(Purpose::Reply);
+        Labelled::new(ctx.model, Lane::Background, "Autopilot: second reader").task(Purpose::Check);
     let shown = format!("@{}: {}", post.handle, post.text);
     match reader::read_reply(&reader_model, &shown, &text).await {
         Ok(more) => found.extend(more),
@@ -356,7 +356,7 @@ mod tests {
         async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
             assert_eq!(
                 request.task,
-                Purpose::Reply,
+                Purpose::Check,
                 "the second reader is public work"
             );
             let events = [

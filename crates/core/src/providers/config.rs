@@ -57,8 +57,8 @@ pub enum RoutingError {
     BadStep(String),
     #[error("{task:?} work is private, so its route may only be [\"glm\"], not {step:?}")]
     PrivateOnCloud { task: Purpose, step: String },
-    #[error("{task:?} needs a model that reads pictures or makes vectors, not {step:?}")]
-    GeminiOnly { task: Purpose, step: String },
+    #[error("{task:?} needs a model that reads pictures, not {step:?}")]
+    NoVision { task: Purpose, step: String },
     #[error("the route for {0:?} is empty")]
     Empty(Purpose),
 }
@@ -164,9 +164,6 @@ pub struct ProvidersConfig {
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PrivacyConfig {
-    /// Lets job-application data (resume, profile, form answers and screenshots) go to Gemini and
-    /// Groq. Chats, notes, learning and the never-mention list stay on the local model.
-    pub job_data_to_cloud: bool,
     /// Lets original posts (`post` work: the writer, the reviewer and the reviser, which read
     /// public news, his public posts and his voice profile) go to the cloud. What he taught the
     /// writer and the profile stay on the local model, and the never-mention list still applies.
@@ -198,7 +195,6 @@ impl Default for ProvidersConfig {
                     ("gemini-3.5-flash", 10, 200_000, 200),
                     ("gemini-3.5-flash-lite", 15, 200_000, 500),
                     ("gemini-3.1-flash-lite", 15, 200_000, 500),
-                    ("gemini-embedding-2", 20, 100_000, 1000),
                 ]),
             },
             privacy: PrivacyConfig::default(),
@@ -275,6 +271,16 @@ const STUDY_ROUTE: [&str; 4] = [
     "glm",
 ];
 
+/// The second reader must not be the model that wrote the text, so it starts with the providers
+/// that do not write replies or posts first; Gemini, which writes them, is the last free step.
+const CHECK_ROUTE: [&str; 5] = [
+    "groq:openai/gpt-oss-120b",
+    NEMOTRON,
+    "gemini:gemini-3.5-flash",
+    "relay:claude:haiku",
+    "glm",
+];
+
 impl RoutingConfig {
     /// One kind of work with the given steps, the rest at their defaults.
     #[cfg(test)]
@@ -289,19 +295,13 @@ impl RoutingConfig {
         let route: &[&str] = match task {
             Purpose::Reply | Purpose::Quote => &REPLY_ROUTE,
             Purpose::Study => &STUDY_ROUTE,
+            Purpose::Check => &CHECK_ROUTE,
             Purpose::Vision => &[
                 "gemini:gemini-3.5-flash-lite",
                 "gemini:gemini-3.5-flash",
                 "openrouter:nvidia/nemotron-3.5-super-vl:free",
             ],
-            Purpose::Embed => &["gemini:gemini-embedding-2"],
-            Purpose::Scene => &["gemini:gemini-3.5-flash", "glm", "groq:openai/gpt-oss-120b"],
-            Purpose::Chat
-            | Purpose::Post
-            | Purpose::Learn
-            | Purpose::JobRead
-            | Purpose::JobPrivate
-            | Purpose::Other => &["glm"],
+            Purpose::Chat | Purpose::Post | Purpose::Learn | Purpose::Other => &["glm"],
         };
         route.iter().map(|&step| step.to_owned()).collect()
     }
@@ -338,15 +338,10 @@ impl RoutingConfig {
                                 step: step.clone(),
                             });
                         }
-                        let can_see = match task {
-                            Purpose::Vision => {
-                                !matches!(hop.provider, Provider::Glm | Provider::Groq)
-                            }
-                            Purpose::Embed => hop.provider == Provider::Gemini,
-                            _ => true,
-                        };
+                        let can_see = task != Purpose::Vision
+                            || !matches!(hop.provider, Provider::Glm | Provider::Groq);
                         if !can_see {
-                            return Err(RoutingError::GeminiOnly {
+                            return Err(RoutingError::NoVision {
                                 task,
                                 step: step.clone(),
                             });
@@ -446,22 +441,16 @@ mod tests {
         ]);
         assert!(ok.resolve().is_ok());
         assert!(
-            routing(&[(Purpose::Embed, &["relay:fast"])])
+            routing(&[(Purpose::Vision, &["relay:fast"])])
                 .resolve()
-                .is_err()
+                .is_ok()
         );
     }
 
     #[test]
     fn the_default_routes_keep_private_work_local_and_put_the_free_cloud_before_claude_and_glm() {
         let routes = RoutingConfig::default().resolve().unwrap();
-        for task in [
-            Purpose::Chat,
-            Purpose::Post,
-            Purpose::Learn,
-            Purpose::JobPrivate,
-            Purpose::Other,
-        ] {
+        for task in [Purpose::Chat, Purpose::Post, Purpose::Learn, Purpose::Other] {
             assert!(
                 routes[&task]
                     .iter()
@@ -481,6 +470,16 @@ mod tests {
                 Provider::Glm
             ]
         );
+        let check: Vec<_> = routes[&Purpose::Check]
+            .iter()
+            .map(|hop| hop.provider)
+            .collect();
+        assert_eq!(
+            check[0],
+            Provider::Groq,
+            "the reader starts away from the writer"
+        );
+        assert_eq!(check.last(), Some(&Provider::Glm));
         let mut study: Vec<_> = routes[&Purpose::Study]
             .iter()
             .map(|hop| hop.provider)
@@ -514,13 +513,6 @@ mod tests {
         assert!(routing(&[(Purpose::Study, &["glm"])]).resolve().is_ok());
     }
 
-    fn job_data() -> PrivacyConfig {
-        PrivacyConfig {
-            job_data_to_cloud: true,
-            ..PrivacyConfig::default()
-        }
-    }
-
     #[test]
     fn original_posts_may_be_routed_to_the_cloud_only_with_their_exception() {
         let config = routing(&[(Purpose::Post, &["relay:smart", "glm"])]);
@@ -541,19 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn job_data_may_be_routed_to_the_cloud_only_with_the_exception() {
-        let config = routing(&[(Purpose::JobPrivate, &["glm", "groq:openai/gpt-oss-120b"])]);
-        assert!(matches!(
-            config.resolve(),
-            Err(RoutingError::PrivateOnCloud { .. })
-        ));
-        assert!(config.resolve_with(job_data()).is_ok());
-        let chat = routing(&[(Purpose::Chat, &["gemini:gemini-3.5-flash"])]);
-        assert!(chat.resolve_with(job_data()).is_err());
-    }
-
-    #[test]
-    fn pictures_and_vectors_need_a_model_that_has_them() {
+    fn pictures_need_a_model_that_has_them() {
         assert!(
             routing(&[(
                 Purpose::Vision,
@@ -562,18 +542,9 @@ mod tests {
             .resolve()
             .is_ok()
         );
-        assert!(
-            routing(&[(Purpose::Embed, &["openrouter:x"])])
-                .resolve()
-                .is_err()
-        );
         assert!(matches!(
             routing(&[(Purpose::Vision, &["groq:openai/gpt-oss-120b"])]).resolve(),
-            Err(RoutingError::GeminiOnly { .. })
-        ));
-        assert!(matches!(
-            routing(&[(Purpose::Embed, &["glm"])]).resolve(),
-            Err(RoutingError::GeminiOnly { .. })
+            Err(RoutingError::NoVision { .. })
         ));
         assert!(matches!(
             routing(&[(Purpose::Reply, &[])]).resolve(),

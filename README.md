@@ -135,7 +135,7 @@ These are enforced in code, not in settings.
    - The allow list, the pause switch and the approvals live in extension storage. Only the side panel writes them, so no API caller can grant itself access.
 3. **Apply runs ask before submitting.** The job engine's own runs default to `SUPERVISED`: a click or key with intent `submit` raises an approval that shows what the form holds, and you answer it in the UI or the panel. Buttons that only open or advance a form (Easy Apply, Next, Review) need none. `ASSISTED` behaves the same in the browser agent today. `AUTONOMOUS` skips the approval and exists only as a mode you choose yourself.
 4. **Secrets stay out of the model.** Logins sit AES-256-GCM encrypted in `jobs/data/vault.json`; they are decrypted only to fill one form and never enter events, logs or prompts (`jobs/apps/api/src/vault.ts`).
-5. **Loopback only.** All three processes bind `127.0.0.1`. State-changing calls to the job engine need `x-asterick: 1` (the old `x-applyer` is accepted for one more release), and `/v1/bridge` accepts only a Chrome or Edge extension origin.
+5. **Loopback only.** All three processes bind `127.0.0.1`. State-changing calls to the job engine need `x-asterick: 1`, and `/v1/bridge` accepts only a Chrome or Edge extension origin.
 
 ## Subsystems
 
@@ -440,7 +440,7 @@ On a confirm the attempt links the posted reply, tracks its views with two follo
 
 ### Autopilot
 
-Decided by the user on 2026-12-12: no more approving each post, and no waiting for a track record ("don't wait, start it, learn by mistakes"). Both channels are on unless switched off. The design is `docs/design/todo-autopilot.md` and `learner-v2.md` section 5, without the 20/30-sample promotion gate and the first-week ramp; every quality check, the pacing, the 60-minute lead, the off switches and the auto-pause are kept. Code: `crates/core/src/autopilot/` (`mod.rs` settings, pacing and checks; `posts.rs`; `replies.rs`; `reader.rs` the second reader), `store/autopilot.rs`, `crates/server/src/autopilot.rs` (the timer and the routes), `ui/src/x/Autopilot.tsx`.
+Decided by the user on 2026-12-12: no more approving each post, and no waiting for a track record ("don't wait, start it, learn by mistakes"). Both channels are on unless switched off. The design is `docs/design/archive/todo-autopilot.md` and `learner-v2.md` section 5, without the 20/30-sample promotion gate and the first-week ramp; every quality check, the pacing, the 60-minute lead, the off switches and the auto-pause are kept. Code: `crates/core/src/autopilot/` (`mod.rs` settings, pacing and checks; `posts.rs`; `replies.rs`; `reader.rs` the second reader), `store/autopilot.rs`, `crates/server/src/autopilot.rs` (the timer and the routes), `ui/src/x/Autopilot.tsx`.
 
 **Posts.** Every 5 minutes (after a 30 s tick settles earlier items) `posts::tick` plans a slot, then looks at up to 12 proposed drafts.
 
@@ -469,7 +469,7 @@ Pacing: at most `per_day` (3) a day and `min_gap_hours` (3) apart, counting his 
 
 ### Durable tasks
 
-A long action is a task: a row in `tasks` that a runner works through, so the work outlives the page that asked for it and the process that ran it. A route validates, queues the task and answers `202 { task, deduped }`; it never runs the work. The design, and why it is a table rather than BullMQ, is in `docs/design/jobs.md`.
+A long action is a task: a row in `tasks` that a runner works through, so the work outlives the page that asked for it and the process that ran it. A route validates, queues the task and answers `202 { task, deduped }`; it never runs the work. The design, and why it is a table rather than BullMQ, is in `docs/design/archive/durable-tasks.md`.
 
 | Kind | Does | Pool | Owner | On restart | Cancel |
 |---|---|---|---|---|---|
@@ -661,7 +661,7 @@ The job engine is a pnpm workspace under `jobs/`:
 
 | Package | Path | Role |
 |---|---|---|
-| API | `jobs/apps/api` | Hono server: discovery, jobs, runs, queue, chats, vault, settings, bridge, model control, watchdog |
+| API | `jobs/apps/api` | Hono server: discovery, jobs, runs, queue, vault, settings, bridge, model control, watchdog |
 | AI | `jobs/packages/ai` | Model router (Groq and local), tool loop, browser agent, chat agent, memory, skills, scoring |
 | Adapters | `jobs/packages/adapters` | ATS feeds, board detection, web search, safe fetch |
 | Shared | `jobs/packages/shared` | Zod schemas for jobs, bridge messages, browser tools |
@@ -714,7 +714,7 @@ stateDiagram-v2
 - **Tab.** Each run gets its own background tab, opened at the job URL. A run brings its tab to the front only when a human is needed.
 - **Interactions.** Answered with `POST /v1/runs/{id}/interactions/{iid}`; a run is stopped with `POST /v1/runs/{id}/stop`. The kinds are `approval` (a submit), `question` (missing information), `secret` (username, password or OTP, sent only to the form) and `human` (CAPTCHA or login). The run is `waiting` until every open interaction is answered.
 - **Events.** `GET /v1/runs/{id}/events?from=N` is an SSE stream that replays from `N` and sends a keepalive every 15 s. A run keeps its last 2,000 events.
-- **Outcome.** A job moves to `APPLYING` when its run starts and to `APPLIED` when the final text reports `status: submitted`. Every run is appended to `jobs/data/trajectories.jsonl`.
+- **Outcome.** A job moves to `APPLYING` when its run starts and to `APPLIED` when the final text reports `status: submitted`.
 - **Model.** The router's modes are `groq`, `local`, `backup` (Groq first, local on a missing key or quota; the default) and `both`.
 
 ### System monitor
@@ -902,7 +902,6 @@ The job engine keeps its state as files under `jobs/data/` (git-ignored). Each f
 | `vault.json` | Encrypted logins |
 | `queue.json` | Apply runs waiting to start |
 | `board-cache.json` | Cached ATS postings |
-| `trajectories.jsonl` | One line per agent run |
 | `memory/` | `MEMORY.md` and per-chat notes |
 | `remote.json` | Phone pairing code and session hashes |
 | `llama-<preset>.log` | llama-server output |
@@ -990,7 +989,7 @@ The two status dots in the sidebar come from `GET /api/status`: the model answer
 
 **Practice forms.** Set `ASTERICK_TEST_PAGES=1` before starting the job engine to serve the four practice application forms under `/test/`. They are off otherwise.
 
-**Environment names.** The job engine reads `ASTERICK_DATA_DIR` and `ASTERICK_NO_WARM`. The old `APPLYER_` forms still work for one release and log a deprecation.
+**Environment names.** The job engine reads `ASTERICK_DATA_DIR` and `ASTERICK_NO_WARM`.
 
 ## Repository layout
 
@@ -1038,7 +1037,7 @@ comma/                   the Chrome MV3 extension (WXT)
   lib/                   tools, tabs, callers, requests, control, x-html
 docs/
   architecture.svg       the graphic at the top of this file
-  design/                ui-spec, comma-panel, comma-panel-polish, learning-and-system, jobs, architecture-review, and the rest
+  design/                README.md index; live designs at the top, built ones in archive/
 data/                    asterick.sqlite (git-ignored)
 web/dist/                the built UI (git-ignored)
 ```
@@ -1085,11 +1084,8 @@ These are open items visible in the code and the design docs, not promises.
 
 | Item | State today | Source |
 |---|---|---|
-| Route the job engine's model traffic through the gate | A job run can hold the model while a chat waits | `docs/design/learning-and-system.md` |
-| Watchdog without a process per tick | It starts `nvidia-smi` and PowerShell every 3 s | `docs/design/learning-and-system.md`, build step 9 |
+| Route the job engine's model traffic through the gate | A job run can hold the model while a chat waits | `docs/design/archive/learning-and-system.md` |
+| Watchdog without a process per tick | It starts `nvidia-smi` and PowerShell every 3 s | `docs/design/archive/learning-and-system.md`, build step 9 |
 | Job learning | `/jobs/learned` is an empty state | `ui/src/jobs/JobsLearned.tsx` |
-| Chat run survives its listener | A chat run ends when the page that streams it leaves; its messages so far are in the log | `docs/design/jobs.md`, build step 10 |
-| Job engine chat, saved logins and email alerts | The routes exist (`/v1/chats`, `/v1/vault`, `/v1/alerts`) and nothing in Asterick's UI calls them since the old web app was removed | `jobs/apps/api/src/app.ts` |
 | Desktop shell | Core is already free of HTTP and config for this | `crates/core/src/lib.rs` |
 | A database for the job engine | A JSON file with atomic writes, written to be swapped without touching callers | `jobs/apps/api/src/store.ts` |
-| Drop the old names | `x-applyer` and the `APPLYER_` variables are read for one release | `jobs/apps/api/src/app.ts`, `jobs/apps/api/src/env.ts` |

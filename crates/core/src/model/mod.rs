@@ -89,20 +89,15 @@ pub enum Purpose {
     Quote,
     /// Describing an image from a public post.
     Vision,
-    /// Vectors for public text.
-    Embed,
-    /// A scene for a short clip, written from a public post.
-    Scene,
-    /// Reading a job posting or a company page.
-    JobRead,
-    /// Job work that carries the profile, the resume or a form.
-    JobPrivate,
+    /// The autopilot's second reader: reads a reply or post it did not write, which is public text
+    /// or text about to be public. Routed away from the writer's own model.
+    Check,
     /// Anything that did not say what it is for; treated as private.
     Other,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 9] = [
         Self::Chat,
         Self::Post,
         Self::Learn,
@@ -110,10 +105,7 @@ impl Purpose {
         Self::Reply,
         Self::Quote,
         Self::Vision,
-        Self::Embed,
-        Self::Scene,
-        Self::JobRead,
-        Self::JobPrivate,
+        Self::Check,
         Self::Other,
     ];
 
@@ -123,22 +115,15 @@ impl Purpose {
     pub fn is_public(self) -> bool {
         matches!(
             self,
-            Self::Study
-                | Self::Reply
-                | Self::Quote
-                | Self::Vision
-                | Self::Embed
-                | Self::Scene
-                | Self::JobRead
+            Self::Study | Self::Reply | Self::Quote | Self::Vision | Self::Check
         )
     }
 
-    /// [`Self::is_public`], plus job-application data when the user has allowed it: the one
-    /// named exceptions to the privacy rule (`[providers.privacy]`): job data, and original posts.
+    /// [`Self::is_public`], plus the named exceptions to the privacy rule (`[providers.privacy]`):
+    /// original posts and learning.
     #[must_use]
     pub fn may_leave(self, privacy: PrivacyConfig) -> bool {
         self.is_public()
-            || (privacy.job_data_to_cloud && self == Self::JobPrivate)
             || (privacy.posts_to_cloud && self == Self::Post)
             || (privacy.learning_to_cloud && self == Self::Learn)
     }
@@ -153,10 +138,7 @@ impl Purpose {
             Self::Reply => "reply",
             Self::Quote => "quote",
             Self::Vision => "vision",
-            Self::Embed => "embed",
-            Self::Scene => "scene",
-            Self::JobRead => "job_read",
-            Self::JobPrivate => "job_private",
+            Self::Check => "check",
             Self::Other => "other",
         }
     }

@@ -245,7 +245,7 @@ async fn model_checks(ctx: &Ctx<'_>, candidate: &PostCandidate) -> Result<Vec<Ch
         Err(error) => return Err(error.to_string()),
     }
     let reader =
-        Labelled::new(ctx.model, Lane::Background, "Autopilot: second reader").task(Purpose::Reply);
+        Labelled::new(ctx.model, Lane::Background, "Autopilot: second reader").task(Purpose::Check);
     checks.extend(
         reader::read_post(&reader, &source.text, &candidate.text)
             .await
@@ -503,7 +503,7 @@ mod pass_tests {
         // Claims were checked against the source and a second reader looked, on the public lane.
         assert_eq!(
             *setup.model.seen.lock().unwrap(),
-            [Purpose::Post, Purpose::Reply]
+            [Purpose::Post, Purpose::Check]
         );
         let rows = setup.store.autopilot_scheduled_list().await.unwrap();
         assert_eq!(rows.len(), 1);

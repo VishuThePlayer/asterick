@@ -1,8 +1,8 @@
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { isRemote } from "./remote.js";
 import { streamSSE } from "hono/streaming";
-import { buildResumeKnowledgeBase, modelRegistry } from "@asterick/ai";
+import { buildResumeKnowledgeBase } from "@asterick/ai";
 import {
   CandidateProfileSchema,
   ResumeTextImportSchema,
@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
 import { RunManager } from "./runs.js";
-import { Services, isValidChatId } from "./services.js";
+import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
 import { JsonStore } from "./store.js";
 import { CredentialVault } from "./vault.js";
@@ -56,7 +56,7 @@ export function createApp(services: Services) {
     "*",
     cors({
       origin: (origin) => (ALLOWED_ORIGIN.test(origin) ? origin : null),
-      allowHeaders: ["content-type", "x-asterick", "x-applyer"],
+      allowHeaders: ["content-type", "x-asterick"],
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     }),
   );
@@ -66,9 +66,7 @@ export function createApp(services: Services) {
     // forces a CORS preflight that only our own web app / extension can pass.
     if (
       !["GET", "HEAD", "OPTIONS"].includes(context.req.method) &&
-      // The old name, x-applyer, is accepted for one release so a stale Comma or Asterick still works.
       context.req.header("x-asterick") !== "1" &&
-      context.req.header("x-applyer") !== "1" &&
       context.req.path !== "/v1/profile/resume/text"
     ) {
       return context.json(
@@ -165,17 +163,6 @@ export function createApp(services: Services) {
     }),
   );
 
-  app.get("/v1/ai/registry", (context) =>
-    context.json({
-      traceId: context.get("traceId"),
-      roles: Object.entries(modelRegistry).map(([role, config]) => ({
-        role,
-        provider: config.provider,
-        modelId: config.modelId,
-        params: config.params,
-      })),
-    }),
-  );
   app.get("/v1/llm/status", async (context) => {
     const router = await services.router();
     await router.probeLocal(context.req.query("refresh") === "1");
@@ -448,74 +435,7 @@ export function createApp(services: Services) {
       ? context.json({ job })
       : context.json(notFound("No such job."), 404);
   });
-  /** Import applications tracked elsewhere (e.g. an Excel tracker). Rows without a URL get a search link. */
-  app.post("/v1/jobs/import", async (context) => {
-    const Row = z.object({
-      company: z.string().min(1),
-      title: z.string().min(1),
-      location: z.string().default(""),
-      url: z.string().optional(),
-      status: JobStatusSchema.default("APPLIED"),
-      appliedAt: z.string().optional(),
-      notes: z.string().default(""),
-      source: z.string().default("import"),
-    });
-    const body = z
-      .object({ jobs: z.array(Row).max(2000) })
-      .safeParse(await context.req.json());
-    if (!body.success) return context.json(bad(body.error.message), 400);
-    const postings = body.data.jobs.map((row) => {
-      const url =
-        row.url && /^https?:\/\//.test(row.url)
-          ? row.url
-          : `https://www.google.com/search?q=${encodeURIComponent(`${row.company} ${row.title} careers`)}`;
-      const at =
-        row.appliedAt && !Number.isNaN(Date.parse(row.appliedAt))
-          ? new Date(row.appliedAt).toISOString()
-          : null;
-      return {
-        source: row.source,
-        sourceId: `${row.company}|${row.title}`,
-        canonicalUrl: url,
-        companyName: row.company,
-        title: row.title,
-        description: "",
-        location: row.location,
-        postedAt: at,
-        employmentType: null,
-        salaryMin: null,
-        salaryMax: null,
-      };
-    });
-    const stored = await services.store.upsertJobs(postings);
-    await services.store.update((state) => {
-      body.data.jobs.forEach((row, index) => {
-        const job = state.jobs.find((item) => item.id === stored[index]?.id);
-        if (!job) return;
-        job.status = row.status;
-        if (row.notes) job.notes = row.notes;
-        if (row.appliedAt && !Number.isNaN(Date.parse(row.appliedAt)))
-          job.firstSeenAt = new Date(row.appliedAt).toISOString();
-      });
-    });
-    return context.json({ imported: stored.length });
-  });
-  app.post("/v1/jobs/score", async (context) => {
-    const body = z
-      .object({ ids: z.array(z.string()).min(1).max(25) })
-      .safeParse(await context.req.json());
-    if (!body.success) return context.json(bad("Provide 1-25 job ids."), 400);
-    try {
-      return context.json({ scores: await services.scoreJobs(body.data.ids) });
-    } catch (error) {
-      return context.json(
-        { code: "SCORING_FAILED", message: errorText(error) },
-        502,
-      );
-    }
-  });
-
-  // ---- runs (browser agent + chat turns) ----
+  // ---- runs (browser agent) ----
   app.post("/v1/agent/runs", async (context) => {
     const body = StartRunSchema.safeParse(await context.req.json());
     if (!body.success) return context.json(bad(body.error.message), 400);
@@ -642,55 +562,7 @@ export function createApp(services: Services) {
     return context.json({ stopped: Boolean(run) });
   });
 
-  // ---- chats & memory ----
-  // Chat ids become directory names: reject anything but [A-Za-z0-9_-] (Hono decodes %2F/%2E
-  // in params, so "..%2F..%2Fx" would otherwise escape data/memory/chats).
-  const chatIdGuard: MiddlewareHandler<{ Variables: Variables }> = async (
-    context,
-    next,
-  ) => {
-    if (!isValidChatId(context.req.param("id") ?? ""))
-      return context.json(bad("Invalid chat id."), 400);
-    await next();
-  };
-  app.use("/v1/chats/:id", chatIdGuard);
-  app.use("/v1/chats/:id/*", chatIdGuard);
-  app.get("/v1/chats", async (context) =>
-    context.json({ chats: await services.listChats() }),
-  );
-  app.post("/v1/chats", async (context) =>
-    context.json({ chat: await services.createChat() }),
-  );
-  app.get("/v1/chats/:id", async (context) => {
-    const id = context.req.param("id");
-    // Full transcript incl. tool calls/results so the UI can render them like Claude.ai (collapsible tool blocks).
-    const messages = (await services.chatView(id)).map((message) =>
-      message.role === "tool"
-        ? {
-            ...message,
-            content:
-              message.content.length > 2500
-                ? `${message.content.slice(0, 2500)}…`
-                : message.content,
-          }
-        : message,
-    );
-    return context.json({
-      messages,
-      memory: await services.memory.readChat(id).catch(() => ""),
-    });
-  });
-  app.post("/v1/chats/:id/messages", async (context) => {
-    const body = z
-      .object({ text: z.string().min(1).max(8000) })
-      .safeParse(await context.req.json());
-    if (!body.success) return context.json(bad("Message text required."), 400);
-    const run = await services.chatTurn(
-      context.req.param("id"),
-      body.data.text,
-    );
-    return context.json({ run: run.summary() });
-  });
+  // ---- global memory ----
   app.get("/v1/memory/global", async (context) =>
     context.json({ content: await services.memory.readGlobal() }),
   );
@@ -702,74 +574,7 @@ export function createApp(services: Services) {
     await services.memory.writeGlobal(body.data.content);
     return context.json({ ok: true });
   });
-  app.delete("/v1/chats/:id", async (context) => {
-    try {
-      await services.deleteChat(context.req.param("id"));
-      return context.json({ ok: true });
-    } catch (error) {
-      return context.json(
-        bad(error instanceof Error ? error.message : String(error)),
-        409,
-      );
-    }
-  });
-  app.put("/v1/chats/:id/memory", async (context) => {
-    const body = z
-      .object({ content: z.string().max(50_000) })
-      .safeParse(await context.req.json());
-    if (!body.success) return context.json(bad("content required"), 400);
-    await services.memory.writeChat(context.req.param("id"), body.data.content);
-    return context.json({ ok: true });
-  });
-
-  // ---- job-alert mailbox (LinkedIn etc. via email alerts) ----
-  app.post("/v1/alerts/credentials", async (context) => {
-    const body = z
-      .object({
-        user: z.string().email(),
-        password: z.string().min(8).max(200),
-      })
-      .safeParse(await context.req.json());
-    if (!body.success)
-      return context.json(
-        bad("Provide the mailbox address and an app password."),
-        400,
-      );
-    await services.saveMailPassword(
-      body.data.user,
-      body.data.password.replace(/\s+/g, ""),
-    );
-    return context.json({ ok: true });
-  });
-  app.post("/v1/alerts/sync", async (context) => {
-    const body = z
-      .object({ sinceDays: z.number().int().min(1).max(30).optional() })
-      .safeParse(await context.req.json().catch(() => ({})));
-    try {
-      return context.json(
-        await services.syncJobAlerts(
-          body.success ? body.data.sinceDays : undefined,
-        ),
-      );
-    } catch (error) {
-      return context.json(
-        { code: "ALERT_SYNC_FAILED", message: errorText(error) },
-        400,
-      );
-    }
-  });
-
-  // ---- vault (hosts only; values never leave the server) ----
-  app.get("/v1/vault", async (context) =>
-    context.json({ entries: await services.vault.list() }),
-  );
-  app.delete("/v1/vault/:host", async (context) =>
-    context.json({
-      removed: await services.vault.remove(context.req.param("host")),
-    }),
-  );
-
-  // ---- skills & training data ----
+  // ---- skills ----
   app.get("/v1/skills", async (context) =>
     context.json({
       skills: (await services.skills.all()).map(
@@ -781,37 +586,6 @@ export function createApp(services: Services) {
       ),
     }),
   );
-  app.get("/v1/trajectories/stats", async (context) =>
-    context.json(await services.trajectories.stats()),
-  );
-  app.post("/v1/trajectories/:id/rating", async (context) => {
-    const body = z
-      .object({
-        rating: z.enum(["good", "bad"]),
-        note: z.string().max(500).optional(),
-      })
-      .safeParse(await context.req.json());
-    if (!body.success)
-      return context.json(bad("rating must be good or bad"), 400);
-    const ok = await services.trajectories.rate(
-      context.req.param("id"),
-      body.data.rating,
-      body.data.note,
-    );
-    return ok
-      ? context.json({ ok })
-      : context.json(
-          notFound("No logged run with that id (it may still be running)."),
-          404,
-        );
-  });
-  app.get("/v1/trajectories/export", async (context) =>
-    context.body(await services.trajectories.exportForTraining(), 200, {
-      "content-type": "application/jsonl",
-      "content-disposition": 'attachment; filename="asterick-train.jsonl"',
-    }),
-  );
-
   // Practice application forms for trying the browser agent without touching a real one. They are
   // only mounted when ASTERICK_TEST_PAGES=1, so the running engine serves none of them.
   if (process.env.ASTERICK_TEST_PAGES === "1") {

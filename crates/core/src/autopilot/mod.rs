@@ -1,7 +1,7 @@
 //! Autopilot: Asterick schedules original posts through X's own "Schedule post" and sends replies
 //! by itself, so the user no longer approves each one. Decided by the user on 2026-12-12: switched
 //! on at once for both channels, with every quality check, the pacing, a 60-minute lead and an off
-//! switch per channel kept (`docs/design/todo-autopilot.md`, `learner-v2.md` section 5).
+//! switch per channel kept (`docs/design/archive/todo-autopilot.md`, `learner-v2.md` section 5).
 //!
 //! This file holds what is pure: the settings, the pacing and the checks. `posts` and `replies`
 //! run one tick of each channel; the server calls them on a timer. Every decision is stored in

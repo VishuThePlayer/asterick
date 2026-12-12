@@ -9,7 +9,7 @@ const reply = (name: string, args: string): GroqResponse => ({
 /** A model that clicks Back, then Next, then Back… forever, with a page read in between. */
 const circlingLlm = (): RoleLlm => {
   let step = 0;
-  return { role: 'chat', vision: false, lastProvider: () => null, json: async () => { throw new Error('unused'); },
+  return { role: 'browser_agent', vision: false, lastProvider: () => null, json: async () => { throw new Error('unused'); },
     chat: async () => { const phase = step++ % 4; return phase === 0 ? reply('click', '{"ref":"r19"}') : phase === 2 ? reply('click', '{"ref":"r14"}') : reply('read_page', '{}'); } };
 };
 const tools = [
@@ -31,7 +31,7 @@ describe('invalid tool names', () => {
   it('retries after Groq rejects a made-up tool name, and lists the real tools', async () => {
     let calls = 0;
     const seen: string[] = [];
-    const llm: RoleLlm = { role: 'chat', vision: false, lastProvider: () => null, json: async () => { throw new Error('unused'); },
+    const llm: RoleLlm = { role: 'browser_agent', vision: false, lastProvider: () => null, json: async () => { throw new Error('unused'); },
       chat: async request => {
         calls++;
         const last = request.messages.at(-1);

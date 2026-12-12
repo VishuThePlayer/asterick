@@ -37,14 +37,11 @@ timeout_seconds = 60
 "gemini-3.5-flash" = { rpm = 10, tpm = 200000, rpd = 20 }
 "gemini-3.5-flash-lite" = { rpm = 15, tpm = 200000, rpd = 20 }
 "gemini-3.1-flash-lite" = { rpm = 15, tpm = 200000, rpd = 500 }
-"gemini-embedding-2" = { rpm = 20, tpm = 100000, rpd = 1000 }
 
-# A named exception to the rule above, chosen by the user on 2026-12-12: job-application data
-# (resume, profile, form answers and screenshots) may go to Gemini and Groq. Chats, notes, what
-# Asterick learns and the never-mention list still stay on the local model, and a never-mention
-# term still keeps any request at home. Set to false to put job data back under the rule.
+# Named exceptions to the rule above, chosen by the user on 2026-12-12. Chats, notes and the
+# never-mention list stay on the local model, and a never-mention term still keeps any request at
+# home.
 [providers.privacy]
-job_data_to_cloud = true
 # Original posts (the writer, reviewer and reviser) may go to the cloud only if this is true. It is
 # off until the user confirms it; the code strips what he taught the writer and the personal profile
 # from a cloud request, and a never-mention term keeps any request at home.
@@ -85,13 +82,12 @@ timeout_seconds = 60
 # are "gemini:<model>", "groq:<model>", "openrouter:<model>" and "relay:claude:<haiku|sonnet|opus>". A provider is skipped when it fails (429, 5xx, a timeout,
 # a model that is down) or is at its own limit above, and the next one is tried.
 #
-# The privacy rule is enforced in code, not here. Only study, reply, quote, vision, embed, scene and
-# job_read work may name a cloud provider, and what they send is public X content, web pages and
-# images: chats, notes, the profile and the never-mention list stay on glm. job_private (resume,
-# profile, form answers) and post (original posts) may name one only because of an exception in
-# [providers.privacy] above (job_data_to_cloud, posts_to_cloud, learning_to_cloud; all off unless set). Naming a cloud
-# provider for chat, or for post, learn or job_private without its exception, stops Asterick from
-# starting. A kind left out keeps its default.
+# The privacy rule is enforced in code, not here. Only study, reply, quote, vision and check work may
+# name a cloud provider, and what they send is public X content, web pages and images: chats,
+# notes, the profile and the never-mention list stay on glm. post (original posts) and learn may
+# name one only because of an exception in [providers.privacy] above (posts_to_cloud,
+# learning_to_cloud; both off unless set). Naming a cloud provider for chat, or for post or learn
+# without its exception, stops Asterick from starting. A kind left out keeps its default.
 [routing]
 chat = ["glm"]
 # Free cloud models first, direct; Claude (through Relay) only after them, since it shares the
@@ -101,13 +97,12 @@ learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
 reply = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 quote = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
-# Public posts only: the voice profile, the offline test's judge and, later, the autopilot's second reader.
+# Public posts only: the voice profile and the offline test's judge.
 study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
-# Job engine kinds, used only when the job engine sends its model traffic through Asterick.
-job_read = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
-job_private = ["glm", "gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]
+# The autopilot's second reader ("check") is not listed here: its built-in route starts with Groq,
+# then OpenRouter, Gemini, Claude (Haiku) and glm, so the model that wrote a reply or post is not
+# the one that checks it. Add a check = [...] line to change it.
 vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3.5-super-vl:free"]
-embed = ["gemini:gemini-embedding-2"]
 
 [x]
 handle = "vishubissa1"

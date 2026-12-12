@@ -1,4 +1,4 @@
-//! Google's Gemini API: `generateContent` for text and pictures, `embedContent` for vectors.
+//! Google's Gemini API: `generateContent` for text and pictures.
 //! The key goes in a header and nowhere else, and this type cannot be printed.
 
 use std::sync::Arc;
@@ -64,16 +64,6 @@ struct UsageMetadata {
     /// Reasoning is billed and limited as output.
     #[serde(default, rename = "thoughtsTokenCount")]
     thoughts: u32,
-}
-
-#[derive(Deserialize)]
-struct Embedded {
-    embedding: Embedding,
-}
-
-#[derive(Deserialize)]
-struct Embedding {
-    values: Vec<f32>,
 }
 
 impl GeminiClient {
@@ -151,13 +141,6 @@ impl GeminiClient {
             }),
             cut_off,
         })
-    }
-
-    pub async fn embed(&self, model: &str, text: &str) -> Result<Vec<f32>, ModelError> {
-        let body = json!({ "content": { "parts": [{ "text": text }] } });
-        let answer = self.post(model, "embedContent", &body).await?;
-        let embedded: Embedded = serde_json::from_str(&answer)?;
-        Ok(embedded.embedding.values)
     }
 }
 
@@ -372,19 +355,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn errors_keep_their_status_and_vectors_come_back() {
+    async fn errors_keep_their_status() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1beta/models/busy:generateContent"))
             .respond_with(ResponseTemplate::new(429).set_body_string("quota"))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/v1beta/models/gemini-embedding-2:embedContent"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({ "embedding": { "values": [0.5, -0.25] } })),
-            )
             .mount(&server)
             .await;
         let gemini = client(&server);
@@ -397,7 +372,5 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(error, ModelError::Status { status: 429, .. }));
-        let vector = gemini.embed("gemini-embedding-2", "hello").await.unwrap();
-        assert_eq!(vector, [0.5, -0.25]);
     }
 }

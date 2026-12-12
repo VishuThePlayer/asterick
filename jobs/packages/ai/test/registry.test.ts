@@ -3,8 +3,8 @@ import { modelFor, modelRegistry, probeModelRegistry } from '../src/registry.js'
 
 describe('model registry', () => {
   it('routes every AI role to a Groq model, with vision only where screenshots are needed', () => {
-    expect(Object.keys(modelRegistry)).toHaveLength(10);
-    expect(modelFor('chat').provider).toBe('groq');
+    expect(Object.keys(modelRegistry)).toHaveLength(8);
+    expect(modelFor('answer_drafting').provider).toBe('groq');
     expect(modelFor('browser_agent').params.vision).toBe(true);
     expect(modelFor('match_score_rubric').params.vision).toBe(false);
   });
@@ -16,7 +16,7 @@ describe('model registry', () => {
       requests.push(`${url} ${new Headers(init.headers).get('authorization')}`);
       return { ok: true, status: 200, text: async () => JSON.stringify({ data: ids }) };
     });
-    expect(results).toHaveLength(10);
+    expect(results).toHaveLength(8);
     expect(requests).toEqual(['https://api.groq.com/openai/v1/models Bearer groq-test']);
   });
 

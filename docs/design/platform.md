@@ -1,6 +1,6 @@
 # Asterick as a platform: what is shared, and how abilities and studios use it
 
-Design only, written 2026-12-12. Nothing in the source was changed. It builds on `architecture-review.md` (the rule and the target shape), `jobs.md` (tasks), `harness-core.md` (skills, abilities, projects), `todo-providers.md` (the router) and Vider's `docs/architecture.md` (the engine and its CLI).
+Design only, written 2026-12-12. Nothing in the source was changed. It builds on `archive/architecture-review.md` (the rule and the target shape), `archive/durable-tasks.md` (tasks), `harness-core.md` (skills, abilities, projects), `archive/todo-providers.md` (the router) and Vider's `docs/architecture.md` (the engine and its CLI).
 
 The user's ask: "This queue and whatever you think is common, like models, should be common in our Asterick project."
 
@@ -158,7 +158,7 @@ CREATE TABLE media (
 - Retention, in the daily prune: media of a rejected or deleted owner goes after 14 days; everything after 90; tune.
 - Users: Vider now; the video editor; uploads the user drops on a draft; Gmail attachments later.
 
-This replaces two lines of `motion-engine.md` section 8: the job engine does not resolve media names and does not serve `/v1/media/file`. Asterick does both (section 4).
+This replaces two lines of `archive/motion-engine.md` section 8: the job engine does not resolve media names and does not serve `/v1/media/file`. Asterick does both (section 4).
 
 ### 2.8 Machine guard
 
@@ -246,7 +246,7 @@ sequenceDiagram
 
 ### Preview and upload
 
-- **Queue.** `DraftCard` reads `GET /api/media?owner=draft:<id>` and plays `GET /api/media/<file>`. The actions of `motion-engine.md` section 8 stand: Remove, Try again (re-queue with the stored `spec`), Edit.
+- **Queue.** `DraftCard` reads `GET /api/media?owner=draft:<id>` and plays `GET /api/media/<file>`. The actions of `archive/motion-engine.md` section 8 stand: Remove, Try again (re-queue with the stored `spec`), Edit.
 - **Comma.** `x_compose` gains `media_file`, a bare store name. First choice, CDP `DOM.setFileInputFiles`: Asterick resolves the name with `media.path` and sends the absolute path; the compose rule in Comma accepts only a path whose file name matches the store's pattern inside the media folder. Second choice, `DataTransfer`: Comma fetches `http://127.0.0.1:8790/api/media/<file>` itself. Either way the job engine only relays the tool call.
 - Publish refuses a clip whose stored `spec` no longer matches the draft's.
 
@@ -307,7 +307,7 @@ It does what `chat` does, on a raw body: pick the route for the purpose; skip cl
 
 Routes in `asterick.toml`: `job_read = ["local", "groq:openai/gpt-oss-20b"]`, `job_private = ["local"]`.
 
-**This is a behaviour change and needs the user's yes** (section 9, decision 1). Today the résumé, the profile and form screenshots go to Groq in the default `backup` mode. The rule in `todo-providers.md` says they stay on GLM. Under the rule, apply runs are local-only and have no vision unless a local vision preset is loaded.
+**This is a behaviour change and needs the user's yes** (section 9, decision 1). Today the résumé, the profile and form screenshots go to Groq in the default `backup` mode. The rule in `archive/todo-providers.md` says they stay on GLM. Under the rule, apply runs are local-only and have no vision unless a local vision preset is loaded.
 
 ### What the user sees after
 
@@ -391,5 +391,5 @@ Phases 2, 3 and 4 are independent of each other after phase 1 and can go to thre
 - Whether Gemini's OpenAI-compatible endpoint carries tool calls and images well enough for `forward`. It matters only if a job route names Gemini.
 - Whether Asterick's own state-changing routes check `x-asterick`. If not, the loopback guard of section 2.11 should cover them too.
 - How the providers builder wires the router into `main.rs` and what the usage route is called; that code was still changing while this was written.
-- The file input and CDP upload on x.com (already open in `motion-engine.md`).
+- The file input and CDP upload on x.com (already open in `archive/motion-engine.md`).
 - Whether the job engine has a single "stop all runs" call for the guard to use.

@@ -11,14 +11,6 @@ const AppSettingsSchema = z.object({
     /** Allow Groq's paid browser_search as a last resort when free engines find nothing. */
     allowGroqBrowserSearch: z.boolean().default(false),
   }).default({ searxngUrl: '', braveApiKey: '', allowGroqBrowserSearch: false }),
-  /** Job-alert mailbox (LinkedIn/Naukri/Indeed alerts). The password lives in the vault, not here. */
-  email: z.object({
-    enabled: z.boolean().default(false),
-    host: z.string().default('imap.gmail.com'),
-    port: z.number().int().default(993),
-    user: z.string().default(''),
-    sinceDays: z.number().int().min(1).max(30).default(3),
-  }).default({ enabled: false, host: 'imap.gmail.com', port: 993, user: '', sinceDays: 3 }),
   agent: z.object({
     mode: z.enum(['ASSISTED', 'SUPERVISED', 'AUTONOMOUS']).default('SUPERVISED'),
     maxSteps: z.number().int().min(5).max(80).default(40),
@@ -68,7 +60,6 @@ export class SettingsStore {
     if (p.llm?.routing) next.llm.routing = { ...next.llm.routing, ...p.llm.routing };
     if (p.search) Object.assign(next.search, p.search);
     if (p.agent) Object.assign(next.agent, p.agent);
-    if ((p as { email?: Partial<AppSettings['email']> }).email) Object.assign(next.email, (p as { email: Partial<AppSettings['email']> }).email);
     // A masked value coming back from the UI means "unchanged".
     if (next.llm.groq.apiKey.includes('…')) next.llm.groq.apiKey = current.llm.groq.apiKey;
     if (next.llm.local.apiKey.includes('…')) next.llm.local.apiKey = current.llm.local.apiKey;

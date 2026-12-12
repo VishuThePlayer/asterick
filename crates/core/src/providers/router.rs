@@ -526,40 +526,6 @@ impl Router {
         Ok(reply.text)
     }
 
-    /// The vector for public text, from the first embedding model that can give it.
-    pub async fn embed(&self, text: &str) -> Result<Vec<f32>, ModelError> {
-        let mut last = None;
-        for hop in self.route(Purpose::Embed) {
-            let messages = [Message::User {
-                content: text.to_owned(),
-            }];
-            if let Some(reason) = self.refusal(hop, Purpose::Embed, &messages).await {
-                tracing::debug!(model = hop.model, reason, "skipped an embedding model");
-                continue;
-            }
-            let estimate = estimate_tokens(&messages, 0);
-            let asked = self
-                .with_keys(hop, Purpose::Embed, estimate, |slot| async move {
-                    match &slot.gemini {
-                        Some(gemini) => gemini.embed(&hop.model, text).await,
-                        None => Err(ModelError::Unavailable("only Gemini embeds".to_owned())),
-                    }
-                })
-                .await;
-            match asked {
-                Ok((vector, _)) => return Ok(vector),
-                Err(Miss::Skipped(reason)) => {
-                    tracing::debug!(model = hop.model, reason, "skipped an embedding model");
-                }
-                Err(Miss::Failed(error)) if falls_back(&error) => last = Some(error),
-                Err(Miss::Failed(error)) => return Err(error),
-            }
-        }
-        Err(last.unwrap_or_else(|| {
-            ModelError::Unavailable("no embedding model is available".to_owned())
-        }))
-    }
-
     /// One model on its own, with no fallback, for comparing providers. It still keeps to the
     /// privacy rule, the limits and the ledger. `None` when no route uses that model.
     #[must_use]
@@ -1138,13 +1104,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let glm = local(false);
         let router = router(&store, &glm, &config(&server), true);
-        for task in [
-            Purpose::Chat,
-            Purpose::Post,
-            Purpose::Learn,
-            Purpose::JobPrivate,
-            Purpose::Other,
-        ] {
+        for task in [Purpose::Chat, Purpose::Post, Purpose::Learn, Purpose::Other] {
             let error = ask(&router, task, "my private notes").await.unwrap_err();
             assert!(matches!(error, ModelError::Status { status: 503, .. }));
         }
