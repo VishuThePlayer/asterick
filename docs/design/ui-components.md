@@ -68,3 +68,41 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/arc/Accordion.tsx` (Arc Accordion, MIT; Radix taken out, several panels may be open, a panel can fetch when opened). `kit/arc/ScoreRing.tsx` (Arc Gauge, MIT, at the size of a mark, with the bar as a zone). The gliding ring is the technique of Arc's Segmented Control and Radio Cards.
 - **Kept.** Keys 1 to 3, E, R, T, H, S and the arrows; Use this one, Edit, Write again per version; Retry with a reason; Hold or Release, Post now, Approve and schedule, Reject story; "I cancelled it"; the plan (open by itself while nothing is chosen), each retry with its plan and versions, the strict editor's verdicts, earlier rounds with Use this one, why this story, the facts, the steps.
 - **Changed place.** The status chip beside the title is gone: the status line says the same and now carries the shape. The plan and the retry notes moved from above the versions to the accordion under them.
+
+<!-- today: entries 4 to 7 go above this line -->
+
+---
+
+# X Manager › Posts
+
+<!-- posts: entries go under this heading -->
+
+---
+
+# X Manager › Setup
+
+<!-- setup: entries go under this heading -->
+
+---
+
+# Shell
+
+<!-- shell: entries go under this heading -->
+
+---
+
+# Chat
+
+<!-- chat: entries go under this heading -->
+
+---
+
+# Projects, Skills, Settings, Job Manager
+
+<!-- rest: entries go under this heading -->
+
+---
+
+# Left over, and sign-ups not made
+
+<!-- end -->
