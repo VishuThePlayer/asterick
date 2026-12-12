@@ -75,6 +75,18 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 
 # X Manager › Posts
 
+## 1. Scheduled on X
+
+- **Job.** Say what X holds and when it will publish each post, and give the two ways out: cancel it on X, then tell Asterick it was cancelled.
+- **Seen first.** The words of the post, because they are the largest thing in the row and they are what will be public. The time is read before them, at the left, in the weight of a label.
+- **Space.** One row per post, soonest first. Three columns on one grid: the time (10.5 rem: the day in words while it is near, "Today 09:36", and under it how long is left), the words (up to 45 rem, three lines, then "Read it all"), the two actions at the right edge. A ring on a hairline at the far left joins the rows in the order they go out. Rows are 8 and 12 px apart; nothing is boxed. Before, the post was one clipped line of grey sans that grew to four lines under the pointer and pushed the page down.
+- **Colour.** Ink only. The time is `--text` 500 (15.3:1 dark, 16.7:1 light), the countdown `--text-3` (5.2 / 4.8), the words `--text` in Source Serif 16/24 because they will be published. The ring is the "X holds it" shape from the status vocabulary. The actions are ghost buttons in `--text-2` (7.9 / 7.2).
+- **States.** Loading: two lines in the shape of a row. Error: one red sentence with "Try again". Empty: "Nothing is scheduled." and the link to X's own list. A post whose time has passed says "X should have sent it" where the countdown was. "I cancelled it" shows a spinner while it is sent and the row leaves when the list is read again.
+- **Motion.** The ring pops and the line draws toward the next row the first time the list is seen, a beat apart per row. "Read it all" opens the text on one progress value: height, the fade over the last line and the chevron move together (500 to 600 ms out, 400 to 450 ms back). A post that is added slides in and the rest move down. Reduced motion lands each in one step.
+- **Library.** `kit/arc/Timeline.tsx` (Arc Timeline, MIT), running forward in time, without day groups. `kit/arc/ExpandableText.tsx` (Arc Expandable Text, MIT).
+- **Kept.** Cancel on X (opens X's scheduled list), I cancelled it with its tooltip, the link to X's list when nothing is scheduled, the count in the jump links.
+- **Why the actions are always shown.** The rule is that row actions wait for the pointer. This list is one or two rows (the cap is two posts a day) and its actions are how a post is stopped, so they stay in view, as quiet text.
+
 <!-- posts: entries go under this heading -->
 
 ---

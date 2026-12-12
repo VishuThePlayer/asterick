@@ -1,0 +1,44 @@
+/* Arc's Timeline (MIT). Geometry: a marker column with the line centred under it, and rows whose first line centres
+   on the marker. --timeline-marker-top places the marker beside the first line of a taller row. */
+.root { --marker: 20px; --marker-top: var(--timeline-marker-top, 10px); --line-gap: 3px; position: relative; display: grid; min-width: 0; color: var(--text); }
+.group { position: relative; }
+.group[data-entering] { overflow: clip; }
+/* Day labels stay pinned while their rows scroll under them. Set --timeline-surface when the feed sits on another surface. */
+.day { position: sticky; z-index: 2; top: var(--timeline-top, 0px); display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); padding: var(--s-2) var(--s-2) var(--s-1) 0; background: var(--timeline-surface, var(--bg)); color: var(--text); font: var(--t-caption); font-weight: 500; }
+.count { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 var(--s-3); color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; }
+.figure { white-space: nowrap; }
+.rolling { display: inline-flex; }
+.place { position: relative; display: inline-flex; overflow: clip; overflow-clip-margin: 0.15em; }
+.rise { position: relative; display: inline-flex; }
+.riseLine { display: inline-block; white-space: nowrap; }
+.list { margin: 0; padding: 0; list-style: none; }
+.group:not(:last-child) > .list { margin-bottom: var(--s-3); }
+
+.item { position: relative; padding-left: calc(var(--marker) + var(--s-1)); }
+.item[data-entering] { overflow: clip; }
+/* The marker is the state's shape. It sits on the page ground so the line never runs through it. */
+.marker { position: absolute; z-index: 1; top: var(--marker-top); left: 0; display: grid; width: var(--marker); height: var(--marker); place-items: center; color: var(--text-3); }
+.marker[data-tone="danger"] { color: var(--danger); }
+.marker[data-tone="attention"] { color: var(--attention); }
+.marker svg { width: 14px; height: 14px; stroke-width: 2; }
+/* The line runs from just under this marker to just above the next one and draws downward from its top. */
+.segment { position: absolute; top: calc(var(--marker-top) + var(--marker) + var(--line-gap)); bottom: calc(var(--line-gap) - var(--marker-top)); left: calc(var(--marker) / 2 - 0.5px); width: 1px; background: var(--line); transform-origin: 50% 0; }
+
+.content { min-width: 0; }
+.line { display: flex; align-items: flex-start; gap: var(--s-2); min-width: 0; }
+.trigger { display: flex; flex: 1; min-width: 0; min-height: 40px; align-items: center; gap: var(--s-3); margin: 0; padding: 0 var(--s-2); border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: var(--t-caption); text-align: left; -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-exit) var(--ease-out); }
+button.trigger { cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { button.trigger:hover { background: var(--hover); } }
+button.trigger:active, .item[data-open] > .content > .line > button.trigger { background: var(--hover); }
+.text { flex: 1; min-width: 0; }
+/* Times keep a steady column, so "9 min" becoming "10 min" never moves the words beside it. */
+.time { display: flex; flex: none; min-width: 3.25rem; justify-content: flex-end; color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chevron { display: grid; flex: none; width: 16px; height: 20px; place-items: center; color: var(--text-3); }
+.actions { display: flex; flex: none; align-items: center; gap: var(--s-1); min-height: 40px; }
+.detail { overflow: clip; overflow-clip-margin: 4px; }
+.detailInner { padding: var(--s-2) var(--s-2) var(--s-5); }
+
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (max-width: 639px) { .line { flex-wrap: wrap; } .trigger { flex: 1 0 100%; } .actions { min-height: 0; padding: 0 0 var(--s-2); } }
+@media (prefers-reduced-motion: reduce) { .trigger { transition: none; } }

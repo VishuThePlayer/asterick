@@ -343,12 +343,17 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .jump-nav { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin-bottom: calc(-1 * var(--s-5)); }
 .jump-nav a { display: inline-flex; align-items: baseline; gap: 6px; color: var(--text-3); font: var(--t-caption); transition: color var(--dur-exit) var(--ease-out); }
 .jump-nav a:hover { color: var(--text); }
-.sched-list, .log-list { display: grid; margin: 0; padding: 0; list-style: none; }
-.sched-row { display: grid; grid-template-columns: 11rem minmax(0, 1fr) auto; gap: var(--s-4); align-items: center; padding: var(--s-2) 0; border-bottom: 1px solid var(--line); }
-.sched-when { font: var(--t-ui); font-weight: 500; font-variant-numeric: tabular-nums; }
-.sched-text { font: var(--t-ui); color: var(--text-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }
-.sched-row:hover .sched-text { -webkit-line-clamp: 4; }
+.log-list { display: grid; margin: 0; padding: 0; list-style: none; }
+/* Scheduled on X (kit/arc/Timeline, soonest first): the time, then the words as they will be published, then the two ways out. */
+.sched { --timeline-marker-top: 10px; }
+.sched-row { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: var(--s-1) var(--s-4); align-items: start; padding: var(--s-2) 0 var(--s-3); }
+.sched-when { display: grid; gap: 2px; padding-top: 2px; font: var(--t-ui); font-variant-numeric: tabular-nums; }
+.sched-when strong { color: var(--text); font-weight: 500; }
+.sched-when span { color: var(--text-3); font: var(--t-caption); }
+.sched-text { max-width: var(--col); color: var(--text); font: var(--t-serif); line-height: 24px; white-space: pre-wrap; }
 .sched-actions { display: inline-flex; flex-wrap: wrap; gap: var(--s-1); }
+.sched-loading { display: grid; grid-template-columns: 9rem minmax(0, 28rem); gap: var(--s-4); padding: var(--s-3) 0 var(--s-3) var(--s-5); }
+.sched-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); }
 .log-row { border-bottom: 1px solid var(--line); }
 .log-line { display: grid; grid-template-columns: 5.5rem 9.5rem 11rem minmax(0, 1fr) auto; gap: var(--s-3); align-items: center; min-height: 40px; cursor: pointer; border-radius: var(--r-xs); font: var(--t-caption); list-style: none; }
 .log-line::-webkit-details-marker { display: none; }
@@ -413,7 +418,7 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
   .workspace-title { flex-wrap: wrap; }
   .log-line { grid-template-columns: 4.5rem auto minmax(0, 1fr); }
   .log-line > .log-text { grid-column: 1 / -1; padding-bottom: var(--s-1); }
-  .sched-row { grid-template-columns: minmax(0, 1fr); gap: var(--s-1); }
+  .sched-row { grid-template-columns: minmax(0, 1fr); }
   .limit-row, .limit-row:has(.limit-kinds) { grid-template-columns: minmax(0, 1fr); gap: var(--s-1); padding: var(--s-2) 0; }
   .limit-kinds { grid-column: 1; }
 }

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 
@@ -9,10 +9,10 @@ import { EmptyState } from "../../ui/EmptyState";
 import { SegmentedControl } from "../../ui/SegmentedControl";
 import { SkeletonList } from "../../ui/Skeleton";
 import { StatusChip, type Status } from "../../ui/Status";
-import { useToast } from "../../ui/Toast";
 import { useAutopilot, useMe } from "../hooks";
 import { StepTimeline } from "../StepTimeline";
 import { asQuoted, draftPost, XPostCard } from "../XPostCard";
+import { ScheduledActions } from "./Scheduled";
 
 /** A state is a shape and a word. Only a failure and a draft that waits for him are coloured. */
 const STATUS: Record<AutopilotStatus, { label: string; mark: Status; title: string }> = {
@@ -55,57 +55,6 @@ const groupOf = (row: AutopilotRow): Exclude<Filter, "all"> => (isDry(row) ? "dr
 
 function useFeed() {
   return useQuery({ queryKey: ["autopilot-feed"], queryFn: api.autopilotFeed, refetchInterval: 30_000 });
-}
-
-/** What X holds for later: each post with its time, the way to cancel it there, and the way to say it was. */
-export function Scheduled() {
-  const { data, error, isLoading } = useAutopilot();
-  if (isLoading) return <SkeletonList rows={1} height={56} />;
-  if (!data) return error ? <p className="error">{error.message}</p> : null;
-  if (data.scheduled.length === 0) {
-    return (
-      <p className="quiet">
-        Nothing is scheduled.{" "}
-        <a className="link" href={data.x_scheduled_url} target="_blank" rel="noreferrer">
-          X's own scheduled list <ArrowUpRight aria-hidden="true" style={{ width: 12, height: 12, verticalAlign: -1 }} />
-        </a>
-      </p>
-    );
-  }
-  return (
-    <ul className="sched-list">
-      {data.scheduled.map((row) => (
-        <li key={row.id} className="sched-row">
-          <span className="sched-when">
-            {row.scheduled_for ? when(row.scheduled_for) : "time not known"}
-          </span>
-          <p className="sched-text">{row.text}</p>
-          <ScheduledActions row={row} url={data.x_scheduled_url} />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** A post waiting on X's scheduled list: cancel it there, then say so here. */
-function ScheduledActions({ row, url }: { row: AutopilotRow; url: string }) {
-  const queryClient = useQueryClient();
-  const toast = useToast();
-  const deleted = useMutation({
-    mutationFn: () => api.autopilotCancelled(row.id),
-    onSuccess: () => Promise.all([queryClient.invalidateQueries({ queryKey: ["autopilot-feed"] }), queryClient.invalidateQueries({ queryKey: ["autopilot"] })]),
-    onError: (failure) => toast.show({ message: failure.message, tone: "error" }),
-  });
-  return (
-    <span className="sched-actions">
-      <a className={buttonClass({ size: "sm", variant: "ghost" })} href={url} target="_blank" rel="noreferrer">
-        Cancel on X <ArrowUpRight aria-hidden="true" />
-      </a>
-      <Button size="sm" variant="ghost" loading={deleted.isPending} title="Tell Asterick you cancelled it on X, so it stops waiting for it" onClick={() => deleted.mutate()}>
-        I cancelled it
-      </Button>
-    </span>
-  );
 }
 
 /** Everything that was sent, scheduled, skipped or only rehearsed, newest first; a row opens its posts and the work under them. */
