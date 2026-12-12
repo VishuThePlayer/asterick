@@ -71,6 +71,10 @@ struct ReplyJudged {
     claims: Vec<Claim>,
     fits: Option<bool>,
     noise: Option<bool>,
+    /// Whether the reply shows it understood what the post means, not just its words.
+    understood: Option<bool>,
+    /// Whether a reader of the post would find the reply sensible and relevant.
+    sensible: Option<bool>,
     /// False when the reply has a misspelt word, name or handle.
     spelling: Option<bool>,
     /// A place, event, object or experience the reply brings in that SOURCE never mentions.
@@ -89,6 +93,12 @@ pub struct Verdict {
     pub fits: Option<bool>,
     /// Readers would call it spam, self-promotion or an empty compliment.
     pub noise: Option<bool>,
+    /// It shows it understood what the post means, not just its words. `None`: not judged.
+    #[serde(default)]
+    pub understood: Option<bool>,
+    /// A reader of the post would find the reply sensible and relevant, not a random reaction.
+    #[serde(default)]
+    pub sensible: Option<bool>,
     /// `Some(false)`: the judge found a misspelt word, name or handle. `None`: not judged.
     #[serde(default)]
     pub spelling: Option<bool>,
@@ -160,6 +170,8 @@ pub async fn judge_replies(
                     .or_else(|| invented.map(|thing| format!("brings in {thing}"))),
                 fits: found.and_then(|judged| judged.fits),
                 noise: found.and_then(|judged| judged.noise),
+                understood: found.and_then(|judged| judged.understood),
+                sensible: found.and_then(|judged| judged.sensible),
                 spelling: found.and_then(|judged| judged.spelling),
                 why: found.map(|judged| judged.why.clone()).unwrap_or_default(),
             }

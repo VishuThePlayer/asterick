@@ -109,8 +109,8 @@ learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:
 # only, for now. Haiku is Sonnet's own fallback. Relay's daily cap is 60 calls, so a story costs a
 # few. Back to the free models by listing them here instead.
 shiplog = ["relay:claude:sonnet", "relay:claude:haiku"]
-reply = ["gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
-quote = ["gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
+reply = ["gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
+quote = ["gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 # Public posts only: the description of how he writes, built about once a week.
 study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
 # The second reader ("check"): decides whether a post is worth a reply at all, then fact-checks
@@ -119,7 +119,7 @@ study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55
 # that wrote what it checks, so it moves down the list when the writer is the same model. On
 # 2026-12-12 two replies written by Flash-Lite and passed by Groq's gpt-oss-120b invented an
 # airport and a stay under one-line posts about Hyderabad and Indore.
-check = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:haiku", "glm"]
+check = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "relay:claude:haiku", "glm"]
 # The reviewer, which compares a draft with posts whose outcome is known and, once measured and
 # trusted, chooses which draft goes out. Never glm: a score from a judge nobody measured is not a
 # score. `asterick calibrate --db <copy> --judge <step>` measures one step on its own.

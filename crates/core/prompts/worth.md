@@ -7,6 +7,7 @@ Skip when:
 - it is an inside joke, a poem, a shitpost or a fragment that only the author's friends understand;
 - it needs context you do not have, or any reply would have to invent a place, event, object or experience the post never mentions;
 - it is a giveaway, an ad, or a plain announcement with no point to answer;
+- the only possible reply is a reaction to a bare number or headline you cannot add to: a figure with no context you can supply from the post or common knowledge ("Southwest now has 111 planes with Starlink") gives no angle but awe;
 - you are not sure. Skip is the default: answer "reply" only with a clear angle.
 
 JSON only:

@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::bridge::{BridgeClient, BridgeError};
 use crate::engine::checks;
+use crate::engine::substance;
 use crate::engine::verify::{self, Verdict};
 use crate::shiplog::timing::Timing;
 
@@ -866,6 +867,36 @@ pub fn reply_checks(input: &ReplyInput<'_>, settings: &ReplySettings) -> Vec<Che
             None => "the judge did not say whether it is noise".to_owned(),
         },
     ));
+    let empty_reaction = substance::says_nothing(input.reply, input.post_text);
+    checks.push(Check::new(
+        "says_something",
+        empty_reaction.is_none(),
+        empty_reaction.map_or_else(
+            || "it adds a view, a fact or a question about something specific".to_owned(),
+            |reason| format!("empty reaction: {reason}"),
+        ),
+    ));
+    checks.push(Check::new(
+        "judge_sensible",
+        input.verdict.sensible == Some(true),
+        match input.verdict.sensible {
+            Some(true) => "a reader of the post would find it sensible and relevant".to_owned(),
+            Some(false) => format!("it reads like a random reaction{}", why(&input.verdict.why)),
+            None => "the judge did not say whether it is sensible".to_owned(),
+        },
+    ));
+    checks.push(Check::new(
+        "judge_understood",
+        input.verdict.understood == Some(true),
+        match input.verdict.understood {
+            Some(true) => "it shows it understood what the post means".to_owned(),
+            Some(false) => format!(
+                "it reacts to the words, not to what the post means{}",
+                why(&input.verdict.why)
+            ),
+            None => "the judge did not say whether it understood the post".to_owned(),
+        },
+    ));
     checks.push(Check::new(
         "judge_grounded",
         input.verdict.unsupported.is_none(),
@@ -1325,6 +1356,8 @@ mod tests {
         unsupported: None,
         fits: Some(true),
         noise: Some(false),
+        understood: Some(true),
+        sensible: Some(true),
         spelling: None,
         why: String::new(),
     };
@@ -1376,14 +1409,53 @@ mod tests {
         let settings = ReplySettings::default();
         for empty in ["Real", "same.", "Interested!", "so true", "Great post"] {
             let checks = reply_checks(&reply(empty, "Qwen released a model"), &settings);
-            assert_eq!(failed_names(&checks), ["adds_something"], "{empty}");
+            assert!(failed_names(&checks).contains(&"adds_something"), "{empty}");
         }
         let mut heck = reply("Wadu heck", "Qwen released a model");
         heck.kind = "reaction";
         assert_eq!(
             failed_names(&reply_checks(&heck, &settings)),
-            [] as [&str; 0]
+            ["says_something"]
         );
+    }
+
+    #[test]
+    fn the_kalshi_reply_is_empty_awe_and_a_real_point_after_his_catchphrase_passes() {
+        let post = "JUST IN: Southwest Airlines now has 111 planes equipped with SpaceX's Starlink";
+        let settings = ReplySettings::default();
+        for text in [
+            "Wadu heck 111 planes is a crazy number",
+            "111 planes is a crazy number",
+        ] {
+            let mut sent = reply(text, post);
+            sent.kind = "reaction";
+            let found = reply_checks(&sent, &settings);
+            assert_eq!(failed_names(&found), ["says_something"], "{text}");
+            // The judge saw no understanding of what 111 means for Southwest, and no sense.
+            let lost = Verdict {
+                understood: Some(false),
+                sensible: Some(false),
+                ..FITS.clone()
+            };
+            sent.verdict = &lost;
+            let found = reply_checks(&sent, &settings);
+            let names = failed_names(&found);
+            assert!(names.contains(&"judge_understood"), "{names:?}");
+            assert!(names.contains(&"judge_sensible"), "{names:?}");
+        }
+        let source = "JUST IN: Southwest Airlines now has 111 planes equipped with SpaceX's Starlink. Southwest flies roughly 800 planes";
+        for text in [
+            "Wadu heck 111 of roughly 800 is barely an eighth, curious how long the whole fleet takes",
+            "111 of roughly 800 is barely an eighth, curious how long the whole fleet takes",
+        ] {
+            let mut good = reply(text, post);
+            good.kind = "reaction";
+            good.source = source;
+            assert!(
+                failed_names(&reply_checks(&good, &settings)).is_empty(),
+                "{text}"
+            );
+        }
     }
 
     #[test]
