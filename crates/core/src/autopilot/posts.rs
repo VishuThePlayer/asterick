@@ -1,15 +1,21 @@
 //! The posts channel: picks a draft that clears every check and has Comma schedule it through X's
 //! own "Schedule post", a safe hour or more ahead, so the user can still delete it there.
+//!
+//! The gate has two modes. Until the reviewer has been measured and is trusted, pass/fail checks
+//! and the second reader decide alone, the newest draft goes first and at most
+//! `interim_per_day` posts go out a day. Once it is trusted, the reviewer chooses which of the
+//! passing drafts goes out (or none), and `per_day` is the pace.
 
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{
-    Channel, Check, Composed, Hands, HandsError, PostInput, Settings, SourceKind, first_failed,
-    plan_slot, post_checks, reader, schedule_request,
+    Channel, Check, Composed, Hands, HandsError, PostInput, PostSettings, Settings, SourceKind,
+    first_failed, plan_slot, post_checks, reader, schedule_request,
 };
 use crate::engine::checks;
 use crate::engine::dedupe::Corpus;
 use crate::engine::material;
+use crate::engine::reviewer;
 use crate::engine::verify;
 use crate::model::{Labelled, Lane, ModelClient, Purpose};
 use crate::privacy;
@@ -87,68 +93,44 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     if let Some(why) = blocked(ctx.store, ctx.settings, Channel::Posts).await? {
         return Ok(Tick::Off(why));
     }
+    let trusted = ctx.store.reviewer_calibration().await?.ready;
+    let pace = PostSettings {
+        per_day: if trusted {
+            settings.per_day
+        } else {
+            settings.interim_per_day
+        },
+        ..settings.clone()
+    };
     let busy = ctx
         .store
         .autopilot_busy_times(ctx.handle.clone(), now - TimeDelta::days(2))
         .await?;
-    let Some(slot) = plan_slot(now, &busy, settings) else {
+    let Some(slot) = plan_slot(now, &busy, &pace) else {
         return Ok(Tick::Idle("no free slot in the next day and a half"));
     };
-    let candidates = ctx.store.autopilot_post_candidates().await?;
-    if candidates.is_empty() {
-        return Ok(Tick::Idle("no draft is waiting"));
-    }
-    let known = ctx.store.recent_post_texts(COPY_WINDOW).await?;
-    let corpus = Corpus::new(known.iter().map(|(id, text)| (id.as_str(), text.as_str())));
-    let never = ctx.store.never_mention().await?;
-
-    // The cheap checks come first, for every draft; the best ones get the model checks.
-    let mut ready = Vec::new();
-    for candidate in candidates {
-        let kind = kind_of(candidate.source_url.as_deref());
-        let taken = match candidate.story_id {
-            Some(story) => ctx.store.autopilot_story_taken(story, candidate.id).await?,
-            None => false,
-        };
-        let house_rules = checks::check_fixed(&candidate.text)
-            .err()
-            .map(|rejection| rejection.to_string())
-            .or_else(|| privacy::violation(&candidate.text, &never));
-        // A reaction is as old as the post it reacts to, which can be older than the story's first sighting.
-        let mut started = candidate.story_started;
-        if kind == SourceKind::XPost
-            && let Some(id) = candidate.source_url.as_deref().and_then(x_status_id)
-            && let Some(posted) = ctx.store.post_created_at(id.to_owned()).await?
-        {
-            started = Some(posted);
-        }
-        let input = PostInput {
-            total: candidate.total,
-            scores: candidate.scores,
-            kind,
-            age_at_slot: started.map(|started| slot - started),
-            story_taken: taken,
-            copied_from: corpus.copied_from(&candidate.text),
-            house_rules,
-        };
-        let mut found = post_checks(&input, settings);
-        if kind == SourceKind::XPost {
-            found.push(source_post_check(ctx.store, candidate.source_url.as_deref()).await?);
-        }
-        if first_failed(&found).is_none() {
-            ready.push((candidate, kind, found));
-        }
-    }
-    ready.sort_by(|left, right| {
-        right
-            .0
-            .total
-            .unwrap_or(0.0)
-            .total_cmp(&left.0.total.unwrap_or(0.0))
-    });
+    let mut ready = passing_drafts(ctx, slot).await?;
     if ready.is_empty() {
-        return Ok(Tick::Idle("no draft clears the checks"));
+        return Ok(Tick::Idle("no draft is waiting that clears the checks"));
     }
+    if trusted {
+        // The reviewer chooses among the drafts that passed, or says none is good enough.
+        let passing: Vec<PostCandidate> = ready.iter().map(|(draft, ..)| draft.clone()).collect();
+        match reviewer::pick(ctx.model, ctx.store, &passing).await {
+            Ok(Some((chosen, why))) => {
+                ready.retain(|(draft, ..)| draft.id == chosen);
+                for (.., found) in &mut ready {
+                    found.push(Check::new("reviewer", true, why.clone()));
+                }
+            }
+            Ok(None) => return Ok(Tick::Idle("the reviewer passed none of the waiting drafts")),
+            Err(error) => {
+                tracing::warn!(%error, "autopilot's reviewer could not run");
+                return Ok(Tick::Idle("the reviewer could not run"));
+            }
+        }
+    }
+    // Newest first: the list comes that way, and the editor's marks decide nothing here.
     for (candidate, kind, mut found) in ready.into_iter().take(EXPENSIVE_PER_PASS) {
         match model_checks(ctx, &candidate).await {
             Ok(more) => found.extend(more),
@@ -182,6 +164,52 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         return schedule(ctx, &candidate, kind, slot, found).await;
     }
     Ok(Tick::Idle("the model checks stopped every draft"))
+}
+
+/// A draft that passed the cheap checks, with where its story comes from and what was checked.
+type Passing = (PostCandidate, SourceKind, Vec<Check>);
+
+/// The waiting drafts that clear every check code can make, newest first. The model checks are
+/// asked later, only for the one that may go.
+async fn passing_drafts(ctx: &Ctx<'_>, slot: DateTime<Utc>) -> Result<Vec<Passing>, StoreError> {
+    let known = ctx.store.recent_post_texts(COPY_WINDOW).await?;
+    let corpus = Corpus::new(known.iter().map(|(id, text)| (id.as_str(), text.as_str())));
+    let never = ctx.store.never_mention().await?;
+    let mut ready = Vec::new();
+    for candidate in ctx.store.autopilot_post_candidates().await? {
+        let kind = kind_of(candidate.source_url.as_deref());
+        let taken = match candidate.story_id {
+            Some(story) => ctx.store.autopilot_story_taken(story, candidate.id).await?,
+            None => false,
+        };
+        let house_rules = checks::check_fixed(&candidate.text)
+            .err()
+            .map(|rejection| rejection.to_string())
+            .or_else(|| privacy::violation(&candidate.text, &never));
+        // A reaction is as old as the post it reacts to, which can be older than the story's first sighting.
+        let mut started = candidate.story_started;
+        if kind == SourceKind::XPost
+            && let Some(id) = candidate.source_url.as_deref().and_then(x_status_id)
+            && let Some(posted) = ctx.store.post_created_at(id.to_owned()).await?
+        {
+            started = Some(posted);
+        }
+        let input = PostInput {
+            kind,
+            age_at_slot: started.map(|started| slot - started),
+            story_taken: taken,
+            copied_from: corpus.copied_from(&candidate.text),
+            house_rules,
+        };
+        let mut found = post_checks(&input, &ctx.settings.posts);
+        if kind == SourceKind::XPost {
+            found.push(source_post_check(ctx.store, candidate.source_url.as_deref()).await?);
+        }
+        if first_failed(&found).is_none() {
+            ready.push((candidate, kind, found));
+        }
+    }
+    Ok(ready)
 }
 
 /// A post on X that the draft reacts to must be fully read: no picture the writer could not see,
@@ -557,22 +585,77 @@ mod pass_tests {
     }
 
     #[tokio::test]
-    async fn a_weak_or_risky_draft_never_reaches_a_model_or_comma() {
+    async fn the_editors_marks_decide_nothing() {
         let setup = Setup::new(TEXT).await;
         setup
             .store
             .call(|conn| {
-                conn.execute("UPDATE drafts SET score = 7.9", [])?;
+                conn.execute("UPDATE drafts SET score = 2.0, scores = NULL", [])?;
                 Ok(())
             })
             .await
             .unwrap();
+        assert!(matches!(setup.tick().await, Tick::Scheduled { .. }));
+    }
+
+    async fn trusted_reviewer(store: &Store, standing: f64) {
+        store
+            .save_reviewer_run(crate::store::NewReviewerRun {
+                judge: "judge route".into(),
+                pairs: 40,
+                correct: 31,
+                bar: 0.7,
+                trusted: true,
+                pass_score: 0.6,
+                detail: json!({}),
+                summary: "Reviewer right on 31 of 40".into(),
+            })
+            .await
+            .unwrap();
+        store
+            .save_standing(
+                DraftId(1),
+                crate::store::Standing {
+                    score: standing,
+                    beat: 0,
+                    of: 12,
+                    lines: vec!["beat 3 of 3 drafts you turned down".into()],
+                    judged_at: Utc::now(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_trusted_reviewer_keeps_back_a_draft_under_its_pass_mark() {
+        let setup = Setup::new(TEXT).await;
+        trusted_reviewer(&setup.store, 0.3).await;
         assert!(matches!(
             setup.tick().await,
-            Tick::Idle("no draft clears the checks")
+            Tick::Idle("the reviewer passed none of the waiting drafts")
         ));
         assert!(setup.fake.requests.lock().unwrap().is_empty());
         assert!(setup.model.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_trusted_reviewer_chooses_the_draft_and_says_why_in_the_log() {
+        let setup = Setup::new(TEXT).await;
+        trusted_reviewer(&setup.store, 0.75).await;
+        assert!(matches!(setup.tick().await, Tick::Scheduled { .. }));
+        let rows = setup.store.autopilot_scheduled_list().await.unwrap();
+        let reviewer = rows[0]
+            .checks
+            .iter()
+            .find(|check| check.name == "reviewer")
+            .unwrap();
+        assert!(reviewer.detail.starts_with("The reviewer put it above "));
+        assert!(
+            reviewer
+                .detail
+                .contains("beat 3 of 3 drafts you turned down")
+        );
     }
 
     #[tokio::test]
@@ -583,7 +666,7 @@ mod pass_tests {
         .await;
         assert!(matches!(
             setup.tick().await,
-            Tick::Idle("no draft clears the checks")
+            Tick::Idle("no draft is waiting that clears the checks")
         ));
         assert!(setup.fake.requests.lock().unwrap().is_empty());
     }

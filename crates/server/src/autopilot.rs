@@ -150,10 +150,21 @@ struct ChannelView {
     running: bool,
 }
 
+/// Which gate the posts channel runs under.
+#[derive(Serialize)]
+struct PostsGate {
+    /// `interim`: pass/fail checks and the second reader decide alone. `full`: the reviewer has
+    /// been measured, is trusted, and chooses which draft goes out.
+    mode: &'static str,
+    /// The reviewer's measurement and the pace in force, in plain words.
+    detail: String,
+}
+
 #[derive(Serialize)]
 struct Panel {
     posts: ChannelView,
     replies: ChannelView,
+    posts_gate: PostsGate,
     settings: Settings,
     /// Scheduled on X and not yet out, soonest first.
     scheduled: Vec<LogRow>,
@@ -175,7 +186,26 @@ async fn view(store: &Store, channel: Channel, configured: bool) -> Result<Chann
 async fn panel(State(state): State<AppState>) -> Result<Json<Panel>, ApiError> {
     let store = &state.agent.store;
     let settings = autopilot::published_settings();
+    let calibration = store.reviewer_calibration().await?;
+    let posts_gate = if calibration.ready {
+        PostsGate {
+            mode: "full",
+            detail: format!(
+                "{} At most {} a day.",
+                calibration.detail, settings.posts.per_day
+            ),
+        }
+    } else {
+        PostsGate {
+            mode: "interim",
+            detail: format!(
+                "{} Pass/fail checks and the second reader decide; at most {} a day.",
+                calibration.detail, settings.posts.interim_per_day
+            ),
+        }
+    };
     Ok(Json(Panel {
+        posts_gate,
         posts: view(store, Channel::Posts, settings.posts.enabled).await?,
         replies: view(store, Channel::Replies, settings.replies.enabled).await?,
         scheduled: store.autopilot_scheduled_list().await?,

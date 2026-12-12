@@ -410,7 +410,7 @@ impl Handler for RefreshOwn {
             })?;
         // Whatever the read stored is measured now: features, percentiles, and the decisions
         // his own posts reveal.
-        env.store.refresh_own_features(env.handle.clone()).await?;
+        env.store.measure_posts(env.handle.clone()).await?;
         Done::of(&refreshed)
     }
 }
@@ -431,7 +431,7 @@ impl Handler for Reflect {
 
     async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
         let env = &self.0;
-        // What he decided is private: the local model is the only one that reads it.
+        // What he decided leaves the machine only while learning may (`learning_to_cloud`).
         let model = Labelled::new(&*env.model, ctx.task().lane, "Learning from a decision")
             .task(Purpose::Learn);
         let never = env.store.never_mention().await?;
@@ -443,7 +443,7 @@ impl Handler for Reflect {
                 Ok(verdict) => {
                     let done = env
                         .store
-                        .finish_reflection(pending.id, "glm".to_owned(), verdict)
+                        .finish_reflection(pending.id, "learn route".to_owned(), verdict)
                         .await?;
                     applied.push(done.op);
                 }
@@ -725,7 +725,7 @@ mod tests {
             "",
             &learned.text,
             "",
-            &crate::engine::guidance::Guidance::baseline(),
+            &crate::engine::guidance::Guidance::plain(),
         )
         .await
         .unwrap();

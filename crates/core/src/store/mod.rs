@@ -6,21 +6,22 @@ mod authors;
 mod autopilot;
 mod drafts;
 mod engine;
-mod eval;
 mod feed;
 mod learning;
 mod ledger;
+mod lessons;
 mod migrations;
 mod news;
+mod outcomes;
 mod own;
-mod own_features;
 mod projects;
 mod providers;
 mod reads;
 mod reflect;
 mod report;
+mod reviewer;
 mod sessions;
-mod stats;
+mod study;
 mod sync;
 mod tasks;
 mod voice;
@@ -41,15 +42,15 @@ pub use authors::{
 pub use autopilot::{ChannelState, LogRow, NewEntryOwned, PostCandidate, Settled};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
-pub use eval::{EvalCase, EvalRunRow, Finished, Frozen, Input, SET_VERSION};
 pub use feed::{FeedItem, FeedKind};
-pub use learning::{DraftEvent, Learned, MAX_RULE_CHARS, ReviewApplied, Rule, RuleChange};
+pub use learning::{Learned, MAX_RULE_CHARS, Rule};
 pub use ledger::LedgerRow;
+pub use lessons::{LessonsRefreshed, Tidied};
 pub use news::StorySummary;
-pub use own::OwnHandle;
 #[cfg(test)]
-pub(crate) use own_features::seed_replies;
-pub use own_features::{Calibration, Exemplar, Exemplars, Refreshed};
+pub(crate) use outcomes::seed_replies;
+pub use outcomes::{Exemplar, Exemplars, GroupMedian, PostOutcome, Refreshed};
+pub use own::OwnHandle;
 pub use projects::{
     Commit, EPISODE_URL_PREFIX, EpisodeProgress, MAX_NOTE_CHARS, NeverTerm, NewProject, Project,
     ProjectPatch,
@@ -58,7 +59,9 @@ pub use providers::{KeyTotals, ModelTotals, NewCall, Outcome, TaskTotals, Window
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, Verdict};
 pub use report::{DraftOutcome, KindReport, Report};
+pub use reviewer::{Calibration, Known, NewReviewerRun, ReviewerRun, Standing, Tier};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
+pub use study::{Pair, Side, Studied, StudyLesson};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};
 pub use tasks::{
     NewTask, Pool, RestartPolicy, STOPPED, Task, TaskEvent, TaskFilter, TaskState, Write,

@@ -3,11 +3,12 @@ mod abilities;
 mod app_tests;
 mod autopilot;
 mod bench;
+mod calibrate;
 mod config;
 mod error;
 mod jobs_proxy;
 mod knowledge;
-mod learning_eval;
+mod learning;
 mod learning_sync;
 mod remote;
 mod replies;
@@ -48,8 +49,8 @@ async fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|arg| arg == "bench") {
         return bench::run(&args[1..]).await;
     }
-    if args.first().is_some_and(|arg| arg == "eval") {
-        return learning_eval::cli(&args[1..]).await;
+    if args.first().is_some_and(|arg| arg == "calibrate") {
+        return calibrate::cli(&args[1..]).await;
     }
     let config_path = args
         .first()
@@ -78,7 +79,7 @@ async fn main() -> anyhow::Result<()> {
     let own_handle = OwnHandle::from(config.x.handle.as_str());
     // His posts are measured after each read of his profile; this catches up on the ones stored
     // before that existed and on any read made while Asterick was off.
-    let measured = store.refresh_own_features(own_handle.clone()).await?;
+    let measured = store.measure_posts(own_handle.clone()).await?;
     tracing::info!(
         posts = measured.posts,
         decisions = measured.decisions,
@@ -141,21 +142,12 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(scheduler::projects_loop(store.clone(), every));
     }
 
-    let sync = LearningSync::new(
-        store.clone(),
-        model.clone(),
-        Some(router.clone()),
-        own_handle.clone(),
-        gated.watch(),
-    )
-    .await?;
-    let eval = Arc::new(learning_eval::EvalTask {
+    let sync = LearningSync::new(store.clone(), model.clone(), own_handle.clone()).await?;
+    let calibrate = Arc::new(calibrate::CalibrateTask {
         store: store.clone(),
-        router: router.clone(),
-        skills: skills.clone(),
-        handle: own_handle.clone(),
+        model: model.clone(),
     });
-    let runner = start_tasks(&abilities, &sync, &store, eval).await?;
+    let runner = start_tasks(&abilities, &sync, &store, calibrate).await?;
     tokio::spawn(sync.clone().run_schedule());
     let app = routes::router(
         AppState {
@@ -208,11 +200,11 @@ async fn start_tasks(
     abilities: &Abilities,
     sync: &LearningSync,
     store: &Store,
-    eval: Arc<learning_eval::EvalTask>,
+    calibrate: Arc<calibrate::CalibrateTask>,
 ) -> anyhow::Result<Arc<Runner>> {
     let mut handlers = abilities.task_handlers();
     handlers.push(sync.handler());
-    handlers.push(eval);
+    handlers.push(calibrate);
     let runner = Runner::new(store.clone(), handlers);
     runner.start().await?;
     Ok(runner)

@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::checks::{self, Style};
 use super::dedupe::Corpus;
-use super::guidance::{Guidance, Which};
+use super::guidance::Guidance;
 use super::material;
 use super::media;
 use super::news;
@@ -231,7 +231,7 @@ async fn run(
     let kind = if material.from_x { "quote" } else { "original" };
     let topic = voice::topic_of(&source);
     let learned = store.learned_prompt(kind, topic).await?;
-    let guidance = Guidance::load(store, Which::Live, kind, topic, &[]).await?;
+    let guidance = Guidance::load(store, kind, topic, &[]).await?;
     let never = store.never_mention().await?;
     let context = guidance.context(learned.rule_ids.clone(), &write::writer_prompt(&guidance));
     let writing = Writing {
@@ -308,7 +308,7 @@ struct Writing<'a> {
     /// The story is not an X post, so the reviewer judges it without a post to react to.
     standalone: bool,
     never: &'a NeverMention,
-    /// His voice and his best posts, or the baseline prompts until they have won the test.
+    /// His voice and his best posts.
     guidance: &'a Guidance,
     /// What the drafts were shown, stored beside each one.
     context: &'a DraftContext,

@@ -6,10 +6,8 @@
 //! never told who wrote what. It runs on a copy of the database (`--db`), never the live one.
 //!
 //! The privacy rule holds here too. Public posts and stories are all a cloud provider is sent: the
-//! post drafts are written without the profile, and the learning review reads only decisions on
-//! drafts that were posted, with no reasons or edits.
+//! post drafts are written without the profile or anything he taught the writer.
 
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -18,23 +16,21 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use asterick_core::engine::guidance::Guidance;
-use asterick_core::engine::learn;
 use asterick_core::engine::material;
 use asterick_core::engine::rank;
 use asterick_core::engine::reply::{self, Suggestion};
 use asterick_core::engine::review::{self, Scores};
 use asterick_core::engine::seen;
-use asterick_core::engine::write::{self, Media, Version, Written, complete_json};
+use asterick_core::engine::write::{self, Media, Version, Written};
 use asterick_core::model::{
-    ChatEvent, ChatRequest, ChatStream, Labelled, Lane, Message, ModelClient, ModelError,
-    OpenAiClient, Purpose,
+    ChatEvent, ChatRequest, ChatStream, Labelled, Lane, ModelClient, ModelError, OpenAiClient,
+    Purpose,
 };
 use asterick_core::providers::{Provider, Router, Setup};
 use asterick_core::skills::{SkillLibrary, SkillRoot};
-use asterick_core::store::{DraftEvent, OwnHandle, RuleChange, Store};
+use asterick_core::store::{OwnHandle, Store};
 use chrono::Local;
 use futures_util::StreamExt;
-use serde::Deserialize;
 
 use crate::config::Config;
 
@@ -47,15 +43,7 @@ const PATIENCE_TRIES: u32 = 12;
 const JUDGE_TOKENS: u32 = 6_000;
 /// A draft at or above this would be kept by the engine.
 const KEEP_SCORE: f64 = 6.5;
-const LEARN_EVENTS: usize = 10;
 const SAMPLE_CHARS: usize = 280;
-
-const LEARN_JUDGE: &str = "You judge proposed style rules for an X account. You get the DECISIONS \
-(posts the user sent, each with an id) and numbered PROPOSALS, each a rule with the decision ids it \
-cites. Score each proposal 0-10: 9-10 when it is one specific, checkable instruction that the cited \
-decisions really show; 5 when it is plausible but vague or only partly shown; 0-2 when it is \
-generic advice, contradicts the cited decisions, or cites decisions that do not show it. Reply with \
-JSON only: {\"proposals\": [{\"index\": <number>, \"score\": <0-10>}]}";
 
 struct Contestant {
     label: &'static str,
@@ -223,7 +211,7 @@ struct Attempt<T> {
 
 /// What the work was, in the words the report uses.
 struct Piece {
-    /// "reply", "draft" or "learn".
+    /// "reply" or "draft".
     kind: &'static str,
     title: String,
     /// What the judge is shown as the source.
@@ -311,11 +299,10 @@ async fn providers(options: Options) -> anyhow::Result<()> {
             pause(contestant).await;
             let measured = Measured::new(model);
             let labelled = Labelled::new(&measured, Lane::User, "Bench").task(Purpose::Reply);
-            let result =
-                reply::write_options(&labelled, &store, &skills, &own, post, &[], &[], &none)
-                    .await
-                    .map(|written| as_versions(written.options))
-                    .map_err(|error| error.to_string());
+            let result = reply::write_options(&labelled, &store, &skills, post, &[], &[], &none)
+                .await
+                .map(|written| as_versions(written.options))
+                .map_err(|error| error.to_string());
             report_line(contestant, &result);
             attempts.push(Attempt {
                 stats: measured.stats(),
@@ -366,24 +353,6 @@ async fn providers(options: Options) -> anyhow::Result<()> {
         ));
     }
 
-    // One learning review.
-    let events = posted_events(&store).await?;
-    println!("learning: {} decisions on posted drafts", events.len());
-    let mut learning = Vec::new();
-    for (contestant, model) in CONTESTANTS.iter().zip(&models) {
-        pause(contestant).await;
-        let measured = Measured::new(model);
-        let labelled = Labelled::new(&measured, Lane::User, "Bench").task(Purpose::Quote);
-        let result = learn::review(&labelled, &events, &[])
-            .await
-            .map_err(|error| error.to_string());
-        report_line(contestant, &result);
-        learning.push(Attempt {
-            stats: measured.stats(),
-            result,
-        });
-    }
-
     // The judge reads every provider's drafts for one piece of work together, in a fixed shuffled
     // order with nothing but a number on each.
     let judge_stats = Measured::new(&judge);
@@ -393,16 +362,12 @@ async fn providers(options: Options) -> anyhow::Result<()> {
         scored.push(judge_piece(&judge_model, piece, attempts, number).await);
         println!("judged {} {}", piece.kind, number + 1);
     }
-    let learn_scores = judge_learning(&judge_model, &events, &learning).await;
     let judge_totals = judge_stats.stats();
 
     let report = Report {
         date: Local::now().format("%Y-%m-%d").to_string(),
         runs: &runs,
         scored: &scored,
-        learning: &learning,
-        learn_scores: &learn_scores,
-        events: &events,
         judge_totals,
     };
     std::fs::create_dir_all(&options.out)?;
@@ -470,25 +435,6 @@ async fn pick_stories(
     Ok(picked)
 }
 
-/// The last decisions on drafts that were posted, as the text that went out on X. Nothing the
-/// user rejected, edited or explained is included, so all of it is already public.
-async fn posted_events(store: &Store) -> anyhow::Result<Vec<DraftEvent>> {
-    let events = store.recent_events(200).await?;
-    let mut posted: Vec<DraftEvent> = events
-        .into_iter()
-        .filter(|event| event.kind == "posted")
-        .map(|event| DraftEvent {
-            original_text: event.final_text.unwrap_or(event.original_text),
-            final_text: None,
-            reason: None,
-            ..event
-        })
-        .collect();
-    let skip = posted.len().saturating_sub(LEARN_EVENTS);
-    posted.drain(..skip);
-    Ok(posted)
-}
-
 /// A fixed shuffle: the same order for the same piece of work every run, with nothing about the
 /// provider in it.
 fn shuffled(mut order: Vec<usize>, seed: usize) -> Vec<usize> {
@@ -537,7 +483,7 @@ async fn judge_piece(
         &piece.material,
         &versions,
         JUDGE_TOKENS,
-        &Guidance::baseline(),
+        &Guidance::plain(),
     )
     .await
     {
@@ -551,83 +497,10 @@ async fn judge_piece(
     drafts
 }
 
-#[derive(Deserialize)]
-struct LearnJudged {
-    #[serde(default)]
-    proposals: Vec<LearnScore>,
-}
-
-#[derive(Deserialize)]
-struct LearnScore {
-    index: usize,
-    score: u8,
-}
-
-/// Judge scores per proposal, for each provider's accepted learning changes.
-async fn judge_learning(
-    judge: &dyn ModelClient,
-    events: &[DraftEvent],
-    attempts: &[Attempt<Vec<RuleChange>>],
-) -> Vec<Vec<Option<u8>>> {
-    let mut proposals = Vec::new();
-    for (contestant, attempt) in attempts.iter().enumerate() {
-        for change in attempt.result.iter().flatten() {
-            if let RuleChange::Add { text, events } = change {
-                proposals.push((contestant, text.clone(), events.clone()));
-            }
-        }
-    }
-    let mut scores: Vec<Vec<Option<u8>>> = vec![Vec::new(); attempts.len()];
-    if proposals.is_empty() {
-        return scores;
-    }
-    let order = shuffled((0..proposals.len()).collect(), 99);
-    let mut prompt = String::from("DECISIONS\n");
-    for event in events {
-        let _ = writeln!(
-            prompt,
-            "- event {}: {}",
-            event.id,
-            clip(&event.original_text, 240)
-        );
-    }
-    prompt.push_str("\nPROPOSALS\n");
-    for (number, &at) in order.iter().enumerate() {
-        let (_, text, cited) = &proposals[at];
-        let _ = writeln!(prompt, "- {number}: {text} (cites events {cited:?})");
-    }
-    let messages = [
-        Message::System {
-            content: LEARN_JUDGE.to_owned(),
-        },
-        Message::User { content: prompt },
-    ];
-    let judged: LearnJudged = match complete_json(judge, &messages, 1_500).await {
-        Ok(judged) => judged,
-        Err(error) => {
-            println!("  the judge failed on the learning review: {error}");
-            return scores;
-        }
-    };
-    let mut by_proposal: HashMap<usize, u8> = HashMap::new();
-    for judged in judged.proposals {
-        if judged.index < order.len() && judged.score <= 10 {
-            by_proposal.insert(order[judged.index], judged.score);
-        }
-    }
-    for (at, (contestant, _, _)) in proposals.iter().enumerate() {
-        scores[*contestant].push(by_proposal.get(&at).copied());
-    }
-    scores
-}
-
 struct Report<'a> {
     date: String,
     runs: &'a [(Piece, Vec<Attempt<Vec<Version>>>)],
     scored: &'a [Vec<Scored>],
-    learning: &'a [Attempt<Vec<RuleChange>>],
-    learn_scores: &'a [Vec<Option<u8>>],
-    events: &'a [DraftEvent],
     judge_totals: Stats,
 }
 
@@ -685,7 +558,6 @@ impl Report<'_> {
         self.speed_table(&mut out);
         self.quality_table(&mut out, "reply", "Reply suggestions");
         self.quality_table(&mut out, "draft", "Post drafts");
-        self.learning_table(&mut out);
         self.samples(&mut out);
         out
     }
@@ -702,9 +574,6 @@ impl Report<'_> {
              - {drafts} post drafts from the best-ranked stories with a readable article. The writer \
              prompt without the profile or anything the user taught it, because that stays on the \
              local model (see the privacy rule). The local model got the same profile-free prompt.\n\
-             - 1 learning review over the last {} decisions on drafts that were posted. Only those, \
-             as the text that went out: rejections, edits and reasons never leave the machine, so \
-             this is a smaller input than the real review.\n\
              - Scores are the reviewer's 0-10 dimensions. *Weighted* is the engine's own formula \
              without its gates; *keep* is the share the engine would keep (gates passed and at \
              least {KEEP_SCORE}).\n\
@@ -713,16 +582,13 @@ impl Report<'_> {
              ungated, with a pause between runs. Tokens are what each provider reported, \
              including reasoning.\n\
              - The judge's own usage: {} calls, {} tokens in, {} out.\n",
-            self.events.len(),
-            self.judge_totals.calls,
-            self.judge_totals.tokens_in,
-            self.judge_totals.tokens_out,
+            self.judge_totals.calls, self.judge_totals.tokens_in, self.judge_totals.tokens_out,
         );
     }
 
     fn speed_table(&self, out: &mut String) {
         out.push_str("## Speed, tokens and reliability\n\n");
-        out.push_str("| Provider | Tasks that worked | Reply, median | Draft, median | Learning review | Tokens in / out per task | Cost |\n|---|---|---|---|---|---|---|\n");
+        out.push_str("| Provider | Tasks that worked | Reply, median | Draft, median | Tokens in / out per task | Cost |\n|---|---|---|---|---|---|\n");
         for (contestant, who) in CONTESTANTS.iter().enumerate() {
             let attempts = self.attempts_of(contestant);
             let worked = attempts.iter().filter(|attempt| attempt.0).count();
@@ -734,7 +600,6 @@ impl Report<'_> {
                     })
                     .collect::<Vec<_>>()
             };
-            let learn = &self.learning[contestant];
             let tokens: Vec<(u64, u64)> = attempts
                 .iter()
                 .filter(|attempt| attempt.0)
@@ -743,16 +608,11 @@ impl Report<'_> {
             let count = u64::try_from(tokens.len()).unwrap_or(1).max(1);
             let _ = writeln!(
                 out,
-                "| {} | {worked} of {} | {} | {} | {} | {} / {} | free |",
+                "| {} | {worked} of {} | {} | {} | {} / {} | free |",
                 who.label,
                 attempts.len(),
                 median(of_kind("reply")).map_or_else(|| "-".to_owned(), secs),
                 median(of_kind("draft")).map_or_else(|| "-".to_owned(), secs),
-                if learn.result.is_ok() {
-                    secs(learn.stats.millis)
-                } else {
-                    "failed".to_owned()
-                },
                 tokens.iter().map(|t| t.0).sum::<u64>() / count,
                 tokens.iter().map(|t| t.1).sum::<u64>() / count,
             );
@@ -771,31 +631,19 @@ impl Report<'_> {
                     );
                 }
             }
-            if let Err(error) = &self.learning[contestant].result {
-                let _ = writeln!(
-                    out,
-                    "- {} failed the learning review: {}",
-                    who.label,
-                    clip(error, 200)
-                );
-            }
         }
         out.push('\n');
     }
 
-    /// `(worked, stats)` for each piece of work a contestant did, learning last.
+    /// `(worked, stats)` for each piece of work a contestant did.
     fn attempts_of(&self, contestant: usize) -> Vec<(bool, &Stats)> {
-        let mut all: Vec<(bool, &Stats)> = self
-            .runs
+        self.runs
             .iter()
             .map(|(_, attempts)| {
                 let attempt = &attempts[contestant];
                 (attempt.result.is_ok(), &attempt.stats)
             })
-            .collect();
-        let learn = &self.learning[contestant];
-        all.push((learn.result.is_ok(), &learn.stats));
-        all
+            .collect()
     }
 
     fn quality_table(&self, out: &mut String, kind: &str, title: &str) {
@@ -827,46 +675,6 @@ impl Report<'_> {
                     format!("{kept} of {}", scored.len())
                 },
             );
-        }
-        out.push('\n');
-    }
-
-    fn learning_table(&self, out: &mut String) {
-        out.push_str("## Learning review\n\n");
-        out.push_str(
-            "| Provider | Rules the code accepted | Judge's score of them |\n|---|---|---|\n",
-        );
-        for (contestant, who) in CONTESTANTS.iter().enumerate() {
-            let attempt = &self.learning[contestant];
-            let (accepted, scores) = match &attempt.result {
-                Ok(changes) => (
-                    changes.len().to_string(),
-                    show(mean(
-                        self.learn_scores[contestant]
-                            .iter()
-                            .flatten()
-                            .map(|score| f64::from(*score)),
-                    )),
-                ),
-                Err(_) => ("failed".to_owned(), "-".to_owned()),
-            };
-            let _ = writeln!(out, "| {} | {accepted} | {scores} |", who.label);
-        }
-        out.push('\n');
-        for (contestant, who) in CONTESTANTS.iter().enumerate() {
-            if let Ok(changes) = &self.learning[contestant].result {
-                for change in changes {
-                    if let RuleChange::Add { text, events } = change {
-                        let _ = writeln!(
-                            out,
-                            "- {}: \"{}\" (cites {} decisions)",
-                            who.label,
-                            text,
-                            events.len()
-                        );
-                    }
-                }
-            }
         }
         out.push('\n');
     }

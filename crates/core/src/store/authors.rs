@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::attempts::{self, ReplyAttempt};
-use super::stats::median;
+use super::lessons::median;
 use super::tasks::{Task, latest_task};
 use super::xlab::write_timeline;
 use super::{OwnHandle, Store, StoreError};
@@ -1094,7 +1094,13 @@ mod tests {
             .map(|author| author.handle)
             .collect();
         // Pinned and replied-to accounts are in; with no replies, the one added last is left out.
-        for handle in ["xenovacom", "Prince_Canuma", "xQc_dailyy", "WatcherGuru", "jmorganca"] {
+        for handle in [
+            "xenovacom",
+            "Prince_Canuma",
+            "xQc_dailyy",
+            "WatcherGuru",
+            "jmorganca",
+        ] {
             assert!(active.iter().any(|active| active == handle), "{handle}");
         }
         assert_eq!(active.len(), ACTIVE_SLOTS);
@@ -1446,11 +1452,11 @@ mod tests {
             .unwrap();
 
         assert!(store.own_posts(me(), 100).await.unwrap().is_empty());
-        assert_eq!(store.refresh_stat_lessons(me()).await.unwrap(), 0);
+        assert_eq!(store.measure_posts(me()).await.unwrap().posts, 0);
+        assert!(store.outcomes().await.unwrap().is_empty());
         let report = store.report(me()).await.unwrap();
         assert_eq!(report.followers_now, None);
         assert!(report.kinds.iter().all(|kind| kind.posts == 0));
-        assert_eq!(store.legacy_reply_examples(me(), &[]).await.unwrap(), "");
         let claims = store
             .own_candidates(me(), Utc::now() - TimeDelta::days(30), true)
             .await

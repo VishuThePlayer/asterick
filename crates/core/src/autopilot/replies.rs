@@ -482,9 +482,7 @@ mod tests {
         }
 
         async fn judge(&self, post: &FreshPost, suggestions: &Suggestions) -> Tick {
-            judge(&self.ctx(), post, suggestions, false)
-                .await
-                .unwrap()
+            judge(&self.ctx(), post, suggestions, false).await.unwrap()
         }
     }
 

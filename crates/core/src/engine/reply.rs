@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::checks::{self, Style};
 use super::dedupe::Corpus;
-use super::guidance::{Guidance, Which};
+use super::guidance::Guidance;
 use super::seen;
 use super::verify;
 use super::voice;
@@ -21,8 +21,6 @@ use crate::store::{OwnHandle, ReadPurpose, Store, StoreError};
 use crate::xlab::{Post, Timeline};
 
 const REPLY: &str = include_str!("../../prompts/reply.md");
-/// The reply writer as it was before his own posts were studied.
-const BASELINE_REPLY: &str = include_str!("../../prompts/baseline/reply.md");
 /// The skill the reply writer follows.
 const REPLY_SKILL: &str = "reply-on-big-accounts";
 const REPLY_TOKENS: u32 = 700;
@@ -111,7 +109,7 @@ pub async fn suggest(
     bridge: &BridgeClient,
     store: &Store,
     skills: &SkillLibrary,
-    handle: &OwnHandle,
+    _handle: &OwnHandle,
     post_url: &str,
 ) -> Result<Suggestions, ReplyError> {
     let id = status_id(post_url).ok_or_else(|| ReplyError::NotAPost(post_url.to_owned()))?;
@@ -124,7 +122,7 @@ pub async fn suggest(
         .find(|post| post.id == id)
         .ok_or(ReplyError::PostMissing)?;
     let others = thread_replies(&page, id);
-    generate(model, http, bridge, store, skills, handle, post, &others).await
+    generate(model, http, bridge, store, skills, post, &others).await
 }
 
 /// Replies for a post found by the reply loop. The thread is read only when the post has enough
@@ -136,7 +134,7 @@ pub async fn suggest_for_candidate(
     bridge: &BridgeClient,
     store: &Store,
     skills: &SkillLibrary,
-    handle: &OwnHandle,
+    _handle: &OwnHandle,
     post_id: &str,
 ) -> Result<Suggestions, ReplyError> {
     let post = store
@@ -155,7 +153,7 @@ pub async fn suggest_for_candidate(
     } else {
         Vec::new()
     };
-    generate(model, http, bridge, store, skills, handle, &post, &others).await
+    generate(model, http, bridge, store, skills, &post, &others).await
 }
 
 /// `(handle, text)` of the replies already under the post.
@@ -197,45 +195,25 @@ pub fn user_prompt(
     prompt
 }
 
-/// What he has taught the reply writer: his own best replies in the baseline, and the rules
-/// scoped to replies once his posts have been studied. `exclude` keeps a post from being its own
-/// example.
-pub async fn learned_block(
-    store: &Store,
-    handle: &OwnHandle,
-    guidance: &Guidance,
-    topic: &str,
-    exclude: &[String],
-) -> Result<String, StoreError> {
-    if guidance.studied {
-        let learned = store.learned_prompt("reply", topic).await?;
-        if learned.text.is_empty() {
-            return Ok(String::new());
-        }
-        // What he taught it comes from his own decisions: it stays on his machine.
-        return Ok(format!(
-            "\n\n## What he has taught you\n{}",
-            guard::private(&learned.text)
-        ));
-    }
-    let learned = store.legacy_reply_examples(handle.clone(), exclude).await?;
-    Ok(if learned.is_empty() {
-        learned
+/// What he has taught the reply writer: the lessons and the rules that hold for replies on this
+/// topic. It comes from his own decisions, so it leaves the machine only while learning may.
+pub async fn learned_block(store: &Store, topic: &str) -> Result<String, StoreError> {
+    let learned = store.learned_prompt("reply", topic).await?;
+    Ok(if learned.text.is_empty() {
+        String::new()
     } else {
-        format!("\n\n## What has worked for him\n{learned}")
+        format!(
+            "\n\n## What he has taught you\n{}",
+            guard::learned(&learned.text)
+        )
     })
 }
 
 /// The reply writer's instructions under `guidance`.
 #[must_use]
 pub fn system_prompt(skills: &SkillLibrary, guidance: &Guidance, learned: &str) -> String {
-    let base = if guidance.studied {
-        REPLY
-    } else {
-        BASELINE_REPLY
-    };
     [
-        &guidance.fill(base),
+        &guidance.fill(REPLY),
         &skills.playbooks(&[REPLY_SKILL]),
         learned,
     ]
@@ -260,15 +238,10 @@ pub async fn ask(
 
 /// Asks the writer for reply options to `post`. Nothing is checked here: the caller decides what
 /// to keep. `context` is web search results, `seen` what the post's pictures and quote add.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the pieces of one prompt; a struct would only rename the list"
-)]
 pub async fn write_options(
     model: &dyn ModelClient,
     store: &Store,
     skills: &SkillLibrary,
-    handle: &OwnHandle,
     post: &Post,
     others: &[(String, String)],
     context: &[SearchResult],
@@ -276,8 +249,8 @@ pub async fn write_options(
 ) -> Result<Written, ReplyError> {
     let prompt = user_prompt(&post.handle, &post.text, &seen.text, others, context);
     let topic = voice::topic_of(&post.text);
-    let guidance = Guidance::load(store, Which::Live, "reply", topic, &[]).await?;
-    let learned = learned_block(store, handle, &guidance, topic, &[]).await?;
+    let guidance = Guidance::load(store, "reply", topic, &[]).await?;
+    let learned = learned_block(store, topic).await?;
     let system = system_prompt(skills, &guidance, &learned);
     let options = ask(model, system, &prompt).await?;
     Ok(Written {
@@ -287,17 +260,12 @@ pub async fn write_options(
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "two call sites; a struct would only rename the list"
-)]
 async fn generate(
     model: &dyn ModelClient,
     http: &reqwest::Client,
     bridge: &BridgeClient,
     store: &Store,
     skills: &SkillLibrary,
-    handle: &OwnHandle,
     post: &Post,
     others: &[(String, String)],
 ) -> Result<Suggestions, ReplyError> {
@@ -319,8 +287,7 @@ async fn generate(
 
     // The writer sees only text, so what the post shows is put into words first.
     let seen = seen::look(model, http, store, post).await;
-    let written =
-        write_options(model, store, skills, handle, post, others, &context, &seen).await?;
+    let written = write_options(model, store, skills, post, others, &context, &seen).await?;
     let (prompt, options, style) = (written.prompt, written.options, written.style);
 
     let mut known = store.recent_post_texts(COPY_WINDOW).await?;

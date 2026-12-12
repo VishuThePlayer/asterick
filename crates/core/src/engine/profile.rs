@@ -1,6 +1,7 @@
 //! Building the voice profile: his numbers from code, and six to eight lines from a model that
 //! reads his best posts beside his ordinary ones. Public posts only, so the model is a `Study`
-//! one and may be in the cloud.
+//! one and may be in the cloud. Code checks every line against his numbers and his posts, so a
+//! profile is used as soon as it is built.
 
 use std::fmt::Write as _;
 
@@ -11,7 +12,7 @@ use super::voice::{self, PROFILE_CHARS};
 use super::write::{WriteError, complete_json};
 use crate::model::{Message, ModelClient};
 use crate::privacy::{self, NeverMention};
-use crate::store::{OwnHandle, Store, StoreError};
+use crate::store::{Exemplars, Store, StoreError};
 use crate::xlab::verify::tokens;
 
 const LINES_PROMPT: &str = include_str!("../../prompts/voice_lines.md");
@@ -43,47 +44,7 @@ struct Reply {
     lines: Vec<String>,
 }
 
-/// What one pass over his posts did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Prepared {
-    pub posts: usize,
-    /// House-rule defaults filed as candidates.
-    pub defaults: usize,
-    /// The candidate profile built this pass, when one was due.
-    pub voice: Option<i64>,
-}
-
-/// Measures his posts, files the style defaults his data supports and builds a profile when one
-/// is due, or when `on_demand` asks for one. All of it waits as candidates for the offline test.
-pub async fn prepare(
-    model: &dyn ModelClient,
-    store: &Store,
-    handle: &OwnHandle,
-    never: &NeverMention,
-    on_demand: bool,
-) -> Result<Prepared, ProfileError> {
-    let refreshed = store.refresh_own_features(handle.clone()).await?;
-    let defaults = store
-        .file_style_defaults(voice::derive(&store.own_samples().await?))
-        .await?;
-    let voice = if on_demand || store.voice_due().await? {
-        match build(model, store, never).await {
-            Ok(id) => Some(id),
-            // Too few posts or unusable lines are not an error of this pass; it tries again later.
-            Err(ProfileError::TooFewPosts(_) | ProfileError::TooFewLines) => None,
-            Err(error) => return Err(error),
-        }
-    } else {
-        None
-    };
-    Ok(Prepared {
-        posts: refreshed.posts,
-        defaults,
-        voice,
-    })
-}
-
-/// Builds a profile from his measured posts and stores it as the candidate. Returns its id.
+/// Builds a profile from his measured posts and puts it to use. Returns its id.
 pub async fn build(
     model: &dyn ModelClient,
     store: &Store,
@@ -98,17 +59,16 @@ pub async fn build(
     let mut shown = String::new();
     let mut posts = Vec::new();
     for (kind, name) in [("original", "ORIGINAL POSTS"), ("reply", "REPLIES")] {
-        let exemplars = store.own_exemplars(&[kind], "other", &[]).await?;
+        // His own posts only: what a model wrote for him says nothing about how he writes.
+        let exemplars = Exemplars {
+            flops: Vec::new(),
+            ..store.own_exemplars(&[kind], "other", &[]).await?
+        };
         if !exemplars.is_empty() {
             let _ = writeln!(shown, "{name}\n{}", exemplars.render());
         }
-        posts.extend(
-            exemplars
-                .top
-                .iter()
-                .chain(&exemplars.ordinary)
-                .map(|e| tokens(&e.text)),
-        );
+        let his = exemplars.top.iter().chain(&exemplars.ordinary);
+        posts.extend(his.map(|exemplar| tokens(&exemplar.text)));
     }
     let messages = [
         Message::System {
@@ -128,7 +88,7 @@ pub async fn build(
     }
     let profile = voice::compose_profile(&table, &lines);
     debug_assert!(profile.chars().count() <= PROFILE_CHARS);
-    Ok(store.save_voice_candidate(profile, settled).await?)
+    Ok(store.save_voice(profile, settled).await?)
 }
 
 /// The lines that are one short line of plain description: no link, no handle, no secret and

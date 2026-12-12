@@ -8,9 +8,8 @@ use asterick_core::model::{GateSnapshot, Lane, Message};
 use asterick_core::providers::{Router as ModelRouter, Usage};
 use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{
-    Draft, DraftId, FeedItem, FeedKind, NewTask, OwnHandle, PostSummary, ReadMeter, Report, Rule,
-    SessionId, SessionSummary, Stage, SyncTrigger, Task, TaskEvent, TaskFilter, TaskState,
-    TimedMessage,
+    Draft, DraftId, FeedItem, FeedKind, NewTask, OwnHandle, PostSummary, ReadMeter, Report,
+    SessionId, SessionSummary, Stage, Task, TaskEvent, TaskFilter, TaskState, TimedMessage,
 };
 use asterick_core::tasks::{CancelError, Runner, handlers};
 use asterick_core::xlab::checker::{self, Rehearsal};
@@ -20,7 +19,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete, get, patch, post, put};
+use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt};
@@ -34,7 +33,7 @@ use crate::abilities::Abilities;
 use crate::config::Series;
 
 use crate::error::ApiError;
-use crate::learning_sync::{LearningSync, SyncStatus};
+use crate::learning_sync::LearningSync;
 use crate::system::{SystemMonitor, SystemSnapshot};
 
 #[derive(Clone)]
@@ -81,14 +80,6 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/system", get(system))
         .route("/api/system/stream", get(system_stream))
         .route("/api/providers/usage", get(provider_usage))
-        .route("/api/learning/sync", get(sync_status).post(sync_now))
-        .route("/api/learning/sync/settings", put(sync_settings))
-        .route("/api/learning/rules", get(list_rules).post(add_rule))
-        .route(
-            "/api/learning/rules/{id}",
-            patch(update_rule).delete(delete_rule),
-        )
-        .route("/api/learning/ledger", get(rule_ledger))
         .route("/api/me/posts", get(my_posts))
         .route("/api/me/refresh", post(refresh_my_posts))
         .route("/api/engine/next", post(engine_next))
@@ -98,6 +89,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/x/report", get(x_report))
         .merge(crate::replies::routes())
         .merge(crate::autopilot::routes())
+        .merge(crate::learning::routes())
         .merge(crate::knowledge::routes())
         .route(
             "/api/sessions/{id}/messages",
@@ -577,37 +569,6 @@ struct GateEvent<'a> {
     gate: &'a GateSnapshot,
 }
 
-async fn sync_status(State(state): State<AppState>) -> Result<Json<SyncStatus>, ApiError> {
-    Ok(Json(state.sync.status().await?))
-}
-
-#[derive(Deserialize)]
-struct SyncSettings {
-    auto: bool,
-    every_minutes: u64,
-}
-
-async fn sync_settings(
-    State(state): State<AppState>,
-    Json(body): Json<SyncSettings>,
-) -> Result<Json<SyncStatus>, ApiError> {
-    state
-        .sync
-        .set_schedule(body.auto, body.every_minutes)
-        .await?;
-    Ok(Json(state.sync.status().await?))
-}
-
-/// Starts a learning run and returns at once; the run's progress arrives as events.
-async fn sync_now(
-    State(state): State<AppState>,
-) -> Result<(StatusCode, Json<SyncStatus>), ApiError> {
-    let started = state.sync.start(SyncTrigger::Manual).await?;
-    let mut status = state.sync.status().await?;
-    status.already_running = !started;
-    Ok((StatusCode::ACCEPTED, Json(status)))
-}
-
 async fn system(State(state): State<AppState>) -> Json<SystemSnapshot> {
     Json(state.monitor.snapshot())
 }
@@ -632,67 +593,6 @@ async fn system_stream(
         Event::default().json_data(monitor.snapshot())
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
-}
-
-/// How many ledger rows the Setup tab asks for.
-const LEDGER_ROWS: usize = 50;
-
-async fn list_rules(State(state): State<AppState>) -> Result<Json<Vec<Rule>>, ApiError> {
-    Ok(Json(state.agent.store.rules().await?))
-}
-
-#[derive(Deserialize)]
-struct NewRule {
-    file: String,
-    text: String,
-}
-
-async fn add_rule(
-    State(state): State<AppState>,
-    Json(body): Json<NewRule>,
-) -> Result<Json<i64>, ApiError> {
-    Ok(Json(
-        state
-            .agent
-            .store
-            .add_user_rule(body.file, body.text)
-            .await?,
-    ))
-}
-
-#[derive(Deserialize)]
-struct RuleChange {
-    text: Option<String>,
-    status: Option<String>,
-}
-
-async fn update_rule(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-    Json(body): Json<RuleChange>,
-) -> Result<StatusCode, ApiError> {
-    state
-        .agent
-        .store
-        .update_rule(id, body.text, body.status)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// The newest changes to the rules, and the ones that were refused.
-async fn rule_ledger(
-    State(state): State<AppState>,
-) -> Result<Json<Vec<asterick_core::store::LedgerRow>>, ApiError> {
-    Ok(Json(state.agent.store.ledger(LEDGER_ROWS).await?))
-}
-
-/// Deletes a rule for good; the ledger keeps its text.
-async fn delete_rule(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<StatusCode, ApiError> {
-    state.agent.store.delete_rule(id).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(serde::Serialize)]

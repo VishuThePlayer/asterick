@@ -1,4 +1,6 @@
-//! The reviewer call and how its scores combine.
+//! The editor: one call scores a story's drafts on a rubric, names the one edit each needs and
+//! judges the media. Its total orders the drafts of one story and drops clear misses. It does not
+//! decide what goes out unseen: the pairwise reviewer in `reviewer.rs` does, once it is measured.
 
 use std::fmt::Write as _;
 
@@ -9,13 +11,10 @@ use super::write::{Version, WriteError, complete_json};
 use crate::model::{self, Message, ModelClient};
 
 const REVIEWER: &str = include_str!("../../prompts/reviewer.md");
-/// The reviewer as it was before it was calibrated on his own posts.
-const BASELINE_REVIEWER: &str = include_str!("../../prompts/baseline/reviewer.md");
 const REVIEWER_TOKENS: u32 = 1_000;
-/// Gates for the queue, which the user reads before anything is posted. Invented numbers and claims
-/// are already dropped by code before review; the reviewer's own grounding score marks his kind of
-/// personal reaction down (it scored his real posts below drafts 83% of the time), so these gates
-/// only drop clear misses. Autopilot keeps its own strict bar (`[autopilot.posts]`).
+/// Gates for the queue. Invented numbers and claims are already dropped by code before review; the
+/// editor's own grounding score marks his kind of personal reaction down (it scored his real posts
+/// below drafts 83% of the time), so these gates only drop clear misses.
 const GROUNDING_GATE: u8 = 5;
 const SPECIFICITY_GATE: u8 = 4;
 /// A post strangers cannot follow gets no engagement however clever it is.
@@ -166,11 +165,7 @@ pub async fn review_with(
     }
     let messages = [
         Message::System {
-            content: guidance.fill(if guidance.studied {
-                REVIEWER
-            } else {
-                BASELINE_REVIEWER
-            }),
+            content: guidance.fill(REVIEWER),
         },
         Message::User { content: prompt },
     ];

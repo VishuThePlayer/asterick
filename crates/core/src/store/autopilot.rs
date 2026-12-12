@@ -8,7 +8,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::drafts::{DraftId, DraftStatus, log_event, require_status};
-use super::{OwnHandle, Store, StoreError};
+use super::outcomes::{DAY_AGE, EARLY_AGE, views_by};
+use super::{OwnHandle, Standing, Store, StoreError};
 use crate::autopilot::{Channel, Check, LOST_AFTER};
 use crate::engine::review::Scores;
 use crate::xlab::publish::PublishMode;
@@ -17,9 +18,6 @@ use crate::xlab::publish::PublishMode;
 const MISSING_AFTER: TimeDelta = TimeDelta::minutes(30);
 /// A reply that has not turned up this long after it was sent never will.
 const UNVERIFIED_AFTER: TimeDelta = TimeDelta::minutes(30);
-/// Views are counted at these ages: the highest snapshot taken by then.
-const EARLY_AGE: TimeDelta = TimeDelta::hours(3);
-const DAY_AGE: TimeDelta = TimeDelta::hours(26);
 
 /// The user's switch and any pause, for one channel.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -95,6 +93,8 @@ pub struct PostCandidate {
     pub story_started: Option<DateTime<Utc>>,
     pub media_kind: Option<String>,
     pub media_query: Option<String>,
+    /// How it stood against known posts, once the reviewer has compared them.
+    pub reviewer: Option<Standing>,
 }
 
 /// What one pass of `autopilot_settle` found.
@@ -190,7 +190,7 @@ impl Store {
                 "SELECT d.id, d.text, d.score, d.scores, d.story_id, s.title,
                         (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
                         s.first_seen_at,
-                        d.media_kind, d.media_query
+                        d.media_kind, d.media_query, d.reviewer
                  FROM drafts d LEFT JOIN stories s ON s.id = d.story_id
                  WHERE d.status = 'proposed' AND d.expired_at IS NULL AND d.story_id IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM autopilot_log l
@@ -211,6 +211,9 @@ impl Store {
                     story_started: row.get(7)?,
                     media_kind: row.get(8)?,
                     media_query: row.get(9)?,
+                    reviewer: row
+                        .get::<_, Option<String>>(10)?
+                        .and_then(|json| serde_json::from_str(&json).ok()),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -798,8 +801,8 @@ fn settle(conn: &mut Connection, now: DateTime<Utc>) -> Result<Settled, StoreErr
 /// An item to fill views for: its row, its post, when the post went out, and the views so far.
 type ViewRow = (i64, String, DateTime<Utc>, Option<i64>, Option<i64>);
 
-/// Fills in the views of posted items once they are old enough: the highest snapshot taken by 3 h
-/// for the early count and by 26 h for the day's.
+/// Fills in the views of posted items once they are old enough: the highest reading taken by 3 h
+/// for the early count and by 26 h for the day's, as every post's outcome is measured.
 fn fill_views(conn: &Connection, now: DateTime<Utc>) -> Result<(), StoreError> {
     let mut statement = conn.prepare(
         "SELECT l.id, l.post_id, p.created_at, l.views_2h, l.views_24h
@@ -820,19 +823,12 @@ fn fill_views(conn: &Connection, now: DateTime<Utc>) -> Result<(), StoreError> {
         .collect::<rusqlite::Result<_>>()?;
     for (id, post, created, early, day) in rows {
         let age = now - created;
-        let views_by = |limit: TimeDelta| -> rusqlite::Result<Option<i64>> {
-            conn.query_row(
-                "SELECT MAX(views) FROM metric_snapshots WHERE post_id = ?1 AND captured_at <= ?2",
-                params![post, created + limit],
-                |row| row.get(0),
-            )
-        };
         let early = match early {
-            None if age >= EARLY_AGE => views_by(EARLY_AGE)?,
+            None if age >= EARLY_AGE => views_by(conn, &post, created, EARLY_AGE)?,
             other => other,
         };
         let day = match day {
-            None if age >= DAY_AGE => views_by(DAY_AGE)?,
+            None if age >= DAY_AGE => views_by(conn, &post, created, DAY_AGE)?,
             other => other,
         };
         conn.execute(

@@ -80,8 +80,8 @@ pub enum Purpose {
     Post,
     /// Reviewing his decisions to learn his style.
     Learn,
-    /// Studying public X posts only: his posted posts, the posts he answered, and draft text that
-    /// is about to be public. Builds the voice profile and judges the offline test.
+    /// Studying public X posts only: his posted posts and the posts he answered. Builds the voice
+    /// profile.
     Study,
     /// Reply options for someone else's public post.
     Reply,
@@ -92,12 +92,15 @@ pub enum Purpose {
     /// The autopilot's second reader: reads a reply or post it did not write, which is public text
     /// or text about to be public. Routed away from the writer's own model.
     Check,
+    /// The reviewer: compares a draft with posts of his whose outcome is known. Public text only,
+    /// and never the local model.
+    Judge,
     /// Anything that did not say what it is for; treated as private.
     Other,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Chat,
         Self::Post,
         Self::Learn,
@@ -106,6 +109,7 @@ impl Purpose {
         Self::Quote,
         Self::Vision,
         Self::Check,
+        Self::Judge,
         Self::Other,
     ];
 
@@ -115,7 +119,7 @@ impl Purpose {
     pub fn is_public(self) -> bool {
         matches!(
             self,
-            Self::Study | Self::Reply | Self::Quote | Self::Vision | Self::Check
+            Self::Study | Self::Reply | Self::Quote | Self::Vision | Self::Check | Self::Judge
         )
     }
 
@@ -139,6 +143,7 @@ impl Purpose {
             Self::Quote => "quote",
             Self::Vision => "vision",
             Self::Check => "check",
+            Self::Judge => "judge",
             Self::Other => "other",
         }
     }

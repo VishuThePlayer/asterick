@@ -42,12 +42,15 @@ timeout_seconds = 60
 # never-mention list stay on the local model, and a never-mention term still keeps any request at
 # home.
 [providers.privacy]
-# Original posts (the writer, reviewer and reviser) may go to the cloud only if this is true. It is
-# off until the user confirms it; the code strips what he taught the writer and the personal profile
-# from a cloud request, and a never-mention term keeps any request at home.
+# Original posts (the writer, editor and reviser) may go to the cloud only if this is true. The
+# code strips the personal profile from a cloud request, and a never-mention term keeps any request
+# at home.
 posts_to_cloud = true
-# Learning runs (turning his decisions on drafts into rules) may go to the cloud too. Chosen by the
-# user on 2026-12-12; a never-mention term still keeps a request at home.
+# Learning (turning his decisions on drafts into rules) may go to the cloud too, and so may what it
+# produced: the rules, lessons and example drafts the writer is taught. Without this the cloud
+# writers, which write almost everything, never saw a single learned rule. Chosen by the user on
+# 2026-12-12; set it to false and both stay on the local model. A never-mention term still keeps a
+# request at home.
 learning_to_cloud = true
 
 # Relay (C:\coding\relay) now fronts Claude only; Gemini, Groq and OpenRouter are called directly
@@ -97,11 +100,15 @@ learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
 reply = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 quote = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
-# Public posts only: the voice profile and the offline test's judge.
+# Public posts only: the description of how he writes, built about once a week.
 study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
 # The autopilot's second reader ("check") is not listed here: its built-in route starts with Groq,
 # then OpenRouter, Gemini, Claude (Haiku) and glm, so the model that wrote a reply or post is not
 # the one that checks it. Add a check = [...] line to change it.
+# The reviewer, which compares a draft with posts whose outcome is known and, once measured and
+# trusted, chooses which draft goes out. Never glm: a score from a judge nobody measured is not a
+# score. `asterick calibrate --db <copy> --judge <step>` measures one step on its own.
+judge = ["gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:haiku"]
 vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3.5-super-vl:free"]
 
 [x]
@@ -259,16 +266,21 @@ utc_offset_minutes = 330
 # a post you deleted from X's scheduled list. enabled = false here removes a channel altogether.
 #
 # Posts are scheduled through X's own "Schedule post", at least an hour ahead, so you can still
-# delete them in X's scheduled list. A draft is scheduled only when it clears every check: reviewer
-# total, voice, grounding and risk, house rules, no copied wording, one post per story, fresh at
-# the minute it goes out, claims checked again against the source, and a second model reading it.
+# delete them in X's scheduled list. No click is needed. A draft is scheduled only when it clears
+# every pass/fail check: house rules, no copied wording, one post per story, fresh at the minute
+# it goes out, the source read again and every claim backed by it (grounding), and a second model
+# that did not write it saying nothing is unsupported, mutable or embarrassing (risk). The
+# editor's marks out of ten decide nothing: that rubric scored his real posts below drafts, and no
+# draft ever cleared the old bars (total 8, voice 8, grounding 10, risk 2).
+#
+# Which passing draft goes out is the reviewer's choice once it is measured and trusted: it must
+# choose the better of two known posts at least 70% of the time on comparisons it was not shown
+# the answer to (see the Learned page). Until then the newest passing draft goes, at most
+# interim_per_day a day; after, at most per_day.
 [autopilot.posts]
 enabled = true
-min_score = 8.0
-min_voice = 8
-min_grounding = 10
-max_risk = 2
-per_day = 3
+per_day = 2
+interim_per_day = 1
 min_gap_hours = 3
 window_start = "09:00"
 window_end = "23:00"

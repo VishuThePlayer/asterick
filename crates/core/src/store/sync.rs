@@ -28,10 +28,9 @@ impl SyncTrigger {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncOutcome {
+    /// Something the writer reads changed.
     Learned,
     NoChanges,
-    /// Too few new decisions to review.
-    Waiting,
     Failed,
 }
 
@@ -40,7 +39,6 @@ impl SyncOutcome {
         match self {
             Self::Learned => "learned",
             Self::NoChanges => "no_changes",
-            Self::Waiting => "waiting",
             Self::Failed => "failed",
         }
     }
@@ -50,14 +48,13 @@ impl SyncOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncFinish {
     pub outcome: SyncOutcome,
-    /// Decisions the model saw.
+    /// Pairs of posts the study step compared.
     pub reviewed: usize,
-    /// Unreviewed decisions left afterwards.
-    pub pending: usize,
     pub rules_added: usize,
     pub rules_promoted: usize,
     pub rules_retired: usize,
-    pub stats_active: usize,
+    /// What the run did, in a sentence or two.
+    pub summary: String,
     pub error: Option<String>,
 }
 
@@ -67,13 +64,14 @@ pub struct SyncRun {
     pub trigger: String,
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
+    /// `learned`, `no_changes` or `failed`; `waiting` only in runs from before learner v3.
     pub outcome: String,
     pub reviewed: i64,
-    pub pending: i64,
     pub rules_added: i64,
     pub rules_promoted: i64,
     pub rules_retired: i64,
-    pub stats_active: i64,
+    /// What the run did, in a sentence or two; none for runs from before learner v3.
+    pub summary: Option<String>,
     pub error: Option<String>,
 }
 
@@ -137,19 +135,18 @@ impl Store {
             let count = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
             conn.execute(
                 "UPDATE learning_syncs
-                 SET finished_at = ?2, outcome = ?3, reviewed = ?4, pending = ?5, rules_added = ?6,
-                     rules_promoted = ?7, rules_retired = ?8, stats_active = ?9, error = ?10
+                 SET finished_at = ?2, outcome = ?3, reviewed = ?4, rules_added = ?5,
+                     rules_promoted = ?6, rules_retired = ?7, summary = ?8, error = ?9
                  WHERE id = ?1",
                 params![
                     id,
                     Utc::now(),
                     finish.outcome.as_str(),
                     count(finish.reviewed),
-                    count(finish.pending),
                     count(finish.rules_added),
                     count(finish.rules_promoted),
                     count(finish.rules_retired),
-                    count(finish.stats_active),
+                    finish.summary,
                     finish.error,
                 ],
             )?;
@@ -167,8 +164,8 @@ impl Store {
         self.call(|conn| {
             let last = conn
                 .query_row(
-                    "SELECT trigger, started_at, finished_at, outcome, reviewed, pending,
-                            rules_added, rules_promoted, rules_retired, stats_active, error
+                    "SELECT trigger, started_at, finished_at, outcome, reviewed, rules_added,
+                            rules_promoted, rules_retired, summary, error
                      FROM learning_syncs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1",
                     [],
                     |row| {
@@ -178,12 +175,11 @@ impl Store {
                             finished_at: row.get(2)?,
                             outcome: row.get(3)?,
                             reviewed: row.get(4)?,
-                            pending: row.get(5)?,
-                            rules_added: row.get(6)?,
-                            rules_promoted: row.get(7)?,
-                            rules_retired: row.get(8)?,
-                            stats_active: row.get(9)?,
-                            error: row.get(10)?,
+                            rules_added: row.get(5)?,
+                            rules_promoted: row.get(6)?,
+                            rules_retired: row.get(7)?,
+                            summary: row.get(8)?,
+                            error: row.get(9)?,
                         })
                     },
                 )
@@ -213,11 +209,10 @@ mod tests {
         SyncFinish {
             outcome,
             reviewed: 14,
-            pending: 0,
             rules_added: 2,
             rules_promoted: 1,
             rules_retired: 0,
-            stats_active: 5,
+            summary: "Measured 61 posts.".to_owned(),
             error: None,
         }
     }
@@ -269,7 +264,7 @@ mod tests {
         for _ in 0..KEPT_RUNS + 5 {
             id = store.begin_sync(SyncTrigger::Auto).await.unwrap();
             store
-                .finish_sync(id, finish(SyncOutcome::Waiting))
+                .finish_sync(id, finish(SyncOutcome::NoChanges))
                 .await
                 .unwrap();
         }

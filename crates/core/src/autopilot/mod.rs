@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bridge::{BridgeClient, BridgeError};
-use crate::engine::review::Scores;
 
 pub mod posts;
 mod reader;
@@ -80,13 +79,10 @@ impl Channel {
 #[serde(default, deny_unknown_fields)]
 pub struct PostSettings {
     pub enabled: bool,
-    /// The reviewer's total a draft needs.
-    pub min_score: f64,
-    pub min_voice: u8,
-    pub min_grounding: u8,
-    /// Would a stranger mute it; higher is worse.
-    pub max_risk: u8,
+    /// Posts a day once the reviewer is measured and trusted: it then chooses which draft goes.
     pub per_day: u32,
+    /// Posts a day until then, when only the pass/fail checks and the second reader decide.
+    pub interim_per_day: u32,
     pub min_gap_hours: i64,
     pub window_start: String,
     pub window_end: String,
@@ -103,11 +99,8 @@ impl Default for PostSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            min_score: 8.0,
-            min_voice: 8,
-            min_grounding: 10,
-            max_risk: 2,
             per_day: 3,
+            interim_per_day: 1,
             min_gap_hours: 3,
             window_start: "09:00".to_owned(),
             window_end: "23:00".to_owned(),
@@ -174,12 +167,9 @@ impl Settings {
                 return Err(format!("[autopilot] {name} = {text:?} is not HH:MM"));
             }
         }
-        if !posts.min_score.is_finite() || !(0.0..=10.0).contains(&posts.min_score) {
-            return Err("[autopilot.posts] min_score must be between 0 and 10".to_owned());
-        }
-        if posts.per_day == 0 || replies.per_hour == 0 {
+        if posts.per_day == 0 || posts.interim_per_day == 0 || replies.per_hour == 0 {
             return Err(
-                "[autopilot] per_day and per_hour must be at least 1; set enabled = false to stop a channel"
+                "[autopilot] per_day, interim_per_day and per_hour must be at least 1; set enabled = false to stop a channel"
                     .to_owned(),
             );
         }
@@ -339,10 +329,8 @@ pub enum SourceKind {
     XPost,
 }
 
-/// What the quality checks of a post need, gathered by the caller.
+/// What the pass/fail checks of a post need, gathered by the caller.
 pub struct PostInput<'a> {
-    pub total: Option<f64>,
-    pub scores: Option<Scores>,
     pub kind: SourceKind,
     /// How old the story is at the minute the post would go out.
     pub age_at_slot: Option<TimeDelta>,
@@ -354,45 +342,14 @@ pub struct PostInput<'a> {
     pub house_rules: Option<String>,
 }
 
-/// The checks every draft passes before it is scheduled (the bar of `learner-v2.md` 5.3, as far
-/// as the draft itself shows). Claim verification and the second reader are asked separately.
+/// The pass/fail checks every draft passes before it is scheduled, as far as the draft itself
+/// shows. None of them is a mark out of ten: the editor's scores decide nothing here. Grounding
+/// (the claims, checked against the source again) and risk (the second reader) are asked
+/// separately, and which of the passing drafts goes out is the reviewer's choice once it is
+/// trusted (`engine::reviewer`).
 #[must_use]
 pub fn post_checks(input: &PostInput<'_>, settings: &PostSettings) -> Vec<Check> {
     let mut checks = Vec::new();
-    let scores = input.scores;
-    let total = input.total.unwrap_or(0.0);
-    checks.push(Check::new(
-        "score",
-        total >= settings.min_score,
-        format!("reviewer total {total:.1}, needs {:.1}", settings.min_score),
-    ));
-    match scores {
-        Some(scores) => {
-            checks.push(Check::new(
-                "voice",
-                scores.voice >= settings.min_voice,
-                format!("voice {}, needs {}", scores.voice, settings.min_voice),
-            ));
-            checks.push(Check::new(
-                "grounding",
-                scores.grounding >= settings.min_grounding,
-                format!(
-                    "grounding {}, needs {}",
-                    scores.grounding, settings.min_grounding
-                ),
-            ));
-            checks.push(Check::new(
-                "risk",
-                scores.risk <= settings.max_risk,
-                format!("risk {}, at most {}", scores.risk, settings.max_risk),
-            ));
-        }
-        None => checks.push(Check::new(
-            "reviewer",
-            false,
-            "the reviewer's scores were not kept for this draft",
-        )),
-    }
     checks.push(Check::new(
         "house_rules",
         input.house_rules.is_none(),
@@ -814,24 +771,8 @@ mod tests {
         assert_eq!(minutes_of_day("24:30"), None);
     }
 
-    fn scores(hook: u8, voice: u8, grounding: u8, risk: u8) -> Scores {
-        Scores {
-            hook,
-            specificity: 8,
-            context: 8,
-            voice,
-            shareability: 8,
-            replyability: 8,
-            risk,
-            grounding,
-            media: 0,
-        }
-    }
-
-    fn input(total: f64, scores: Scores) -> PostInput<'static> {
+    fn input() -> PostInput<'static> {
         PostInput {
-            total: Some(total),
-            scores: Some(scores),
             kind: SourceKind::News,
             age_at_slot: Some(TimeDelta::hours(3)),
             story_taken: false,
@@ -849,62 +790,45 @@ mod tests {
     }
 
     #[test]
-    fn a_strong_grounded_draft_passes_every_check() {
-        let checks = post_checks(&input(8.4, scores(9, 9, 10, 1)), &PostSettings::default());
+    fn a_clean_fresh_draft_passes_every_check() {
+        let checks = post_checks(&input(), &PostSettings::default());
         assert!(failed_names(&checks).is_empty(), "{checks:?}");
-        assert_eq!(checks.len(), 8);
+        assert_eq!(checks.len(), 4);
     }
 
     #[test]
-    fn each_quality_bar_stops_a_draft() {
+    fn each_check_stops_a_draft() {
         let settings = PostSettings::default();
         let fails = |input: &PostInput<'_>| failed_names(&post_checks(input, &settings)).join(",");
-        assert_eq!(fails(&input(7.9, scores(9, 9, 10, 1))), "score");
-        assert_eq!(fails(&input(8.4, scores(9, 7, 10, 1))), "voice");
-        assert_eq!(fails(&input(8.4, scores(9, 9, 9, 1))), "grounding");
-        assert_eq!(fails(&input(8.4, scores(9, 9, 10, 3))), "risk");
-        let mut copied = input(8.4, scores(9, 9, 10, 1));
+        let mut copied = input();
         copied.copied_from = Some("123");
         assert_eq!(fails(&copied), "duplicate");
-        let mut taken = input(8.4, scores(9, 9, 10, 1));
+        let mut taken = input();
         taken.story_taken = true;
         assert_eq!(fails(&taken), "one_per_story");
-        let mut rude = input(8.4, scores(9, 9, 10, 1));
+        let mut rude = input();
         rude.house_rules = Some("begs for engagement".to_owned());
         assert_eq!(fails(&rude), "house_rules");
-        let mut unscored = input(8.4, scores(9, 9, 10, 1));
-        unscored.scores = None;
-        assert!(fails(&unscored).contains("reviewer"));
-    }
-
-    #[test]
-    fn the_score_bar_is_configurable() {
-        let settings = PostSettings {
-            min_score: 9.0,
-            ..PostSettings::default()
-        };
-        let checks = post_checks(&input(8.4, scores(9, 9, 10, 1)), &settings);
-        assert_eq!(failed_names(&checks), ["score"]);
     }
 
     #[test]
     fn news_goes_stale_but_episodes_do_not() {
         let settings = PostSettings::default();
-        let mut news = input(8.4, scores(9, 9, 10, 1));
+        let mut news = input();
         news.age_at_slot = Some(TimeDelta::hours(25));
         assert_eq!(failed_names(&post_checks(&news, &settings)), ["fresh"]);
-        let mut reaction = input(8.4, scores(9, 9, 10, 1));
+        let mut reaction = input();
         reaction.kind = SourceKind::XPost;
         reaction.age_at_slot = Some(TimeDelta::hours(13));
         assert_eq!(failed_names(&post_checks(&reaction, &settings)), ["fresh"]);
-        let mut episode = input(8.4, scores(9, 9, 10, 1));
+        let mut episode = input();
         episode.kind = SourceKind::Episode;
         episode.age_at_slot = Some(TimeDelta::days(60));
         assert_eq!(
             failed_names(&post_checks(&episode, &settings)),
             [] as [&str; 0]
         );
-        let mut unknown = input(8.4, scores(9, 9, 10, 1));
+        let mut unknown = input();
         unknown.age_at_slot = None;
         assert_eq!(failed_names(&post_checks(&unknown, &settings)), ["fresh"]);
     }

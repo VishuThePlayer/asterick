@@ -165,11 +165,12 @@ pub struct ProvidersConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct PrivacyConfig {
     /// Lets original posts (`post` work: the writer, the reviewer and the reviser, which read
-    /// public news, his public posts and his voice profile) go to the cloud. What he taught the
-    /// writer and the profile stay on the local model, and the never-mention list still applies.
+    /// public news, his public posts and his voice profile) go to the cloud. The profile stays on
+    /// the local model, and the never-mention list still applies.
     pub posts_to_cloud: bool,
-    /// Lets `learn` work (reviewing his decisions on drafts into rules) go to the cloud. Chosen by
-    /// the user on 2026-12-12. The never-mention list still keeps a request at home.
+    /// Lets `learn` work (turning his decisions on drafts into rules) go to the cloud, and with
+    /// it what that work produced: the rules and examples the writer is taught. Chosen by the
+    /// user on 2026-12-12. The never-mention list still keeps a request at home.
     pub learning_to_cloud: bool,
 }
 
@@ -281,6 +282,16 @@ const CHECK_ROUTE: [&str; 5] = [
     "glm",
 ];
 
+/// The reviewer compares a draft with posts whose outcome is known. It is a judge, so it does not
+/// start with the model that writes most posts, and it never falls back to the local model: a
+/// score from a judge nobody measured is not a score.
+const JUDGE_ROUTE: [&str; 4] = [
+    "gemini:gemini-3.1-flash-lite",
+    "groq:openai/gpt-oss-120b",
+    NEMOTRON,
+    "relay:claude:haiku",
+];
+
 impl RoutingConfig {
     /// One kind of work with the given steps, the rest at their defaults.
     #[cfg(test)]
@@ -296,6 +307,7 @@ impl RoutingConfig {
             Purpose::Reply | Purpose::Quote => &REPLY_ROUTE,
             Purpose::Study => &STUDY_ROUTE,
             Purpose::Check => &CHECK_ROUTE,
+            Purpose::Judge => &JUDGE_ROUTE,
             Purpose::Vision => &[
                 "gemini:gemini-3.5-flash-lite",
                 "gemini:gemini-3.5-flash",
