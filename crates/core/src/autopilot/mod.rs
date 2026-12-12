@@ -22,7 +22,6 @@ use crate::engine::substance;
 use crate::engine::verify::{self, Verdict};
 use crate::shiplog::timing::Timing;
 
-pub mod gate;
 pub mod posts;
 mod reader;
 pub mod replies;
@@ -122,9 +121,7 @@ pub struct PostSettings {
     pub press: Press,
     /// A draft rests this long in Suggestions, where Hold is one tap, before the autopilot takes it.
     pub hold_minutes: i64,
-    /// Posts a day once the reviewer is measured and trusted: it then chooses which draft goes.
-    pub per_day: u32,
-    /// Posts a day until then, when only the pass/fail checks and the second reader decide.
+    /// Posts a day: pass/fail checks and the second reader decide which draft goes.
     pub interim_per_day: u32,
     /// Posts a day about his own projects (ship log, episodes, the weekly post), counted apart
     /// from the other originals so a news post or a remix never takes their slots.
@@ -176,7 +173,6 @@ impl Default for PostSettings {
             enabled: true,
             press: Press::Schedule,
             hold_minutes: 30,
-            per_day: 2,
             interim_per_day: 1,
             project_per_day: 5,
             project_gap_minutes: 90,
@@ -282,8 +278,7 @@ impl Settings {
         if replies.max_gap_minutes < replies.min_gap_minutes {
             return Err("[autopilot.replies] max_gap_minutes is below min_gap_minutes".to_owned());
         }
-        if posts.per_day == 0
-            || posts.interim_per_day == 0
+        if posts.interim_per_day == 0
             || posts.project_per_day == 0
             || replies.per_hour == 0
             || replies.per_day == 0
@@ -1199,7 +1194,7 @@ mod tests {
     fn a_slot_is_an_hour_out_on_a_quarter_mark() {
         let settings = PostSettings::default();
         let now = ist(12, 10, 7);
-        let slot = plan_slot(now, &[], &settings, settings.per_day, &Timing::any()).unwrap();
+        let slot = plan_slot(now, &[], &settings, 2, &Timing::any()).unwrap();
         assert_eq!(slot, ist(12, 11, 15));
         assert!(slot - now >= MIN_LEAD);
     }
@@ -1211,10 +1206,7 @@ mod tests {
             ..PostSettings::default()
         };
         let now = ist(12, 10, 0);
-        assert!(
-            plan_slot(now, &[], &settings, settings.per_day, &Timing::any()).unwrap() - now
-                >= MIN_LEAD
-        );
+        assert!(plan_slot(now, &[], &settings, 2, &Timing::any()).unwrap() - now >= MIN_LEAD);
     }
 
     #[test]
@@ -1222,38 +1214,17 @@ mod tests {
         let settings = PostSettings::default();
         // 22:30 plus an hour is 23:30, outside the window: the next slot is tomorrow at 09:00.
         assert_eq!(
-            plan_slot(
-                ist(12, 22, 30),
-                &[],
-                &settings,
-                settings.per_day,
-                &Timing::any()
-            )
-            .unwrap(),
+            plan_slot(ist(12, 22, 30), &[], &settings, 2, &Timing::any()).unwrap(),
             ist(13, 9, 0)
         );
         // Small hours too.
         assert_eq!(
-            plan_slot(
-                ist(12, 3, 0),
-                &[],
-                &settings,
-                settings.per_day,
-                &Timing::any()
-            )
-            .unwrap(),
+            plan_slot(ist(12, 3, 0), &[], &settings, 2, &Timing::any()).unwrap(),
             ist(12, 9, 0)
         );
         // 22:00 plus an hour is 23:00, which is still inside.
         assert_eq!(
-            plan_slot(
-                ist(12, 22, 0),
-                &[],
-                &settings,
-                settings.per_day,
-                &Timing::any()
-            )
-            .unwrap(),
+            plan_slot(ist(12, 22, 0), &[], &settings, 2, &Timing::any()).unwrap(),
             ist(12, 23, 0)
         );
     }
@@ -1262,21 +1233,14 @@ mod tests {
     fn posts_are_three_hours_apart() {
         let settings = PostSettings::default();
         let busy = [ist(12, 12, 0)];
-        let slot = plan_slot(
-            ist(12, 10, 0),
-            &busy,
-            &settings,
-            settings.per_day,
-            &Timing::any(),
-        )
-        .unwrap();
+        let slot = plan_slot(ist(12, 10, 0), &busy, &settings, 2, &Timing::any()).unwrap();
         assert_eq!(slot, ist(12, 15, 0));
         // Both sides of an existing post.
         let before = plan_slot(
             ist(12, 6, 0),
             &[ist(12, 12, 0)],
             &settings,
-            settings.per_day,
+            2,
             &Timing::any(),
         )
         .unwrap();
@@ -1289,14 +1253,7 @@ mod tests {
         let busy = [ist(12, 9, 0), ist(12, 12, 0), ist(12, 15, 0)];
         // The day is full: the next slot is the next morning.
         assert_eq!(
-            plan_slot(
-                ist(12, 8, 0),
-                &busy,
-                &settings,
-                settings.per_day,
-                &Timing::any()
-            )
-            .unwrap(),
+            plan_slot(ist(12, 8, 0), &busy, &settings, 2, &Timing::any()).unwrap(),
             ist(13, 9, 0)
         );
     }

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use asterick_core::autopilot::{self, Channel, posts};
+use asterick_core::model::{ChatRequest, ChatStream, ModelClient, ModelError, OpenAiClient};
 use asterick_core::projects;
+use asterick_core::providers::{Router as ProviderRouter, Setup as RouterSetup};
 use asterick_core::shiplog::make::{self, Maker};
 use asterick_core::shiplog::playbook;
 use asterick_core::shiplog::shots::ShotConfig;
@@ -16,6 +18,7 @@ use asterick_core::store::{
     DraftId, Made, NewProject, OwnHandle, ProjectPatch, Reach, Store, StoreError,
 };
 use asterick_core::tasks::handlers;
+use async_trait::async_trait;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -23,6 +26,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tokio::time::MissedTickBehavior;
 
 use crate::config::{RepoConfig, ShipLogConfig};
@@ -431,7 +435,7 @@ pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
 
     let options = cli_options(args)?;
     let config = crate::config::Config::load(&options.config)?;
-    let (store, router) = crate::calibrate::connect(&config, &options.db)?;
+    let (store, router) = connect(&config, &options.db)?;
     let handle = OwnHandle::from(config.x.handle.as_str());
     seed_repos(&store, &config.projects.repos).await?;
     let skills = SkillLibrary::open(vec![SkillRoot {
@@ -469,4 +473,57 @@ pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
         print_story(&model, &store, &skills, &what, id).await?;
     }
     Ok(())
+}
+
+/// Pause before each local generation: the GPU gate is not in this path, so the cooling it
+/// would give is given here, a little shorter than its own.
+const LOCAL_PAUSE: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The local model, paced.
+struct Paced(Arc<OpenAiClient>);
+
+#[async_trait]
+impl ModelClient for Paced {
+    async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        tokio::time::sleep(LOCAL_PAUSE).await;
+        self.0.chat(request).await
+    }
+}
+
+/// The command's own stack: a copy of the database, the local model paced, and the router over
+/// the routes in `asterick.toml`.
+pub(crate) fn connect(
+    config: &crate::config::Config,
+    db: &Path,
+) -> anyhow::Result<(Store, Arc<ProviderRouter>)> {
+    use anyhow::Context;
+    let store = Store::open(db).with_context(|| format!("opening {}", db.display()))?;
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("asterick-shiplog/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let local = OpenAiClient::new(
+        http.clone(),
+        &config.model.base_url,
+        &config.model.name,
+        config.model.api_key()?,
+    );
+    let local = if config.model.thinking {
+        local
+    } else {
+        local.without_thinking()
+    };
+    let router = Arc::new(ProviderRouter::new(RouterSetup {
+        http,
+        store: store.clone(),
+        local: Arc::new(Paced(Arc::new(local))),
+        local_name: config.model.name.clone(),
+        config: &config.providers,
+        routes: config
+            .routing
+            .resolve_with(config.providers.privacy)
+            .context("[routing]")?,
+        keys: config.provider_keys(),
+    }));
+    Ok((store, router))
 }

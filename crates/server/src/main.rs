@@ -4,7 +4,6 @@ mod app_tests;
 mod autopilot;
 mod bench;
 mod bip;
-mod calibrate;
 mod config;
 mod error;
 mod jobs_proxy;
@@ -58,9 +57,6 @@ async fn main() -> anyhow::Result<()> {
     }
     if args.first().is_some_and(|arg| arg == "shiplog") {
         return shiplog::cli(&args[1..]).await;
-    }
-    if args.first().is_some_and(|arg| arg == "calibrate") {
-        return calibrate::cli(&args[1..]).await;
     }
     let config_path = args
         .first()
@@ -229,11 +225,7 @@ async fn main() -> anyhow::Result<()> {
     let voice_dir = Arc::new(config.voice_imports_dir());
     tokio::spawn(voice::import_loop(store.clone(), voice_dir.clone()));
     let sync = LearningSync::new(store.clone(), model.clone(), own_handle.clone()).await?;
-    let calibrate = Arc::new(calibrate::CalibrateTask {
-        store: store.clone(),
-        model: model.clone(),
-    });
-    let runner = start_tasks(&abilities, &sync, &store, calibrate).await?;
+    let runner = start_tasks(&abilities, &sync, &store).await?;
     let app = routes::router(
         AppState {
             agent: abilities.chat().clone(),
@@ -288,11 +280,9 @@ async fn start_tasks(
     abilities: &Abilities,
     sync: &LearningSync,
     store: &Store,
-    calibrate: Arc<calibrate::CalibrateTask>,
 ) -> anyhow::Result<Arc<Runner>> {
     let mut handlers = abilities.task_handlers();
     handlers.push(sync.handler());
-    handlers.push(calibrate);
     let runner = Runner::new(store.clone(), handlers);
     runner.start().await?;
     Ok(runner)

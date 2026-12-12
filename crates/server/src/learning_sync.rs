@@ -16,8 +16,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::calibrate;
-
 const KIND: &str = "learning.sync";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -166,7 +164,7 @@ impl LearningSync {
         self.notify();
     }
 
-    /// One learning pass, and the reviewer's measurement queued behind it when that is due.
+    /// One learning pass.
     async fn learn(&self, trigger: SyncTrigger) -> Result<SyncFinish, StoreError> {
         let store = &self.0.store;
         let lane = lane_of(trigger);
@@ -184,9 +182,6 @@ impl LearningSync {
             self.notify();
         })
         .await?;
-        if store.reviewer_due().await? {
-            store.enqueue(calibrate::task(lane)).await?;
-        }
         Ok(SyncFinish {
             outcome: if report.changed() {
                 SyncOutcome::Learned

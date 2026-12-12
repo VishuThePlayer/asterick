@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use asterick_core::autopilot::{self, Press, gate, posts};
+use asterick_core::autopilot::{self, Press, posts};
 use asterick_core::engine::reply::{ReplyError, status_id as x_status_id};
 use asterick_core::store::{
     Analytics, Draft, DraftAuto, DraftId, LogRow, MADE_URL_PREFIX, MediaFile, PostOutcome,
@@ -576,11 +576,10 @@ async fn send_now(
 }
 
 /// What the Automation page shows about the posts channel: when the next automatic post can go
-/// out, and the gate in force.
+/// out.
 #[derive(Serialize)]
 pub struct PostsOutlook {
     pub next_slot: Option<DateTime<Utc>>,
-    pub gate: gate::Gate,
 }
 
 pub async fn posts_outlook(state: &AppState) -> Result<PostsOutlook, ApiError> {
@@ -588,6 +587,5 @@ pub async fn posts_outlook(state: &AppState) -> Result<PostsOutlook, ApiError> {
     let store = &state.agent.store;
     Ok(PostsOutlook {
         next_slot: posts::next_slot(store, &state.handle, &settings, Utc::now()).await?,
-        gate: gate::current(store, &settings.posts).await?,
     })
 }

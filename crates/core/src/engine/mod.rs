@@ -19,7 +19,6 @@ pub mod project;
 pub mod rank;
 pub mod reply;
 pub mod review;
-pub mod reviewer;
 pub mod search;
 pub mod seen;
 pub mod spelling;

@@ -358,10 +358,8 @@ dry_run = false
 # posts below drafts, and no draft ever cleared the old bars (total 8, voice 8, grounding 10,
 # risk 2).
 #
-# Which passing draft goes out is the reviewer's choice once it is measured and trusted: it must
-# choose the better of two known posts at least 70% of the time on comparisons it was not shown
-# the answer to (see the Learned page). Until then the newest passing draft goes, at most
-# interim_per_day a day; after, at most per_day.
+# Which passing draft goes out: the newest one that clears the checks, at most interim_per_day a
+# day (the reviewer that could choose among them was removed, so the checks are the only gate).
 [autopilot.posts]
 enabled = true
 press = "schedule"
@@ -374,7 +372,6 @@ project_gap_minutes = 240
 # In Auto, only a post about his own projects with at least this mark out of ten goes out on its
 # own; any other draft waits for his approval.
 auto_min_score = 8.5
-per_day = 2
 min_gap_hours = 3
 window_start = "09:00"
 window_end = "23:00"
