@@ -24,3 +24,20 @@ The programs above keep running on their own; a limit only pauses the agents.
 - GLM off: start it as above (the watchdog stops it when memory runs low).
 - Comma not answering: chrome://extensions → Comma → reload.
 - New chat exports: drop them in `C:\coding\asterick\data\voice-imports\`; Setup → Your voice → "Read the folder now", or wait 10 minutes.
+
+## Switching to the new build (13 Dec 2026)
+
+The new binary and the new `asterick.toml` move together: the old `asterick.exe` refuses the new toml. Do not build the UI while the old exe is still running.
+
+1. Back up the database: copy `C:\coding\asterick\data\asterick.sqlite` (and its `-wal` file, if any) to a safe folder, with the old exe stopped.
+2. Stop the old `asterick.exe`.
+3. `cd ui && npm install && npm run build`
+4. `cargo build --release -j 2`, or copy `target-night\release\asterick.exe` over `target\release\asterick.exe`.
+5. Start the new binary with the new `asterick.toml`: `.\target\release\asterick.exe`.
+6. It backs itself up (`asterick-pre-0038-...`) and migrates to version 38. It refuses to migrate if the backup fails.
+7. Open X Manager. The header pill must show Replies Off, Posts Off and Dry run off.
+8. To start, switch Replies to Draft first and read what it writes. Use Auto only later; it asks first, and it replies only under accounts flagged Auto (searches are off by default).
+
+### Rolling back
+
+Stop the new exe, then put the old exe back, restore the old toml with `git checkout main -- asterick.toml`, and restore the pre-0038 backup over `data\asterick.sqlite`. The old exe cannot be started with the new toml, and the new database (version 38) is not meant for it, so use the backup.
