@@ -536,12 +536,9 @@ mod tests {
         );
         assert_eq!(
             on("SELECT query FROM x_searches WHERE auto_reply = 1 ORDER BY id"),
-            [
-                "local llm min_faves:20 lang:en",
-                "rust lang:en min_faves:20"
-            ]
+            Vec::<String>::new()
         );
-        // Nothing found later is on until he says so, and the candidates carry no search yet.
+        // Every search starts off, and so does everything found later until he says so; the candidates carry no search yet.
         conn.execute(
             "INSERT INTO niche_authors (handle, status, added_at)
              VALUES ('later', 'suggested', '2026-12-13T00:00:00Z')",

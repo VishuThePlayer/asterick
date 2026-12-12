@@ -669,7 +669,8 @@ impl Store {
     }
 
     /// Whether the post's account or the search that found it has the auto-reply flag, read fresh
-    /// from the database: the autopilot asks again right before it presses Reply.
+    /// from the database: the autopilot asks again right before it presses Reply. A watched
+    /// account switched off always blocks, even when the search that found its post is on.
     pub async fn auto_reply_allowed(&self, post_id: String) -> Result<bool, StoreError> {
         self.call(move |conn| {
             Ok(conn.query_row(
@@ -678,8 +679,10 @@ impl Store {
                      WHERE c.post_id = ?1
                        AND (EXISTS (SELECT 1 FROM niche_authors n
                                     WHERE n.handle = p.handle AND n.auto_reply = 1)
-                            OR EXISTS (SELECT 1 FROM x_searches s
-                                       WHERE s.id = c.via_search AND s.auto_reply = 1)))",
+                            OR (NOT EXISTS (SELECT 1 FROM niche_authors n
+                                            WHERE n.handle = p.handle AND n.auto_reply = 0)
+                                AND EXISTS (SELECT 1 FROM x_searches s
+                                            WHERE s.id = c.via_search AND s.auto_reply = 1))))",
                 [post_id],
                 |row| row.get(0),
             )?)
@@ -921,8 +924,10 @@ impl Store {
                             p.quoted_images, p.media_type,
                             (EXISTS (SELECT 1 FROM niche_authors n
                                      WHERE n.handle = p.handle AND n.auto_reply = 1)
-                             OR EXISTS (SELECT 1 FROM x_searches s
-                                        WHERE s.id = c.via_search AND s.auto_reply = 1))
+                             OR (NOT EXISTS (SELECT 1 FROM niche_authors n
+                                             WHERE n.handle = p.handle AND n.auto_reply = 0)
+                                 AND EXISTS (SELECT 1 FROM x_searches s
+                                             WHERE s.id = c.via_search AND s.auto_reply = 1)))
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
                      WHERE c.state IN ('open', 'suggested')
                        AND NOT EXISTS (SELECT 1 FROM skipped_authors s WHERE s.handle = p.handle)

@@ -211,6 +211,7 @@ function Searches() {
       <p className="quiet">
         Saved X searches, run on a schedule. Use X's own operators, like <code>rust lang:en min_faves:20</code>. Fresh posts they find are offered for replies like a watched account's.
       </p>
+      <p className="quiet">Off by default: X's rules forbid automated replies found by keyword search. Turn on at your own risk.</p>
       {searches.isLoading && <SkeletonList rows={2} height={48} />}
       {data?.watch.off_reason && <p className="error">{data.watch.off_reason}</p>}
       {data?.searches.some((search) => search.last_error?.startsWith("X now requires a request header")) && (
