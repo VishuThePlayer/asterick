@@ -245,8 +245,10 @@ fn parse(log: &str) -> Vec<Raw> {
                 else {
                     continue;
                 };
-                raw.added += plus.parse::<i64>().unwrap_or(0);
-                raw.removed += minus.parse::<i64>().unwrap_or(0);
+                if !is_generated(file) {
+                    raw.added += plus.parse::<i64>().unwrap_or(0);
+                    raw.removed += minus.parse::<i64>().unwrap_or(0);
+                }
                 raw.files.push(file.to_owned());
             }
             Some(raw)
@@ -269,25 +271,75 @@ pub fn numbers_in(text: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for line in text.lines() {
-        let line = line.trim().trim_start_matches(['-', '*', '>', ' ']).trim();
-        if line.starts_with('#')
-            || line.starts_with('|')
-            || line.starts_with("```")
-            || line.contains("::")
-            || line.contains("();")
-        {
-            continue;
-        }
-        for sentence in line.split_inclusive(". ") {
+    for paragraph in paragraphs(text) {
+        for sentence in paragraph.split_inclusive(". ") {
             let sentence = sentence.trim().trim_end_matches('.').trim();
             let words = sentence.split_whitespace().count();
-            if (4..=40).contains(&words) && number.is_match(sentence) {
+            // A sentence starts with a capital or a number; a fragment of one is no fact.
+            let starts_well = sentence
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit());
+            if (4..=40).contains(&words)
+                && starts_well
+                && !sentence.contains('`')
+                && number.is_match(sentence)
+            {
                 found.push(sentence.to_owned());
             }
         }
     }
     found
+}
+
+/// Prose joined back into paragraphs, since notes wrap their lines: a list item, a blank line,
+/// a heading, a table or code starts a new one, and the last three are left out.
+fn paragraphs(text: &str) -> Vec<String> {
+    let mut list = Vec::new();
+    let mut current = String::new();
+    let mut in_code = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with("```") {
+            in_code = !in_code;
+            list.push(std::mem::take(&mut current));
+            continue;
+        }
+        let skip = in_code
+            || line.starts_with('#')
+            || line.starts_with('|')
+            || line.contains("::")
+            || line.contains("();");
+        let item = line.starts_with("- ") || line.starts_with("* ") || line.starts_with("> ");
+        if skip || line.is_empty() || item {
+            list.push(std::mem::take(&mut current));
+        }
+        if skip || line.is_empty() {
+            continue;
+        }
+        let line = line.trim_start_matches(['-', '*', '>', ' ']).trim();
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(line);
+    }
+    list.push(current);
+    list.retain(|paragraph| !paragraph.is_empty());
+    list
+}
+
+/// Files whose line counts say nothing about the work: lock files, renders and builds.
+fn is_generated(file: &str) -> bool {
+    let lower = file.to_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    matches!(
+        name,
+        "cargo.lock" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" | "bun.lockb"
+    ) || lower.starts_with("dist/")
+        || lower.contains("/dist/")
+        || lower.starts_with("target/")
+        || has_extension(Path::new(&lower), &MEDIA_EXTENSIONS)
+        || has_extension(Path::new(&lower), &["svg", "snap"])
 }
 
 /// The line as it may be kept, or `None` when it held anything private.
@@ -416,15 +468,20 @@ mod tests {
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].subject, "Add GIF export");
         assert_eq!(commits[0].files, ["samples/flow.gif", "docs/next.md"]);
-        assert_eq!((commits[0].added, commits[0].removed), (16, 3));
+        assert_eq!(
+            (commits[0].added, commits[0].removed),
+            (4, 0),
+            "a render is not work in lines"
+        );
         assert!(is_media(&commits[0].files[0]) && is_note(&commits[0].files[1]));
         assert!(!is_media("ui/src/logo.png"), "an icon is not a result");
     }
 
     #[test]
     fn numbers_come_from_sentences_with_a_unit_or_a_count() {
-        let text = "## 3 results\n- 8 of 9 first-try passes on the agent test.\n\
-                    Rendered 4 s of animation in 0.93 s. Nice.\n| 1 | 2 |\nversion 2\n";
+        let text = "## 3 results\n- 8 of 9 first-try passes on the agent test.\n\n\
+                    Rendered 4 s of animation\nin 0.93 s. Nice.\n| 1 | 2 |\nversion 2\n\n\
+                    list is about 1,650 characters wrapped mid-way\n";
         assert_eq!(
             numbers_in(text),
             [

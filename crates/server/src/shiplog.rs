@@ -551,6 +551,19 @@ pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
     };
     let timing = posts::timing(&store, &handle, &config.autopilot.posts).await?;
     println!("posting times: {}\n", timing.detail);
+    let library = formats::library(&store.format_samples(Utc::now() - FORMAT_WINDOW).await?);
+    for stat in library.iter().filter(|stat| stat.topic == "all").take(12) {
+        println!(
+            "format: {} {:.1}x over {} posts ({} at 5x+); his: {} at {:?}",
+            stat.format,
+            stat.median_lift,
+            stat.posts,
+            stat.outliers,
+            stat.own_posts,
+            stat.own_median_pct
+        );
+    }
+    println!();
     let today = (Utc::now() + TimeDelta::minutes(i64::from(offset))).date_naive();
     let mut stories = Vec::new();
     for back in (0..options.days).rev() {

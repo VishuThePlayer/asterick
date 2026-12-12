@@ -118,8 +118,23 @@ fn is_emoji(c: char) -> bool {
 /// What a post is about, so a format is suggested only for posts like it.
 #[must_use]
 pub fn topic_of(text: &str) -> &'static str {
-    let lower = text.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    let lower = format!(" {} ", text.to_lowercase());
+    // Whole words only ("app" is not in "happy"); a key with a space or a sign is a phrase.
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '$'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let has = |keys: &[&str]| {
+        keys.iter().any(|key| {
+            if key.chars().all(char::is_alphanumeric) {
+                words
+                    .iter()
+                    .any(|word| word == key || word.strip_suffix('s') == Some(key))
+            } else {
+                lower.contains(key)
+            }
+        })
+    };
     if has(&[
         "bitcoin",
         "btc",
@@ -133,8 +148,7 @@ pub fn topic_of(text: &str) -> &'static str {
     ]) {
         "crypto"
     } else if has(&[
-        " ai ",
-        "ai ",
+        "ai",
         "gpt",
         "claude",
         "gemini",
@@ -337,6 +351,14 @@ mod tests {
         assert!(
             !formats_of("Me after the update :", "none").contains(&"sentence, ':', then a GIF")
         );
+    }
+
+    #[test]
+    fn a_topic_is_found_by_whole_words() {
+        assert_eq!(topic_of("Happy Thanksgiving"), "other");
+        assert_eq!(topic_of("Running GLM on my laptop GPU"), "ai");
+        assert_eq!(topic_of("Shipped the Rust server today"), "tech");
+        assert_eq!(topic_of("$SOL just did 20%"), "crypto");
     }
 
     fn sample(id: &str, text: &str, media: &str, lift: f64) -> Sample {
