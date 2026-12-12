@@ -12,7 +12,12 @@ export type ToolPart = {
   sources: ToolSource[];
   /** When a live call began; unknown for calls rebuilt from the stored log. */
   startedAt: string | null;
+  /** How long the call took, in ms; known only for calls this page watched. */
+  ms: number | null;
 };
+
+/** The stored log has no timings, so the durations this page measured are kept here and survive the reload that follows a run. */
+const watched = new Map<string, number>();
 
 export type Part = { kind: "text"; text: string } | ToolPart;
 
@@ -43,6 +48,7 @@ export function toTurns(messages: Message[]): Turn[] {
           output: result?.output ?? null,
           sources: result?.sources ?? [],
           startedAt: null,
+          ms: watched.get(call.id) ?? null,
         });
       }
       // One reply can span several model steps; show them as a single turn.
@@ -75,6 +81,7 @@ export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
           output: null,
           sources: [],
           startedAt: new Date().toISOString(),
+          ms: null,
         },
       ];
     case "tool_finished": {
@@ -82,10 +89,13 @@ export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
       const index = parts.findIndex(
         (part) => part.kind === "tool" && part.state === "running" && (event.id ? part.id === event.id : part.name === event.name),
       );
-      if (index === -1) return parts;
+      const settled = parts[index];
+      if (settled?.kind !== "tool") return parts;
+      const ms = settled.startedAt ? Math.max(Date.now() - new Date(settled.startedAt).getTime(), 0) : null;
+      if (ms !== null && event.id) watched.set(event.id, ms);
       return parts.map((part, at) =>
         at === index && part.kind === "tool"
-          ? { ...part, state: event.ok === false ? "failed" : "done", output: event.output ?? null, sources: event.sources ?? [] }
+          ? { ...part, state: event.ok === false ? "failed" : "done", output: event.output ?? null, sources: event.sources ?? [], ms }
           : part,
       );
     }

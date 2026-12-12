@@ -93,7 +93,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 
 # Chat
 
-<!-- chat: entries go under this heading -->
+## 1. Tool calls
+
+- **Job.** Between the words of a reply: say what the model looked up, how long it took and whether it worked, without taking the reply's place. The detail is there when an answer looks wrong.
+- **Seen first.** The reply's prose. A call is one 28 px line in the caption size: the tool's icon, what it did ("Searched the web"), what about (the query, the story) and, only when there is something to say, its state. Several calls in a row are one line: "Searched the web 4 times", or "Used 5 tools" when they differ, with the icons of the tools used.
+- **Space.** The line hugs its words and is not stretched over the column, so the eye does not travel to a far edge for a chevron. Opened, a call's detail starts under its name (22 px in): the arguments, the sources as links with the site at the right edge, then the result. A group's calls hang from a hairline under the group's first icon. Before, a call with sources showed the links instead of the result and never its arguments; now all three are there, and a long result stops at 220 px (132 px under a list of sources) with "Show all".
+- **Colour.** Ink only. The name is `--text-2` (7.2:1), the summary, the time and the labels `--text-3` (4.8:1), a source's title `--text`. Code sits on `--surface-2`, one step of tone and no frame, in `--text-2`; JSON keys are `--text`, so the highlight is weight of ink and no hue. Red is used for one thing: a cross with "Failed" or "No result", the count "1 failed" on a folded group, and the error sentence.
+- **States.** Running: the green running dot and whole seconds; a folded group shows the call in flight and the time of the whole stretch. Done while the page watched: a drawn tick and the duration ("2.3s"), kept after the log reloads; a call read from the stored log has no time and prints no state. Failed: the cross, "Failed", and the call opens by itself with the error as one red sentence above its arguments (when it fails live it shuts again if the call is run again, unless he toggled it). No stored result (the reply was stopped or cut off): the cross and "No result", shut, with the sentence inside. Hover: the `--hover` wash and full ink. Focus: the 2 px ring on the line, the copy buttons, "Show all" and a block that scrolls.
+- **Motion.** The detail grows on `grid-template-rows` in 250 ms with its content fading in; the chevron turns half a circle. A change of state arrives from 3 px below with a 2 px blur; the tick draws once. The group's label changes with the text swap when the next tool starts. Copy: the sheets blur out and a tick draws in for 1.4 s. Nothing loops but the running dot. Reduced motion lands everything in one step.
+- **Library.** `kit/affect/ToolCall.tsx` and `tool-call.css`: affectUI's Tool Call Card and ToolCallGroup, the clean variant (MIT). Its card, tiles, shadows, blue and the shine over "Using tools…" are not taken; its mechanics are.
+- **Kept.** One line per call with its icon and words, the first argument as the hint, the count of sources, the links to the sources (new tab), the raw result, the live timer, opening and closing by click, Enter or Space.
+- **Changed place.** The spinner and the failure mark were in the icon's place at the left; the state now follows the words (dot, tick or cross, then the time or the word) and the tool's icon stays put. Calls made one after another are folded into one line; each is one click away. The chevron points down and turns up, as in the library, where it pointed right and turned down.
 
 ---
 

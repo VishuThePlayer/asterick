@@ -4,8 +4,8 @@ import { useState } from "react";
 import { Markdown } from "../components/Markdown";
 import { IconButton } from "../ui/IconButton";
 import { ChatWait } from "./ChatWait";
-import { ToolRow } from "./ToolRow";
-import type { Part, Turn } from "./turns";
+import { ToolCalls } from "./ToolRow";
+import type { Part, ToolPart, Turn } from "./turns";
 
 export function UserBubble({ text }: { text: string }) {
   return (
@@ -20,14 +20,28 @@ export function AssistantReply({ parts, pending = false, error }: { parts: Part[
   const text = parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
   return (
     <div className="turn assistant">
-      {parts.map((part, index) =>
-        part.kind === "text" ? <Markdown key={index}>{part.text}</Markdown> : <ToolRow key={part.id} tool={part} />,
+      {blocksOf(parts).map((block, index) =>
+        block.kind === "text" ? <Markdown key={index}>{block.text}</Markdown> : <ToolCalls key={block.tools[0]?.id ?? index} tools={block.tools} />,
       )}
       {pending && !error && awaitingModel(parts) && <ChatWait />}
       {error && <p className="error">{error}</p>}
       {text && !pending && <CopyAction text={text} />}
     </div>
   );
+}
+
+type Block = { kind: "text"; text: string } | { kind: "tools"; tools: ToolPart[] };
+
+/** Calls made one after another, with no words between them, are one block. */
+function blocksOf(parts: Part[]): Block[] {
+  const blocks: Block[] = [];
+  for (const part of parts) {
+    const last = blocks.at(-1);
+    if (part.kind === "text") blocks.push(part);
+    else if (last?.kind === "tools") last.tools.push(part);
+    else blocks.push({ kind: "tools", tools: [part] });
+  }
+  return blocks;
 }
 
 /** Before the first word, and between tool steps, the model is the thing being waited for. */
