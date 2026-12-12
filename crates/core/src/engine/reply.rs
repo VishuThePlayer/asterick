@@ -527,11 +527,35 @@ async fn judge_options(
             });
             continue;
         }
+        if let Some(failed) = failed_judgement(&verdict) {
+            rejected.push(RejectedReply {
+                reason: format!("the judge says it {failed}{}", why_suffix(&verdict.why)),
+                text: suggestion.text,
+                check: "judge",
+            });
+            continue;
+        }
         suggestion.verdict = verdict;
         replies.push(suggestion);
     }
     end_judge(step, &replies, &rejected[before..], post_sensitive).await;
     Ok((replies, post_sensitive, judge_step))
+}
+
+/// What the judge found wrong with an option that must keep it from being shown: it does not
+/// fit the post, is not sensible, was not understood, or adds nothing.
+fn failed_judgement(verdict: &Verdict) -> Option<&'static str> {
+    if verdict.fits == Some(false) {
+        Some("does not fit the post")
+    } else if verdict.sensible == Some(false) {
+        Some("is not sensible for a reader of the post")
+    } else if verdict.understood == Some(false) {
+        Some("does not show the post was understood")
+    } else if verdict.noise == Some(true) {
+        Some("adds nothing")
+    } else {
+        None
+    }
 }
 
 fn why_suffix(why: &str) -> String {
@@ -665,7 +689,7 @@ async fn end_judge(
 
 /// The check that dropped the most options, for a round's chip.
 fn most_common(rejected: &[RejectedReply]) -> Option<&'static str> {
-    ["fact check", "numbers", "house rules", "copied"]
+    ["fact check", "numbers", "judge", "house rules", "copied", "catchphrase"]
         .into_iter()
         .filter(|check| rejected.iter().any(|reply| reply.check == *check))
         .max_by_key(|check| {
@@ -1144,6 +1168,37 @@ pub(crate) mod tests {
         assert_eq!(suggestions.notes.len(), 0);
         assert_eq!(suggestions.replies.len(), 2);
         assert!(!model.shown.lock().unwrap().contains("NOTE"));
+    }
+
+    #[tokio::test]
+    async fn options_the_judge_failed_are_dropped_and_none_are_shown_when_all_fail() {
+        let (store, server) = setup(0).await;
+        let model = Scripted {
+            claims: json!({"replies": [
+                {"index": 0, "claims": [], "fits": false},
+                {"index": 1, "claims": [], "fits": true, "sensible": true, "understood": true}
+            ]}),
+            shown: std::sync::Mutex::new(String::new()),
+            judged_as: std::sync::Mutex::new(None),
+        };
+        let suggestions = suggest_with(&store, &server, &model).await;
+        assert_eq!(suggestions.replies.len(), 1);
+        assert_eq!(suggestions.replies[0].text.to_lowercase(), "wait what happens next?");
+        let dropped = &suggestions.rejected[0];
+        assert_eq!(dropped.check, "judge");
+        assert!(dropped.reason.contains("does not fit"), "{}", dropped.reason);
+
+        let all_fail = Scripted {
+            claims: json!({"replies": [
+                {"index": 0, "claims": [], "sensible": false},
+                {"index": 1, "claims": [], "understood": false}
+            ]}),
+            shown: std::sync::Mutex::new(String::new()),
+            judged_as: std::sync::Mutex::new(None),
+        };
+        let none = suggest_with(&store, &server, &all_fail).await;
+        assert!(none.replies.is_empty());
+        assert_eq!(none.rejected.len(), 2);
     }
 
     async fn thread_reads(server: &MockServer) -> usize {
