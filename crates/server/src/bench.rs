@@ -299,10 +299,11 @@ async fn providers(options: Options) -> anyhow::Result<()> {
             pause(contestant).await;
             let measured = Measured::new(model);
             let labelled = Labelled::new(&measured, Lane::User, "Bench").task(Purpose::Reply);
-            let result = reply::write_options(&labelled, &store, &skills, post, &[], &[], &none)
-                .await
-                .map(|written| as_versions(written.options))
-                .map_err(|error| error.to_string());
+            let result =
+                reply::write_options(&labelled, &store, &skills, post, &[], &[], &none, ("", &[]))
+                    .await
+                    .map(|written| as_versions(written.options))
+                    .map_err(|error| error.to_string());
             report_line(contestant, &result);
             attempts.push(Attempt {
                 stats: measured.stats(),

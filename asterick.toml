@@ -313,9 +313,12 @@ enabled = true
 # The user wants as many replies as quality allows (2026-12-12). The checks still drop replies that
 # assert what the post does not show, and an X error or wall pauses the channel on its own.
 per_hour = 12
-min_gap_minutes = 4
+# The gap after each reply is drawn between these, so the account does not answer like a clock.
+min_gap_minutes = 3
+max_gap_minutes = 7
 window_start = "08:00"
 window_end = "24:00"
-# The post answered must be younger than this when the reply is sent.
-max_age_minutes = 60
+# The post answered must be younger than this when the reply is sent; a reply that passed and
+# waits for the pace is dropped once its post is older (docs/design/reply-pipeline-v2.md).
+max_age_minutes = 30
 utc_offset_minutes = 330

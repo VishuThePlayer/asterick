@@ -449,6 +449,41 @@ fn has_hashtag(text: &str) -> bool {
     })
 }
 
+/// Long dashes, which read as machine-written: em, en, the horizontal bar and the figure dash.
+const LONG_DASHES: [char; 4] = ['\u{2014}', '\u{2013}', '\u{2015}', '\u{2012}'];
+
+/// A reply as he would type it: narrow and no-break spaces become spaces, the no-break hyphen a
+/// hyphen, curly quotes straight, and the first letter a capital, as most of his replies start.
+/// A long dash is refused rather than guessed at.
+///
+/// # Errors
+/// The text has a long dash.
+pub fn plain_typography(text: &str) -> Result<String, String> {
+    if text.contains(LONG_DASHES) {
+        return Err("it has a long dash".to_owned());
+    }
+    let plain: String = text
+        .chars()
+        .map(|c| match c {
+            '\u{202F}' | '\u{00A0}' | '\u{2009}' | '\u{2007}' => ' ',
+            '\u{2011}' | '\u{2010}' => '-',
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201C}' | '\u{201D}' => '"',
+            other => other,
+        })
+        .collect();
+    let plain = plain.trim();
+    // "iPhone" and "macOS" keep their shape; a plain lowercase opening word gets its capital.
+    let first_word = plain.split_whitespace().next().unwrap_or_default();
+    if first_word.chars().any(char::is_uppercase) {
+        return Ok(plain.to_owned());
+    }
+    let mut chars = plain.chars();
+    Ok(chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    }))
+}
+
 #[must_use]
 pub fn is_emoji(c: char) -> bool {
     matches!(u32::from(c), 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0x1F000..=0x1F2FF)

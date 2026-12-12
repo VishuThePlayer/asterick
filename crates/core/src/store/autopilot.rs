@@ -6,6 +6,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::drafts::{DraftId, DraftStatus, log_event, require_status};
 use super::outcomes::{DAY_AGE, EARLY_AGE, views_by};
@@ -610,6 +611,19 @@ impl Store {
             )?;
             let rows = statement.query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// What a sent reply is measured by later: its kind, the lag from the post, the post's views
+    /// and replies then, the writer and judge models, the rounds and the calls (JSON).
+    pub async fn autopilot_set_meta(&self, log: i64, meta: Value) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE autopilot_log SET meta = ?2 WHERE id = ?1",
+                params![log, meta.to_string()],
+            )?;
+            Ok(())
         })
         .await
     }

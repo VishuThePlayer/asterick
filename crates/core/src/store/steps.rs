@@ -152,6 +152,34 @@ impl Store {
         .await
     }
 
+    /// The model that answered on a step, as "provider:model", the way the router names it.
+    pub async fn model_on_step(&self, step: i64) -> Result<Option<String>, StoreError> {
+        self.call(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT provider || ':' || model FROM provider_calls
+                 WHERE step_id = ?1 AND outcome = 'ok' ORDER BY id DESC LIMIT 1",
+            )?;
+            let mut rows = statement.query_map([step], |row| row.get(0))?;
+            Ok(rows.next().transpose()?)
+        })
+        .await
+    }
+
+    /// How many model calls these steps made, failed attempts included.
+    pub async fn calls_on_steps(&self, steps: Vec<i64>) -> Result<usize, StoreError> {
+        self.call(move |conn| {
+            let mut statement =
+                conn.prepare_cached("SELECT COUNT(*) FROM provider_calls WHERE step_id = ?1")?;
+            let mut total = 0;
+            for step in steps {
+                let count: i64 = statement.query_row([step], |row| row.get(0))?;
+                total += usize::try_from(count).unwrap_or(0);
+            }
+            Ok(total)
+        })
+        .await
+    }
+
     /// Every step of these items, oldest first, with their model calls.
     pub async fn steps_of(&self, traces: Vec<String>) -> Result<Vec<StoredStep>, StoreError> {
         self.call(move |conn| {

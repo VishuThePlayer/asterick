@@ -313,6 +313,55 @@ impl ModelClient for Labelled<'_> {
         self.inner.describe(image, prompt).await
     }
 
+    async fn chat_avoiding(
+        &self,
+        request: ChatRequest<'_>,
+        avoid: &str,
+    ) -> Result<ChatStream, ModelError> {
+        let (lane, label) = (self.lane, self.label);
+        let task = if request.task == Purpose::Other {
+            self.task
+        } else {
+            request.task
+        };
+        self.inner
+            .chat_avoiding(
+                ChatRequest {
+                    lane,
+                    label,
+                    task,
+                    ..request
+                },
+                avoid,
+            )
+            .await
+    }
+
+    fn parallel(&self, task: Purpose) -> usize {
+        self.inner.parallel(task)
+    }
+}
+
+/// Sends every request to any model but `avoid` ("provider:model"): the one that wrote what the
+/// request checks, so a judge is never the writer.
+pub struct Avoiding<'a> {
+    inner: &'a dyn ModelClient,
+    avoid: String,
+}
+
+impl<'a> Avoiding<'a> {
+    #[must_use]
+    pub fn new(inner: &'a dyn ModelClient, avoid: String) -> Self {
+        Self { inner, avoid }
+    }
+}
+
+#[async_trait]
+impl ModelClient for Avoiding<'_> {
+    async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        self.inner.chat_avoiding(request, &self.avoid).await
+    }
+
     fn parallel(&self, task: Purpose) -> usize {
         self.inner.parallel(task)
     }
@@ -330,6 +379,16 @@ pub trait ModelClient: Send + Sync {
         Err(ModelError::Unavailable(
             "this model cannot read images".to_owned(),
         ))
+    }
+
+    /// The same as [`Self::chat`], on any model but `avoid` ("provider:model"). Only the router
+    /// has a choice to make; any other client answers as it would.
+    async fn chat_avoiding(
+        &self,
+        request: ChatRequest<'_>,
+        _avoid: &str,
+    ) -> Result<ChatStream, ModelError> {
+        self.chat(request).await
     }
 
     /// How many requests for `task` one piece of work may have in flight at once. More than one

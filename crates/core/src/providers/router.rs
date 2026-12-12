@@ -773,35 +773,15 @@ impl Router {
 #[async_trait]
 impl ModelClient for Router {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
-        let mut last = None;
-        for hop in self.route(request.task) {
-            let miss = match self.try_hop(hop, &request).await {
-                Ok(stream) => return Ok(stream),
-                Err(miss) => miss,
-            };
-            self.note_miss(hop, &miss).await;
-            match miss {
-                Miss::Skipped(reason) => {
-                    tracing::debug!(model = hop.model, reason, "skipped a provider");
-                }
-                Miss::Failed(error) | Miss::Refused(error) if falls_back(&error) => {
-                    tracing::warn!(
-                        provider = hop.provider.as_str(),
-                        model = hop.model,
-                        %error,
-                        "provider failed; trying the next"
-                    );
-                    last = Some(error);
-                }
-                Miss::Failed(error) | Miss::Refused(error) => return Err(error),
-            }
-        }
-        Err(last.unwrap_or_else(|| {
-            ModelError::Unavailable(format!(
-                "no provider on the {} route is available",
-                request.task.as_str()
-            ))
-        }))
+        self.chat_on_route(request, None).await
+    }
+
+    async fn chat_avoiding(
+        &self,
+        request: ChatRequest<'_>,
+        avoid: &str,
+    ) -> Result<ChatStream, ModelError> {
+        self.chat_on_route(request, Some(avoid)).await
     }
 
     /// Several at once only when the first step that has a key is a cloud model that may see
@@ -836,6 +816,54 @@ impl ModelClient for Router {
         Err(last
             .unwrap_or_else(|| ModelError::Unavailable("no vision model is available".to_owned())))
     }
+}
+
+impl Router {
+    /// Each step of the request's route in turn, leaving out `avoid` ("provider:model").
+    async fn chat_on_route(
+        &self,
+        request: ChatRequest<'_>,
+        avoid: Option<&str>,
+    ) -> Result<ChatStream, ModelError> {
+        let mut last = None;
+        for hop in self.route(request.task) {
+            if avoid.is_some_and(|avoid| avoid == hop_key(hop)) {
+                tracing::debug!(model = hop.model, "left out the model that wrote the text");
+                continue;
+            }
+            let miss = match self.try_hop(hop, &request).await {
+                Ok(stream) => return Ok(stream),
+                Err(miss) => miss,
+            };
+            self.note_miss(hop, &miss).await;
+            match miss {
+                Miss::Skipped(reason) => {
+                    tracing::debug!(model = hop.model, reason, "skipped a provider");
+                }
+                Miss::Failed(error) | Miss::Refused(error) if falls_back(&error) => {
+                    tracing::warn!(
+                        provider = hop.provider.as_str(),
+                        model = hop.model,
+                        %error,
+                        "provider failed; trying the next"
+                    );
+                    last = Some(error);
+                }
+                Miss::Failed(error) | Miss::Refused(error) => return Err(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| {
+            ModelError::Unavailable(format!(
+                "no provider on the {} route is available",
+                request.task.as_str()
+            ))
+        }))
+    }
+}
+
+/// "provider:model", as the ledger names a call.
+fn hop_key(hop: &Hop) -> String {
+    format!("{}:{}", hop.provider.as_str(), hop.model)
 }
 
 /// One provider and model, asked directly.
@@ -1129,6 +1157,41 @@ mod tests {
             "local"
         );
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_judge_is_never_the_model_that_wrote() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/gemini/models/gemini-3.5-flash:generateContent"))
+            .respond_with(gemini_answer("from gemini"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = router(&store, &glm, &config(&server), true);
+        let messages = [Message::User {
+            content: "check this".to_owned(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 100,
+            json: false,
+            lane: Lane::User,
+            label: "test",
+            task: Purpose::Reply,
+        };
+        // glm wrote it and is first on the route, so the next step answers.
+        let events: Vec<_> = router
+            .chat_avoiding(request, "glm:glm-test")
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(matches!(&events[0], ChatEvent::TextDelta(text) if text == "from gemini"));
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

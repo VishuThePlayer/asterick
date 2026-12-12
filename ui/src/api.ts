@@ -245,14 +245,18 @@ export type TaskNotice = Pick<Task, "id" | "kind" | "title" | "owner" | "state" 
 /** What a route that starts a task answers; `deduped` means the same work was already open. */
 export type Queued<Result = unknown> = { task: Task<Result>; deduped: boolean };
 
-type ReplySuggestion = { kind: string; text: string; intent_url: string };
+/** What the judge said of an option: a claim the source does not back, whether it fits the post, whether it is noise. */
+type ReplyVerdict = { unsupported: string | null; fits: boolean | null; noise: boolean | null; why: string };
+type ReplySuggestion = { kind: "reaction" | "take" | "add" | "question" | string; text: string; intent_url: string; verdict?: ReplyVerdict };
 
 export type ReplySuggestions = {
   post: { id: string; handle: string; text: string; views: number | null; replies: number | null };
   replies: ReplySuggestion[];
-  rejected: { text: string; reason: string; /** Which check dropped it: "copied", "house rules" or "fact check". */ check?: string }[];
+  rejected: { text: string; reason: string; /** Which check dropped it: "copied", "house rules", "fact check" or "numbers". */ check?: string }[];
   /** What the writer could not see ("has an image I can't see"); the options are then reactions or questions only. */
   notes: string[];
+  /** The judge called the post one to stay away from; null when it did not say. */
+  post_sensitive?: boolean | null;
 };
 
 /** A post by a watched account that is still young enough for a reply to be seen. */

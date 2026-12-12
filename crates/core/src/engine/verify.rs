@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::write::{WriteError, complete_json};
 use crate::model::{Message, ModelClient};
@@ -18,9 +18,13 @@ const MIN_EVIDENCE_CHARS: usize = 12;
 
 #[derive(Debug, Clone, Deserialize)]
 struct Claim {
-    claim: String,
+    #[serde(rename = "claim")]
+    text: String,
     #[serde(default)]
     evidence: String,
+    /// `number`, `event`, `quote` or `picture`; empty when the judge gave none.
+    #[serde(default, rename = "type")]
+    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -49,27 +53,60 @@ pub async fn unsupported_claim(
 }
 
 #[derive(Deserialize)]
-struct RepliesChecked {
+struct RepliesJudged {
+    post_sensitive: Option<bool>,
     #[serde(default)]
-    replies: Vec<ReplyClaims>,
+    replies: Vec<ReplyJudged>,
 }
 
 #[derive(Deserialize)]
-struct ReplyClaims {
+struct ReplyJudged {
     #[serde(default)]
     index: usize,
     #[serde(default)]
     claims: Vec<Claim>,
+    fits: Option<bool>,
+    noise: Option<bool>,
+    #[serde(default)]
+    why: String,
 }
 
-/// For each reply, `None` when every claim it makes is backed by a real quote from `source`, or
-/// the first claim that is not. Replies are numbered from 0 and checked in one call. A reply the
-/// checker did not list made no claim.
-pub async fn unsupported_in_replies(
+/// What the judge made of one reply option.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verdict {
+    /// The first checkable claim the source does not back.
+    pub unsupported: Option<String>,
+    /// It answers what this post says, not the post it quotes. `None`: the judge did not say.
+    pub fits: Option<bool>,
+    /// Readers would call it spam, self-promotion or an empty compliment.
+    pub noise: Option<bool>,
+    /// The judge's reason, when it gave one.
+    pub why: String,
+}
+
+/// What the judge made of the post and of every option.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Judged {
+    /// The post is about grief, a disaster, politics, religion, a legal fight, a giveaway or an
+    /// ad. `None`: the judge did not say.
+    pub post_sensitive: Option<bool>,
+    /// One per option, in their order.
+    pub replies: Vec<Verdict>,
+}
+
+/// The kinds of claim a source can back: a figure, something a named person or company did,
+/// what someone said, what a picture shows. Anything else is opinion and is not checked.
+const CHECKED: [&str; 4] = ["number", "event", "quote", "picture"];
+
+/// The fact check and the second reader in one call, by a model that did not write the options:
+/// the typed claims of each option against the source, whether it fits this post, whether it is
+/// noise, and whether the post itself is one to stay away from. Options are numbered from 0. A
+/// claim counts only when it is typed, is not a question, and has no exact quote in the source.
+pub async fn judge_replies(
     model: &dyn ModelClient,
     source: &str,
     replies: &[&str],
-) -> Result<Vec<Option<String>>, WriteError> {
+) -> Result<Judged, WriteError> {
     let mut prompt = format!("SOURCE\n{source}\n");
     for (index, reply) in replies.iter().enumerate() {
         let _ = write!(prompt, "\nREPLY {index}\n{reply}\n");
@@ -80,21 +117,32 @@ pub async fn unsupported_in_replies(
         },
         Message::User { content: prompt },
     ];
-    let checked: RepliesChecked = complete_json(model, &messages, VERIFY_REPLIES_TOKENS).await?;
-    Ok(replies
+    let judged: RepliesJudged = complete_json(model, &messages, VERIFY_REPLIES_TOKENS).await?;
+    let replies = replies
         .iter()
         .enumerate()
         .map(|(index, reply)| {
-            let claims: Vec<Claim> = checked
-                .replies
+            let found = judged.replies.iter().find(|judged| judged.index == index);
+            let claims: Vec<Claim> = found
                 .iter()
-                .filter(|checked| checked.index == index)
-                .flat_map(|checked| checked.claims.iter().cloned())
-                .filter(|claim| checkable(&claim.claim, reply))
+                .flat_map(|judged| judged.claims.iter().cloned())
+                .filter(|claim| {
+                    CHECKED.contains(&claim.kind.trim().to_lowercase().as_str())
+                        && !asked(&claim.text, reply)
+                })
                 .collect();
-            first_unsupported(&claims, source)
+            Verdict {
+                unsupported: first_unsupported(&claims, source),
+                fits: found.and_then(|judged| judged.fits),
+                noise: found.and_then(|judged| judged.noise),
+                why: found.map(|judged| judged.why.clone()).unwrap_or_default(),
+            }
         })
-        .collect())
+        .collect();
+    Ok(Judged {
+        post_sensitive: judged.post_sensitive,
+        replies,
+    })
 }
 
 /// Words that start a question even when the writer left out the question mark.
@@ -103,53 +151,15 @@ const ASKING: [&str; 18] = [
     "do", "did", "is", "are", "can", "will", "anyone",
 ];
 
-/// Words that make a claim checkable against the source: something someone did or said, or
-/// what a picture shows. A claim with none of them, no number and no quote is an opinion or a
-/// general remark, which the source cannot back or refute.
-const EVENT_WORDS: [&str; 28] = [
-    "said",
-    "says",
-    "announced",
-    "released",
-    "launched",
-    "shipped",
-    "posted",
-    "wrote",
-    "tweeted",
-    "confirmed",
-    "reported",
-    "acquired",
-    "raised",
-    "banned",
-    "fired",
-    "hired",
-    "leaked",
-    "sued",
-    "called",
-    "named",
-    "shows",
-    "showed",
-    "pictured",
-    "picture",
-    "image",
-    "photo",
-    "video",
-    "screenshot",
-];
-
-/// Whether a claim the checker listed is one the source could back: a number, a quote, an event
-/// or what a picture shows. Opinions, experiences and questions are not claims, and a question
-/// is spotted in code too, as the checking model does not always listen.
-fn checkable(claim: &str, reply: &str) -> bool {
-    if is_question(claim) || sentence_of(claim, reply).is_some_and(is_question) {
-        return false;
-    }
-    let flat = flatten(claim);
-    flat.chars().any(|c| c.is_ascii_digit() || c == '"')
-        || words(&flat).any(|word| EVENT_WORDS.contains(&word))
+/// A question claims nothing: the claim is one, or the sentence of the reply it comes from is.
+/// The judge is told so, and does not always listen.
+fn asked(claim: &str, reply: &str) -> bool {
+    is_question(claim) || sentence_of(claim, reply).is_some_and(is_question)
 }
 
-fn is_question(sentence: &str) -> bool {
+/// A sentence that ends in a question mark or begins with a question word.
+#[must_use]
+pub fn is_question(sentence: &str) -> bool {
     let flat = flatten(sentence);
     let flat = flat.trim_end_matches(['.', '!', '\u{2026}', ' ']);
     flat.ends_with('?')
@@ -177,6 +187,54 @@ fn sentence_of<'a>(claim: &str, reply: &'a str) -> Option<&'a str> {
         })
 }
 
+/// The first figure in `reply` that `source` does not have, whatever the judge said: "15", "29%"
+/// and "200 k" must appear in the source as numbers.
+#[must_use]
+pub fn number_not_in_source(reply: &str, source: &str) -> Option<String> {
+    let known = numbers(source);
+    numbers(reply)
+        .into_iter()
+        .find(|number| !known.contains(number))
+}
+
+/// The numbers in a text, as their digits: "1,000" and "1000" are one number, "6.3" is "6.3".
+fn numbers(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    let mut previous = ' ';
+    let mut in_name = false;
+    while let Some(c) = chars.next() {
+        let inside = !current.is_empty()
+            && matches!(c, ',' | '.')
+            && chars.peek().is_some_and(char::is_ascii_digit);
+        // Digits after a letter are part of a name ("arm64", "gpt4"), not a figure.
+        if c.is_ascii_digit() && current.is_empty() && previous.is_alphabetic() {
+            in_name = true;
+        }
+        if !c.is_ascii_digit() && !inside {
+            in_name = false;
+        }
+        previous = c;
+        if in_name {
+            continue;
+        }
+        if c.is_ascii_digit() {
+            current.push(c);
+        } else if inside {
+            if c == '.' {
+                current.push('.');
+            }
+        } else if !current.is_empty() {
+            found.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        found.push(current);
+    }
+    found
+}
+
 fn first_unsupported(claims: &[Claim], source: &str) -> Option<String> {
     let source = flatten(source);
     claims
@@ -185,7 +243,7 @@ fn first_unsupported(claims: &[Claim], source: &str) -> Option<String> {
             let evidence = flatten(&claim.evidence);
             evidence.chars().count() < MIN_EVIDENCE_CHARS || !source.contains(&evidence)
         })
-        .map(|claim| claim.claim.clone())
+        .map(|claim| claim.text.clone())
 }
 
 /// Lowercase, single-spaced, straight quotes: quotes and HTML text differ in these.
@@ -206,9 +264,12 @@ mod tests {
     use super::*;
     use crate::model::{ChatEvent, ChatRequest, ChatStream, FinishReason, ModelError};
 
-    /// A checker that lists every reply's whole text as a claim with no evidence, as a weak model
-    /// did on a live post.
-    struct Suspicious;
+    /// A judge that lists every reply's whole text as a claim with no evidence, as a weak model
+    /// did on a live post, under the claim type it is given ("" for none). It calls the post
+    /// sensitive when `sensitive` is in it.
+    struct Suspicious {
+        kind: &'static str,
+    }
 
     #[async_trait]
     impl ModelClient for Suspicious {
@@ -221,11 +282,14 @@ mod tests {
                     let (index, text) = block.split_once('\n')?;
                     Some(serde_json::json!({
                         "index": index.trim().parse::<usize>().ok()?,
-                        "claims": [{"claim": text.trim(), "evidence": ""}],
+                        "claims": [{"type": self.kind, "claim": text.trim(), "evidence": ""}],
+                        "fits": true, "noise": false,
                     }))
                 })
                 .collect();
-            let reply = serde_json::json!({ "replies": replies }).to_string();
+            let sensitive = input.contains("JD Vance");
+            let reply =
+                serde_json::json!({ "post_sensitive": sensitive, "replies": replies }).to_string();
             Ok(Box::pin(stream::iter([
                 Ok(ChatEvent::TextDelta(reply)),
                 Ok(ChatEvent::Done {
@@ -237,20 +301,97 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opinions_and_a_question_survive_a_suspicious_checker_and_a_made_up_number_does_not() {
+    async fn untyped_claims_pass_and_a_typed_one_without_evidence_does_not() {
         let source = "POST by @ramxcodes\nall i want now is\ni pick the harness\ni pick the model\n\
                       now i also pick whose subscription pays for it\nno account ban ofc";
+        // Options a weak checker turned down on the live post: opinions, questions with and
+        // without a question mark, a general remark, a reaction.
         let replies = [
             "switching between local LLMs and paid APIs just to dodge limits gets exhausting",
             "how would billing even work if you split the harness and the sub across providers",
             "api keys already let you route through any model\u{2026}",
-            "anthropic banned 40% of those accounts last month",
+            "Picking the harness is the easy part",
+            "who pays when the harness and the sub disagree?",
+            "That is the dream setup honestly",
+            "Billing across three vendors sounds painful",
+            "would love this for side projects",
+            "The ban part is doing a lot of work here",
         ];
-        let verdicts = unsupported_in_replies(&Suspicious, source, &replies)
+        let judged = judge_replies(&Suspicious { kind: "" }, source, &replies)
             .await
             .unwrap();
-        assert_eq!(verdicts[..3], [None, None, None]);
-        assert!(verdicts[3].is_some());
+        assert!(
+            judged
+                .replies
+                .iter()
+                .all(|verdict| verdict.unsupported.is_none())
+        );
+        assert_eq!(judged.post_sensitive, Some(false));
+        let typed = judge_replies(
+            &Suspicious { kind: "number" },
+            source,
+            &["anthropic banned 40% of those accounts last month"],
+        )
+        .await
+        .unwrap();
+        assert!(typed.replies[0].unsupported.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_question_is_never_a_claim_even_when_typed() {
+        let reply = "will the 2027 slip give rivals like anthropic a chance\u{2026}";
+        let judged = judge_replies(
+            &Suspicious { kind: "event" },
+            "POST by @a\nGPT 6 slips to 2027",
+            &[reply],
+        )
+        .await
+        .unwrap();
+        assert_eq!(judged.replies[0].unsupported, None);
+        assert!(is_question(reply));
+    }
+
+    #[tokio::test]
+    async fn the_judge_says_whether_the_post_is_sensitive() {
+        let calm = judge_replies(
+            &Suspicious { kind: "" },
+            "POST by @a\nfor God's sake ship the fix",
+            &["Ship it already"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(calm.post_sensitive, Some(false));
+        let politics = judge_replies(
+            &Suspicious { kind: "" },
+            "POST by @a\nJD Vance says UK's NHS is failing",
+            &["Wild take"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(politics.post_sensitive, Some(true));
+    }
+
+    #[test]
+    fn every_figure_must_be_in_the_source() {
+        let source = "POST by @a\nGen Z trust in AI rose this year";
+        assert_eq!(
+            number_not_in_source(
+                "Gen Z is 15 points higher than millennials, who sit around 29%",
+                source
+            )
+            .as_deref(),
+            Some("15")
+        );
+        let source = "POST by @b\nThe principal is due Dec 2: $200,000 or 200 k in total";
+        assert_eq!(
+            number_not_in_source("principal due dec 2, 200 k total", source),
+            None
+        );
+        assert_eq!(number_not_in_source("Wadu heck", source), None);
+        assert_eq!(
+            number_not_in_source("does it build on arm64?", source),
+            None
+        );
     }
 
     const SOURCE: &str =
@@ -258,8 +399,9 @@ mod tests {
 
     fn claim(claim: &str, evidence: &str) -> Claim {
         Claim {
-            claim: claim.into(),
+            text: claim.into(),
             evidence: evidence.into(),
+            kind: "number".into(),
         }
     }
 
@@ -285,34 +427,6 @@ mod tests {
 
         let line_break = [claim("dev got $940", "The maintainer received $940.")];
         assert_eq!(first_unsupported(&line_break, SOURCE), None);
-    }
-
-    #[test]
-    fn opinions_and_questions_are_not_claims_and_invented_facts_are() {
-        // Three options a weak checker turned down on a live post: an opinion, a question with
-        // no question mark, and a general remark about the world.
-        let opinion =
-            "switching between local LLMs and paid APIs just to dodge limits gets exhausting";
-        let question =
-            "how would billing even work if you split the harness and the sub across providers";
-        let remark = "api keys already let you route through any model\u{2026}";
-        assert!(!checkable(opinion, opinion));
-        assert!(!checkable("billing works across providers", question));
-        assert!(!checkable(remark, remark));
-        assert!(!checkable("does it work?", "fair. does it work?"));
-        // A number, an event or a quote the source does not have is still a claim.
-        assert!(checkable(
-            "github kept $60",
-            "github kept $60. why would they?"
-        ));
-        assert!(checkable(
-            "anthropic banned accounts for this",
-            "anthropic banned accounts for this"
-        ));
-        assert!(checkable(
-            "he said \"never again\"",
-            "he said \"never again\" last week"
-        ));
     }
 
     #[test]

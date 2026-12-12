@@ -543,7 +543,7 @@ async fn model_checks(ctx: &Ctx<'_>, candidate: &PostCandidate) -> Result<Vec<Ch
 }
 
 /// Ends a second reader's step with its answers.
-pub(super) async fn reader_step_end(step: trace::Step, answers: &[Check], agrees: &str) {
+async fn reader_step_end(step: trace::Step, answers: &[Check], agrees: &str) {
     let lines = answers
         .iter()
         .map(|check| Line::new(Some(check.passed), check.name.clone(), check.detail.clone()))

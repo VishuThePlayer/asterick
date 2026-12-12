@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bridge::{BridgeClient, BridgeError};
+use crate::engine::checks;
+use crate::engine::verify::{self, Verdict};
 
 pub mod gate;
 pub mod posts;
@@ -135,7 +137,10 @@ pub struct ReplySettings {
     pub enabled: bool,
     /// At most this many auto-replies in any hour. Spammy patterns get muted.
     pub per_hour: u32,
+    /// Replies are spaced by a gap between these two, different each time, so the account does
+    /// not answer like a clock.
     pub min_gap_minutes: i64,
+    pub max_gap_minutes: i64,
     pub window_start: String,
     pub window_end: String,
     /// The post being answered must be younger than this when the reply is sent.
@@ -148,10 +153,11 @@ impl Default for ReplySettings {
         Self {
             enabled: true,
             per_hour: 3,
-            min_gap_minutes: 12,
+            min_gap_minutes: 3,
+            max_gap_minutes: 7,
             window_start: "08:00".to_owned(),
             window_end: "24:00".to_owned(),
-            max_age_minutes: 60,
+            max_age_minutes: 30,
             utc_offset_minutes: 330,
         }
     }
@@ -182,6 +188,9 @@ impl Settings {
             if minutes_of_day(text).is_none() {
                 return Err(format!("[autopilot] {name} = {text:?} is not HH:MM"));
             }
+        }
+        if replies.max_gap_minutes < replies.min_gap_minutes {
+            return Err("[autopilot.replies] max_gap_minutes is below min_gap_minutes".to_owned());
         }
         if posts.per_day == 0 || posts.interim_per_day == 0 || replies.per_hour == 0 {
             return Err(
@@ -318,11 +327,33 @@ pub fn reply_pacing(
     if last_hour >= settings.per_hour as usize {
         return Some("the hour's replies are used");
     }
-    let gap = TimeDelta::minutes(settings.min_gap_minutes);
-    if recent.iter().any(|at| now - *at < gap) {
-        return Some("too soon after the last reply");
+    if let Some(last) = recent.iter().max() {
+        // The gap after a reply is drawn from its own second, so it stays put between passes.
+        let span = (settings.max_gap_minutes - settings.min_gap_minutes).max(0) + 1;
+        let gap = TimeDelta::minutes(settings.min_gap_minutes + last.timestamp().rem_euclid(span));
+        if now - *last < gap {
+            return Some("too soon after the last reply");
+        }
     }
     None
+}
+
+/// How worth answering a fresh post is: views per minute of its life, less for a crowded
+/// thread, and less again for each reply already sent to its author in the last hour. A soft
+/// penalty, not a limit: a post loses only to another post that is worth more.
+#[must_use]
+pub fn target_score(views: i64, replies: i64, age_minutes: i64, sent_to_author: usize) -> f64 {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "counts and minutes far below 2^52"
+    )]
+    let (views, replies, sent, age) = (
+        views.max(0) as f64,
+        replies.max(0) as f64,
+        sent_to_author as f64,
+        age_minutes.max(2) as f64,
+    );
+    (views / age).ln_1p() - 0.5 * replies.ln_1p() - sent
 }
 
 /// One question the autopilot asked about an item, and the answer.
@@ -477,14 +508,67 @@ const EMPTY_REPLIES: [&str; 14] = [
     "thanks for sharing",
 ];
 
-/// Posts the autopilot never replies to, however good the reply: grief, disaster, illness, politics,
-/// religion, a legal fight, harassment, a giveaway or an ad.
-const SENSITIVE: &str = r"\b(died|dies|dead|death|rip|passed away|funeral|killed|murder|shooting|tragedy|earthquake|flood|cancer|illness|hospital|suicide|election|vote|voting|politic\w*|trump|biden|modi|bjp|congress|religion|religious|god|allah|islam|hindu|christian|church|lawsuit|sued|court|trial|harass\w*|abuse|giveaway|airdrop|sponsored|promo code|discount code|ad)\b";
+/// Posts the autopilot never replies to, however good the reply: grief, disaster, illness,
+/// religion, a legal fight, harassment, a giveaway or an ad, and culture-war identity framing.
+/// Politics as such is not on it: regulation, tariffs and elections move the markets he follows,
+/// and the judge decides whether a reply fits. A figure of speech ("for God's sake") is not on it
+/// either; the judge's `post_sensitive` catches what a list cannot.
+const SENSITIVE: &str = concat!(
+    r"\b(died|dies|death|deaths|passed away|funeral|killed|murder\w*|shooting|tragedy|earthquake|",
+    r"flood|cancer|suicide|",
+    r"religio\w+|islam\w*|muslims?|hindus?|hinduism|christians?|church|mosque|",
+    r"racis\w+|woke|dei|transgender|lgbt\w*|abortion|",
+    r"lawsuit|sued|supreme court|harass\w*|abuse|giveaway|airdrop|sponsored|promo code|",
+    r"discount code)\b"
+);
+
+/// What he posts about and reacts to: tech, AI, development, building, local models, games and
+/// mods, crypto and market news. Under any other post only a short natural reaction fits.
+const NICHE: &str = concat!(
+    r"\b(ai|llms?|gpt\w*|claude|gemini|openai|anthropic|models?|gpus?|cuda|nvidia|chips?|",
+    r"code|coding|coders?|devs?|developers?|engineer\w*|software|apis?|sdk|open.?source|github|",
+    r"rust|python|typescript|javascript|linux|servers?|backend|database|startups?|founders?|",
+    r"build\w*|ship\w*|launch\w*|apps?|products?|saas|agents?|prompts?|tokens?|inference|",
+    r"local|ollama|llama|qwen|deepseek|mistral|hugging\s?face|tech|robots?|",
+    r"games?|gaming|gamers?|mods?|modding|steam|nintendo|playstation|xbox|",
+    r"crypto|bitcoin|btc|eth|ethereum|solana|markets?|stocks?|nasdaq|kalshi|polymarket|odds|",
+    r"trading|tesla|apple|google|microsoft|meta|spacex)\b"
+);
+
+/// A reply that drags his niche into a post about something else.
+const FORCED_NICHE: &str = r"\b(as an? (dev|developer|engineer|programmer|coder|builder|software \w+|backend \w+)|in tech,? we|as someone who (codes|builds))\b";
+
+fn pattern(cell: &'static OnceLock<Regex>, source: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(source).unwrap_or_else(|_| unreachable!("a fixed pattern")))
+}
+
+fn niche_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    pattern(&PATTERN, NICHE)
+}
+
+fn forced_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    pattern(&PATTERN, FORCED_NICHE)
+}
+
+/// Whether the post is about something he posts about.
+#[must_use]
+pub fn in_niche(text: &str) -> bool {
+    niche_pattern().is_match(&text.to_lowercase())
+}
+
+/// The forced-relevance phrase a reply uses, if any: "as a dev", "in tech we".
+#[must_use]
+pub fn forced_niche(reply: &str) -> Option<String> {
+    forced_pattern()
+        .find(&reply.to_lowercase())
+        .map(|found| found.as_str().to_owned())
+}
 
 fn sensitive_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN
-        .get_or_init(|| Regex::new(SENSITIVE).unwrap_or_else(|_| unreachable!("a fixed pattern")))
+    pattern(&PATTERN, SENSITIVE)
 }
 
 /// The sensitive word the post has, if any.
@@ -498,11 +582,18 @@ pub fn sensitive_word(text: &str) -> Option<String> {
 /// What the checks of a reply need beyond the text itself.
 pub struct ReplyInput<'a> {
     pub reply: &'a str,
-    /// The kind the writer gave it: `add`, `experience` or `question`.
+    /// The kind the writer gave it: `reaction`, `take`, `add` or `question`.
     pub kind: &'a str,
     pub post_text: &'a str,
+    /// Everything the writer was shown, which a figure in the reply must come from.
+    pub source: &'a str,
     /// The image and quote notes: what the writer could not see.
     pub notes: &'a [String],
+    /// The post's video was seen by its first frame only: a reaction is all that fits.
+    pub first_frame_only: bool,
+    /// What the judge made of the reply, and of the post.
+    pub verdict: &'a Verdict,
+    pub post_sensitive: Option<bool>,
     pub age: TimeDelta,
     pub thread_replied: bool,
     pub copied_from: Option<&'a str>,
@@ -542,56 +633,92 @@ pub fn reply_checks(input: &ReplyInput<'_>, settings: &ReplySettings) -> Vec<Che
             max_age.num_minutes()
         ),
     ));
+    let reaction = input.kind == "reaction";
     checks.push(Check::new(
         "understood",
-        input.notes.is_empty(),
-        if input.notes.is_empty() {
-            "every picture and quoted post was read".to_owned()
-        } else {
+        input.notes.is_empty() && (reaction || !input.first_frame_only),
+        if !input.notes.is_empty() {
             format!("the writer could not see: {}", input.notes.join("; "))
+        } else if input.first_frame_only && !reaction {
+            "only the video's first frame was seen, so only a reaction fits".to_owned()
+        } else {
+            "every picture and quoted post was read".to_owned()
         },
     ));
     let sensitive = sensitive_word(input.post_text);
     checks.push(Check::new(
         "not_sensitive",
-        sensitive.is_none(),
-        sensitive.map_or_else(
-            || "no grief, politics, religion, legal fight or ad".to_owned(),
-            |word| format!("the post mentions \"{word}\""),
+        sensitive.is_none() && input.post_sensitive == Some(false),
+        match (sensitive, input.post_sensitive) {
+            (Some(word), _) => format!("the post mentions \"{word}\""),
+            (None, Some(true)) => "the judge says the post is one to stay away from".to_owned(),
+            (None, None) => "the judge did not say whether the post is sensitive".to_owned(),
+            (None, Some(false)) => {
+                "no grief, politics, identity, war, religion, legal fight or ad".to_owned()
+            }
+        },
+    ));
+    checks.push(Check::new(
+        "judge_fits",
+        input.verdict.fits == Some(true),
+        match input.verdict.fits {
+            Some(true) => "it answers what this post says".to_owned(),
+            Some(false) => format!("it does not answer this post{}", why(&input.verdict.why)),
+            None => "the judge did not say whether it fits".to_owned(),
+        },
+    ));
+    let forced = forced_niche(input.reply);
+    checks.push(Check::new(
+        "forced_niche",
+        forced.is_none(),
+        forced.map_or_else(
+            || "it does not drag his niche in".to_owned(),
+            |phrase| format!("\"{phrase}\" drags his niche into the post"),
         ),
+    ));
+    let words = input.reply.split_whitespace().count();
+    let niche = in_niche(input.post_text);
+    checks.push(Check::new(
+        "in_niche",
+        niche || (reaction && words <= 9),
+        if niche {
+            "the post is about what he posts about".to_owned()
+        } else {
+            "outside his niche, only a short reaction fits".to_owned()
+        },
     ));
     let plain = input
         .reply
         .trim()
         .trim_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase();
-    let words = input.reply.split_whitespace().count();
     let empty = EMPTY_REPLIES.contains(&plain.as_str());
-    let kinds = ["add", "experience", "question"];
+    let kinds = ["reaction", "take", "add", "question"];
     checks.push(Check::new(
         "adds_something",
-        !empty && words >= 5 && kinds.contains(&input.kind),
+        !empty && words >= 2 && kinds.contains(&input.kind),
         if empty {
             "it is on the empty-reply list".to_owned()
-        } else if words < 5 {
-            format!("{words} words is too thin to add anything specific")
+        } else if words < 2 {
+            "one word says nothing".to_owned()
         } else if kinds.contains(&input.kind) {
             format!("the writer called it: {}", input.kind)
         } else {
             format!(
-                "the writer called it \"{}\", not a fact, experience or question",
+                "the writer called it \"{}\", not a reaction, take, fact or question",
                 input.kind
             )
         },
     ));
+    let typography = checks::plain_typography(input.reply).err();
     checks.push(Check::new(
         "clean",
-        input.house_rules.is_none() && !input.reply.contains('@'),
-        input.house_rules.clone().unwrap_or_else(|| {
+        input.house_rules.is_none() && !input.reply.contains('@') && typography.is_none(),
+        input.house_rules.clone().or(typography).unwrap_or_else(|| {
             if input.reply.contains('@') {
                 "it mentions someone".to_owned()
             } else {
-                "no bait, link, hashtag, mention or never-mention term".to_owned()
+                "no bait, link, hashtag, mention, long dash or never-mention term".to_owned()
             }
         }),
     ));
@@ -626,7 +753,34 @@ pub fn reply_checks(input: &ReplyInput<'_>, settings: &ReplySettings) -> Vec<Che
             "first reply under this post"
         },
     ));
+    let number = verify::number_not_in_source(input.reply, input.source);
+    checks.push(Check::new(
+        "numbers_in_source",
+        number.is_none(),
+        number.map_or_else(
+            || "every figure is in the source".to_owned(),
+            |number| format!("{number} is not in the post, its quote or the search results"),
+        ),
+    ));
+    checks.push(Check::new(
+        "judge_noise",
+        input.verdict.noise == Some(false),
+        match input.verdict.noise {
+            Some(false) => "not spam, self-promotion or an empty compliment".to_owned(),
+            Some(true) => format!("readers would call it noise{}", why(&input.verdict.why)),
+            None => "the judge did not say whether it is noise".to_owned(),
+        },
+    ));
     checks
+}
+
+fn why(text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!(" ({text})")
+    }
 }
 
 /// Handles on X: Comma's composer, which the autopilot alone may ask to schedule or send.
@@ -824,7 +978,7 @@ mod tests {
         let now = ist(12, 12, 0);
         assert_eq!(reply_pacing(now, &[], &settings), None);
         assert_eq!(
-            reply_pacing(now, &[now - TimeDelta::minutes(5)], &settings),
+            reply_pacing(now, &[now - TimeDelta::minutes(2)], &settings),
             Some("too soon after the last reply")
         );
         let three = [
@@ -949,12 +1103,23 @@ mod tests {
         assert_eq!(failed_names(&post_checks(&unknown, &settings)), ["fresh"]);
     }
 
+    static FITS: Verdict = Verdict {
+        unsupported: None,
+        fits: Some(true),
+        noise: Some(false),
+        why: String::new(),
+    };
+
     fn reply<'a>(text: &'a str, post: &'a str) -> ReplyInput<'a> {
         ReplyInput {
             reply: text,
-            kind: "add",
+            kind: "take",
             post_text: post,
+            source: post,
             notes: &[],
+            first_frame_only: false,
+            verdict: &FITS,
+            post_sensitive: Some(false),
             age: TimeDelta::minutes(20),
             thread_replied: false,
             copied_from: None,
@@ -979,7 +1144,7 @@ mod tests {
     fn a_specific_reply_to_an_ordinary_post_passes() {
         let checks = reply_checks(
             &reply(
-                "the 7B size is what makes it usable on a laptop GPU",
+                "The 7B size is what makes it usable on a laptop GPU",
                 "Qwen released a new 7B model today",
             ),
             &ReplySettings::default(),
@@ -988,60 +1153,162 @@ mod tests {
     }
 
     #[test]
-    fn replies_that_say_nothing_do_not_go_out() {
+    fn replies_that_say_nothing_do_not_go_out_and_a_short_reaction_does() {
         let settings = ReplySettings::default();
         for empty in ["Real", "same.", "Interested!", "so true", "Great post"] {
             let checks = reply_checks(&reply(empty, "Qwen released a model"), &settings);
             assert_eq!(failed_names(&checks), ["adds_something"], "{empty}");
         }
+        let mut heck = reply("Wadu heck", "Qwen released a model");
+        heck.kind = "reaction";
+        assert_eq!(
+            failed_names(&reply_checks(&heck, &settings)),
+            [] as [&str; 0]
+        );
     }
 
     #[test]
     fn replies_stop_at_each_risk() {
         let settings = ReplySettings::default();
-        let text = "the 7B size is what makes it usable on a laptop GPU";
+        let text = "The 7B size is what makes it usable on a laptop GPU";
         let post = "Qwen released a new 7B model today";
         let fails =
             |input: &ReplyInput<'_>| failed_names(&reply_checks(input, &settings)).join(",");
         let mut late = reply(text, post);
-        late.age = TimeDelta::minutes(61);
+        late.age = TimeDelta::minutes(31);
         assert_eq!(fails(&late), "in_time");
         let notes = ["has an image I can't see".to_owned()];
         let mut blind = reply(text, post);
         blind.notes = &notes;
         assert_eq!(fails(&blind), "understood");
+        let mut frame = reply(text, post);
+        frame.first_frame_only = true;
+        assert_eq!(fails(&frame), "understood");
+        frame.kind = "reaction";
+        frame.reply = "That GPU fan is screaming";
+        assert_eq!(fails(&frame), "");
         assert_eq!(
-            fails(&reply(text, "RIP to a legend, died today")),
+            fails(&reply(
+                text,
+                "RIP to a legend, died today, the 7B model guy"
+            )),
             "not_sensitive"
         );
+        // A take on a post outside his niche: only a short reaction fits there.
         assert_eq!(
-            fails(&reply(text, "Giveaway: win a laptop")),
+            fails(&reply(
+                "The 7B part is overrated",
+                "The 7B team won the cup"
+            )),
+            "in_niche"
+        );
+        assert_eq!(
+            fails(&reply(text, "Giveaway: win a laptop with a 7B model")),
             "not_sensitive"
         );
-        let mut mention = reply("@someone the 7B size is what makes it usable", post);
-        mention.kind = "add";
+        let mut judged_sensitive = reply(text, post);
+        judged_sensitive.post_sensitive = Some(true);
+        assert_eq!(fails(&judged_sensitive), "not_sensitive");
+        let mention = reply("@someone the 7B size is what makes it usable", post);
         assert_eq!(fails(&mention), "clean");
+        let dash = reply("The 7B size \u{2014} usable on a laptop", post);
+        assert_eq!(fails(&dash), "clean");
         let mut thread = reply(text, post);
         thread.thread_replied = true;
         assert_eq!(fails(&thread), "one_per_thread");
-        let mut joke = reply(text, post);
-        joke.kind = "reaction";
-        assert_eq!(fails(&joke), "adds_something");
+        let mut odd = reply(text, post);
+        odd.kind = "experience";
+        assert_eq!(fails(&odd), "adds_something");
+        let invented = reply("The 9B size is what makes it usable", post);
+        assert_eq!(fails(&invented), "numbers_in_source");
+        let off = Verdict {
+            fits: Some(false),
+            ..FITS.clone()
+        };
+        let mut misfit = reply(text, post);
+        misfit.verdict = &off;
+        assert_eq!(fails(&misfit), "judge_fits");
+        let spam = Verdict {
+            noise: Some(true),
+            ..FITS.clone()
+        };
+        let mut noisy = reply(text, post);
+        noisy.verdict = &spam;
+        assert_eq!(fails(&noisy), "judge_noise");
     }
 
     #[test]
-    fn sensitive_words_are_whole_words() {
+    fn grief_religion_and_culture_war_are_sensitive_and_politics_or_a_figure_of_speech_is_not() {
         assert_eq!(
             sensitive_word("He was sued last week").as_deref(),
             Some("sued")
         );
         assert_eq!(sensitive_word("This model shows great breadth"), None);
-        assert_eq!(
-            sensitive_word("Congress is back"),
-            Some("congress".to_owned())
-        );
-        assert_eq!(sensitive_word("A new ad campaign").as_deref(), Some("ad"));
+        assert_eq!(sensitive_word("for God's sake ship the fix"), None);
         assert_eq!(sensitive_word("loading the adapter"), None);
+        assert!(sensitive_word("RIP to a legend, he died today").is_some());
+        assert!(sensitive_word("The woke mob is at it again").is_some());
+        // Politics moves the markets he follows: the judge decides, not a list.
+        assert_eq!(
+            sensitive_word("SEC delays the ETF decision until after the election"),
+            None
+        );
+        assert_eq!(sensitive_word("Tariffs on chips start Monday"), None);
+    }
+
+    #[test]
+    fn a_reply_that_drags_his_niche_into_an_unrelated_post_does_not_fit() {
+        let post = "BREAKING: Obama says America's past 'national unity' was because it excluded women, minorities, and poor people";
+        let sent = "as a dev, i see the same pattern in tech cultures\u{2014}team talks about unity while ignoring underrepresented voices.";
+        // The judge says it does not follow from the post.
+        let forced = Verdict {
+            fits: Some(false),
+            why: "it drags tech into a post about politics".to_owned(),
+            ..FITS.clone()
+        };
+        let mut input = reply(sent, post);
+        input.verdict = &forced;
+        let checks = reply_checks(&input, &ReplySettings::default());
+        let failed = failed_names(&checks);
+        assert_eq!(failed.first(), Some(&"judge_fits"));
+        assert!(!failed.contains(&"not_sensitive"));
+        assert!(failed.contains(&"forced_niche"));
+        assert!(failed.contains(&"clean"));
+        assert_eq!(
+            forced_niche("In tech we ship it anyway").as_deref(),
+            Some("in tech we")
+        );
+        assert_eq!(forced_niche("That is wild"), None);
+    }
+
+    #[test]
+    fn freshness_and_a_soft_author_penalty_choose_the_target() {
+        // A 20K-view post at 25 minutes from an author answered twice this hour, and a 1.5K-view
+        // post at 4 minutes: the fresh one wins. Alone, the big one still wins.
+        let kalshi = target_score(20_000, 0, 25, 2);
+        let fresh = target_score(1_500, 0, 4, 0);
+        assert!(fresh > kalshi);
+        assert!(target_score(20_000, 0, 25, 0) > fresh);
+        // A crowded thread counts against a post.
+        assert!(target_score(1_500, 40, 4, 0) < fresh);
+    }
+
+    #[test]
+    fn the_gap_between_replies_varies_between_its_bounds() {
+        let settings = ReplySettings {
+            window_start: "00:00".to_owned(),
+            window_end: "24:00".to_owned(),
+            ..ReplySettings::default()
+        };
+        let last = Utc.with_ymd_and_hms(2027, 1, 3, 4, 45, 0).unwrap();
+        assert_eq!(
+            reply_pacing(last + TimeDelta::minutes(2), &[last], &settings),
+            Some("too soon after the last reply")
+        );
+        assert_eq!(
+            reply_pacing(last + TimeDelta::minutes(8), &[last], &settings),
+            None
+        );
     }
 
     #[test]
