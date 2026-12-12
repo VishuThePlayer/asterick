@@ -77,3 +77,14 @@ Known: old queued tasks of the removed kinds fail with "nothing handles X tasks"
 - Decision: the story's plan stays folded behind the visible line "The plan: what changed, why a stranger cares, the one number". It's one click to open, and leaving it folded keeps the card calm; the owner can ask for it open by default.
 - Known: the `seen` ping fires only while the page is visible, so a window left open keeps Auto alive past 18 h.
 - Not verified: the phone app (it needs a paired session).
+
+## Fable sign-off (the original planner reviewed the build, 53f9dbf)
+Verdict: OK with changes. The cuts are fully OK; the safety layer, the defaults and the UI need changes; the tests are pending. It accepted every deviation the agents made.
+Fixes ordered (Sonnet, worktree xpr/signoff):
+1. The new UI could fall back to the old `/switch on` against the old server (press "post", 12 an hour). Now it refuses Auto without modes.
+2. **Fable's own plan error:** a flagged search let Auto reply to anyone, even an account set to off like @sama, which is the keyword-search auto-reply pattern X's rules forbid. 0038 no longer flags any search, and an account's off flag always wins. Searches are drafts-only by default, with a warning beside their switches.
+3. Quiet hours fully built: the search watch and Draft drafting obey the 09:00–23:00 window.
+4. `seen` now comes from real input, not a timer on a visible tab.
+5. The toml comment is fixed; the story plan opens by default while undecided.
+6. Morning hand-over and rollback steps in docs/RUNBOOK.md.
+Decision: all accepted. #2 overrides the earlier plan (5 searches on) because it's the safer reading of "niche-only targets" and of X's rules; the owner can still switch on a search himself.
