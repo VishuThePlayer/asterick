@@ -15,8 +15,9 @@ use super::xlab::write_timeline;
 use super::{OwnHandle, Store, StoreError};
 use crate::xlab::{Post, Timeline};
 
-/// Accounts read on the schedule at one time.
-pub const ACTIVE_SLOTS: usize = 5;
+/// Accounts read on the schedule at one time. Raised from 5 when the user lifted the daily read
+/// budget (2026-12-12): more watched accounts means more fresh posts for replies.
+pub const ACTIVE_SLOTS: usize = 20;
 /// Below this many followers a reply is seen by too few people to be worth the read.
 pub const MIN_FOLLOWERS: i64 = 500;
 /// A reply to a post older than this is buried under the others.
@@ -340,6 +341,9 @@ impl Store {
                 .optional()?
                 .is_some();
             if seeded {
+                // Every start refills the slots, so a change to ACTIVE_SLOTS applies at once.
+                rebalance(&tx, &own)?;
+                tx.commit()?;
                 return Ok(false);
             }
             let now = Utc::now();
@@ -1037,8 +1041,16 @@ mod tests {
             .unwrap();
     }
 
+    /// Accounts with no replies, added after the named ones so exactly one account is left out of
+    /// the active slots: the last filler.
+    const FILLERS: [&str; ACTIVE_SLOTS - 5] = [
+        "f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08", "f09", "f10", "f11", "f12", "f13",
+        "f14", "f15",
+    ];
+    const LAST_FILLER: &str = FILLERS[FILLERS.len() - 1];
+
     async fn seeded(store: &Store) {
-        let seeds = vec![
+        let mut seeds = vec![
             ("xenovacom", true),
             ("Prince_Canuma", true),
             ("xQc_dailyy", false),
@@ -1046,6 +1058,7 @@ mod tests {
             ("cocktailpeanut", false),
             ("jmorganca", false),
         ];
+        seeds.extend(FILLERS.iter().map(|handle| (*handle, false)));
         store.seed_authors(seeds, me()).await.unwrap();
     }
 
@@ -1064,7 +1077,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_five_active_slots_go_to_pinned_accounts_then_to_the_best_reply_results() {
+    async fn the_active_slots_go_to_pinned_accounts_then_to_the_best_reply_results() {
         let store = Store::open_in_memory().unwrap();
         replied(&store, "WatcherGuru", &[358, 200]).await;
         replied(&store, "xQc_dailyy", &[12_166]).await;
@@ -1080,18 +1093,13 @@ mod tests {
             .filter(|author| author.status == AuthorStatus::Active)
             .map(|author| author.handle)
             .collect();
+        // Pinned and replied-to accounts are in; with no replies, the one added last is left out.
+        for handle in ["xenovacom", "Prince_Canuma", "xQc_dailyy", "WatcherGuru", "jmorganca"] {
+            assert!(active.iter().any(|active| active == handle), "{handle}");
+        }
+        assert_eq!(active.len(), ACTIVE_SLOTS);
         assert_eq!(
-            active,
-            [
-                "xenovacom",
-                "Prince_Canuma",
-                "xQc_dailyy",
-                "WatcherGuru",
-                "jmorganca"
-            ]
-        );
-        assert_eq!(
-            status_of(&store, "cocktailpeanut").await,
+            status_of(&store, LAST_FILLER).await,
             AuthorStatus::Candidate
         );
         // A second start does not list them again.
@@ -1125,7 +1133,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         seeded(&store).await;
         assert_eq!(
-            status_of(&store, "jmorganca").await,
+            status_of(&store, LAST_FILLER).await,
             AuthorStatus::Candidate
         );
 
@@ -1143,7 +1151,7 @@ mod tests {
             status_of(&store, "cocktailpeanut").await,
             AuthorStatus::OutOfBand
         );
-        assert_eq!(status_of(&store, "jmorganca").await, AuthorStatus::Active);
+        assert_eq!(status_of(&store, LAST_FILLER).await, AuthorStatus::Active);
         let panel = store.authors_panel(me()).await.unwrap();
         let note = panel
             .authors
@@ -1342,7 +1350,7 @@ mod tests {
             status_of(&store, "xQc_dailyy").await,
             AuthorStatus::Unreadable
         );
-        assert_eq!(status_of(&store, "jmorganca").await, AuthorStatus::Active);
+        assert_eq!(status_of(&store, LAST_FILLER).await, AuthorStatus::Active);
     }
 
     #[tokio::test]
