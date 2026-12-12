@@ -14,6 +14,7 @@ mod remote;
 mod replies;
 mod routes;
 mod scheduler;
+mod searches;
 mod shiplog;
 mod system;
 mod voice;
@@ -26,6 +27,7 @@ use std::time::Duration;
 use anyhow::Context;
 use asterick_core::bridge::BridgeClient;
 use asterick_core::engine::authors;
+use asterick_core::engine::search;
 use asterick_core::model::{GatedModel, ModelClient, OpenAiClient};
 use asterick_core::providers::{Router, Setup};
 use asterick_core::store::{OwnHandle, Store};
@@ -91,6 +93,10 @@ async fn main() -> anyhow::Result<()> {
         decisions = measured.decisions,
         "measured his own posts"
     );
+    store
+        .sync_config_skips(config.autopilot.replies.skip_authors.clone())
+        .await
+        .context("[autopilot.replies] skip_authors")?;
     let schedule = config.reply_first.schedule()?;
     if authors::seed(&store, &own_handle).await? {
         tracing::info!("listed the first accounts to watch");
@@ -168,6 +174,42 @@ async fn main() -> anyhow::Result<()> {
         ));
     }
 
+    let xai = asterick_core::xai::XaiClient::from_env(http.clone(), &config.x_search.model);
+    anyhow::ensure!(
+        config.x_search.every_minutes > 0,
+        "[x_search] every_minutes must be above 0; set enabled = false to switch the watch off"
+    );
+    if config.x_search.enabled {
+        let seeded = store
+            .seed_searches(
+                config.x_search.queries.clone(),
+                config.x_search.every_minutes,
+            )
+            .await?;
+        if seeded {
+            tracing::info!("saved the first searches to watch");
+        }
+        match search::off_reason(&config.x_search, xai.is_some()) {
+            None => {
+                let watch = search::Watch::new(
+                    config.x_search.clone(),
+                    bridge.named("asterick-auto"),
+                    xai.clone(),
+                );
+                tokio::spawn(scheduler::search_loop(
+                    watch,
+                    store.clone(),
+                    own_handle.clone(),
+                ));
+            }
+            Some(why) => tracing::warn!(why, "the search watch is off"),
+        }
+    }
+    let x_search = Arc::new(searches::Info {
+        settings: config.x_search.clone(),
+        xai_key_set: xai.is_some(),
+    });
+
     let voice_dir = Arc::new(config.voice_imports_dir());
     tokio::spawn(voice::import_loop(store.clone(), voice_dir.clone()));
     let sync = LearningSync::new(store.clone(), model.clone(), own_handle.clone()).await?;
@@ -197,6 +239,7 @@ async fn main() -> anyhow::Result<()> {
             router,
             ship_log,
             voice_dir,
+            x_search,
         },
         &config.web_dir,
     );

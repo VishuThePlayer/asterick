@@ -12,14 +12,15 @@ use super::posts::{blocked, checks_step};
 use serde_json::{Value, json};
 
 use super::{
-    Channel, Check, Composed, Hands, HandsError, ReplyInput, Settings, first_failed, reply_checks,
-    reply_pacing, reply_request, target_score,
+    Channel, Check, Composed, Hands, HandsError, ReplyInput, ReplySettings, Settings, first_failed,
+    reply_checks, reply_pacing, reply_request, target_score,
 };
 use crate::bridge::{BridgeClient, BridgeError};
 use crate::engine::checks;
+use crate::engine::his_voice;
 use crate::engine::reply::{self, ReplyError, Suggestions};
-use crate::engine::verify::Verdict;
-use crate::model::{Labelled, Lane, ModelClient, Purpose};
+use crate::engine::verify::{self, Verdict};
+use crate::model::{Avoiding, Labelled, Lane, ModelClient, Purpose};
 use crate::privacy;
 use crate::skills::SkillLibrary;
 use crate::store::{FreshPost, LogRow, NewEntryOwned, OwnHandle, Store, StoreError};
@@ -116,10 +117,18 @@ async fn eligible(ctx: &Ctx<'_>, post: &FreshPost, now: DateTime<Utc>) -> Result
         || post.reply.is_some()
         || age > max_age
         || age < TimeDelta::zero()
+        || !reaches_enough(post, &ctx.settings.replies)
     {
         return Ok(false);
     }
     Ok(!ctx.store.autopilot_seen_parent(post.id.clone()).await?)
+}
+
+/// Whether the post has the reach a reply needs: enough views, or an author with enough followers.
+/// A post below it is left alone for now, not skipped: it may still take off.
+fn reaches_enough(post: &FreshPost, settings: &ReplySettings) -> bool {
+    post.views.unwrap_or(0) >= settings.min_views
+        || post.followers.unwrap_or(0) >= settings.min_followers
 }
 
 /// Up to `limit` fresh posts from watched accounts to look at next, leaving out `skip`, best
@@ -174,6 +183,8 @@ fn best_targets(
 /// Write rounds per post: the second is told each option the first turned down and why
 /// (`docs/design/reply-pipeline-v2.md`). The post is read once for both.
 const ROUNDS: u32 = 2;
+/// Fewer of his lines than this are too few to rewrite against.
+const MIN_VOICE_LINES: usize = 4;
 /// Checks no rewrite can pass.
 const UNFIXABLE: [&str; 5] = [
     "in_time",
@@ -286,6 +297,10 @@ enum Worked {
 }
 
 /// The write rounds for one post, then a reply that passed or the skip.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one post's whole pass: worth, gather, the rounds, the verdict"
+)]
 async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Worked, StoreError> {
     let candidate = ctx.store.candidate_post(post.id.clone()).await?;
     if candidate.as_ref().is_none_or(|stored| stored.is_reply) {
@@ -306,6 +321,10 @@ async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Worked, StoreError> 
         .store
         .replied_under(ctx.handle.clone(), post.id.clone())
         .await?;
+
+    if let Some(tick) = not_worth_it(ctx, post).await? {
+        return Ok(Worked::Done(tick));
+    }
 
     let writer = Labelled::new(ctx.model, Lane::Background, "Autopilot: writing a reply")
         .task(Purpose::Reply);
@@ -390,6 +409,26 @@ async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Worked, StoreError> 
     Ok(Worked::Done(Tick::Idle("every round was rejected")))
 }
 
+/// Before anything is written: is there a reply worth sending under the post? A model that wrote
+/// nothing decides, and skip is the default. `Some` is the skip, logged with its reason.
+async fn not_worth_it(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Option<Tick>, StoreError> {
+    let reader = Labelled::new(ctx.model, Lane::Background, "Autopilot: worth a reply?")
+        .task(Purpose::Check);
+    match verify::worth_replying(&reader, &post.text, post.quoted_text.as_deref()).await {
+        Ok(worth) if worth.reply => Ok(None),
+        Ok(worth) => {
+            tracing::info!(post = post.id, why = worth.reason, "not worth a reply");
+            let found = vec![Check::new(
+                "worth",
+                false,
+                format!("not worth a reply: {}", worth.reason),
+            )];
+            skipped(ctx, post, "", found).await.map(Some)
+        }
+        Err(error) => run_failed(ctx, post, &error.to_string()).await.map(Some),
+    }
+}
+
 /// A check the writer can fix by writing again; the others (too old, media it cannot see, a
 /// sensitive post, already answered) skip the post at once.
 fn rewritable(found: &[Check]) -> bool {
@@ -462,21 +501,16 @@ async fn judge(
     let first_frame_only = judging.gathered.seen.text.contains("first frame only");
     let mut options: Vec<&reply::Suggestion> = suggestions.replies.iter().collect();
     options.sort_by_key(|option| kind_order(&option.kind));
-    let mut first_try: Option<Vec<Check>> = None;
-    let mut turned_down: Vec<String> = suggestions
-        .rejected
-        .iter()
-        .map(|rejected| format!("- \"{}\": {}", rejected.text, rejected.reason))
-        .collect();
-    for option in options {
-        let house_rules = checks::check_fixed(&option.text)
-            .and_then(|()| checks::check_names(&option.text, &source))
+    let his = his_voice::pick_lines(ctx.store.his_replies().await?, his_voice::SHOWN);
+    let check = |text: &str, option: &reply::Suggestion| {
+        let house_rules = checks::check_fixed(text)
+            .and_then(|()| checks::check_names(text, &source))
             .err()
             .map(|rejection| rejection.to_string())
-            .or_else(|| privacy::violation(&option.text, &never));
-        let found = reply_checks(
+            .or_else(|| privacy::violation(text, &never));
+        reply_checks(
             &ReplyInput {
-                reply: &option.text,
+                reply: text,
                 kind: &option.kind,
                 post_text: &post.text,
                 source: &source,
@@ -491,12 +525,27 @@ async fn judge(
                 recent_replies: &recent,
             },
             &ctx.settings.replies,
-        );
+        )
+    };
+    let mut first_try: Option<Vec<Check>> = None;
+    let mut turned_down: Vec<String> = suggestions
+        .rejected
+        .iter()
+        .map(|rejected| format!("- \"{}\": {}", rejected.text, rejected.reason))
+        .collect();
+    for option in options {
+        let found = check(&option.text, option);
         match first_failed(&found) {
             None => {
+                // The best option goes through the voice pass, unless it already sounds like him.
+                let (text, found) = voice_pass(ctx, suggestions, post, option, &his, |text| {
+                    check(text, option)
+                })
+                .await
+                .unwrap_or_else(|| (option.text.clone(), found));
                 checks_step(&found).await;
                 return Ok(Judged::Passed {
-                    text: option.text.clone(),
+                    text,
                     kind: option.kind.clone(),
                     found,
                 });
@@ -522,6 +571,51 @@ async fn judge(
         return Ok(Judged::Again(turned_down.join("\n")));
     }
     skipped(ctx, post, "", found).await.map(Judged::Done)
+}
+
+/// One rewrite of a passing option to sound like him, by the strongest model on the `check`
+/// route that did not write it, when it does not already match his lines. The rewrite is used
+/// only if it still clears every check; otherwise `None` and the original goes.
+async fn voice_pass(
+    ctx: &Ctx<'_>,
+    suggestions: &Suggestions,
+    post: &FreshPost,
+    option: &reply::Suggestion,
+    his: &[String],
+    check: impl Fn(&str) -> Vec<Check>,
+) -> Option<(String, Vec<Check>)> {
+    if his.len() < MIN_VOICE_LINES || his_voice::fit(&option.text, his) >= his_voice::ON_VOICE {
+        return None;
+    }
+    let avoid = match suggestions.step {
+        Some(id) => ctx.store.model_on_step(id).await.ok().flatten(),
+        None => None,
+    };
+    let reader =
+        Labelled::new(ctx.model, Lane::Background, "Autopilot: in his voice").task(Purpose::Check);
+    let avoiding = avoid.map(|avoid| Avoiding::new(&reader, avoid));
+    let model: &dyn ModelClient = match &avoiding {
+        Some(avoiding) => avoiding,
+        None => &reader,
+    };
+    let voiced = match verify::in_his_voice(model, &post.text, &option.text, his).await {
+        Ok(text) if !text.is_empty() && text != option.text => text,
+        Ok(_) => return None,
+        Err(error) => {
+            tracing::warn!(%error, post = post.id, "the voice pass could not run");
+            return None;
+        }
+    };
+    // Nothing new in it: no figure the source lacks, and every check still passes.
+    let found = check(&voiced);
+    if first_failed(&found).is_some() {
+        tracing::info!(
+            post = post.id,
+            "the voice pass broke a check; the original goes"
+        );
+        return None;
+    }
+    Some((voiced, found))
 }
 
 async fn skipped(
@@ -1031,6 +1125,11 @@ mod tests {
             }
         }
 
+        /// The model as the second reader sees it: asked on the `check` route.
+        fn reader(&self) -> Labelled<'_> {
+            Labelled::new(&self.model, Lane::Background, "test").task(Purpose::Check)
+        }
+
         fn ctx(&self) -> Ctx<'_> {
             Ctx {
                 model: &self.model,
@@ -1355,6 +1454,120 @@ mod tests {
             requests[0]["text"],
             "Principal due dec 2 and 200 k is a lot"
         );
+    }
+
+    /// The two one-line posts the autopilot answered on 2026-12-12 with an airport and a stay.
+    fn one_liner(id: &str, text: &str, views: i64) -> FreshPost {
+        let mut post = fresh(text);
+        post.id = id.to_owned();
+        post.handle = "ramxcodes".to_owned();
+        post.views = Some(views);
+        post.followers = Some(1_200);
+        post
+    }
+
+    #[test]
+    fn a_post_under_the_reach_is_left_alone_and_a_big_one_is_not() {
+        let settings = ReplySettings::default();
+        let hyderabad = one_liner("1", "Hyderabad is inside me", 66);
+        let indore = one_liner("2", "Indore I'm leaving outside of you", 170);
+        assert!(!reaches_enough(&hyderabad, &settings));
+        assert!(!reaches_enough(&indore, &settings));
+        // 1,000 views, or 5,000 followers, is enough.
+        let mut seen = indore.clone();
+        seen.views = Some(1_000);
+        assert!(reaches_enough(&seen, &settings));
+        let mut known = hyderabad;
+        known.followers = Some(5_000);
+        assert!(reaches_enough(&known, &settings));
+        assert!(reaches_enough(
+            &fresh("Qwen released a new 7B model today"),
+            &settings
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_two_one_liners_are_not_worth_a_reply_and_a_clear_angle_is() {
+        let skip = json!({"decision": "skip", "angle": "", "reason": "a mood line about a city"});
+        for text in [
+            "Hyderabad is inside me",
+            "Indore I'm leaving outside of you",
+        ] {
+            let setup = Setup::new(skip.clone());
+            let worth = verify::worth_replying(&setup.reader(), text, None)
+                .await
+                .unwrap();
+            assert!(!worth.reply, "{text}");
+            assert_eq!(worth.reason, "a mood line about a city");
+        }
+        // "reply" with no angle is still a skip: skip is the default.
+        let vague = Setup::new(json!({"decision": "reply", "angle": "", "reason": ""}));
+        let worth = verify::worth_replying(&vague.reader(), "Hyderabad is inside me", None)
+            .await
+            .unwrap();
+        assert!(!worth.reply);
+        let clear = Setup::new(json!({"decision": "reply", "angle": "the 7B size", "reason": ""}));
+        let worth = verify::worth_replying(&clear.reader(), "Qwen released a new 7B model", None)
+            .await
+            .unwrap();
+        assert_eq!((worth.reply, worth.reason.as_str()), (true, "the 7B size"));
+    }
+
+    #[tokio::test]
+    async fn the_replies_that_invented_an_airport_and_a_stay_fail_the_judge() {
+        let cases = [
+            (
+                "Hyderabad is inside me",
+                "Hyderabad airport baggage claim is always so chaotic",
+                "an airport and a baggage claim",
+            ),
+            (
+                "Indore I'm leaving outside of you",
+                "Indore is honestly a great place to stay",
+                "staying in Indore",
+            ),
+        ];
+        for (text, reply, invented) in cases {
+            let judge = Setup::new(json!({
+                "post_sensitive": false,
+                "replies": [{"index": 0, "claims": [], "fits": true, "noise": false, "invents": invented, "why": ""}]
+            }));
+            let judged = verify::judge_replies(&judge.reader(), text, &[reply], &[])
+                .await
+                .unwrap();
+            let verdict = judged.replies[0].clone();
+            assert_eq!(
+                verdict.unsupported.as_deref(),
+                Some(format!("brings in {invented}").as_str())
+            );
+
+            // And the autopilot's own judging turns that verdict into a skip, not a send.
+            let post = one_liner("1", text, 4_000);
+            let tick = judge
+                .judge(&post, &judged_options(&post, reply, verdict))
+                .await;
+            assert!(matches!(tick, Tick::Skipped { .. }), "{tick:?}");
+            assert!(judge.fake.requests.lock().unwrap().is_empty());
+        }
+        // A reply that stays inside the post reports nothing invented.
+        let honest = Setup::new(json!({
+            "post_sensitive": false,
+            "replies": [{"index": 0, "claims": [], "fits": true, "noise": false, "invents": null, "why": ""}]
+        }));
+        let judged = verify::judge_replies(
+            &honest.reader(),
+            "Hyderabad is inside me",
+            &["Inside you is a lot of city"],
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(judged.replies[0].unsupported, None);
+    }
+
+    /// One option judged as the verdict says.
+    fn judged_options(post: &FreshPost, text: &str, verdict: Verdict) -> Suggestions {
+        judged(post, ("reaction", text), &[], verdict, Some(false))
     }
 
     #[test]

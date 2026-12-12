@@ -24,7 +24,9 @@ mod reads;
 mod reflect;
 mod report;
 mod reviewer;
+mod searches;
 mod sessions;
+mod skipped;
 mod steps;
 mod study;
 mod sync;
@@ -43,8 +45,8 @@ pub use attempts::{
     Attempt, AttemptState, Claim, Owner, PostRef, PublishInfo, ReplyAttempt, ReplyStage, Schedule,
 };
 pub use authors::{
-    ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshPost, Held,
-    MIN_FOLLOWERS, Picture, Pruned, ReplyOption, ReplyResults, SuggestedAuthor,
+    ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshBySource,
+    FreshPost, Held, MIN_FOLLOWERS, Picture, Pruned, ReplyOption, ReplyResults, SuggestedAuthor,
 };
 pub use autopilot::{
     ChannelState, DraftAuto, LogRow, LowReach, NewEntryOwned, PostCandidate, Settled,
@@ -71,7 +73,9 @@ pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, Verdict};
 pub use report::{DraftOutcome, KindReport, Report};
 pub use reviewer::{Calibration, Known, NewReviewerRun, ReviewerRun, Standing, Tier, about_draft};
+pub use searches::{Search, SearchRead};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
+pub use skipped::SkippedAuthor;
 pub use steps::{StepCall, StoredLine, StoredStep};
 pub use study::{Pair, Side, Studied, StudyLesson};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};

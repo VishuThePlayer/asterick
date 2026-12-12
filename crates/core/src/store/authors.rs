@@ -23,7 +23,7 @@ pub const ACTIVE_SLOTS: usize = 30;
 /// Below this many followers a reply is seen by too few people to be worth the read.
 pub const MIN_FOLLOWERS: i64 = 500;
 /// A reply to a post older than this is buried under the others.
-const REPLY_WINDOW: TimeDelta = TimeDelta::hours(2);
+pub(super) const REPLY_WINDOW: TimeDelta = TimeDelta::hours(2);
 /// Open posts kept per account, so one chatty account does not fill the list.
 const OPEN_PER_AUTHOR: i64 = 2;
 /// Reads in a row that found nothing before an account is given up on.
@@ -107,6 +107,14 @@ pub struct Author {
     pub max_views: Option<i64>,
 }
 
+/// Fresh posts per hour by where they were first seen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct FreshBySource {
+    pub watched: f64,
+    pub search: f64,
+    pub feed: f64,
+}
+
 /// An account the user can add with one click, and why it is offered.
 #[derive(Debug, Clone, Serialize)]
 pub struct SuggestedAuthor {
@@ -171,6 +179,7 @@ pub(super) fn stored_post(row: &rusqlite::Row<'_>) -> rusqlite::Result<Post> {
         quoted_images: super::xlab::urls(&row.get::<_, String>(13)?),
         avatar: None,
         verified: None,
+        author_followers: None,
     })
 }
 
@@ -435,8 +444,17 @@ fn rebalance(conn: &Connection, own: &OwnHandle) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Whether replies to this author are never made.
+pub(super) fn is_skipped(conn: &Connection, handle: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM skipped_authors WHERE handle = ?1)",
+        [handle],
+        |row| row.get(0),
+    )
+}
+
 /// A handle from the text a user pastes: `@name`, `name` or a profile link.
-fn clean_handle(raw: &str) -> Result<String, StoreError> {
+pub(super) fn clean_handle(raw: &str) -> Result<String, StoreError> {
     let last = raw
         .trim()
         .trim_end_matches('/')
@@ -548,6 +566,11 @@ impl Store {
         }
         self.call(move |conn| {
             let tx = conn.transaction()?;
+            if is_skipped(&tx, &handle)? {
+                return Err(StoreError::Invalid(format!(
+                    "@{handle} is on the never-reply list"
+                )));
+            }
             let status: Option<AuthorStatus> = tx
                 .query_row(
                     "SELECT status FROM niche_authors WHERE handle = ?1",
@@ -712,8 +735,12 @@ impl Store {
             )?;
             let mut new_candidates = 0;
             if !out_of_band {
-                new_candidates =
-                    find_candidates(&tx, &handle, &owned, followers, page.via.as_deref(), now)?;
+                let how = if page.via.as_deref() == Some("html") {
+                    "'s profile, without opening a tab"
+                } else {
+                    "'s profile, in a background tab"
+                };
+                new_candidates = find_candidates(&tx, &handle, &owned, followers, how, now)?;
             }
             rebalance(&tx, &own)?;
             tx.commit()?;
@@ -786,6 +813,31 @@ impl Store {
         .await
     }
 
+    /// Original posts first seen in the last six hours inside the autopilot's 30-minute age, per
+    /// hour, by where they were seen: watched accounts, searches and his home timeline.
+    pub async fn fresh_by_source(&self, now: DateTime<Utc>) -> Result<FreshBySource, StoreError> {
+        self.call(move |conn| {
+            let per_hour = |via: &str| -> rusqlite::Result<f64> {
+                let found: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM posts
+                     WHERE seen_via = ?1 AND first_seen_at > ?2 AND is_reply = 0 AND is_repost = 0
+                       AND created_at IS NOT NULL
+                       AND (julianday(first_seen_at) - julianday(created_at)) * 1440 BETWEEN 0 AND 30",
+                    params![via, now - SUPPLY_WINDOW],
+                    |row| row.get(0),
+                )?;
+                #[allow(clippy::cast_precision_loss, reason = "a few hundred posts at most")]
+                Ok(found as f64 / SUPPLY_WINDOW.num_hours() as f64)
+            };
+            Ok(FreshBySource {
+                watched: per_hour("profile")?,
+                search: per_hour("search")?,
+                feed: per_hour("feed")?,
+            })
+        })
+        .await
+    }
+
     /// Offers accounts that news sources repost, for the user to add or ignore.
     pub async fn suggest_authors(
         &self,
@@ -799,6 +851,7 @@ impl Store {
                 .iter()
                 .filter(|handle| !handle.eq_ignore_ascii_case(own.as_str()))
                 .filter_map(|handle| clean_handle(handle).ok())
+                .filter(|handle| !is_skipped(&tx, handle).unwrap_or(true))
             {
                 tx.execute(
                     "INSERT OR IGNORE INTO niche_authors (handle, status, note, added_at)
@@ -825,6 +878,7 @@ impl Store {
                             p.quoted_images, p.media_type
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
                      WHERE c.state IN ('open', 'suggested')
+                       AND NOT EXISTS (SELECT 1 FROM skipped_authors s WHERE s.handle = p.handle)
                        AND (c.expires_at > ?1 OR EXISTS (SELECT 1 FROM post_attempts a
                                                          WHERE a.draft_id IS NULL AND a.target_id = p.id
                                                            AND a.state IN ('watching', 'unseen')))
@@ -904,7 +958,8 @@ impl Store {
                              ORDER BY captured_at DESC LIMIT 1),
                             p.quoted_id, p.images, p.quoted_handle, p.quoted_text, p.quoted_images
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
-                     WHERE c.post_id = ?1 AND c.state <> 'dismissed'",
+                     WHERE c.post_id = ?1 AND c.state <> 'dismissed'
+                       AND NOT EXISTS (SELECT 1 FROM skipped_authors s WHERE s.handle = p.handle)",
                     [id],
                     stored_post,
                 )
@@ -1071,19 +1126,14 @@ fn fail(
 }
 
 /// Records the young original posts of `author` as candidates. Returns how many are new.
-fn find_candidates(
+pub(super) fn find_candidates(
     conn: &Connection,
     author: &str,
     posts: &[Post],
     followers: Option<i64>,
-    via: Option<&str>,
+    found_by: &str,
     now: DateTime<Utc>,
 ) -> rusqlite::Result<usize> {
-    let how = if via == Some("html") {
-        "without opening a tab"
-    } else {
-        "in a background tab"
-    };
     let mut fresh: Vec<(&Post, DateTime<Utc>)> = posts
         .iter()
         .filter(|post| !post.is_reply)
@@ -1091,6 +1141,9 @@ fn find_candidates(
         .filter(|(_, posted)| *posted <= now && now - *posted < REPLY_WINDOW)
         .collect();
     fresh.sort_by_key(|(_, posted)| std::cmp::Reverse(*posted));
+    if is_skipped(conn, author)? {
+        return Ok(0);
+    }
     let mut open: i64 = conn.query_row(
         "SELECT COUNT(*) FROM reply_candidates c JOIN posts p ON p.id = c.post_id
          WHERE p.handle = ?1 COLLATE NOCASE AND c.state IN ('open', 'suggested')
@@ -1125,7 +1178,7 @@ fn find_candidates(
             conn,
             &format!("reply:{}", post.id),
             "read",
-            &format!("@{author}'s profile, {how}"),
+            &format!("@{author}{found_by}"),
             now,
         )?;
         open += 1;

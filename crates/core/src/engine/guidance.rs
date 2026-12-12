@@ -3,9 +3,11 @@
 //! posts run, and the style defaults his own posts set. All of it comes from his posts and is in
 //! use as soon as it is measured.
 
+use std::fmt::Write as _;
+
 use super::checks::Style;
 use super::corpus::{self, Candidate};
-use super::voice;
+use super::{his_voice, voice};
 use crate::providers::guard;
 use crate::store::{DraftContext, Exemplars, Store, StoreError, Voice};
 
@@ -24,6 +26,8 @@ pub struct Guidance {
     pub length: String,
     /// The lines of his, from every source that is on, nearest to what is being answered.
     pub voice_lines: Vec<Candidate>,
+    /// His own replies, word for word, that open a reply prompt. Empty for other kinds of draft.
+    pub his_replies: Vec<String>,
 }
 
 impl Guidance {
@@ -37,6 +41,7 @@ impl Guidance {
             style: Style::STRICT,
             length: String::new(),
             voice_lines: Vec::new(),
+            his_replies: Vec::new(),
         }
     }
 
@@ -74,7 +79,28 @@ impl Guidance {
             style: store.style_for(kind).await?,
             length: voice::length_line(&samples, length_kind).unwrap_or_default(),
             voice_lines: Vec::new(),
+            his_replies: Vec::new(),
         })
+    }
+
+    /// Adds his own replies, verbatim, for a reply prompt to open with: his X replies first, his
+    /// most viewed and his shortest, and his messages only when fewer than [`his_voice::MIN_X_LINES`]
+    /// of the X ones exist (they show word choice, never a template).
+    pub async fn with_his_replies(mut self, store: &Store) -> Result<Self, StoreError> {
+        let mut lines = his_voice::pick_lines(store.his_replies().await?, his_voice::SHOWN);
+        if lines.len() < his_voice::MIN_X_LINES {
+            let mut chat: Vec<String> = store
+                .voice_candidates()
+                .await?
+                .into_iter()
+                .filter(|line| line.tone != corpus::X_TONE)
+                .map(|line| line.text)
+                .collect();
+            chat.sort_by_key(|text| text.chars().count());
+            lines.extend(chat.into_iter().take(his_voice::MIN_X_LINES - lines.len()));
+        }
+        self.his_replies = lines;
+        Ok(self)
     }
 
     /// Adds the four to six lines of his nearest to `about` (the post he is answering or the
@@ -85,7 +111,16 @@ impl Guidance {
         store: &Store,
         about: &str,
     ) -> Result<Self, StoreError> {
-        let all = store.voice_candidates().await?;
+        let mut all = store.voice_candidates().await?;
+        // With enough of his X lines, his messages are left out: they show word choice only.
+        if all
+            .iter()
+            .filter(|line| line.tone == corpus::X_TONE)
+            .count()
+            >= his_voice::MIN_X_LINES
+        {
+            all.retain(|line| line.tone == corpus::X_TONE);
+        }
         self.voice_lines = corpus::closest(&all, about).into_iter().cloned().collect();
         Ok(self)
     }
@@ -94,9 +129,25 @@ impl Guidance {
     #[must_use]
     pub fn fill(&self, prompt: &str) -> String {
         prompt
+            .replace("{{HIS_REPLIES}}", &self.his_block())
             .replace("{{VOICE}}", self.how_he_writes.trim_end())
             .replace("{{EXEMPLARS}}", self.examples().trim_end())
             .replace("{{LENGTH}}", &self.length)
+    }
+
+    /// His replies word for word, then the card read from them.
+    fn his_block(&self) -> String {
+        if self.his_replies.is_empty() {
+            return String::new();
+        }
+        let mut block =
+            String::from("Write like these. They are his own replies, word for word:\n");
+        for line in &self.his_replies {
+            let _ = writeln!(block, "- {}", line.replace('\n', " / "));
+        }
+        block.push('\n');
+        block.push_str(&his_voice::card(&self.his_replies));
+        block
     }
 
     /// His best posts, then his nearest lines (marked as learned for the cloud guard).

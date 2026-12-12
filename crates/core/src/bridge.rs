@@ -157,6 +157,34 @@ impl BridgeClient {
         scrolls: u8,
         fast_only: bool,
     ) -> Result<Timeline, BridgeError> {
+        let args = json!({ "url": url, "scrolls": scrolls, "fast_only": fast_only });
+        self.read("x_read_timeline", args, read, url, fast_only)
+            .await
+    }
+
+    /// Runs a saved search through Comma's `x_search`, as a read like any other: paced, counted
+    /// and recorded.
+    pub async fn search(
+        &self,
+        read: XRead,
+        query: &str,
+        latest: bool,
+        max: u32,
+    ) -> Result<Timeline, BridgeError> {
+        let mode = if latest { "latest" } else { "top" };
+        let args = json!({ "query": query, "mode": mode, "max": max });
+        self.read("x_search", args, read, &format!("search: {query}"), false)
+            .await
+    }
+
+    async fn read(
+        &self,
+        tool: &str,
+        args: Value,
+        read: XRead,
+        url: &str,
+        fast_only: bool,
+    ) -> Result<Timeline, BridgeError> {
         let _waiting = if read.by_user {
             self.waiting_users.send_modify(|waiting| *waiting += 1);
             Some(WaitingUser(Arc::clone(&self.waiting_users)))
@@ -169,12 +197,7 @@ impl BridgeClient {
                 .await;
             return Err(BridgeError::OverBudget(refusal));
         }
-        let result: Result<Timeline, BridgeError> = self
-            .call(
-                "x_read_timeline",
-                json!({ "url": url, "scrolls": scrolls, "fast_only": fast_only }),
-            )
-            .await;
+        let result: Result<Timeline, BridgeError> = self.call(tool, args).await;
         let (via, posts) = result.as_ref().map_or((None, 0), |timeline| {
             (timeline.via.as_deref(), timeline.posts.len())
         });
@@ -249,7 +272,7 @@ impl BridgeClient {
     /// Runs `tool` in the user's browser and returns its text output as is.
     pub async fn call_text(&self, tool: &str, args: Value) -> Result<String, BridgeError> {
         // Holding the lock across the call queues concurrent X reads behind each other.
-        let mut last_x_read = if tool == "x_read_timeline" {
+        let mut last_x_read = if matches!(tool, "x_read_timeline" | "x_search") {
             let mut last = self.last_x_read.lock().await;
             if let Some(at) = *last {
                 tokio::time::sleep_until(at + X_READ_SPACING).await;

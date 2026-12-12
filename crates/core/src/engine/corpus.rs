@@ -194,8 +194,9 @@ pub fn render(lines: &[&Candidate]) -> String {
         return String::new();
     }
     let mut block = String::from(
-        "More real lines of his, from his own posts and messages (match the rhythm and the word \
-         choice; never copy):\n",
+        "More real lines of his, from his own posts and messages (his X lines show the rhythm; the \
+         others, marked casual or work, show word choice only and are never a template; never \
+         copy):\n",
     );
     for line in lines {
         let text: String = line

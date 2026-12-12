@@ -179,6 +179,13 @@ pub struct ReplySettings {
     /// The post being answered must be younger than this when the reply is sent.
     pub max_age_minutes: i64,
     pub utc_offset_minutes: i32,
+    /// Handles (without `@`, any case) that are never replied to or quoted, whatever finds their
+    /// posts. Setup can add more; these cannot be removed there.
+    pub skip_authors: Vec<String>,
+    /// A post is answered only when it has reached this many views, or its author has
+    /// `min_followers`: a reply under a post nobody sees is seen by nobody.
+    pub min_views: i64,
+    pub min_followers: i64,
 }
 
 impl Default for ReplySettings {
@@ -192,6 +199,9 @@ impl Default for ReplySettings {
             window_end: "24:00".to_owned(),
             max_age_minutes: 30,
             utc_offset_minutes: 330,
+            skip_authors: Vec::new(),
+            min_views: 1_000,
+            min_followers: 5_000,
         }
     }
 }
@@ -855,6 +865,14 @@ pub fn reply_checks(input: &ReplyInput<'_>, settings: &ReplySettings) -> Vec<Che
             Some(true) => format!("readers would call it noise{}", why(&input.verdict.why)),
             None => "the judge did not say whether it is noise".to_owned(),
         },
+    ));
+    checks.push(Check::new(
+        "judge_grounded",
+        input.verdict.unsupported.is_none(),
+        input.verdict.unsupported.as_ref().map_or_else(
+            || "it says nothing the post does not support".to_owned(),
+            |claim| format!("it {claim}, which the post does not show"),
+        ),
     ));
     checks
 }

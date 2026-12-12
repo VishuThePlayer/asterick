@@ -50,6 +50,7 @@ export function summarise(tool: string, args: Args, pageUrl: string): Summary {
     case 'web_search': return make('Searching', 'Searched', quoted(text('query')), 'https://duckduckgo.com');
     case 'linkedin_search': return make('Searching LinkedIn', 'Searched LinkedIn', quoted(text('keywords')), 'https://linkedin.com');
     case 'x_read_timeline': return text('url') ? atPage('Reading X', 'Read X', text('url')) : make('Reading X', 'Read X', 'current page');
+    case 'x_search': return make('Searching X', 'Searched X', quoted(text('query')), 'https://x.com');
     case 'click': return make('Clicking', 'Clicked', text('ref') || 'a point');
     case 'type': return make('Typing', 'Typed', countOf(args.text, 'text'));
     case 'form_input': return make('Typing', 'Typed', countOf(args.value, 'a value'));
@@ -103,6 +104,7 @@ export function outcomeOf(tool: string, args: Args, ok: boolean, text: string): 
     case 'web_search': outcome = countJson(text, 'results', parsed => parsed); break;
     case 'linkedin_search': outcome = countJson(text, 'jobs', parsed => parsed); break;
     case 'x_read_timeline': outcome = countJson(text, 'posts', parsed => (parsed as { posts?: unknown })?.posts); break;
+    case 'x_search': outcome = countJson(text, 'posts', parsed => (parsed as { posts?: unknown })?.posts); break;
     case 'click': outcome = first; break;
     case 'upload_resume': outcome = /^Attached (.+?) \(\d+ KB\)/.exec(first)?.[1]; break;
     case 'click_sequence': {

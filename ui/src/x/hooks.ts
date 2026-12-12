@@ -64,6 +64,10 @@ export function useAuthors() {
   return useQuery({ queryKey: ["authors"], queryFn: api.authors, refetchInterval: 60_000 });
 }
 
+export function useSearches() {
+  return useQuery({ queryKey: ["searches"], queryFn: api.searches, refetchInterval: 60_000 });
+}
+
 export function useMyPosts() {
   return useQuery({ queryKey: ["my-posts"], queryFn: api.myPosts });
 }

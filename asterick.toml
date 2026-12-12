@@ -113,9 +113,13 @@ reply = ["gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:o
 quote = ["gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 # Public posts only: the description of how he writes, built about once a week.
 study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
-# The autopilot's second reader ("check") is not listed here: its built-in route starts with Groq,
-# then OpenRouter, Gemini, Claude (Haiku) and glm, so the model that wrote a reply or post is not
-# the one that checks it. Add a check = [...] line to change it.
+# The second reader ("check"): decides whether a post is worth a reply at all, then fact-checks
+# what was written, whether it fits and whether it invents a scene the post never mentions. It is
+# stronger than the reply writer (Gemini Flash-Lite), and the router never lets it be the model
+# that wrote what it checks, so it moves down the list when the writer is the same model. On
+# 2026-12-12 two replies written by Flash-Lite and passed by Groq's gpt-oss-120b invented an
+# airport and a stay under one-line posts about Hyderabad and Indore.
+check = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:haiku", "glm"]
 # The reviewer, which compares a draft with posts whose outcome is known and, once measured and
 # trusted, chooses which draft goes out. Never glm: a score from a judge nobody measured is not a
 # score. `asterick calibrate --db <copy> --judge <step>` measures one step on its own.
@@ -248,6 +252,35 @@ window_start = "00:00"
 window_end = "23:59"
 utc_offset_minutes = 330
 
+# The search watch: saved X searches, with X's own operators, run on a schedule. Their fresh posts
+# (30 minutes old at most when answered) become reply candidates like a watched account's posts: the
+# same velocity score, the soft per-author penalty and the same checks. Authors found this way are
+# offered as watched accounts in Setup. The saved list is edited on /x/setup; the queries below are
+# only the first list, saved once.
+#
+# backend = "web" runs a search through Comma in the user's own browser session, calling the
+# search endpoint the x.com web app uses (no tab; it counts against the read budget and the 30 s
+# read pacing). It relies on an undocumented endpoint, so it can break when X changes its site, and
+# automated use of a logged-in account carries risk. After two failures in a row the watch uses
+# xAI's X Search tool instead, when XAI_API_KEY is set, and tries the web path again 3 hours later.
+# backend = "xai" runs every search through xAI. It is billed per post fetched ($5 per 1,000), so
+# daily_post_cap holds it: no call is made once 24 hours have fetched that many.
+[x_search]
+enabled = true
+backend = "web"
+every_minutes = 20
+per_call = 40
+daily_post_cap = 1500
+model = "grok-4.7"
+queries = [
+    "local llm min_faves:20 lang:en",
+    "ollama OR llama.cpp OR mlx min_faves:15 lang:en",
+    "claude code min_faves:30 lang:en",
+    "ai agents min_faves:50 lang:en",
+    "rust lang:en min_faves:20",
+    "crypto min_faves:100 lang:en",
+]
+
 [abilities]
 enabled = ["x", "jobs"]
 
@@ -352,6 +385,16 @@ x_max_age_hours = 12
 # Replies cannot be scheduled on X, so the autopilot presses Reply itself, only under a fresh post
 # from a watched account that passes every check, and at a pace that avoids mutes.
 [autopilot.replies]
+# Authors that are never replied to or quoted, whatever finds their posts (watched accounts,
+# searches, the feed, pasted links): their posts never become candidates, and they are never offered
+# as watched accounts. Any case, without the @. Setup adds more; these can only be removed here.
+# The user asked on 2026-12-12 that nothing is ever sent to @ramxcodes.
+skip_authors = ["ramxcodes"]
+# Only posts worth a reply: at least this many views, or an author with at least this many
+# followers (a younger post below both waits for traffic). A cheap model then decides reply or skip
+# from what the post says, and skip is the default with no clear angle; skips are logged with why.
+min_views = 1000
+min_followers = 5000
 enabled = true
 # The user wants as many replies as quality allows (2026-12-12). The checks still drop replies that
 # assert what the post does not show, and an X error or wall pauses the channel on its own.

@@ -8,6 +8,7 @@ import { looksLikeJobPage } from './job-page';
 import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions, pageVideo, pageHasArticle } from './page-scripts-extra';
 import { parseClickSequence, SEQUENCE_BUDGET_MS, sequenceApprovalLabel } from './click-sequence';
 import { fastOnlyFailure, fastPathMiss, readTimelineViaHtml } from './x-html';
+import { SearchFailure, searchViaWeb } from './x-search';
 import { begin, finish, start, waiting, type Refusal } from './activity';
 import { canActOn, hostOf } from './allowed-sites';
 import { isPaused, PAUSED_TEXT, readControl } from './control';
@@ -1004,6 +1005,20 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         result = failure ?? (last
           ? { ok: true, text: JSON.stringify({ ...last, via: 'page', ...(url && fastPathMiss() ? { fast_path_miss: fastPathMiss() } : {}), posts: [...posts.values()].slice(0, wanted ?? undefined) }) }
           : { ok: false, text: 'Nothing could be read from this page.' });
+        break;
+      }
+      case 'x_search': {
+        // Read-only, no tab: one credentialed request to the search endpoint the x.com app itself uses (see x-search.ts).
+        // It takes a turn in the same 30 s queue as every other X read.
+        const query = str('query').trim();
+        if (!query) { result = { ok: false, text: 'x_search needs a query.' }; break; }
+        if (!await xReadTurn(request.id)) { result = { ok: false, text: 'Too many X reads are waiting; try again in a minute.' }; break; }
+        const max = Math.min(200, Math.max(1, Math.floor(num('max') ?? 40)));
+        try {
+          result = { ok: true, text: JSON.stringify(await searchViaWeb(query, a.mode === 'top' ? 'top' : 'latest', max)) };
+        } catch (error) {
+          result = { ok: false, text: error instanceof SearchFailure ? `X search failed: ${error.message}` : `X search failed: ${error instanceof Error ? error.message : String(error)}` };
+        }
         break;
       }
       case 'x_compose': {

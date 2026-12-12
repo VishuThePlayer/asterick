@@ -13,7 +13,7 @@ import { SkeletonList } from "../ui/Skeleton";
 import { Switch } from "../ui/Switch";
 import { useToast } from "../ui/Toast";
 import { Tooltip } from "../ui/Tooltip";
-import { useAuthors, useAutopilot, useMe } from "./hooks";
+import { useAuthors, useAutopilot, useMe, useSearches } from "./hooks";
 import { StepTimeline } from "./StepTimeline";
 import { asQuoted, draftPost, XPostCard } from "./XPostCard";
 
@@ -121,6 +121,7 @@ function channelLimit(channel: AutopilotChannel, data: Autopilot): string {
 function AutopilotTop() {
   const { data, error } = useAutopilot();
   const reading = useAuthors().data;
+  const searches = useSearches().data;
   const feed = useQuery({ queryKey: ["ship-log"], queryFn: api.shipLog, refetchInterval: 60_000 }).data?.feed;
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -133,6 +134,8 @@ function AutopilotTop() {
   const onAct = (action: () => Promise<unknown>) => act.mutate(action);
   const loop = reading?.reply_loop;
   const accounts = reading?.authors.filter((author) => author.status === "active").length ?? 0;
+  const searchCount = searches?.searches.filter((search) => !search.paused).length ?? 0;
+  const by = loop?.fresh_by_source;
   const loopPaused = loop !== undefined && (!loop.on || loop.pause.state !== "running");
   const readingText = !loop
     ? "Reading X"
@@ -142,17 +145,24 @@ function AutopilotTop() {
         ? `Reading X · paused until ${new Date(loop.pause.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
         : loop.pause.state === "until_resumed"
           ? "Reading X · paused: X showed its login page"
-          : `Reading X · ${loop.cadence_minutes} min · ${accounts} accounts`;
+          : `Reading X · ${loop.cadence_minutes} min · ${accounts} accounts${searchCount > 0 ? ` · ${searchCount} searches` : ""}`;
 
   return (
     <div className="ap-bar" role="group" aria-label="Autopilot">
       <ChannelChip channel={data.replies} limit={channelLimit(data.replies, data)} tip={channelTip(data.replies, data)} onAct={onAct} />
       <ChannelChip channel={data.posts} limit={channelLimit(data.posts, data)} tip={channelTip(data.posts, data)} onAct={onAct} />
-      <Tooltip label={loop ? `X is read in a background tab or without one, ${loop.window}. ${loop.reads.total} reads today of ${loop.read_limit}.` : "How often X is read"}>
+      <Tooltip label={loop ? `Watched accounts and saved searches are read, ${loop.window}. ${loop.reads.total} reads today of ${loop.read_limit}, searches included.` : "How often X is read"}>
         <Link className="ap-chip" data-tone={loopPaused ? "attention" : undefined} to="/x/setup#accounts">
           {readingText}
         </Link>
       </Tooltip>
+      {by && (
+        <Tooltip label="Fresh original posts first seen per hour over the last six hours (under 30 minutes old when seen), by where they came from: watched accounts, saved searches, and his home timeline.">
+          <Link className="ap-chip" to="/x/setup#accounts">
+            Fresh/h · watched {by.watched.toFixed(1)} · search {by.search.toFixed(1)} · feed {by.feed.toFixed(1)}
+          </Link>
+        </Tooltip>
+      )}
       {data.low_reach.read > 0 && (
         <Tooltip label="Autopilot replies that had under 5 views an hour after they went out, of those read then (last 14 days). If it passes 40% over 20 replies, pause replies.">
           <span className="ap-chip" data-tone={data.low_reach.read >= 20 && data.low_reach.low / data.low_reach.read > 0.4 ? "attention" : undefined}>
