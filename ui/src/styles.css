@@ -34,6 +34,11 @@
 
   --ease: cubic-bezier(0.165, 0.84, 0.44, 1);
   --dur-fast: 120ms; --dur-panel: 180ms; --dur-dialog: 240ms; --dur-live: 1.6s;
+  /* Motion for things that enter, leave or change size: the values transitions.dev (MIT) uses, so cards, menus and
+     the sliding pill move alike. Enter is slower than exit; one ease-out curve for all of it. ui/motion.ts mirrors them. */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-micro: 80ms; --dur-exit: 150ms; --dur-enter: 250ms; --dur-resize: 300ms; --dur-toast: 350ms; --dur-stagger: 40ms;
+  --move-micro: 4px; --move-base: 8px; --scale-enter: 0.97;
 
   --col: 45rem; --col-wide: 70rem; --sidebar: 16.5rem; --panel: 27.5rem;
   color-scheme: light;

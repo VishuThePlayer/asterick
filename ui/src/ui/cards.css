@@ -1,0 +1,55 @@
+/* Approval card: one proposal and its decision. A rail on the left says whether it only waits for a yes. */
+.approval { position: relative; display: grid; gap: var(--s-3); padding: var(--s-4) var(--s-4) var(--s-3) calc(var(--s-4) + 3px); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); transition: border-color var(--dur-exit) var(--ease-out), box-shadow var(--dur-exit) var(--ease-out); }
+.approval::before { content: ""; position: absolute; inset: -1px auto -1px -1px; width: 4px; border-radius: var(--r-md) 0 0 var(--r-md); background: var(--line); }
+.approval[data-tone="ready"]::before { background: var(--accent); }
+.approval[data-tone="attention"]::before { background: var(--attention); }
+.approval:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.approval-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); min-width: 0; }
+.approval-eyebrow { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2); margin-right: auto; color: var(--text-2); }
+.approval-eyebrow strong { color: var(--text); font-weight: 600; }
+.approval-subject { min-width: 0; padding-left: var(--s-3); border-left: 2px solid var(--line); color: var(--text-2); font: var(--t-caption); }
+.approval-subject p { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-subject .mono { display: block; margin-bottom: 2px; }
+.approval-proposal { min-width: 0; font: 400 16px/23px var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); color: var(--text-2); font: var(--t-caption); }
+.approval-evidence > span { display: inline-flex; align-items: center; gap: var(--s-1); }
+.approval-evidence svg { width: 14px; height: 14px; color: var(--accent); }
+.approval-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); padding-top: var(--s-3); border-top: 1px solid var(--line); }
+.approval-actions > .approval-spacer { flex: 1; }
+.approval-actions kbd { margin-left: 6px; border-color: currentColor; color: inherit; opacity: 0.7; }
+.approval-footer { display: grid; gap: var(--s-2); font: var(--t-caption); }
+.approval-reasons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); width: 100%; }
+.approval-reasons > .mono { margin-right: var(--s-1); }
+
+/* Agent card: a worker, its mode and its count for the day. */
+.agent { display: grid; gap: var(--s-2); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.agent[data-alert] { border-color: var(--attention); }
+.agent-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-3); }
+.agent-name { display: inline-flex; align-items: center; gap: var(--s-2); min-width: 0; font: var(--t-ui); }
+.agent-name strong { font-weight: 600; }
+.agent-state { color: var(--text-2); }
+.agent-body { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-4); color: var(--text-2); font: var(--t-caption); }
+.agent-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); min-width: 0; }
+.agent-facts strong { color: var(--text); font-weight: 500; }
+.agent-alert { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); background: var(--attention-soft); color: var(--attention); font: var(--t-caption); }
+.agent-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); background: var(--bg); font: var(--t-caption); }
+.agent-confirm > span { flex: 1 1 16rem; min-width: 0; color: var(--text-2); }
+
+.cap-meter { display: inline-flex; align-items: center; gap: var(--s-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cap-meter-text strong { color: var(--text); font: 600 15px/20px var(--sans); }
+.cap-ticks { display: inline-flex; gap: 2px; }
+.cap-ticks i { width: 6px; height: 14px; border-radius: 2px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); transition: background-color var(--dur-enter) var(--ease-out); }
+.cap-ticks i[data-on] { background: var(--accent); box-shadow: none; }
+.cap-ticks[data-full] i[data-on] { background: var(--attention); }
+
+/* Mode switch: the pill slides under the mode in force. */
+.mode-switch { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); }
+.mode-switch[aria-busy] { opacity: 0.7; }
+.mode-switch button { position: relative; height: 26px; min-width: 3.5rem; padding: 0 var(--s-3); border: 0; border-radius: var(--r-xs); background: none; color: var(--text-2); font: var(--t-caption); font-weight: 500; transition: color var(--dur-exit) var(--ease-out); }
+.mode-switch button:hover { color: var(--text); }
+.mode-switch button[aria-disabled] { color: var(--text-3); cursor: default; }
+.mode-switch button[aria-checked="true"] { color: var(--text); }
+.mode-pill { position: absolute; inset: 0; border-radius: var(--r-xs); background: var(--bg); box-shadow: 0 0 0 0.5px var(--line), 0 1px 2px rgb(0 0 0 / 0.06); }
+.mode-switch button[data-tone="accent"][aria-checked="true"] { color: var(--on-solid); }
+.mode-switch button[data-tone="accent"] .mode-pill { background: var(--accent); box-shadow: none; }
+.mode-label { position: relative; }
