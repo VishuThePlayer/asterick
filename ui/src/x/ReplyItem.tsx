@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Send, X } from "lucide-react";
-import { useId, useState } from "react";
+import { Send, X } from "lucide-react";
+import { useState } from "react";
 
 import { api, type FreshPost, type ReplyOption, type TaskState, type XAuthor } from "../api";
 import { count } from "../format";
+import { DecisionRow } from "../kit/affect/DecisionInbox";
 import { isOpen } from "../shell/tasks";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
-import { Fold } from "../ui/Fold";
 import { IconButton } from "../ui/IconButton";
 import { useToast } from "../ui/Toast";
 import { DraftEditor } from "./DraftEditor";
@@ -75,7 +75,6 @@ export function useReplyItem(post: FreshPost) {
  */
 export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: XAuthor; now: number; onDismiss: (post: FreshPost) => void }) {
   const { send, write, quote } = useReplyItem(post);
-  const body = useId();
   const late = isLate(post, now);
   const label = tier(post.followers);
   const writing = write.isPending || (post.suggest !== null && isOpen(post.suggest));
@@ -84,6 +83,7 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
   const notes = post.suggest?.state === "done" ? post.suggest.result?.notes : undefined;
   const needsHim = post.reply !== null || writing || quoting || failure !== undefined;
   const [chosen, setChosen] = useState<boolean | null>(null);
+  const [dismissed, setDismissed] = useState(false);
   const open = chosen ?? needsHim;
   const facts = [
     label,
@@ -92,16 +92,22 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
   ].filter(Boolean);
 
   return (
-    <li className={cx("fresh-row", late && "late")} data-open={open || undefined}>
-      <div className="fresh-line">
-        <button type="button" className="fresh-hit" aria-expanded={open} aria-controls={body} onClick={() => setChosen(!open)}>
-          <ChevronRight aria-hidden="true" />
+    <DecisionRow
+      className={cx("fresh-row", late && "late")}
+      open={open}
+      onOpenChange={setChosen}
+      answered={dismissed ? "Dismissed" : undefined}
+      onGone={() => onDismiss(post)}
+      title={
+        <>
           <span className="fresh-who">@{post.handle}</span>
           <span className="fresh-text truncate">{post.text || "(media only)"}</span>
-        </button>
-        <span className="fresh-end">
+        </>
+      }
+      end={
+        <>
           <span className="fresh-actions-quiet">
-            <IconButton size="sm" icon={X} label="Dismiss" onClick={() => onDismiss(post)} />
+            <IconButton size="sm" icon={X} label="Dismiss" onClick={() => setDismissed(true)} />
           </span>
           <span
             className={cx("fresh-left", (late || isClosing(post, now)) && "attention-text")}
@@ -125,10 +131,9 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
               Write options
             </Button>
           )}
-        </span>
-      </div>
-
-      <Fold open={open} id={body}>
+        </>
+      }
+    >
         <div className="fresh-body">
           {post.card && <XPostCard post={post.card} thread={post.options.length > 0} />}
           {post.options.length > 0 && (
@@ -167,8 +172,7 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
           <Work trace={`reply:${post.id}`} />
           <ReplyStatus post={post} />
         </div>
-      </Fold>
-    </li>
+    </DecisionRow>
   );
 }
 

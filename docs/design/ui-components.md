@@ -81,6 +81,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** Ctrl+Enter, E, R; the choice of draft; Write again; Dismiss with a reason; Details with the steps; "Already replied from X?"; the amber time left with its tooltip.
 - **Changed place.** Edit, Write again and Dismiss were icons that appeared on hover; Dismiss is now a visible button beside Send and the other two sit under the words. Editing no longer has Done and Cancel: the words are simply edited, and one tool goes back to the draft as written.
 
+## 5. Fresh-post row
+
+- **Job.** A fresh post with no reply ready: decide in one line whether to have options written, look closer, or dismiss it.
+- **Seen first.** Who, then what they said, on one 44 px line; at its end the time left and the one button ("Write options", or "3 options" once written).
+- **Space.** Rows under hairlines, no card. The title takes the room that is left and truncates; the end of the row keeps its width, so the time and the button line up down the list. A layout bug went with the rebuild: rows ran 62 px past the column because the list's grid let a long post set its width. Opened, the body is indented 22 px under the name and capped at 42 rem.
+- **Colour.** Name in `--text` 500, the post in `--text-2`, the time in `--text-2` tabular (amber in the last ten minutes, and the whole line fades to 70% once the post is over an hour old). The button is the secondary one: nothing here is the primary action of the view.
+- **States.** Folded and open (it opens by itself while a task runs, when one failed, and while a reply is looked for on X). Hover or focus: the row's title gets the hover ground and Dismiss appears before the time. Writing: the button spins and the row opens. Dismissed: the end of the row becomes "Dismissed" with a tick for 1.1 s, then the row folds away in 460 ms and only then leaves the data, so the list closes over it without a jump.
+- **Motion.** Body: grid rows 0fr to 1fr in 420 ms with the content fading in after 80 ms. Row leaving: 460 ms. Chevron turns in 250 ms. All off under reduced motion (the row then leaves as soon as the confirmation has stood).
+- **Library.** `kit/affect/DecisionInbox.tsx` + `decision-inbox.css`: affectUI's Decision Inbox (MIT). Its white card and its fixed pair of answers are gone; the row mechanics are its own.
+- **Kept.** Everything in the opened row (the post as on X, the options with Edit and Send, Write again, Draft a quote, what the writer saw in the pictures, the steps, "Already replied from X?"), Dismiss on hover or focus, the tooltips on the time.
+
 <!-- today: entries 4 to 7 go above this line -->
 
 ---

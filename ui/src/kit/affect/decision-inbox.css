@@ -1,0 +1,33 @@
+/* affectUI's Decision Inbox (MIT), re-inked: every open decision is a row under a hairline; an answered row
+   confirms briefly, then folds away. No card around the rows: on our pages a group is a hairline, not a box. */
+.decisions { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.decision { display: grid; grid-template-rows: 1fr; grid-template-columns: minmax(0, 1fr); border-bottom: 1px solid var(--line); transition: grid-template-rows 460ms var(--ease-out), opacity 300ms ease, border-color 300ms ease; }
+.decision[data-gone] { grid-template-rows: 0fr; opacity: 0; border-bottom-color: transparent; }
+.decision-inner { min-height: 0; overflow: hidden; }
+.decision:not([data-gone]) > .decision-inner { overflow: visible; }
+.decision[data-answered] > .decision-inner { overflow: hidden; }
+
+/* The row itself: a folded title that opens the body, then what stands at its end */
+.decision-line { display: flex; align-items: center; gap: var(--s-3); min-height: 44px; }
+.decision-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s-2); height: 44px; margin: 0 0 0 calc(-1 * var(--s-2)); padding: 0 var(--s-2); border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-ui); text-align: left; cursor: pointer; transition: background-color 160ms ease, color 160ms ease; }
+.decision-title:hover { background: var(--hover); color: var(--text); }
+.decision-title:focus-visible { outline-offset: -2px; }
+.decision-title > svg { flex: none; width: 14px; height: 14px; color: var(--text-3); transition: rotate var(--dur-enter) var(--ease-out); }
+.decision-title[aria-expanded="true"] > svg { rotate: 90deg; }
+.decision-end { display: inline-flex; align-items: center; gap: var(--s-2); flex: none; }
+
+/* The body grows from 0fr to 1fr; room around it so the clipping never cuts a focus ring */
+.decision-body { display: grid; grid-template-rows: 0fr; grid-template-columns: minmax(0, 1fr); transition: grid-template-rows 420ms var(--ease-out); }
+.decision-body[data-open] { grid-template-rows: 1fr; }
+.decision-body-inner { min-height: 0; overflow: hidden; margin: 0 -4px; padding: 0 4px; opacity: 0; transition: opacity var(--dur-exit) var(--ease-out); }
+.decision-body[data-open] > .decision-body-inner { opacity: 1; transition: opacity var(--dur-enter) var(--ease-out) 80ms; }
+
+/* Answered: the confirmation that stands for a moment before the row folds away */
+.decision-done { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 4px 10px 4px 8px; border-radius: var(--r-sm); background: var(--hover); color: var(--text); font: var(--t-caption); font-weight: 500; animation: decision-in 360ms var(--ease-out); }
+.decision-done svg { width: 14px; height: 14px; color: var(--text-2); }
+
+@keyframes decision-in { from { opacity: 0; transform: translateY(3px); } }
+@media (prefers-reduced-motion: reduce) {
+  .decision, .decision-body, .decision-body-inner { transition: none; }
+  .decision-done { animation: none; }
+}

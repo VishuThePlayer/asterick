@@ -6,6 +6,7 @@ import { api } from "../../api";
 import { EmptyState } from "../../ui/EmptyState";
 import { cardItem } from "../../ui/motion";
 import { SkeletonList } from "../../ui/Skeleton";
+import { DecisionList } from "../../kit/affect/DecisionInbox";
 import { ChannelCard } from "../ChannelCard";
 import { byPriority } from "../fresh";
 import { useAutopilot, useFreshPosts, useMe, useNow } from "../hooks";
@@ -96,11 +97,11 @@ export function RepliesSection() {
             Other fresh posts
             <span className="x-sub-note">no reply is ready for these</span>
           </h3>
-          <ul className="fresh-list">
+          <DecisionList label="Fresh posts with no reply ready">
             {others.map((post) => (
               <ReplyItem key={post.id} post={post} me={me} now={now} onDismiss={triage.dismiss} />
             ))}
-          </ul>
+          </DecisionList>
         </div>
       )}
 

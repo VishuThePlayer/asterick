@@ -314,18 +314,11 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .sg-grid > li { min-width: 0; }
 .x-sub .reply-form { max-width: var(--col); }
 .bip-story-title { font: 500 17px/24px var(--serif); }
-.fresh-list { display: grid; margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
-.fresh-row { border-top: 1px solid var(--line); }
-.fresh-line { display: flex; align-items: center; gap: var(--s-3); min-height: 44px; }
-.fresh-hit { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s-2); height: 44px; padding: 0; border: 0; border-radius: var(--r-xs); background: none; text-align: left; font: var(--t-ui); color: var(--text-2); }
-.fresh-hit > svg { flex: none; width: 14px; height: 14px; color: var(--text-3); transition: rotate var(--dur-enter) var(--ease-out); }
-.fresh-hit[aria-expanded="true"] > svg { rotate: 90deg; }
+/* The other fresh posts are kit/affect/DecisionInbox rows; these are only what stands inside a row. */
 .fresh-who { flex: none; color: var(--text); font-weight: 500; }
-.fresh-hit:hover .fresh-text { color: var(--text); }
-.fresh-text { transition: color var(--dur-fast); }
-.fresh-row.late .fresh-hit { opacity: 0.6; }
-.fresh-end { display: inline-flex; align-items: center; gap: var(--s-2); flex: none; }
-.fresh-left { min-width: 5.5rem; text-align: right; justify-content: flex-end; color: var(--text-3); font: var(--t-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fresh-text { min-width: 0; }
+.fresh-row.late .decision-title { opacity: 0.7; }
+.fresh-left { min-width: 4.5rem; text-align: right; justify-content: flex-end; color: var(--text-2); font: var(--t-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fresh-actions-quiet { opacity: 0; transition: opacity var(--dur-fast); }
 .fresh-row:hover .fresh-actions-quiet, .fresh-row:focus-within .fresh-actions-quiet { opacity: 1; }
 @media (hover: none) { .fresh-actions-quiet { opacity: 1; } }
@@ -337,7 +330,7 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .pick button { height: 24px; padding: 0 var(--s-2); border: 0; border-radius: var(--r-xs); background: none; color: var(--text-3); font: var(--t-caption); }
 .pick button:hover { color: var(--text); }
 .pick button[aria-checked="true"] { background: var(--hover); color: var(--text); }
-@media (max-width: 639px) { .fresh-left { min-width: 0; } .fresh-line { flex-wrap: wrap; padding-bottom: var(--s-2); } .fresh-hit { flex-basis: 100%; } .fresh-end { margin-left: auto; } }
+@media (max-width: 639px) { .fresh-left { min-width: 0; } .fresh-row .decision-line { flex-wrap: wrap; padding-bottom: var(--s-2); } .fresh-row .decision-title { flex-basis: 100%; } .fresh-row .decision-end { margin-left: auto; } }
 
 /* Posts: jump links as plain words, scheduled posts, and the log as lines that open. */
 .jump-nav { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin-bottom: calc(-1 * var(--s-5)); }
