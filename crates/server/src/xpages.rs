@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use asterick_core::autopilot::{self, Press, gate, posts};
 use asterick_core::engine::reply::status_id as x_status_id;
 use asterick_core::store::{
-    Draft, DraftAuto, DraftId, LogRow, PostSummary, StoredStep, XAuthor, XPost,
+    Analytics, Draft, DraftAuto, DraftId, LogRow, PostSummary, StoredStep, XAuthor, XPost,
 };
 use asterick_core::tasks::handlers;
 use axum::extract::{Path, Query, State};
@@ -32,6 +32,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/x/me", get(me))
         .route("/api/drafts", get(list_drafts))
         .route("/api/me/posts", get(my_posts))
+        .route("/api/me/analytics", get(analytics))
         .route("/api/drafts/{id}/schedule", post(schedule_now))
         .route("/api/drafts/{id}/post", post(post_now))
         .route("/api/drafts/{id}/hold", post(hold))
@@ -385,6 +386,20 @@ struct OwnPost {
     #[serde(flatten)]
     post: PostSummary,
     card: Option<XPost>,
+    /// Views by 2 h and by 24 h after it went out.
+    views_at_2h: Option<i64>,
+    views_at_24h: Option<i64>,
+}
+
+async fn analytics(State(state): State<AppState>) -> Result<Json<Analytics>, ApiError> {
+    let offset = autopilot::published_settings().posts.utc_offset_minutes;
+    Ok(Json(
+        state
+            .agent
+            .store
+            .own_analytics(state.handle.clone(), offset)
+            .await?,
+    ))
 }
 
 async fn my_posts(State(state): State<AppState>) -> Result<Json<Vec<OwnPost>>, ApiError> {
@@ -392,15 +407,20 @@ async fn my_posts(State(state): State<AppState>) -> Result<Json<Vec<OwnPost>>, A
     let posts = store
         .own_posts(state.handle.clone(), OWN_POSTS_LIMIT)
         .await?;
-    let mut cards = store
-        .x_cards(posts.iter().map(|post| post.id.clone()).collect())
-        .await?;
+    let ids: Vec<String> = posts.iter().map(|post| post.id.clone()).collect();
+    let mut cards = store.x_cards(ids.clone()).await?;
+    let ages = store.views_at_ages(ids).await?;
     Ok(Json(
         posts
             .into_iter()
-            .map(|post| OwnPost {
-                card: cards.remove(&post.id),
-                post,
+            .map(|post| {
+                let (early, day) = ages.get(&post.id).copied().unwrap_or_default();
+                OwnPost {
+                    card: cards.remove(&post.id),
+                    views_at_2h: early,
+                    views_at_24h: day,
+                    post,
+                }
             })
             .collect(),
     ))

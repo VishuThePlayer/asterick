@@ -7,7 +7,7 @@ import { JUMPS } from "./places";
 /** How long G waits for the second key. */
 const CHORD_MS = 1200;
 
-export const isTyping = (target: EventTarget | null) =>
+const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
 /** `?` opens the shortcut sheet; G then X, J or I jumps to a workspace or the inbox. */

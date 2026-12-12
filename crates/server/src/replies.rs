@@ -154,10 +154,21 @@ async fn resume_loop(State(state): State<AppState>) -> Result<StatusCode, ApiErr
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The fresh posts. A post shown with pictures nobody has read yet gets them read by the vision
+/// route once, in the background, so its card can say what they show.
 async fn fresh_posts(State(state): State<AppState>) -> Result<Json<Vec<FreshPost>>, ApiError> {
-    Ok(Json(
-        state.agent.store.fresh_posts(state.handle.clone()).await?,
-    ))
+    let store = &state.agent.store;
+    let posts = store.fresh_posts(state.handle.clone()).await?;
+    for post in &posts {
+        let unread = post
+            .pictures
+            .iter()
+            .any(|picture| picture.description.is_none());
+        if unread && post.describe.is_none() {
+            store.enqueue(handlers::describe_task(&post.id)).await?;
+        }
+    }
+    Ok(Json(posts))
 }
 
 /// The handle of a candidate that is still in the list, or the reason it is not.

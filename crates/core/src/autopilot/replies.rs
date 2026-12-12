@@ -611,6 +611,8 @@ mod tests {
             card: None,
             options: Vec::new(),
             held: None,
+            pictures: Vec::new(),
+            describe: None,
         }
     }
 

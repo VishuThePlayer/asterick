@@ -1,4 +1,4 @@
-import { Activity, AtSign, Briefcase, ClipboardList, FilePen, FolderGit2, Library, ListChecks, MessageSquarePlus, Play, Settings, SlidersHorizontal, User, type LucideIcon } from "lucide-react";
+import { Activity, AtSign, BarChart3, Briefcase, ClipboardList, FolderGit2, Library, ListChecks, MessageSquarePlus, Play, Settings, SlidersHorizontal, User, type LucideIcon } from "lucide-react";
 
 export type Place = { path: string; label: string; icon: LucideIcon; keys?: string };
 
@@ -6,9 +6,9 @@ export type Place = { path: string; label: string; icon: LucideIcon; keys?: stri
 export const JUMPS: Record<string, string> = { x: "/x", j: "/jobs", i: "/jobs" };
 
 const X_TABS: Place[] = [
-  { path: "/x", label: "X Manager: Replies", icon: AtSign, keys: "G X" },
-  { path: "/x/drafts", label: "X Manager: Drafts", icon: FilePen },
-  { path: "/x/activity", label: "X Manager: Activity", icon: Activity },
+  { path: "/x", label: "X Manager: Suggestions", icon: AtSign, keys: "G X" },
+  { path: "/x/automation", label: "X Manager: Automation", icon: Activity },
+  { path: "/x/posts", label: "X Manager: Your posts", icon: BarChart3 },
   { path: "/x/setup", label: "X Manager: Setup", icon: SlidersHorizontal },
 ];
 

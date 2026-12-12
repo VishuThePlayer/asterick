@@ -14,6 +14,7 @@ use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::engine::pipeline::{self, PipelineError};
 use crate::engine::reflect;
 use crate::engine::reply::{self, ReplyError};
+use crate::engine::seen;
 use crate::engine::write::WriteError;
 use crate::model::{CompleteError, Labelled, Lane, ModelClient, ModelError, Purpose};
 use crate::skills::SkillLibrary;
@@ -37,6 +38,7 @@ pub const REFRESH_OWN: &str = "x.refresh_own";
 pub const PUBLISH: &str = "draft.publish";
 pub const SEND: &str = "reply.send";
 pub const PRESS: &str = "draft.press";
+pub const DESCRIBE: &str = "x.describe";
 
 /// Comma says this when it is spacing X reads out; a moment later it works.
 const TOO_MANY_READS: &str = "Too many X reads";
@@ -143,6 +145,20 @@ pub fn send_task(post_id: &str, text: &str, suggestion_id: Option<i64>) -> NewTa
         .deduped_on(format!("send:{post_id}"))
 }
 
+/// Has the vision model read a fresh post's pictures, so the card can say what they show.
+#[must_use]
+pub fn describe_task(post_id: &str) -> NewTask {
+    NewTask::new(
+        DESCRIBE,
+        "Reading a post's pictures",
+        Lane::Background,
+        Pool::Background,
+    )
+    .payload(json!({ "post_id": post_id }))
+    .owned_by(format!("candidate:{post_id}"))
+    .deduped_on(format!("describe:{post_id}"))
+}
+
 /// Schedule now or Post now on a draft.
 #[must_use]
 pub fn press_task(draft: DraftId, text: Option<&str>, press: Press) -> NewTask {
@@ -217,6 +233,7 @@ pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
         }),
         Arc::new(SendNow(env.clone())),
         Arc::new(PressNow(env.clone())),
+        Arc::new(Describe(env.clone())),
     ]
 }
 
@@ -537,6 +554,35 @@ impl<C: Composer> Handler for Compose<C> {
             published,
             attempt: self.store.reply_attempt(post_id).await?,
         })
+    }
+}
+
+/// Reads a fresh post's pictures with the vision route; the notes are what the card shows and
+/// what the reply writer is told later, so nothing is described twice.
+struct Describe(Env);
+
+#[async_trait]
+impl Handler for Describe {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: DESCRIBE,
+            requeue: true,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let PostPayload { post_id } = ctx.payload()?;
+        let env = &self.0;
+        let Some(post) = env.store.candidate_post(post_id.clone()).await? else {
+            return Done::of(&Value::Null);
+        };
+        let model = Labelled::new(&*env.model, ctx.task().lane, "Reading a post's pictures")
+            .task(Purpose::Vision);
+        ctx.progress("Describing the pictures").await;
+        let work = seen::look(&model, &env.http, &env.store, &post);
+        let seen = trace::scope(&env.store, format!("reply:{post_id}"), work).await;
+        Done::of(&seen.notes)
     }
 }
 

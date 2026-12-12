@@ -1,7 +1,6 @@
-import { CheckCheck, Inbox, MessageSquareReply, Play } from "lucide-react";
+import { CheckCheck, Inbox, Play } from "lucide-react";
 import { Navigate, NavLink, Outlet, Route, Routes } from "react-router";
 
-import { ScrollPage } from "../components/ScrollPage";
 import { useServerEvents } from "../shell/serverEvents";
 import { Badge } from "../ui/Badge";
 import { ContextPanelHost, ContextPanelProvider } from "../ui/ContextPanel";
@@ -10,22 +9,21 @@ import { isApproval, isLive, usePending, useRuns } from "../jobs/hooks";
 import "../jobs/jobs.css";
 import { QueuePage } from "../jobs/QueuePage";
 import { RunsPage } from "../jobs/RunsPage";
-import { FreshPosts } from "../x/FreshPosts";
 import { useReviewCount } from "../x/hooks";
+import { Suggestions } from "../x/Suggestions";
 import { useCheckOnFocus } from "../x/useCheckOnFocus";
 import { usePostedToast } from "../x/usePostedToast";
 import { useReplyPostedToast } from "../x/useReplyPostedToast";
 import "../x/x.css";
 import "./phone.css";
-import { XQueue } from "../x/XQueue";
 
-/** What a paired phone gets: the X queue, fresh posts, job approvals and the runs, on the pages the laptop has. */
+/** What a paired phone gets: X Suggestions, job approvals and the runs, on the pages the laptop has. */
 export function PhoneApp() {
   return (
     <Routes>
       <Route element={<PhoneShell />}>
-        <Route index element={<XQueue />} />
-        <Route path="fresh" element={<ScrollPage><FreshPosts /></ScrollPage>} />
+        <Route index element={<Suggestions />} />
+        <Route path="fresh" element={<Navigate to="/" replace />} />
         <Route path="approvals" element={<QueuePage />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
@@ -44,8 +42,7 @@ function PhoneShell() {
   const live = (useRuns().data ?? []).filter(isLive).length;
 
   const tabs = [
-    { to: "/", label: "Queue", icon: Inbox, count: waiting, end: true },
-    { to: "/fresh", label: "Fresh posts", icon: MessageSquareReply, count: 0, end: false },
+    { to: "/", label: "Suggestions", icon: Inbox, count: waiting, end: true },
     { to: "/approvals", label: "Approvals", icon: CheckCheck, count: approvals, end: false },
     { to: "/runs", label: "Runs", icon: Play, count: live, end: false },
   ];

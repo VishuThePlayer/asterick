@@ -45,11 +45,11 @@ export function useTasksRunning(kinds: string[]): boolean {
 /** The screen a task's work shows up on, when it has one. */
 export function ownerPath(task: Pick<TaskNotice, "kind" | "owner">): string | null {
   if (task.kind.startsWith("reply.")) return "/x";
-  if (task.kind.startsWith("engine.") || task.kind === "draft.publish") return "/x/drafts";
-  if (task.kind === "x.refresh_own") return "/x/activity";
+  if (task.kind.startsWith("engine.") || task.kind.startsWith("draft.")) return "/x";
+  if (task.kind === "x.refresh_own") return "/x/posts";
   if (task.kind === "learning.sync") return "/x/setup";
   return null;
 }
 
 /** Kinds whose work has already started on X and cannot be dropped. */
-export const NOT_CANCELLABLE = ["reply.compose", "draft.publish"];
+export const NOT_CANCELLABLE = ["reply.compose", "reply.send", "draft.publish", "draft.press"];

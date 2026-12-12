@@ -201,6 +201,58 @@ pub struct FreshPost {
     pub options: Vec<ReplyOption>,
     /// Why the autopilot did not send a reply, when it looked and held back.
     pub held: Option<Held>,
+    /// The post's pictures with what the vision model read in each, when it has.
+    pub pictures: Vec<Picture>,
+    /// The newest request to have its pictures read, so a post is only queued once.
+    pub describe: Option<Task>,
+}
+
+/// One picture of a post and what the vision model said it shows.
+#[derive(Debug, Clone, Serialize)]
+pub struct Picture {
+    pub url: String,
+    /// A video's or GIF's first frame rather than a photo.
+    pub frame: bool,
+    pub description: Option<String>,
+    /// Which model read it: "Gemini · gemini-3.5-flash-lite", or "vision" for older notes.
+    pub by: Option<String>,
+}
+
+/// The post's own pictures and its quote's, matched to their notes by the address without its size
+/// options (how `image_notes` keys them).
+fn pictures(
+    conn: &Connection,
+    images: &str,
+    quoted: &str,
+    media_type: Option<&str>,
+) -> rusqlite::Result<Vec<Picture>> {
+    let frame = matches!(media_type, Some("video" | "gif"));
+    // As many as the vision step reads: three of the post's own, one of its quote's.
+    let own = super::xlab::urls(images)
+        .into_iter()
+        .take(3)
+        .map(|url| (url, frame));
+    let quote = super::xlab::urls(quoted)
+        .into_iter()
+        .take(1)
+        .map(|url| (url, false));
+    let mut statement =
+        conn.prepare_cached("SELECT description, model FROM image_notes WHERE url = ?1")?;
+    let mut found = Vec::new();
+    for (url, frame) in own.chain(quote) {
+        let key = url.split('?').next().unwrap_or(&url).to_owned();
+        let note: Option<(String, String)> = statement
+            .query_row([key], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let (description, by) = note.unzip();
+        found.push(Picture {
+            url,
+            frame,
+            description,
+            by,
+        });
+    }
+    Ok(found)
 }
 
 /// One reply option kept for a post.
@@ -721,7 +773,8 @@ impl Store {
                 .prepare_cached(
                     "SELECT p.id, p.handle, p.text, p.created_at, c.expires_at, c.views,
                             c.replies, c.followers, c.state = 'suggested',
-                            p.images, p.quoted_id, p.quoted_handle, p.quoted_text
+                            p.images, p.quoted_id, p.quoted_handle, p.quoted_text,
+                            p.quoted_images, p.media_type
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
                      WHERE c.state IN ('open', 'suggested')
                        AND (c.expires_at > ?1 OR EXISTS (SELECT 1 FROM post_attempts a
@@ -745,6 +798,13 @@ impl Store {
                     let id: String = row.get(0)?;
                     let owner = format!("candidate:{id}");
                     Ok(FreshPost {
+                        describe: latest_task(conn, &owner, "x.describe")?,
+                        pictures: pictures(
+                            conn,
+                            &row.get::<_, String>(9)?,
+                            &row.get::<_, String>(13)?,
+                            row.get::<_, Option<String>>(14)?.as_deref(),
+                        )?,
                         suggest: latest_task(conn, &owner, "reply.suggest")?,
                         quote: latest_task(conn, &owner, "reply.quote")?,
                         reply: attempts::reply_attempt(conn, &id)?,
@@ -1410,6 +1470,55 @@ mod tests {
             .await
             .unwrap();
         assert!(store.fresh_posts(me()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_fresh_post_carries_its_card_its_pictures_notes_and_the_read_that_found_it() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        let mut post = article("x1", "xenovacom", 5, 10, 0);
+        post["images"] = serde_json::json!([
+            "https://pbs.twimg.com/media/A?format=jpg&name=large",
+            "https://pbs.twimg.com/media/B?format=jpg&name=large",
+        ]);
+        post["author"] = "Xenova".into();
+        store
+            .record_author_page(
+                "xenovacom".into(),
+                page("https://x.com/xenovacom", Some(5_000), vec![post]),
+                me(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
+        // Notes are kept under the address without its size options.
+        store
+            .save_image_note(
+                "https://pbs.twimg.com/media/A".into(),
+                "A chart.".into(),
+                "Gemini · gemini-3.5-flash-lite".into(),
+            )
+            .await
+            .unwrap();
+        let fresh = store.fresh_posts(me()).await.unwrap();
+        let found = &fresh[0];
+        assert_eq!(found.pictures.len(), 2);
+        assert_eq!(found.pictures[0].description.as_deref(), Some("A chart."));
+        assert_eq!(
+            found.pictures[0].by.as_deref(),
+            Some("Gemini · gemini-3.5-flash-lite")
+        );
+        assert!(found.pictures[1].description.is_none());
+        let card = found.card.as_ref().unwrap();
+        assert_eq!(card.author.name.as_deref(), Some("Xenova"));
+        assert_eq!(card.media.len(), 2);
+        assert_eq!(
+            card.media[0].url,
+            "https://pbs.twimg.com/media/A?format=jpg&name=large"
+        );
+        let steps = store.steps_of(vec!["reply:x1".into()]).await.unwrap();
+        assert_eq!(steps[0].kind, "read");
+        assert!(steps[0].summary.starts_with("@xenovacom's profile"));
     }
 
     #[tokio::test]

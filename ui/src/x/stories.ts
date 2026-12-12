@@ -22,9 +22,9 @@ function groupByStory(drafts: Draft[]): StoryGroup[] {
   return [...groups.values()].map((group) => ({ ...group, drafts: group.drafts.sort(byScore) }));
 }
 
-export const newestAt = (group: StoryGroup) => Math.max(...group.drafts.map((draft) => Date.parse(draft.created_at)));
+const newestAt = (group: StoryGroup) => Math.max(...group.drafts.map((draft) => Date.parse(draft.created_at)));
 
-export const bestScore = (drafts: Draft[]) => drafts.find((draft) => draft.score != null)?.score ?? null;
+const bestScore = (drafts: Draft[]) => drafts.find((draft) => draft.score != null)?.score ?? null;
 
 /** A draft sent to X, with the other versions of its story that wait behind it. */
 export type OnX = { draft: Draft; others: Draft[] };
