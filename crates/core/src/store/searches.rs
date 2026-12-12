@@ -30,6 +30,8 @@ pub struct Search {
     pub runs: i64,
     pub posts_found: i64,
     pub candidates_made: i64,
+    /// The autopilot may send under this search's posts on its own, or only draft them.
+    pub auto_reply: bool,
 }
 
 /// What one run of a search led to.
@@ -56,11 +58,12 @@ fn search_from(row: &Row<'_>) -> rusqlite::Result<Search> {
         runs: row.get(8)?,
         posts_found: row.get(9)?,
         candidates_made: row.get(10)?,
+        auto_reply: row.get(11)?,
     })
 }
 
 const COLUMNS: &str = "id, query, every_minutes, paused, last_run_at, next_run_at, level,
-                       last_error, runs, posts_found, candidates_made";
+                       last_error, runs, posts_found, candidates_made, auto_reply";
 
 fn clean_query(raw: &str) -> Result<String, StoreError> {
     let query = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -146,6 +149,20 @@ impl Store {
         .await
     }
 
+    pub async fn set_search_auto(&self, id: i64, on: bool) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let changed = conn.execute(
+                "UPDATE x_searches SET auto_reply = ?2 WHERE id = ?1",
+                params![id, on],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::Invalid("that search is not saved".to_owned()));
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn set_search_paused(&self, id: i64, paused: bool) -> Result<(), StoreError> {
         self.call(move |conn| {
             let changed = conn.execute(
@@ -181,6 +198,10 @@ impl Store {
     /// Stores the posts a run found and the candidates among them: original posts by someone
     /// else, under two hours old, from an author not known to be under [`MIN_FOLLOWERS`].
     /// Each author keeps at most the candidates a watched account's page would.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one transaction: filter the page, store it, make the candidates, count the run"
+    )]
     pub async fn record_search_page(
         &self,
         id: i64,
@@ -227,6 +248,7 @@ impl Store {
             write_timeline(&tx, &page)?;
             let mut candidates = 0;
             let mut authors: Vec<String> = Vec::new();
+            let known: Vec<String> = kept.iter().map(|post| post.id.clone()).collect();
             for post in &kept {
                 if authors
                     .iter()
@@ -254,6 +276,14 @@ impl Store {
                     candidates += made;
                     authors.push(post.handle.clone());
                 }
+            }
+            // The candidates this run made, remembered with the search that found them.
+            for id_of in &known {
+                tx.execute(
+                    "UPDATE reply_candidates SET via_search = ?2
+                     WHERE post_id = ?1 AND via_search IS NULL AND found_at = ?3",
+                    params![id_of, id, now],
+                )?;
             }
             tx.execute(
                 "UPDATE x_searches

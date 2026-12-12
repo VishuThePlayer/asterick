@@ -35,6 +35,12 @@ impl Store {
         .await
     }
 
+    /// Whether replies to `handle` are never made (any case).
+    pub async fn author_skipped(&self, handle: String) -> Result<bool, StoreError> {
+        self.call(move |conn| Ok(super::authors::is_skipped(conn, &handle)?))
+            .await
+    }
+
     /// Never replies to `raw` again. The account stops being watched and its open candidates
     /// are dismissed. `from_config` marks a handle that asterick.toml names.
     pub async fn skip_author(&self, raw: String, from_config: bool) -> Result<String, StoreError> {

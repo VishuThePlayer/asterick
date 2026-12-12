@@ -26,6 +26,7 @@ mod reflect;
 mod report;
 mod retries;
 mod reviewer;
+mod safety;
 mod searches;
 mod sessions;
 mod skipped;
@@ -51,6 +52,7 @@ pub use authors::{
     ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshBySource,
     FreshPost, Held, MIN_FOLLOWERS, Picture, Pruned, ReplyOption, ReplyResults, SuggestedAuthor,
 };
+pub use safety::DayCounts;
 pub use autopilot::{
     ChannelState, DraftAuto, LogRow, LowReach, NewEntryOwned, PostCandidate, Settled,
 };

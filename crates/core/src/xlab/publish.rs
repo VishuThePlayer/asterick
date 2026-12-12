@@ -177,6 +177,13 @@ impl Composer for BridgeClient {
     }
 }
 
+#[async_trait]
+impl Composer for std::sync::Arc<dyn Composer> {
+    async fn compose(&self, request: Value) -> Option<Composed> {
+        (**self).compose(request).await
+    }
+}
+
 /// Has Comma write the post, and attach its GIF, in X's composer, where the user presses Post.
 /// An intent link cannot carry a GIF, so it is the fallback when Comma is not there or cannot open
 /// the composer.

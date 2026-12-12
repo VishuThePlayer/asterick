@@ -40,6 +40,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0035_build_in_public.sql"),
     include_str!("../../migrations/0036_story_versions.sql"),
     include_str!("../../migrations/0037_story_retries.sql"),
+    include_str!("../../migrations/0038_autopilot_safety.sql"),
 ];
 
 pub(super) fn apply(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -428,5 +429,84 @@ mod tests {
         ] {
             assert!(columns(&conn, gone).is_empty(), "{gone}");
         }
+    }
+
+    #[test]
+    fn the_safety_migration_flags_the_niche_and_leaves_the_rest_off() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        // The database as the previous binary left it, at version 37, with the live lists.
+        for (index, sql) in MIGRATIONS[..37].iter().enumerate() {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", index + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        for handle in [
+            "xenovacom",
+            "TheZachMueller",
+            "UberEng",
+            "sama",
+            "Kalshi",
+            "xQc_dailyy",
+            "NakavtKO",
+            "someone_new",
+        ] {
+            conn.execute(
+                "INSERT INTO niche_authors (handle, status, added_at)
+                 VALUES (?1, 'active', '2026-12-01T00:00:00Z')",
+                [handle],
+            )
+            .unwrap();
+        }
+        for query in [
+            "local llm min_faves:20 lang:en",
+            "rust lang:en min_faves:20",
+            "crypto min_faves:100 lang:en",
+        ] {
+            conn.execute(
+                "INSERT INTO x_searches (query, added_at) VALUES (?1, '2026-12-01T00:00:00Z')",
+                [query],
+            )
+            .unwrap();
+        }
+        apply(&mut conn).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len());
+        let on = |sql: &str| -> Vec<String> {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(
+            on("SELECT handle FROM niche_authors WHERE auto_reply = 1 ORDER BY handle"),
+            ["TheZachMueller", "UberEng", "xenovacom"]
+        );
+        assert_eq!(
+            on("SELECT query FROM x_searches WHERE auto_reply = 1 ORDER BY id"),
+            ["local llm min_faves:20 lang:en", "rust lang:en min_faves:20"]
+        );
+        // Nothing found later is on until he says so, and the candidates carry no search yet.
+        conn.execute(
+            "INSERT INTO niche_authors (handle, status, added_at)
+             VALUES ('later', 'suggested', '2026-12-13T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            on("SELECT handle FROM niche_authors WHERE auto_reply = 1 AND handle = 'later'"),
+            Vec::<String>::new()
+        );
+        assert!(columns(&conn, "reply_candidates").contains(&"via_search".to_owned()));
+        // The old binary's queries still work: nothing was dropped or renamed.
+        assert_eq!(
+            on("SELECT handle FROM niche_authors WHERE status = 'suggested'"),
+            ["later"]
+        );
     }
 }
