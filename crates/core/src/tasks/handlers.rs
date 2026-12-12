@@ -17,7 +17,6 @@ use crate::engine::reply::{self, ReplyError};
 use crate::engine::seen;
 use crate::engine::write::WriteError;
 use crate::model::{CompleteError, Labelled, Lane, ModelClient, ModelError, Purpose};
-use crate::shiplog;
 use crate::skills::SkillLibrary;
 use crate::store::{
     DraftId, NewTask, OwnHandle, Pool, PublishInfo, REFLECT_KIND, ReadPurpose, ReplyAttempt, Store,
@@ -42,11 +41,8 @@ pub const SEND: &str = "reply.send";
 pub const PRESS: &str = "draft.press";
 pub const DESCRIBE: &str = "x.describe";
 pub const MADE: &str = "engine.made";
-pub const REMIX: &str = "engine.remix";
 pub const VERSION: &str = "engine.version";
 pub const RETRY: &str = "engine.retry";
-/// Remixes made a pass: a beta, for his approval, so a few at a time.
-const REMIXES_PER_PASS: usize = 2;
 
 /// Comma says this when it is spacing X reads out; a moment later it works.
 const TOO_MANY_READS: &str = "Too many X reads";
@@ -154,18 +150,6 @@ pub fn retry_task(story_id: i64, retry_id: i64) -> NewTask {
     .payload(json!({ "story_id": story_id, "retry_id": retry_id }))
     .owned_by(format!("story:{story_id}"))
     .deduped_on(format!("retry:{story_id}"))
-}
-
-/// Looks for outlier posts, breaks their formats down and drafts remixes for Suggestions.
-#[must_use]
-pub fn remix_task() -> NewTask {
-    NewTask::new(
-        REMIX,
-        "Remixing a viral format",
-        Lane::Background,
-        Pool::Background,
-    )
-    .deduped_on(REMIX)
 }
 
 /// A read of the user's own profile. Never calls the model, so it has a worker of its own.
@@ -291,7 +275,6 @@ pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
         Arc::new(Made(env.clone())),
         Arc::new(Rewrite(env.clone())),
         Arc::new(Retry(env.clone())),
-        Arc::new(Remix(env.clone())),
     ]
 }
 
@@ -618,37 +601,6 @@ impl Handler for Retry {
         let report =
             pipeline::retry_story(&model, &env.http, &env.store, &env.skills, retry_id).await?;
         Done::of(&report)
-    }
-}
-
-struct Remix(Env);
-
-#[async_trait]
-impl Handler for Remix {
-    fn spec(&self) -> Spec {
-        Spec {
-            kind: REMIX,
-            requeue: false,
-            cancellable: true,
-        }
-    }
-
-    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
-        let env = &self.0;
-        let model = Labelled::new(&*env.model, ctx.task().lane, "Remixing a viral format")
-            .task(Purpose::Post);
-        ctx.progress("Looking for outlier posts").await;
-        let stories = shiplog::remix::run(
-            &model,
-            &env.http,
-            &env.store,
-            &env.handle,
-            chrono::Utc::now(),
-            REMIXES_PER_PASS,
-        )
-        .await?;
-        ctx.progress("Writing remixes").await;
-        Done::of(&draft_made(env, &model, &model, &stories).await?)
     }
 }
 

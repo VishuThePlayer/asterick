@@ -95,27 +95,6 @@ pub struct TopOwnPost {
     pub views: i64,
 }
 
-#[allow(clippy::cast_precision_loss, reason = "view counts are far below 2^52")]
-fn as_f64(value: i64) -> f64 {
-    value as f64
-}
-
-#[allow(clippy::cast_precision_loss, reason = "view counts are far below 2^52")]
-fn as_f64_u(value: u64) -> f64 {
-    value as f64
-}
-
-/// A post for the format library: id, handle, text, media, views, his percentile, his own.
-type SampleRow = (
-    String,
-    String,
-    String,
-    String,
-    Option<i64>,
-    Option<f64>,
-    bool,
-);
-
 const MADE_SELECT: &str = "SELECT kind, key, story_id, skipped, not_before, source_post_id, media,
         created_at, project, thinking FROM made_stories";
 
@@ -288,31 +267,6 @@ impl Store {
         Ok(())
     }
 
-    /// The newest formats a model named from outlier posts.
-    pub async fn remix_formats(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<(String, String, i64, f64, serde_json::Value)>, StoreError> {
-        self.call(move |conn| {
-            let mut statement = conn.prepare_cached(
-                "SELECT post_id, handle, views, author_median, breakdown FROM remix_formats
-                 ORDER BY made_at DESC LIMIT ?1",
-            )?;
-            let rows = statement.query_map([limit], |row| {
-                let breakdown: String = row.get(4)?;
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    serde_json::from_str(&breakdown).unwrap_or_default(),
-                ))
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
-        .await
-    }
-
     /// His own posts (originals, not replies or reposts) posted between `from` and `to`, most
     /// viewed first.
     pub async fn top_own_posts(
@@ -345,107 +299,6 @@ impl Store {
                 .into_iter()
                 .filter(|post| post.views > 0)
                 .collect())
-        })
-        .await
-    }
-
-    /// Posts by other people, read in the last `since`, with at least `ratio` times their
-    /// author's median views over the author's other stored posts (5 at least), and not broken
-    /// down yet. Most outstanding first.
-    pub async fn outliers(
-        &self,
-        own: OwnHandle,
-        since: DateTime<Utc>,
-        ratio: f64,
-        limit: usize,
-    ) -> Result<Vec<Outlier>, StoreError> {
-        self.call(move |conn| {
-            let mut statement = conn.prepare_cached(
-                "SELECT p.id, p.handle, p.text, p.created_at, p.media_type, p.has_link,
-                        (SELECT MAX(views) FROM metric_snapshots WHERE post_id = p.id),
-                        (SELECT replies FROM metric_snapshots WHERE post_id = p.id
-                         ORDER BY captured_at DESC LIMIT 1),
-                        (SELECT likes FROM metric_snapshots WHERE post_id = p.id
-                         ORDER BY captured_at DESC LIMIT 1),
-                        p.quoted_id, p.images, p.quoted_handle, p.quoted_text, p.quoted_images
-                 FROM posts p
-                 WHERE p.handle <> ?1 COLLATE NOCASE AND p.is_reply = 0 AND p.is_repost = 0
-                   AND p.first_seen_at >= ?2
-                   AND NOT EXISTS (SELECT 1 FROM remix_formats r WHERE r.post_id = p.id)",
-            )?;
-            let fresh: Vec<Post> = statement
-                .query_map(params![own.as_str(), since], super::authors::stored_post)?
-                .collect::<rusqlite::Result<_>>()?;
-            let mut views_of = conn.prepare_cached(
-                "SELECT (SELECT MAX(views) FROM metric_snapshots WHERE post_id = p.id)
-                 FROM posts p
-                 WHERE p.handle = ?1 COLLATE NOCASE AND p.id <> ?2 AND p.is_reply = 0
-                   AND p.is_repost = 0",
-            )?;
-            let mut found = Vec::new();
-            for post in fresh {
-                let Some(views) = post.views else { continue };
-                let others: Vec<f64> = views_of
-                    .query_map(params![post.handle, post.id], |row| {
-                        row.get::<_, Option<i64>>(0)
-                    })?
-                    .filter_map(|views| views.ok().flatten())
-                    .map(as_f64)
-                    .collect();
-                if others.len() < 5 {
-                    continue;
-                }
-                let Some(median) = super::lessons::median(others.iter().copied()) else {
-                    continue;
-                };
-                if median > 0.0 && as_f64_u(views) >= ratio * median {
-                    found.push(Outlier {
-                        post,
-                        author_median: median,
-                    });
-                }
-            }
-            found.sort_by(|left, right| {
-                let lift = |outlier: &Outlier| {
-                    outlier.post.views.map_or(0.0, as_f64_u) / outlier.author_median
-                };
-                lift(right).total_cmp(&lift(left))
-            });
-            found.truncate(limit);
-            Ok(found)
-        })
-        .await
-    }
-
-    /// Keeps what a model said an outlier's format is.
-    pub async fn record_remix_format(
-        &self,
-        outlier: &Outlier,
-        breakdown: serde_json::Value,
-        model: Option<String>,
-    ) -> Result<(), StoreError> {
-        let (id, handle) = (outlier.post.id.clone(), outlier.post.handle.clone());
-        let views = outlier
-            .post
-            .views
-            .map_or(0, |views| i64::try_from(views).unwrap_or(i64::MAX));
-        let median = outlier.author_median;
-        self.call(move |conn| {
-            conn.execute(
-                "INSERT OR REPLACE INTO remix_formats
-                    (post_id, handle, views, author_median, breakdown, model, made_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    id,
-                    handle,
-                    views,
-                    median,
-                    breakdown.to_string(),
-                    model,
-                    Utc::now()
-                ],
-            )?;
-            Ok(())
         })
         .await
     }
@@ -485,90 +338,6 @@ impl Store {
                     super::authors::stored_post,
                 )
                 .optional()?)
-        })
-        .await
-    }
-
-    /// Posts for the format library: other people's, with views over their author's median of
-    /// their other posts (when the author has enough), and his own originals and quotes with their
-    /// percentile among his posts. Read in the last `since`.
-    pub async fn format_samples(
-        &self,
-        since: DateTime<Utc>,
-    ) -> Result<Vec<crate::shiplog::formats::Sample>, StoreError> {
-        use crate::shiplog::formats::{MIN_AUTHOR_POSTS, Sample};
-        self.call(move |conn| {
-            let mut statement = conn.prepare_cached(
-                "SELECT p.id, p.handle, p.text, COALESCE(p.media_type, 'none'),
-                        (SELECT MAX(views) FROM metric_snapshots WHERE post_id = p.id),
-                        (SELECT f.pct FROM post_outcomes f WHERE f.post_id = p.id
-                         AND f.kind IN ('original', 'quote') AND f.writer IN ('him', 'edited')),
-                        EXISTS (SELECT 1 FROM post_outcomes f WHERE f.post_id = p.id)
-                 FROM posts p
-                 WHERE p.is_reply = 0 AND p.is_repost = 0 AND p.first_seen_at >= ?1
-                   AND length(p.text) > 0",
-            )?;
-            // His own posts are the ones the learner measures.
-            let rows: Vec<SampleRow> = statement
-                .query_map([since], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            let mut by_author: HashMap<String, Vec<(String, i64)>> = HashMap::new();
-            for (id, handle, _, _, views, _, mine) in &rows {
-                if let (Some(views), false) = (views, mine) {
-                    by_author
-                        .entry(handle.to_lowercase())
-                        .or_default()
-                        .push((id.clone(), *views));
-                }
-            }
-            Ok(rows
-                .into_iter()
-                .filter_map(|(id, handle, text, media, views, pct, is_mine)| {
-                    let views = views?;
-                    let lift = if is_mine {
-                        None
-                    } else {
-                        let others: Vec<f64> = by_author
-                            .get(&handle.to_lowercase())
-                            .map(|posts| {
-                                posts
-                                    .iter()
-                                    .filter(|(other, _)| *other != id)
-                                    .map(|(_, views)| as_f64(*views))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        (others.len() >= MIN_AUTHOR_POSTS)
-                            .then(|| super::lessons::median(others.into_iter()))
-                            .flatten()
-                            .filter(|median| *median > 0.0)
-                            .map(|median| as_f64(views) / median)
-                    };
-                    if !is_mine && lift.is_none() {
-                        return None;
-                    }
-                    Some(Sample {
-                        id,
-                        handle,
-                        text,
-                        media,
-                        views,
-                        lift,
-                        own_pct: if is_mine { pct } else { None },
-                    })
-                })
-                .filter(|sample| sample.lift.is_some() || sample.own_pct.is_some())
-                .collect())
         })
         .await
     }

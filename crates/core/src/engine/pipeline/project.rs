@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use super::{
     Editor, PROJECT_MIN_SCORE, PipelineError, Rejected, Report, Thought, Writing, ask_editor,
-    improve, keep, material, review, voice, with_formats, write,
+    improve, keep, material, review, voice, write,
 };
 use crate::engine::checks;
 use crate::engine::dedupe::Corpus;
@@ -889,7 +889,6 @@ async fn rewrite(
     let source = material.text;
     let topic = voice::topic_of(&source);
     let learned = store.learned_prompt("original", topic).await?;
-    let learned = with_formats(store, &learned.text, &source).await?;
     let guidance = Guidance::load(store, "original", topic, &[])
         .await?
         .with_voice_lines(store, &source)
@@ -927,7 +926,7 @@ async fn rewrite(
     };
     let brief = Brief {
         playbook: &playbook,
-        learned: &learned,
+        learned: &learned.text,
         feedback: &feedback,
         guidance: &guidance,
         ask: asked.ask(),

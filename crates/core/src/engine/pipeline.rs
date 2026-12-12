@@ -47,7 +47,6 @@ const STORY_CANDIDATES: usize = 100;
 /// Stored posts a draft is compared with for copied wording.
 const COPY_WINDOW: TimeDelta = TimeDelta::days(30);
 /// Posts read this recently make up the format library the writer is shown.
-const FORMAT_WINDOW: TimeDelta = TimeDelta::days(30);
 
 #[derive(Debug, Serialize)]
 pub struct Report {
@@ -285,8 +284,7 @@ async fn write_story(
     // A story that is an X post is answered like one; any other starts a post of his own.
     let kind = if material.from_x { "quote" } else { "original" };
     let topic = voice::topic_of(&source);
-    let mut learned = store.learned_prompt(kind, topic).await?;
-    learned.text = with_formats(store, &learned.text, &source).await?;
+    let learned = store.learned_prompt(kind, topic).await?;
     let guidance = Guidance::load(store, kind, topic, &[])
         .await?
         .with_voice_lines(store, &source)
@@ -636,19 +634,6 @@ async fn copy_corpus(
             .iter()
             .map(|(label, text)| (label.as_str(), text.as_str())),
     ))
-}
-
-/// What he has been taught, and the shapes working on his feed for posts on this topic: shape
-/// only, never words.
-async fn with_formats(store: &Store, learned: &str, source: &str) -> Result<String, StoreError> {
-    let library =
-        shiplog::formats::library(&store.format_samples(Utc::now() - FORMAT_WINDOW).await?);
-    let formats = shiplog::formats::prompt_for(&library, shiplog::formats::topic_of(source));
-    Ok(if formats.is_empty() {
-        learned.to_owned()
-    } else {
-        [learned.trim_end(), "\n\n", &formats].concat()
-    })
 }
 
 /// Whether a draft copies the post an encore rewrites or a remix borrows from; a Checks step says

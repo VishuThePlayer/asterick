@@ -328,13 +328,6 @@ utc_offset_minutes = 330
 chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 app_url = "http://127.0.0.1:8790"
 shots_dir = "data/shots"
-# The viral remix beta: outliers (5x their author's median) broken down and rebuilt around his own
-# work, for Suggestions only, a pass this often.
-# Off 2026-12-13 with the safety layer: fewer reads and nothing that is not his own work.
-remix = false
-remix_every_hours = 6
-# Read his home timeline for the format library, every 10 minutes, behind every other reader.
-home_feed = false
 
 # The safety layer (docs/design/x-pipeline-plan-fable-review.md, a.2). Each channel has a mode in
 # X Manager: Off, Draft or Auto. Draft, the default, runs the whole pipeline and stops before the

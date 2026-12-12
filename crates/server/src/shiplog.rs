@@ -1,21 +1,19 @@
-//! The ship log, the playbook and the remix beta on a clock, and their routes
+//! The ship log and the playbook on a clock, and their routes
 //! (`docs/design/todo-x-growth-voice.md`). The decisions are in `asterick_core::shiplog`; this
-//! file makes the stories when they fall due, queues their drafting, reads the home feed, pauses
+//! file makes the stories when they fall due, queues their drafting, pauses
 //! the posts autopilot when his reach falls, and serves his own media to the page.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use asterick_core::autopilot::{self, Channel, posts};
-use asterick_core::bridge::BridgeClient;
-use asterick_core::engine::home;
 use asterick_core::projects;
 use asterick_core::shiplog::make::{self, Maker};
 use asterick_core::shiplog::playbook;
 use asterick_core::shiplog::shots::ShotConfig;
-use asterick_core::shiplog::{formats, timing::Timing};
+use asterick_core::shiplog::timing::Timing;
 use asterick_core::store::{
-    DraftId, Made, NewProject, OwnHandle, ProjectPatch, Reach, Store, StoreError, TaskFilter,
+    DraftId, Made, NewProject, OwnHandle, ProjectPatch, Reach, Store, StoreError,
 };
 use asterick_core::tasks::handlers;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -32,14 +30,10 @@ use crate::error::ApiError;
 use crate::routes::{AppState, queue};
 
 const TICK: Duration = Duration::from_mins(5);
-const FEED_TICK: Duration = Duration::from_mins(1);
 const REACH_EVERY: TimeDelta = TimeDelta::hours(1);
 /// After a reach warning, the next one waits this long, so a Resume is not undone at once.
 const REACH_QUIET: TimeDelta = TimeDelta::days(7);
 const REACH_WARNED_KEY: &str = "reach_warned_at";
-const REMIX_LAST_KEY: &str = "remix_last_at";
-const FORMAT_WINDOW: TimeDelta = TimeDelta::days(30);
-const LIBRARY_SHOWN: usize = 30;
 const MEDIA_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "mp4"];
 
 /// What the ship log runs with.
@@ -50,8 +44,6 @@ pub struct ShipLog {
     pub offset_minutes: i32,
     pub evening_hour: u32,
     pub shots: Option<ShotConfig>,
-    pub remix_every: Option<TimeDelta>,
-    pub home_feed: bool,
 }
 
 impl ShipLog {
@@ -67,9 +59,6 @@ impl ShipLog {
             offset_minutes: config.utc_offset_minutes,
             evening_hour: config.evening_hour()?,
             shots,
-            remix_every: (config.remix && config.remix_every_hours > 0)
-                .then(|| TimeDelta::hours(config.remix_every_hours)),
-            home_feed: config.home_feed,
         })
     }
 
@@ -163,18 +152,6 @@ async fn pass(ship: &ShipLog, now: DateTime<Utc>) -> Result<(), StoreError> {
     )
     .await;
     enqueue(store, &make::encore(&maker, now).await?, "an encore").await;
-    if let Some(every) = ship.remix_every {
-        let last: Option<DateTime<Utc>> = store
-            .setting(REMIX_LAST_KEY)
-            .await?
-            .and_then(|at| at.parse().ok());
-        if last.is_none_or(|last| now - last >= every) {
-            store.set_setting(REMIX_LAST_KEY, now.to_rfc3339()).await?;
-            if let Err(error) = store.enqueue(handlers::remix_task()).await {
-                tracing::warn!(%error, "queueing the remix pass failed");
-            }
-        }
-    }
     Ok(())
 }
 
@@ -229,40 +206,10 @@ pub async fn run(ship: ShipLog) {
     }
 }
 
-/// Reads his home timeline for the format library, behind every other reader.
-pub async fn feed_loop(store: Store, bridge: BridgeClient) {
-    let mut ticker = tokio::time::interval(FEED_TICK);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    ticker.tick().await;
-    loop {
-        ticker.tick().await;
-        let busy = store
-            .tasks(TaskFilter {
-                kind: Some(handlers::REFRESH_OWN.to_owned()),
-                state: Some("active".to_owned()),
-                owner: None,
-                limit: Some(1),
-            })
-            .await
-            .is_ok_and(|tasks| !tasks.is_empty());
-        match home::tick(&bridge, &store, busy, Utc::now()).await {
-            Ok(home::Pass::Read { posts, new }) => {
-                tracing::info!(posts, new, "read the home feed");
-            }
-            Ok(home::Pass::Walled) => tracing::warn!("the home feed showed a wall; it slows down"),
-            Ok(home::Pass::Failed(why)) => tracing::debug!(why, "reading the home feed failed"),
-            Ok(home::Pass::Waiting(_)) => {}
-            Err(error) => tracing::warn!(%error, "the feed reader failed"),
-        }
-    }
-}
-
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/shiplog", get(overview))
         .route("/api/shiplog/run", post(run_now))
-        .route("/api/shiplog/remix", post(remix_now))
-        .route("/api/learning/formats", get(format_library))
         .route("/api/media", get(media))
         .route("/api/drafts/{id}/media", post(set_media))
 }
@@ -272,22 +219,15 @@ struct Overview {
     made: Vec<Made>,
     timing: Timing,
     reach: Reach,
-    feed: String,
 }
 
 async fn overview(State(state): State<AppState>) -> Result<Json<Overview>, ApiError> {
     let store = &state.agent.store;
     let settings = autopilot::published_settings();
-    let feed = home::state(store).await?;
     Ok(Json(Overview {
         made: store.recent_made(30).await?,
         timing: posts::timing(store, &state.handle, &settings.posts).await?,
         reach: store.reach(state.handle.clone()).await?,
-        feed: if state.ship_log.home_feed {
-            feed.describe(settings.posts.utc_offset_minutes)
-        } else {
-            "Feed: off in asterick.toml".to_owned()
-        },
     }))
 }
 
@@ -301,49 +241,6 @@ async fn run_now(State(state): State<AppState>) -> Result<Response, ApiError> {
         ));
     };
     queue(&state, handlers::made_task(&[id], "the day's ship log")).await
-}
-
-async fn remix_now(State(state): State<AppState>) -> Result<Response, ApiError> {
-    queue(&state, handlers::remix_task()).await
-}
-
-#[derive(Serialize)]
-struct Named {
-    post_id: String,
-    handle: String,
-    views: i64,
-    author_median: f64,
-    breakdown: serde_json::Value,
-}
-
-#[derive(Serialize)]
-struct Library {
-    formats: Vec<formats::FormatStat>,
-    /// Formats a model named from outlier posts.
-    named: Vec<Named>,
-}
-
-async fn format_library(State(state): State<AppState>) -> Result<Json<Library>, ApiError> {
-    let store = &state.agent.store;
-    let samples = store.format_samples(Utc::now() - FORMAT_WINDOW).await?;
-    let mut library = formats::library(&samples);
-    library.truncate(LIBRARY_SHOWN);
-    let named = store
-        .remix_formats(12)
-        .await?
-        .into_iter()
-        .map(|(post_id, handle, views, author_median, breakdown)| Named {
-            post_id,
-            handle,
-            views,
-            author_median,
-            breakdown,
-        })
-        .collect();
-    Ok(Json(Library {
-        formats: library,
-        named,
-    }))
 }
 
 #[derive(Deserialize)]
@@ -441,17 +338,15 @@ struct CliOptions {
     config: PathBuf,
     db: PathBuf,
     days: i64,
-    remix: bool,
 }
 
 fn cli_options(args: &[std::ffi::OsString]) -> anyhow::Result<CliOptions> {
     use anyhow::Context;
-    let (mut db, mut days, mut remix) = (None, 3_i64, false);
+    let (mut db, mut days) = (None, 3_i64);
     let mut config = PathBuf::from("asterick.toml");
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         match flag.to_string_lossy().as_ref() {
-            "--remix" => remix = true,
             "--db" => db = args.next().map(PathBuf::from),
             "--config" => {
                 config = args
@@ -473,7 +368,6 @@ fn cli_options(args: &[std::ffi::OsString]) -> anyhow::Result<CliOptions> {
         config,
         db,
         days,
-        remix,
     })
 }
 
@@ -532,13 +426,11 @@ async fn print_story(
     Ok(())
 }
 
-/// `asterick shiplog --db <copy of the database> [--days 3] [--remix]`: seeds the repos of
+/// `asterick shiplog --db <copy of the database> [--days 3]`: seeds the repos of
 /// `[projects]`, makes the ship log of each of the last days from the real repos, drafts it
-/// through the normal pipeline and prints the material and the drafts; with `--remix`, one remix
-/// pass too. It never touches the live database, never posts and takes no screenshots.
+/// through the normal pipeline and prints the material and the drafts. It never touches the live database, never posts and takes no screenshots.
 pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
     use asterick_core::model::{Labelled, Lane, Purpose};
-    use asterick_core::shiplog::remix;
     use asterick_core::skills::{SkillLibrary, SkillRoot};
 
     let options = cli_options(args)?;
@@ -562,19 +454,6 @@ pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
     };
     let timing = posts::timing(&store, &handle, &config.autopilot.posts).await?;
     println!("posting times: {}\n", timing.detail);
-    let library = formats::library(&store.format_samples(Utc::now() - FORMAT_WINDOW).await?);
-    for stat in library.iter().filter(|stat| stat.topic == "all").take(12) {
-        println!(
-            "format: {} {:.1}x over {} posts ({} at 5x+); his: {} at {:?}",
-            stat.format,
-            stat.median_lift,
-            stat.posts,
-            stat.outliers,
-            stat.own_posts,
-            stat.own_median_pct
-        );
-    }
-    println!();
     let today = (Utc::now() + TimeDelta::minutes(i64::from(offset))).date_naive();
     let mut stories = Vec::new();
     for back in (0..options.days).rev() {
@@ -588,12 +467,6 @@ pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
                 "ship log {date}: skipped ({})\n",
                 why.unwrap_or_else(|| "nothing real yet".to_owned())
             );
-        }
-    }
-    if options.remix {
-        let http = reqwest::Client::new();
-        for id in remix::run(&model, &http, &store, &handle, Utc::now(), 2).await? {
-            stories.push(("remix".to_owned(), id));
         }
     }
     for (what, id) in stories {

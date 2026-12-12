@@ -190,13 +190,6 @@ async fn main() -> anyhow::Result<()> {
         asterick_core::shiplog::capture::publish(Arc::new(bridge.clone()));
         tokio::spawn(shiplog::run((*ship_log).clone()));
     }
-    if config.ship_log.home_feed {
-        tokio::spawn(shiplog::feed_loop(
-            store.clone(),
-            bridge.named("asterick-auto"),
-        ));
-    }
-
     let xai = asterick_core::xai::XaiClient::from_env(http.clone(), &config.x_search.model);
     anyhow::ensure!(
         config.x_search.every_minutes > 0,

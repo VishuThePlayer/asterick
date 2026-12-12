@@ -41,7 +41,7 @@ pub struct Config {
     pub skills: SkillsConfig,
     #[serde(default)]
     pub projects: ProjectsConfig,
-    /// Posts from his own work, the playbook and the remix beta.
+    /// Posts from his own work, and the playbook.
     #[serde(default)]
     pub ship_log: ShipLogConfig,
     /// Scheduling posts and replying on its own; both channels are on unless switched off.
@@ -151,11 +151,6 @@ pub struct ShipLogConfig {
     /// The app the screenshots are taken of.
     pub app_url: String,
     pub shots_dir: PathBuf,
-    /// The viral remix beta: outliers broken down and rebuilt for Suggestions.
-    pub remix: bool,
-    pub remix_every_hours: i64,
-    /// Read his home timeline for the format library.
-    pub home_feed: bool,
 }
 
 impl Default for ShipLogConfig {
@@ -167,9 +162,6 @@ impl Default for ShipLogConfig {
             chrome: String::new(),
             app_url: "http://127.0.0.1:8790".into(),
             shots_dir: "data/shots".into(),
-            remix: true,
-            remix_every_hours: 6,
-            home_feed: true,
         }
     }
 }
