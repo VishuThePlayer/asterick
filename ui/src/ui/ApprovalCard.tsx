@@ -3,17 +3,15 @@ import type { KeyboardEvent, ReactNode } from "react";
 import "./cards.css";
 
 type Props = {
-  /** `ready`: it passed and only waits for a yes. `attention`: something about it needs a look first. */
-  tone?: "ready" | "attention" | "plain";
-  /** One mono line: what is asked and for whom. */
+  /** One quiet line: for whom, and when. */
   eyebrow: ReactNode;
-  /** Chips at the end of the eyebrow line. */
+  /** At the end of that line: the one fact that changes with time. */
   badges?: ReactNode;
   /** What the proposal answers, set back from it. */
   subject?: ReactNode;
   /** The proposal itself: the words that would go out. */
   children: ReactNode;
-  /** Why it may be trusted: the checks it passed. */
+  /** A quiet line under the words, only when there is something to say: a choice of draft, a count near the limit. */
   evidence?: ReactNode;
   /** The decision: the primary button last. */
   actions: ReactNode;
@@ -24,14 +22,14 @@ type Props = {
 };
 
 /**
- * One thing an agent wants to do, waiting for a yes: what it answers, the words, why they passed, then the
- * decision. The structure follows affectui's Approval Card (MIT), drawn with our own tokens and parts.
+ * One thing an agent wants to do, waiting for a yes: what it answers, the words that would go out, then the
+ * decision. Our own markup and CSS; affectui sells an Approval Card (Pro), and nothing here is taken from it.
  */
-export function ApprovalCard({ tone = "plain", eyebrow, badges, subject, children, evidence, actions, footer, label, onKeyDown }: Props) {
+export function ApprovalCard({ eyebrow, badges, subject, children, evidence, actions, footer, label, onKeyDown }: Props) {
   return (
-    <article className="approval" data-tone={tone} tabIndex={0} aria-label={label} onKeyDown={onKeyDown}>
+    <article className="approval" tabIndex={0} aria-label={label} onKeyDown={onKeyDown}>
       <header className="approval-head">
-        <span className="approval-eyebrow mono">{eyebrow}</span>
+        <span className="approval-eyebrow">{eyebrow}</span>
         {badges}
       </header>
       {subject && <div className="approval-subject">{subject}</div>}

@@ -27,10 +27,10 @@ export function PasteLink() {
   };
   return (
     <div className="x-sub" aria-label="Reply to any post">
-      <h3 className="x-sub-title">Paste a link</h3>
+      <h3 className="x-sub-title">Reply under any post</h3>
       <form className="reply-form" onSubmit={submit}>
-        <Input value={url} aria-label="Post link" placeholder="https://x.com/someone/status/…" onChange={(event) => setUrl(event.target.value)} />
-        <Button type="submit" variant="primary" loading={suggest.isPending} disabled={!url.trim()}>
+        <Input value={url} aria-label="Post link" placeholder="Paste its link: https://x.com/someone/status/…" onChange={(event) => setUrl(event.target.value)} />
+        <Button type="submit" loading={suggest.isPending} disabled={!url.trim()}>
           Suggest replies
         </Button>
       </form>
@@ -75,7 +75,7 @@ function LinkResult({ task }: { task: Task<ReplySuggestions> }) {
           <li key={reply.text} className="sg-option">
             <p className="sg-option-text">{reply.text}</p>
             <div className="sg-option-foot">
-              <span className="mono">{reply.kind}</span>
+              <span className="sg-option-kind">{reply.kind}</span>
               <a className="link" href={reply.intent_url} target="_blank" rel="noreferrer">
                 Reply on X
               </a>

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 
 import { api, type GroupMedian, type ImpressionKind } from "../../api";
 import { count } from "../../format";
@@ -24,13 +24,24 @@ function change(now: number | null, before: number | null): { text: string; tone
   return { text, tone: Math.abs(ratio) < 0.005 ? "flat" : ratio > 0 ? "up" : "down" };
 }
 
+/** The change against the period before. Nothing at all when there is no base to compare with: an absent fact is not printed. */
 function Delta({ now, before, label }: { now: number | null; before: number | null; label: string }) {
   const delta = change(now, before);
-  if (!delta) return <span className="an-delta">no earlier {label} to compare</span>;
+  if (!delta) return null;
   return (
     <span className="an-delta" data-tone={delta.tone}>
       {delta.text} vs previous {label}
     </span>
+  );
+}
+
+function Stat({ label, value, children, title }: { label: string; value: string; children?: ReactNode; title?: string }) {
+  return (
+    <div className="an-stat" title={title}>
+      <span className="an-label">{label}</span>
+      <span className="an-number">{value}</span>
+      {children}
+    </div>
   );
 }
 
@@ -40,7 +51,7 @@ const percent = (value: number | null) => (value === null ? "–" : `${(value * 
 export function Numbers() {
   const numbers = useQuery({ queryKey: ["my-analytics"], queryFn: api.myAnalytics });
   if (numbers.error) return <p className="error">Your numbers could not load: {numbers.error.message}</p>;
-  if (!numbers.data) return <SkeletonList rows={2} height={96} />;
+  if (!numbers.data) return <SkeletonList rows={2} height={64} />;
   const data = numbers.data;
   const [week, month] = data.impressions;
   const followers = data.followers;
@@ -54,56 +65,47 @@ export function Numbers() {
         </p>
       )}
       <div className="an-stats">
-        <div className="an-stat an-lead">
-          <span className="mono">{"Median views · 7 d"}</span>
-          <span className="an-number">{data.reach.median_7d === null ? "–" : count(Math.round(data.reach.median_7d))}</span>
+        <Stat label="Median views, 7 days" value={data.reach.median_7d === null ? "–" : count(Math.round(data.reach.median_7d))}>
           <Delta now={data.reach.median_7d} before={data.reach.baseline} label="4 weeks" />
-        </div>
+        </Stat>
         {month && (
-          <div className="an-stat">
-            <span className="mono">{"Impressions · 28 d"}</span>
-            <span className="an-number">{count(month.total)}</span>
+          <Stat label="Impressions, 28 days" value={count(month.total)}>
             <Delta now={month.total} before={month.previous} label="28 days" />
-          </div>
+          </Stat>
         )}
-        {week && (
-          <div className="an-stat">
-            <span className="mono">{"Impressions · 7 d"}</span>
-            <span className="an-number">{count(week.total)}</span>
-            <Delta now={week.total} before={week.previous} label="7 days" />
-          </div>
-        )}
-        <div className="an-stat">
-          <span className="mono">{"Engagement · 28 d"}</span>
-          <span className="an-number">{percent(data.engagement.rate_28d)}</span>
+        <Stat label="Engagement, 28 days" value={percent(data.engagement.rate_28d)} title="Likes, replies and reposts over views">
           <Delta now={data.engagement.rate_28d} before={data.engagement.previous_28d} label="28 days" />
-        </div>
-        <div className="an-stat">
-          <span className="mono">{"Engagement · 7 d"}</span>
-          <span className="an-number">{percent(data.engagement.rate_7d)}</span>
-          <span className="an-delta">likes, replies and reposts over views</span>
-        </div>
-        <div className="an-stat">
-          <span className="mono">Followers</span>
-          <span className="an-number">{followers.length > 0 ? count(followers[followers.length - 1]!.followers) : "–"}</span>
-          <span className="an-delta" data-tone={lastWeek === null ? undefined : lastWeek > 0 ? "up" : lastWeek < 0 ? "down" : "flat"}>
-            {lastWeek === null ? "one week read so far" : `${lastWeek >= 0 ? "+" : "−"}${Math.abs(lastWeek)} this week`}
-          </span>
-        </div>
-        <div className="an-stat">
-          <span className="mono">Reply share</span>
-          <span className="an-number">{data.reply_share ? percent(data.reply_share.median) : "–"}</span>
-          <span className="an-delta">{data.reply_share ? `autopilot replies' views over their parent's, median of ${data.reply_share.n}` : "no autopilot reply measured yet"}</span>
-        </div>
+        </Stat>
+        <Stat label="Followers" value={followers.length > 0 ? count(followers[followers.length - 1]!.followers) : "–"}>
+          {lastWeek !== null && (
+            <span className="an-delta" data-tone={lastWeek > 0 ? "up" : lastWeek < 0 ? "down" : "flat"}>
+              {lastWeek >= 0 ? "+" : "−"}
+              {Math.abs(lastWeek)} this week
+            </span>
+          )}
+        </Stat>
       </div>
 
       <Suspense fallback={<Skeleton height={220} />}>
         <ViewsChart daily={data.daily} />
       </Suspense>
 
+      <details className="x-fold an-more">
+        <summary>The breakdown: by kind, by who wrote it, top posts, follows and this week's mix</summary>
+      <div className="an-stats">
+        {week && (
+          <Stat label="Impressions, 7 days" value={count(week.total)}>
+            <Delta now={week.total} before={week.previous} label="7 days" />
+          </Stat>
+        )}
+        <Stat label="Engagement, 7 days" value={percent(data.engagement.rate_7d)} title="Likes, replies and reposts over views" />
+        <Stat label="Reply share" value={data.reply_share ? percent(data.reply_share.median) : "–"} title="Autopilot replies' views over their parent's">
+          <span className="an-delta">{data.reply_share ? `of the parent's views, median of ${data.reply_share.n}` : "no autopilot reply measured yet"}</span>
+        </Stat>
+      </div>
       <div className="an-grid">
         <table className="an-table">
-          <caption className="mono">Median views per post</caption>
+          <caption>Median views per post</caption>
           <thead>
             <tr>
               <th scope="col">Kind</th>
@@ -126,7 +128,7 @@ export function Numbers() {
         <WhoWrote />
         {month && (
           <table className="an-table">
-            <caption className="mono">Impressions by kind</caption>
+            <caption>Impressions by kind</caption>
             <thead>
               <tr>
                 <th scope="col">Kind</th>
@@ -155,7 +157,7 @@ export function Numbers() {
       <div className="an-grid">
         {data.top.length > 0 && (
           <div className="an-top">
-            <span className="mono">Top posts, 28 days</span>
+            <span className="an-label">Top posts, 28 days</span>
             <ol>
               {data.top.map((post) => (
                 <li key={post.id}>
@@ -171,7 +173,7 @@ export function Numbers() {
           </div>
         )}
         <div className="an-top">
-          <span className="mono">Follows gained after a post</span>
+          <span className="an-label">Follows gained after a post</span>
           {data.follows.length === 0 ? (
             <p className="quiet">None measurable yet. {data.follows_note}</p>
           ) : (
@@ -195,7 +197,7 @@ export function Numbers() {
         </div>
         {data.mix.length > 0 && (
           <div className="an-top">
-            <span className="mono">This week's mix of autopilot originals</span>
+            <span className="an-label">This week's mix of autopilot originals</span>
             <ul>
               {data.mix.map((share) => (
                 <li key={share.bucket}>
@@ -209,6 +211,7 @@ export function Numbers() {
           </div>
         )}
       </div>
+      </details>
     </div>
   );
 }
@@ -225,7 +228,7 @@ function WhoWrote() {
   const kinds = [...new Set(medians.map((group) => group.kind))];
   return (
     <table className="an-table">
-      <caption className="mono" title="Standing is where a post stands among your own of the kind, 0 to 100, once it is a day old.">
+      <caption title="Standing is where a post stands among your own of the kind, 0 to 100, once it is a day old.">
         Median by who wrote it · standing is 0 to 100 among your own
       </caption>
       <thead>

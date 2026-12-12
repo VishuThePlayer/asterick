@@ -9,7 +9,7 @@ import { SkeletonList } from "../../ui/Skeleton";
 import { ChannelCard } from "../ChannelCard";
 import { byPriority } from "../fresh";
 import { useAutopilot, useFreshPosts, useMe, useNow } from "../hooks";
-import { isReady, limitValues, modeOf } from "../pilot";
+import { isReady, limitOf, modeOf } from "../pilot";
 import { ReplyItem } from "../ReplyItem";
 import { useTargetTriage } from "../useTargetTriage";
 import { PasteLink } from "./PasteLink";
@@ -44,6 +44,7 @@ export function RepliesSection() {
   const ready = targets.filter(isReady);
   const others = targets.filter((post) => !isReady(post));
   const mode = autopilot ? modeOf(autopilot, "replies") : null;
+  const waiting = autopilot?.today?.replies?.waiting ?? autopilot?.replies.waiting ?? ready.length;
 
   return (
     <section className="x-section" aria-labelledby="today-replies">
@@ -51,36 +52,25 @@ export function RepliesSection() {
         <h2 id="today-replies" className="section-title">
           Replies
         </h2>
-        {fresh.data && (
-          <span className="mono">
-            {ready.length} ready · {others.length} other fresh {others.length === 1 ? "post" : "posts"}
-          </span>
-        )}
       </div>
 
       <ChannelCard channel="replies" sentFallback={sentToday}>
-        {(data) => {
-          const limit = (path: string) => limitValues(data).find((row) => row.field.path === path)?.value;
-          return (
-            <>
-              <span>
-                At most <strong>{String(limit("replies.per_hour") ?? "–")} an hour</strong>
-              </span>
-              <span>
-                {String(limit("replies.window_start") ?? "")} to {String(limit("replies.window_end") ?? "")}
-              </span>
-              <Link className="link" to="/x/setup#automation">
-                Limits
-              </Link>
-              <Link className="link" to="/x/setup#accounts">
-                Who gets Auto
-              </Link>
-            </>
-          );
-        }}
+        {(data) => (
+          <>
+            <span>
+              At most {String(limitOf(data, "replies.per_hour") ?? "–")} an hour, {String(limitOf(data, "replies.send_from") ?? "")} to {String(limitOf(data, "replies.send_until") ?? "")}
+            </span>
+            <Link className="link" to="/x/setup#automation">
+              Limits
+            </Link>
+            <Link className="link" to="/x/setup#accounts">
+              Who gets Auto
+            </Link>
+          </>
+        )}
       </ChannelCard>
 
-      {fresh.isLoading && <SkeletonList rows={2} height={180} />}
+      {fresh.isLoading && <SkeletonList rows={3} height={40} />}
       {fresh.error && (
         <p className="error" role="alert">
           Fresh posts could not load: {fresh.error.message}
@@ -90,8 +80,9 @@ export function RepliesSection() {
       {ready.length > 0 && (
         <div className="x-sub">
           <h3 className="x-sub-title">
-            Ready to send <span className="mono">passed every check</span>
-            {ready.length >= DRAFTS_WAITING_MAX && <span className="mono attention-text">{ready.length} waiting: no new draft is written until you clear some</span>}
+            Ready to send
+            <span className="x-sub-note">{ready.length === 1 ? "1 reply passed every check" : `${ready.length} replies passed every check`}</span>
+            {waiting >= DRAFTS_WAITING_MAX && <span className="x-sub-note attention-text">{waiting} are waiting, so no new draft is written until you clear some</span>}
           </h3>
           <ul className="ready-grid">
             <AnimatePresence initial={false}>
@@ -108,9 +99,10 @@ export function RepliesSection() {
       {others.length > 0 && (
         <div className="x-sub">
           <h3 className="x-sub-title">
-            Other fresh posts <span className="mono">no draft passed, or none written</span>
+            Other fresh posts
+            <span className="x-sub-note">no reply is ready for these</span>
           </h3>
-          <ul className="sg-list sg-grid">
+          <ul className="fresh-list">
             {others.map((post) => (
               <ReplyItem key={post.id} post={post} me={me} now={now} onDismiss={triage.dismiss} />
             ))}

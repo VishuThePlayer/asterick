@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, TriangleAlert } from "lucide-react";
+import { Link } from "react-router";
 
 import { api, mediaUrl, type BipCandidate, type BuildInPublicData } from "../../api";
 import { useTasksRunning } from "../../shell/tasks";
@@ -78,32 +79,30 @@ export function BuildInPublicSection() {
       </div>
 
       <ChannelCard channel="posts" sentFallback={view ? postedToday(view) : null} capFallback={view?.posting.per_day ?? null}>
-        {(data) => (
-          <>
-            <span>
-              Next slot <strong>{(data.today?.posts?.next_slot ?? view?.posting.next_slot ?? data.posts_next_slot) ? slotTime((data.today?.posts?.next_slot ?? view?.posting.next_slot ?? data.posts_next_slot)!) : "none in 36 h"}</strong>
-            </span>
-            {view && (
-              <span>
-                A draft rests <strong>{view.posting.hold_minutes} min</strong> first
-              </span>
-            )}
-            {data.settings.posts.press === "schedule" ? (
-              <span>
-                Scheduled on X at least <strong>{data.settings.posts.lead_minutes} min</strong> ahead
-              </span>
-            ) : (
-              <span className="attention-text" title="press in asterick.toml">
-                <TriangleAlert aria-hidden="true" /> This server presses Post, not Schedule
-              </span>
-            )}
-          </>
-        )}
+        {(data) => {
+          const slot = view?.posting.next_slot ?? data.posts_next_slot;
+          return (
+            <>
+              <span>Next slot {slot ? slotTime(slot) : "none in 36 h"}</span>
+              {view && <span>A draft rests {view.posting.hold_minutes} min first</span>}
+              {data.settings.posts.press === "schedule" ? (
+                <span>Scheduled on X at least {data.settings.posts.lead_minutes} min ahead</span>
+              ) : (
+                <span className="attention-text agent-fact-shown" title="press in asterick.toml">
+                  <TriangleAlert aria-hidden="true" /> This server presses Post, not Schedule
+                </span>
+              )}
+              <Link className="link" to="/x/setup#automation">
+                Limits
+              </Link>
+            </>
+          );
+        }}
       </ChannelCard>
 
       {query.isLoading && <SkeletonList rows={2} height={120} />}
       {query.error && !view && (
-        <EmptyState icon={TriangleAlert} title="Build in public could not load" action={<Button onClick={() => void query.refetch()}>Try again</Button>}>
+        <EmptyState title="Build in public could not load" action={<Button onClick={() => void query.refetch()}>Try again</Button>}>
           {query.error.message}
         </EmptyState>
       )}
@@ -138,7 +137,7 @@ export function BuildInPublicSection() {
         })}
       {current.some((story) => story.versions.length > 0) && (
         <p className="bip-keys">
-          With a story focused: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> use that version · <kbd>←</kbd> <kbd>→</kbd> move between versions · <kbd>E</kbd> edit · <kbd>R</kbd> write again · <kbd>T</kbd> retry with a reason · <kbd>H</kbd> hold or release · <kbd>S</kbd> approve and schedule
+          A focused story takes keys: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> use a version, <kbd>S</kbd> approve and schedule. Press <kbd>?</kbd> for all of them.
         </p>
       )}
       {view && <Candidates candidates={view.candidates} />}
@@ -169,7 +168,7 @@ function Candidates({ candidates }: { candidates: BipCandidate[] }) {
               <div className="bip-project-main">
                 <span className="bip-project-name">{candidate.project}</span>
                 <Chip tone={verdict.tone}>{verdict.label}</Chip>
-                <span className="mono">{candidate.note}</span>
+                <span className="quiet">{candidate.note}</span>
               </div>
               {candidate.changes.length > 0 && (
                 <ul className="bip-list">

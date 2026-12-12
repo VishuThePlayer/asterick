@@ -7,6 +7,7 @@ import { ago } from "../../format";
 import { Button } from "../../ui/Button";
 import { Chip, type ChipTone } from "../../ui/Chip";
 import { Textarea } from "../../ui/Field";
+import { IconButton } from "../../ui/IconButton";
 import { useToast } from "../../ui/Toast";
 import { useNow } from "../hooks";
 import { Work } from "../ReplyItem";
@@ -122,56 +123,61 @@ function VersionCard({ version, number, locked, busy, editing, setEditing, onFoc
           </span>
         )}
       </div>
-      {version.angle && <p className="bip-angle">{version.angle}</p>}
       {editing ? (
         <VersionEditor version={version} number={number} saving={working} onSave={(text) => actions.save(version, text)} onCancel={() => setEditing(null)} />
       ) : (
         <p className="bip-version-text">{version.text}</p>
       )}
-      <div className="bip-picture" data-missing={version.needs_picture && !version.picture ? "true" : undefined}>
-        {version.picture && <Thumb path={version.picture} why={version.picture_why || "The picture this version goes out with"} />}
-        <p>
-          <strong>{version.needs_picture ? (version.picture ? "Needs a picture: yes" : "Needs a picture: yes, none found") : "Needs a picture: no, text only"}</strong>
-          {version.picture_why && ` · ${version.picture_why}`}
-        </p>
-      </div>
-      {version.reason && (
-        <p className="bip-reason" data-tone={version.verdict === "failed" ? "out" : undefined}>
-          {version.reason}
+      {version.picture && (
+        <div className="bip-picture">
+          <Thumb path={version.picture} why={version.picture_why || "The picture this version goes out with"} />
+          <p>Goes out with this picture</p>
+        </div>
+      )}
+      {version.needs_picture && !version.picture && (
+        <p className="attention-text" role="note">
+          Needs a picture, and none was found
         </p>
       )}
-      {(version.why || version.written !== version.text) && (
-        <details className="bip-thinking">
-          <summary>Writer's note</summary>
-          {version.why && <p className="bip-prose">{version.why}</p>}
-          {version.written !== version.text && (
-            <>
-              <h4 className="bip-label">As first written</h4>
-              <p className="bip-prose">{version.written}</p>
-            </>
-          )}
-        </details>
-      )}
+      {/* Why it was written this way and how it was marked: the writer's side, one click away. */}
+      <details className="bip-thinking">
+        <summary>Notes</summary>
+        {version.angle && <p className="bip-prose">{version.angle}</p>}
+        {version.reason && (
+          <p className="bip-reason" data-tone={version.verdict === "failed" ? "out" : undefined}>
+            {version.reason}
+          </p>
+        )}
+        <p className="bip-prose muted">
+          {version.needs_picture ? "Needs a picture" : "Text only, no picture"}
+          {version.picture_why && `: ${version.picture_why}`} · {length} of {MAX_CHARS} characters
+        </p>
+        {version.why && <p className="bip-prose">{version.why}</p>}
+        {version.written !== version.text && (
+          <>
+            <h4 className="bip-label">As first written</h4>
+            <p className="bip-prose">{version.written}</p>
+          </>
+        )}
+      </details>
       {!editing && (
         <div className="bip-actions">
-          <span className="mono">
-            {length}/{MAX_CHARS}
-          </span>
           {version.chosen_by ? (
             <span className="bip-in-draft">
               <Check aria-hidden="true" /> In the draft
             </span>
           ) : (
-            <Button size="sm" variant="primary" loading={working} disabled={locked || busy !== null} onClick={() => actions.choose(version)} title={version.verdict === "failed" ? "It did not pass, so it will be held: posting it is your call" : "Make this the post"}>
+            <Button size="sm" loading={working} disabled={locked || busy !== null} onClick={() => actions.choose(version)} title={version.verdict === "failed" ? "It did not pass, so it will be held: posting it is your call" : "Make this the post"}>
               Use this one
             </Button>
           )}
-          <Button size="sm" variant="ghost" icon={Pencil} disabled={locked || busy !== null} onClick={() => setEditing(version.id)}>
-            Edit
-          </Button>
-          <Button size="sm" variant="ghost" icon={RefreshCw} loading={working} disabled={locked || busy !== null} onClick={() => actions.rewrite(version)} title="Have this angle written again">
-            Write again
-          </Button>
+          <IconButton size="sm" icon={Pencil} label="Edit" shortcut="E" disabled={locked || busy !== null} onClick={() => setEditing(version.id)} />
+          <IconButton size="sm" icon={RefreshCw} label="Have this angle written again" shortcut="R" disabled={locked || busy !== null} onClick={() => actions.rewrite(version)} />
+          {length >= 240 && (
+            <span className={length > MAX_CHARS ? "mono over" : "mono"}>
+              {length} of {MAX_CHARS}
+            </span>
+          )}
         </div>
       )}
     </li>
@@ -368,7 +374,7 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
         <h4 className="bip-story-title">{story.skipped ? `${label}: nothing to post` : story.title}</h4>
         <Chip tone={stand.tone}>{stand.label}</Chip>
         {intro && (
-          <Chip tone="info" title={intro.title}>
+          <Chip tone="outline" title={intro.title}>
             {intro.label}
           </Chip>
         )}
@@ -429,7 +435,7 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
             <ul className="bip-retries" aria-label="Retries">
               {story.retries.map((one) => (
                 <li key={one.id}>
-                  <details className="bip-thinking" open={one === lastRetry}>
+                  <details className="bip-thinking">
                     <summary>
                       Retry {one.round}: {one.reason}
                       {one.finished_at === null ? " (writing…)" : one.note ? ` (${one.note})` : ""}
@@ -463,6 +469,8 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
             </ul>
           )}
           {(story.plan || picture) && (
+            <details className="bip-thinking">
+              <summary>The plan: what changed, why a stranger cares, the one number{picture ? ", the picture" : ""}</summary>
             <section className="bip-plan" aria-label="The thinking before writing">
               {story.plan && (
                 <dl className="bip-plan-list">
@@ -486,6 +494,7 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
               )}
               {picture && <Thumb path={picture.path} why={picture.why} large />}
             </section>
+            </details>
           )}
 
           {latest.length > 0 ? (

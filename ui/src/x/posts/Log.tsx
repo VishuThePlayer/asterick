@@ -1,32 +1,33 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, CalendarClock } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 
 import { api, type AutomationItem, type AutopilotRow, type AutopilotStatus, type XAuthor } from "../../api";
 import { ago } from "../../format";
 import { Button, buttonClass } from "../../ui/Button";
-import { Chip, type ChipTone } from "../../ui/Chip";
 import { EmptyState } from "../../ui/EmptyState";
 import { SegmentedControl } from "../../ui/SegmentedControl";
 import { SkeletonList } from "../../ui/Skeleton";
+import { StatusChip, type Status } from "../../ui/Status";
 import { useToast } from "../../ui/Toast";
 import { useAutopilot, useMe } from "../hooks";
 import { StepTimeline } from "../StepTimeline";
 import { asQuoted, draftPost, XPostCard } from "../XPostCard";
 
-const STATUS: Record<AutopilotStatus, { label: string; tone: ChipTone; title: string }> = {
-  scheduling: { label: "Putting on X", tone: "info", title: "Comma is setting it up on X" },
-  scheduled: { label: "Scheduled on X", tone: "accent-soft", title: "X holds it and will publish it at its time" },
-  sending: { label: "Sending", tone: "info", title: "Comma is pressing the button" },
-  sent: { label: "Sent", tone: "accent-soft", title: "Sent; Asterick is looking for it on your profile" },
-  posted: { label: "Posted", tone: "accent", title: "Found on your profile" },
-  missing: { label: "Deleted or cancelled", tone: "danger", title: "It was not on X after its time" },
-  unverified: { label: "Never turned up", tone: "danger", title: "It never showed on your profile" },
-  failed: { label: "Failed", tone: "danger", title: "The press did not work" },
-  skipped: { label: "Skipped", tone: "muted", title: "It failed a check, so nothing was sent" },
+/** A state is a shape and a word. Only a failure and a draft that waits for him are coloured. */
+const STATUS: Record<AutopilotStatus, { label: string; mark: Status; title: string }> = {
+  scheduling: { label: "Putting on X", mark: "running", title: "Comma is setting it up on X" },
+  scheduled: { label: "Scheduled", mark: "queued", title: "X holds it and will publish it at its time" },
+  sending: { label: "Sending", mark: "running", title: "Comma is pressing the button" },
+  sent: { label: "Sent", mark: "done", title: "Sent; Asterick is looking for it on your profile" },
+  posted: { label: "Posted", mark: "done", title: "Found on your profile" },
+  missing: { label: "Deleted or cancelled", mark: "failed", title: "It was not on X after its time" },
+  unverified: { label: "Never turned up", mark: "failed", title: "It never showed on your profile" },
+  failed: { label: "Failed", mark: "failed", title: "The press did not work" },
+  skipped: { label: "Skipped", mark: "stopped", title: "It failed a check, so nothing was sent" },
 };
-const DRY = { label: "Dry run", tone: "info" as ChipTone, title: "Dry run: nothing reached X. This is what would have happened." };
-const WAITS = { label: "Draft for you", tone: "attention" as ChipTone, title: "Draft mode: it passed every check and waited for your Send on Today" };
+const DRY = { label: "Dry run", mark: "unknown" as Status, title: "Dry run: nothing reached X. This is what would have happened." };
+const WAITS = { label: "Waits for you", mark: "needs-you" as Status, title: "Draft mode: it passed every check and waits for your Send on Today" };
 
 type Filter = "all" | "sent" | "skipped" | "look" | "dry";
 const GROUP: Record<AutopilotStatus, Exclude<Filter, "all" | "dry">> = {
@@ -76,7 +77,6 @@ export function Scheduled() {
       {data.scheduled.map((row) => (
         <li key={row.id} className="sched-row">
           <span className="sched-when">
-            <CalendarClock aria-hidden="true" />
             {row.scheduled_for ? when(row.scheduled_for) : "time not known"}
           </span>
           <p className="sched-text">{row.text}</p>
@@ -98,7 +98,7 @@ function ScheduledActions({ row, url }: { row: AutopilotRow; url: string }) {
   });
   return (
     <span className="sched-actions">
-      <a className={buttonClass({ size: "sm" })} href={url} target="_blank" rel="noreferrer">
+      <a className={buttonClass({ size: "sm", variant: "ghost" })} href={url} target="_blank" rel="noreferrer">
         Cancel on X <ArrowUpRight aria-hidden="true" />
       </a>
       <Button size="sm" variant="ghost" loading={deleted.isPending} title="Tell Asterick you cancelled it on X, so it stops waiting for it" onClick={() => deleted.mutate()}>
@@ -137,7 +137,7 @@ export function Log() {
             { value: "dry", label: "Dry run", count: todays("dry") },
           ]}
         />
-        <span className="mono">counts are today's</span>
+        <span className="x-sub-note">the counts are today's</span>
       </div>
       {feed.error && (
         <EmptyState title="The log could not load" action={<Button onClick={() => void feed.refetch()}>Try again</Button>}>
@@ -180,22 +180,24 @@ function LogRow({ item, me, scheduledUrl }: { item: AutomationItem; me: XAuthor;
   const reply = row.mode === "reply";
   // His post as X will show it: a quote carries its target inside; a reply sits under it.
   const own = item.sent ?? (row.text ? draftPost(me, row.text, row.mode === "quote" && target ? asQuoted(target) : null) : null);
-  const why = row.status === "skipped" || row.status === "failed" ? (row.checks.find((check) => !check.passed)?.detail ?? row.detail) : null;
+  // A dry run's row says what would have gone out; a skip or a failure says why.
+  const would = row.checks.find((check) => check.name === "dry_run")?.detail;
+  const why = would ? would.charAt(0).toUpperCase() + would.slice(1) : row.status === "skipped" || row.status === "failed" ? (row.checks.find((check) => !check.passed)?.detail ?? row.detail) : null;
 
   return (
     <li className="log-row" data-group={groupOf(row)}>
       <details onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary className="log-line">
           <span className="mono log-time">{row.scheduled_for && row.status === "scheduled" ? `for ${when(row.scheduled_for)}` : ago(row.acted_at)}</span>
-          <Chip tone={status.tone} title={status.title}>
-            {status.label}
-          </Chip>
+          <span title={status.title}>
+            <StatusChip status={status.mark} label={status.label} />
+          </span>
           <span className="log-what">{reply ? `Reply to @${row.parent_handle ?? "someone"}` : row.mode === "quote" ? "Quote" : "Post"}</span>
           <span className="log-text truncate">{why ?? row.text}</span>
           {row.actor === "you" && (
-            <Chip tone="outline" title="You pressed Send or Schedule here">
-              you
-            </Chip>
+            <span className="log-by" title="You pressed Send or Schedule here">
+              by you
+            </span>
           )}
         </summary>
         {open && (

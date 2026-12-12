@@ -1,33 +1,39 @@
-import { ArrowUpRight, Check, Pencil, RefreshCw, Send, X } from "lucide-react";
-import { useState, type KeyboardEvent } from "react";
+import { ArrowUpRight, Check, ChevronRight, Pencil, RefreshCw, Send, X } from "lucide-react";
+import { useId, useState, type KeyboardEvent } from "react";
 
 import type { FreshPost } from "../../api";
 import { ago, count } from "../../format";
 import { isOpen } from "../../shell/tasks";
 import { ApprovalCard } from "../../ui/ApprovalCard";
 import { Button } from "../../ui/Button";
-import { Chip } from "../../ui/Chip";
 import { Textarea } from "../../ui/Field";
-import { clock, isLate, isUrgent, tier, timeToLate } from "../fresh";
-import { KIND_LABEL, MAX_CHARS, TaskLine, useReplyItem, Work } from "../ReplyItem";
+import { Fold } from "../../ui/Fold";
+import { IconButton } from "../../ui/IconButton";
+import { clock, isClosing, isLate, tier, timeLeft, timeToLate } from "../fresh";
+import { KIND_LABEL, MAX_CHARS, TaskLine, useReplyItem, WorkSteps } from "../ReplyItem";
 import { ReplyStatus } from "../ReplyStatus";
 import { DISMISS_REASONS } from "../useTargetTriage";
 
 const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+/** The count of characters is shown from here on; below it, it says nothing he needs. */
+const COUNT_FROM = 240;
 
 type Props = { post: FreshPost; now: number; onDismiss: (post: FreshPost, reason?: string) => void };
 
 /**
- * A reply that passed every check and waits for one press: the post it answers, the words, then Send, Edit,
- * Write again or Dismiss with a reason. With the card focused: Ctrl+Enter sends, E edits, R writes again.
+ * A reply that passed every check and waits for one press: who it answers and what they said, the words, and
+ * Send. Edit, Write again and Dismiss wait for the pointer or the keyboard; the reach figures, the kind and how
+ * it was made are behind Details. With the card focused: Ctrl+Enter sends, E edits, R writes again.
  */
 export function ReadyReply({ post, now, onDismiss }: Props) {
   const { send, write } = useReplyItem(post);
+  const details = useId();
   const [picked, setPicked] = useState(0);
   const option = post.options[Math.min(picked, post.options.length - 1)]!;
   const [edits, setEdits] = useState<Record<number, string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [dismissing, setDismissing] = useState(false);
+  const [open, setOpen] = useState(false);
   const text = edits[option.id] ?? option.text;
   const length = [...text].length;
   const late = isLate(post, now);
@@ -35,6 +41,7 @@ export function ReadyReply({ post, now, onDismiss }: Props) {
   const writing = write.isPending || (post.suggest !== null && isOpen(post.suggest));
   const busy = send.isPending || writing;
   const canSend = !busy && length <= MAX_CHARS && text.trim().length > 0;
+  const edited = edits[option.id] !== undefined && edits[option.id] !== option.text;
   const sendNow = () => canSend && send.mutate({ text, suggestion_id: text === option.text ? option.id : undefined });
   const saveEdit = () => {
     if (editing === null) return;
@@ -64,62 +71,48 @@ export function ReadyReply({ post, now, onDismiss }: Props) {
 
   return (
     <ApprovalCard
-      tone={late ? "attention" : "ready"}
       label={`Reply to @${post.handle}, ready to send`}
       onKeyDown={onKeyDown}
       eyebrow={
         <>
-          <span>
-            Reply to <strong>@{post.handle}</strong>
-          </span>
-          <span className={!late && isUrgent(post, now) ? "over" : undefined} title={late ? "Over an hour old: a reply here is seen less" : "Time left before the post is an hour old"}>
-            {late ? "late" : `${clock(timeToLate(post, now))} left`}
-          </span>
+          <strong>@{post.handle}</strong>
+          <span>{ago(post.posted_at, now)}</span>
         </>
       }
       badges={
-        <>
-          {label && <Chip tone={label === "Reach" ? "info" : "accent-soft"}>{label}</Chip>}
-          <Chip>{KIND_LABEL[option.kind] ?? option.kind}</Chip>
-        </>
+        <span
+          className={late || isClosing(post, now) ? "attention-text" : undefined}
+          title={late ? "Over an hour old: a reply here is seen less" : `${clock(timeToLate(post, now))} before the post is an hour old`}
+        >
+          {timeLeft(post, now)}
+        </span>
       }
-      subject={
-        <>
-          <span className="mono">
-            @{post.handle} · {ago(post.posted_at, now)}
-            {post.views !== null && ` · ${count(post.views)} views`}
-            {post.replies_sent > 0 && ` · your ${post.replies_sent} ${post.replies_sent === 1 ? "reply" : "replies"} here usually get ${count(post.median_views)}`}{" "}
-            <a className="link" href={`https://x.com/${post.handle}/status/${post.id}`} target="_blank" rel="noreferrer" aria-label="Open the post on X">
-              <ArrowUpRight aria-hidden="true" style={{ width: 12, height: 12, verticalAlign: -2 }} />
-            </a>
-          </span>
-          <p>{post.text || "(media only)"}</p>
-        </>
-      }
+      subject={<p>{post.text || "(media only)"}</p>}
       evidence={
-        <>
-          <span>
-            <Check aria-hidden="true" /> Passed every check
-          </span>
-          <span className={length > MAX_CHARS ? "mono over" : "mono"}>
-            {length}/{MAX_CHARS}
-          </span>
-          {edits[option.id] !== undefined && edits[option.id] !== option.text && <Chip tone="outline">edited by you</Chip>}
-          {post.options.length > 1 && (
-            <span role="radiogroup" aria-label="Which draft">
-              {post.options.map((other, index) => (
-                <button key={other.id} type="button" role="radio" aria-checked={index === picked} className="round-chip" aria-expanded={index === picked} onClick={() => setPicked(index)}>
-                  {index + 1}: {KIND_LABEL[other.kind] ?? other.kind}
-                </button>
-              ))}
-            </span>
-          )}
-        </>
+        (post.options.length > 1 || length >= COUNT_FROM || edited) && (
+          <>
+            {post.options.length > 1 && (
+              <span className="pick" role="radiogroup" aria-label="Which draft">
+                {post.options.map((other, index) => (
+                  <button key={other.id} type="button" role="radio" aria-checked={index === picked} onClick={() => setPicked(index)}>
+                    {KIND_LABEL[other.kind] ?? other.kind}
+                  </button>
+                ))}
+              </span>
+            )}
+            {edited && <span>Edited by you</span>}
+            {length >= COUNT_FROM && (
+              <span className={length > MAX_CHARS ? "over" : undefined}>
+                {length} of {MAX_CHARS}
+              </span>
+            )}
+          </>
+        )
       }
       actions={
         dismissing ? (
           <div className="approval-reasons" role="group" aria-label="Why dismiss it">
-            <span className="mono">Why?</span>
+            <span className="quiet">Why?</span>
             {DISMISS_REASONS.map((reason, index) => (
               <Button key={reason} size="sm" autoFocus={index === 0} onClick={() => onDismiss(post, reason)}>
                 {reason}
@@ -135,7 +128,7 @@ export function ReadyReply({ post, now, onDismiss }: Props) {
           </div>
         ) : editing !== null ? (
           <>
-            <span className="mono">Ctrl+Enter saves, Esc cancels</span>
+            <span className="quiet">Ctrl+Enter saves, Esc cancels</span>
             <span className="approval-spacer" />
             <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
               Cancel
@@ -146,17 +139,16 @@ export function ReadyReply({ post, now, onDismiss }: Props) {
           </>
         ) : (
           <>
-            <Button size="sm" variant="ghost" icon={X} onClick={() => setDismissing(true)}>
-              Dismiss
-            </Button>
+            <button type="button" className="fold-toggle" aria-expanded={open} aria-controls={details} onClick={() => setOpen((was) => !was)}>
+              <ChevronRight aria-hidden="true" /> Details
+            </button>
             <span className="approval-spacer" />
-            <Button size="sm" variant="ghost" icon={RefreshCw} loading={writing} disabled={send.isPending} onClick={() => write.mutate()}>
-              Write again
-            </Button>
-            <Button size="sm" icon={Pencil} disabled={busy} onClick={() => setEditing(text)}>
-              Edit
-            </Button>
-            <Button size="sm" variant="primary" icon={Send} loading={send.isPending} disabled={!canSend} onClick={sendNow}>
+            <span className="approval-quiet">
+              <IconButton size="sm" icon={X} label="Dismiss" onClick={() => setDismissing(true)} />
+              <IconButton size="sm" icon={RefreshCw} label="Write again" shortcut="R" disabled={busy} onClick={() => write.mutate()} />
+              <IconButton size="sm" icon={Pencil} label="Edit" shortcut="E" disabled={busy} onClick={() => setEditing(text)} />
+            </span>
+            <Button size="sm" variant="primary" icon={Send} loading={send.isPending} disabled={!canSend} title="Ctrl+Enter" onClick={sendNow}>
               Send
             </Button>
           </>
@@ -166,7 +158,27 @@ export function ReadyReply({ post, now, onDismiss }: Props) {
         <>
           {post.suggest && isOpen(post.suggest) && <TaskLine progress={post.suggest.progress} state={post.suggest.state} />}
           {post.suggest?.state === "failed" && <p className="error">{post.suggest.error ?? "Writing again did not work."}</p>}
-          <Work trace={`reply:${post.id}`} />
+          <Fold open={open} id={details}>
+            <div className="reply-details">
+              <p className="quiet">
+                {[
+                  KIND_LABEL[option.kind] ?? option.kind,
+                  label,
+                  post.views !== null ? `${count(post.views)} views` : null,
+                  post.replies_sent > 0 ? `your ${post.replies_sent} ${post.replies_sent === 1 ? "reply" : "replies"} here usually get ${count(post.median_views)}` : null,
+                  `${length} of ${MAX_CHARS} characters`,
+                  "passed every check",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}{" "}
+                ·{" "}
+                <a className="link" href={`https://x.com/${post.handle}/status/${post.id}`} target="_blank" rel="noreferrer">
+                  Open the post on X <ArrowUpRight aria-hidden="true" style={{ width: 12, height: 12, verticalAlign: -2 }} />
+                </a>
+              </p>
+              <WorkSteps trace={`reply:${post.id}`} enabled={open} />
+            </div>
+          </Fold>
           <ReplyStatus post={post} />
         </>
       }

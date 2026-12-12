@@ -36,10 +36,7 @@ function Row({ project, onChange }: { project: BipProject; onChange: (may_post: 
           {project.views > 0 && ` · ${count(project.views)} views on its posts`}
         </span>
       </div>
-      <label className="bip-switch">
-        <Switch checked={project.may_post} label={`May post about ${project.name}`} onChange={onChange} />
-        May post
-      </label>
+      <Switch checked={project.may_post} label={`May post about ${project.name}`} onChange={onChange} />
     </li>
   );
 }
@@ -66,8 +63,8 @@ export function Projects({ projects }: { projects: BipProject[] }) {
         <h3 id="bip-projects" className="x-sub-title">
           Repos from GitHub
         </h3>
-        <span className="mono">
-          {active.length} active · {postable} may be posted about
+        <span className="x-sub-note" title={`${active.length} active, ${postable} may be posted about`}>
+          May post
         </span>
       </div>
       {change.error && (

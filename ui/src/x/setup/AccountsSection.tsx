@@ -58,16 +58,25 @@ export function AccountsSection() {
       <ReadChips />
       <div className="x-sub-head">
         <h3 className="x-sub-title">
-          Watched accounts <span className="mono">{reading.length} read{flagged ? ` · ${autoCount} may get Auto replies` : ""}</span>
+          Watched accounts
+          <span className="x-sub-note">
+            {reading.length} read{flagged ? `, ${autoCount} with Auto` : ""}
+          </span>
         </h3>
       </div>
       <p className="quiet">
         {flagged
-          ? "Auto sends a reply by itself only under an account with the Auto flag. Every other account still gives you drafts."
-          : "The Auto flag per account comes with the new server build. Until then no account is marked."}
+          ? "Auto sends a reply by itself only under an account whose Auto switch is on. Every other account still gives you drafts."
+          : "The Auto switch per account comes with the new server build. Until then no account is marked."}
       </p>
       {reading.length > 0 && (
         <ul className="author-list">
+          {flagged && (
+            <li className="author-head" aria-hidden="true">
+              <span>Account</span>
+              <span>Auto</span>
+            </li>
+          )}
           {reading.map((author) => (
             <AuthorRow key={author.handle} author={author} onChange={act} />
           ))}
@@ -75,7 +84,7 @@ export function AccountsSection() {
       )}
       {waiting.length > 0 && (
         <details>
-          <summary className="mono">{waiting.length} waiting for a slot or not read</summary>
+          <summary>{waiting.length} waiting for a slot or not read</summary>
           <ul className="author-list">
             {waiting.map((author) => (
               <AuthorRow key={author.handle} author={author} onChange={act} />
@@ -103,7 +112,7 @@ export function AccountsSection() {
                   <a className="link" href={`https://x.com/${suggested.handle}`} target="_blank" rel="noreferrer">
                     @{suggested.handle}
                   </a>
-                  <span className="mono">{suggested.reason}</span>
+                  <span className="author-facts">{suggested.reason}</span>
                 </div>
                 <Button size="sm" icon={Plus} onClick={() => add.mutate(suggested.handle)}>
                   Add
@@ -149,7 +158,7 @@ function NeverReply() {
             <li key={author.handle} className="author-row">
               <div className="author-main">
                 <span className="author-name">@{author.handle}</span>
-                {author.from_config && <span className="mono muted">set in asterick.toml</span>}
+                {author.from_config && <span className="author-facts">set in asterick.toml</span>}
               </div>
               {!author.from_config && (
                 <div className="author-actions">
@@ -197,10 +206,10 @@ function Searches() {
   return (
     <section className="authors">
       <h3 className="x-sub-title">
-        Searches{data && data.searches.some((search) => search.auto_reply !== undefined) && <span className="mono">{data.searches.filter((search) => search.auto_reply).length} may get Auto replies</span>}
+        Searches{data && data.searches.some((search) => search.auto_reply !== undefined) && <span className="x-sub-note">{data.searches.filter((search) => search.auto_reply).length} with Auto</span>}
       </h3>
       <p className="quiet">
-        Saved X searches, run on a schedule. Use X's own operators, like <span className="mono">rust lang:en min_faves:20</span>. Fresh posts they find are offered for replies like a watched account's.
+        Saved X searches, run on a schedule. Use X's own operators, like <code>rust lang:en min_faves:20</code>. Fresh posts they find are offered for replies like a watched account's.
       </p>
       {searches.isLoading && <SkeletonList rows={2} height={48} />}
       {data?.watch.off_reason && <p className="error">{data.watch.off_reason}</p>}
@@ -208,7 +217,7 @@ function Searches() {
         <p className="error">X now requires a request header we don't forge. Web search is off; add an xAI key (XAI_API_KEY) to use the xAI backend.</p>
       )}
       {data && !data.watch.off_reason && data.watch.backend === "xai" && (
-        <span className="mono">
+        <span className="author-facts">
           xAI X Search: {count(data.xai.posts_today)} of {count(data.xai.daily_post_cap)} posts fetched in the last 24 h
         </span>
       )}
@@ -235,18 +244,16 @@ function SearchRow({ search, onChange }: { search: SavedSearch; onChange: (actio
     <li className="author-row">
       <div className="author-main">
         <span className="author-name">
-          <span className="mono">{search.query}</span>
+          <code>{search.query}</code>
           {search.paused && <Chip tone="muted">Paused</Chip>}
           {!search.paused && search.gap_minutes > search.every_minutes && <Chip tone="attention">Slowed to {search.gap_minutes} min</Chip>}
         </span>
-        <span className="mono">
-          {search.last_run_at ? `last run ${ago(search.last_run_at)}` : "not run yet"} · every {search.every_minutes} min · {count(search.posts_found)} posts found ·{" "}
-          {count(search.candidates_made)} candidates made
+        <span className="author-facts" title={`${search.last_run_at ? `Last run ${ago(search.last_run_at)}` : "Not run yet"}, every ${search.every_minutes} min`}>
+          {count(search.posts_found)} posts found, {count(search.candidates_made)} offered for a reply
         </span>
-        {search.last_error && <span className="mono muted">{search.last_error}</span>}
+        {search.last_error && <span className="author-facts attention-text">{search.last_error}</span>}
       </div>
       <div className="author-actions">
-        <AutoFlag on={search.auto_reply} name={search.query} onChange={(auto) => onChange(() => api.setSearchAuto(search.id, auto))} />
         <IconButton
           icon={search.paused ? Play : Pause}
           size="sm"
@@ -254,6 +261,7 @@ function SearchRow({ search, onChange }: { search: SavedSearch; onChange: (actio
           onClick={() => onChange(() => api.pauseSearch(search.id, !search.paused))}
         />
         <IconButton icon={X} size="sm" label="Remove" onClick={() => onChange(() => api.removeSearch(search.id))} />
+        <AutoFlag on={search.auto_reply} name={search.query} onChange={(auto) => onChange(() => api.setSearchAuto(search.id, auto))} />
       </div>
     </li>
   );
@@ -268,7 +276,7 @@ function LoopStatus({ loop, onChange }: { loop: ReplyLoop; onChange: (action: ()
         <span>{loop.on ? `Each account every ${loop.cadence_minutes} min, ${loop.window} IST` : "Switched off: nothing is read for this list"}</span>
       </div>
       {loop.reads.walls > 0 && (
-        <span className="mono">
+        <span className="author-facts">
           X showed {loop.reads.walls === 1 ? "a wall" : `${loop.reads.walls} walls`} in the last 24 h · {loop.reads.total} of {loop.read_limit} reads
         </span>
       )}
@@ -298,20 +306,19 @@ function AuthorRow({ author, onChange }: { author: Author; onChange: (action: ()
           <a className="link" href={`https://x.com/${author.handle}`} target="_blank" rel="noreferrer">
             @{author.handle}
           </a>
+          {author.pinned && <Pin className="author-pin" aria-label="Pinned: read first" />}
           {author.status !== "active" && <Chip tone={status.tone}>{status.label}</Chip>}
-          {author.pinned && <Chip tone="outline">Pinned</Chip>}
         </span>
-        <span className="mono">
+        <span
+          className="author-facts"
+          title={[author.last_read_at ? `Read ${ago(author.last_read_at)}` : "Not read yet", author.replies_sent > 0 ? `your best reply here got ${count(author.max_views)} views` : "no replies from you yet"].join(", ")}
+        >
           {author.followers === null ? "followers not read yet" : `${count(author.followers)} followers`}
-          {author.last_read_at && ` · read ${ago(author.last_read_at)}`}
-          {author.replies_sent > 0
-            ? ` · your replies: ${author.replies_sent}, median ${count(author.median_views)}, best ${count(author.max_views)} views`
-            : " · no replies from you yet"}
+          {author.replies_sent > 0 && ` · ${author.replies_sent} ${author.replies_sent === 1 ? "reply" : "replies"} from you, usually ${count(author.median_views)} views`}
         </span>
-        {(author.note ?? author.last_error) && <span className="mono muted">{author.note ?? author.last_error}</span>}
+        {(author.note ?? author.last_error) && <span className="author-facts">{author.note ?? author.last_error}</span>}
       </div>
       <div className="author-actions">
-        {author.status === "active" && <AutoFlag on={author.auto_reply} name={`@${author.handle}`} onChange={(auto) => onChange(() => api.setAuthorAuto(author.handle, auto))} />}
         {canPin && (
           <IconButton
             icon={author.pinned ? PinOff : Pin}
@@ -321,19 +328,22 @@ function AuthorRow({ author, onChange }: { author: Author; onChange: (action: ()
           />
         )}
         <IconButton icon={X} size="sm" label="Remove" onClick={() => onChange(() => api.removeAuthor(author.handle))} />
+        {author.status === "active" && <AutoFlag on={author.auto_reply} name={`@${author.handle}`} onChange={(auto) => onChange(() => api.setAuthorAuto(author.handle, auto))} />}
       </div>
     </li>
   );
 }
 
-/** "Auto" with its switch: Auto mode may send by itself under this account's or search's posts. Hidden on a server without the flag. */
+/**
+ * The Auto switch: Auto mode may send by itself under this account's or search's posts. The word "Auto" stands
+ * once, above the column, not beside each switch. Hidden on a server without the flag.
+ */
 function AutoFlag({ on, name, onChange }: { on: boolean | undefined; name: string; onChange: (auto: boolean) => void }) {
   if (on === undefined) return null;
   return (
-    <label className="auto-flag" data-on={on ? "true" : undefined} title={on ? "Auto may reply here by itself" : "Drafts only: nothing is sent here by itself"}>
-      Auto
+    <span className="auto-flag" title={on ? "Auto may reply here by itself" : "Drafts only: nothing is sent here by itself"}>
       <Switch checked={on} label={`Auto replies under ${name}`} onChange={onChange} />
-    </label>
+    </span>
   );
 }
 

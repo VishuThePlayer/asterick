@@ -29,14 +29,16 @@ function VoiceProfile() {
   return (
     <div className="voice">
       {traits.length > 0 && <p>Your writing {traits.join("; ")}.</p>}
-      {counts.map((line) => (
-        <p key={line} className="mono muted">
-          {line}
-        </p>
-      ))}
-      <p className="mono muted">
-        Built from {voice.built_from} posts, {relativeTime(voice.built_at)}
-      </p>
+      <details>
+        <summary>
+          Built from {voice.built_from} posts, {relativeTime(voice.built_at)}: the counts
+        </summary>
+        {counts.map((line) => (
+          <p key={line} className="mono muted">
+            {line}
+          </p>
+        ))}
+      </details>
     </div>
   );
 }
@@ -98,7 +100,7 @@ export function VoiceRulesSection() {
               </ul>
               {off.length > 0 && (
                 <details className="rules-off">
-                  <summary className="mono">{off.length} turned off</summary>
+                  <summary>{off.length} turned off</summary>
                   <ul className="rule-list">
                     {off.map((rule) => (
                       <RuleRow key={rule.id} rule={rule} onChange={edit(rule)} onDelete={remove(rule)} />
@@ -144,7 +146,7 @@ function AddRule({ onAdded }: { onAdded: () => void }) {
           <option value="lessons">Lesson</option>
         </Select>
         <Input aria-label="Rule" value={text} placeholder="Never open with a question" onChange={(event) => setText(event.target.value)} />
-        <Button type="submit" variant="primary" loading={add.isPending} disabled={!text.trim()}>
+        <Button type="submit" loading={add.isPending} disabled={!text.trim()}>
           Add
         </Button>
       </div>

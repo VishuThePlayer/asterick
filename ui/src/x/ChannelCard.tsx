@@ -7,7 +7,6 @@ import { AgentCard, CapMeter } from "../ui/AgentCard";
 import { Button } from "../ui/Button";
 import { ModeSwitch } from "../ui/ModeSwitch";
 import { Skeleton } from "../ui/Skeleton";
-import type { Status } from "../ui/Status";
 import { useToast } from "../ui/Toast";
 import { useAutopilot } from "./hooks";
 import { CHANNEL_WORD, hasModes, modeOf, todayOf, useSetMode } from "./pilot";
@@ -53,14 +52,11 @@ export function ChannelCard({ channel, sentFallback = null, capFallback = null, 
   });
   const name = CHANNEL_WORD[channel];
   if (!data) {
-    return (
-      <AgentCard name={name} status="unknown" state={error ? <span className="error">{error.message}</span> : "Reading its state…"} control={<Skeleton width={180} height={32} />} />
-    );
+    return <AgentCard name={name} state={error ? <span className="error">{error.message}</span> : "Reading its state…"} control={<Skeleton width={164} height={30} />} />;
   }
   const state = data[channel];
   const mode = modeOf(data, channel);
   const today = todayOf(data, channel);
-  const status: Status = state.paused ? "needs-you" : mode === "auto" ? "running" : mode === "draft" ? "queued" : "stopped";
   const removed = !state.configured;
   const choose = (next: AutopilotMode) => {
     if (next === "auto") setAsking(true);
@@ -73,7 +69,6 @@ export function ChannelCard({ channel, sentFallback = null, capFallback = null, 
   return (
     <AgentCard
       name={name}
-      status={status}
       state={removed ? "Switched off in asterick.toml" : state.paused ? "Paused itself" : STATE[channel][mode]}
       control={
         <ModeSwitch
@@ -88,7 +83,7 @@ export function ChannelCard({ channel, sentFallback = null, capFallback = null, 
           ]}
         />
       }
-      meter={<CapMeter value={today.sent ?? sentFallback} max={today.cap ?? capFallback} label="today" />}
+      meter={<CapMeter value={today.sent ?? sentFallback} max={today.cap ?? capFallback} label="sent today" />}
       confirm={
         asking && (
           <div className="agent-confirm" role="alertdialog" aria-label={`Turn on Auto for ${name.toLowerCase()}?`}>
@@ -114,14 +109,18 @@ export function ChannelCard({ channel, sentFallback = null, capFallback = null, 
         )
       }
       alert={
-        state.paused && (
+        state.paused ? (
           <>
             <span>Paused itself: {state.paused}</span>
             <Button size="sm" loading={resume.isPending} onClick={() => resume.mutate()}>
               Resume
             </Button>
           </>
-        )
+        ) : state.fell_back ? (
+          <span>
+            Went from Auto to Draft by itself: {state.fell_back}. Choose Auto again when you are ready.
+          </span>
+        ) : undefined
       }
     >
       {children?.(data)}

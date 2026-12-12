@@ -23,7 +23,7 @@ function Section({ id, title, note, children }: { id: string; title: string; not
         <h2 id={`${id}-title`} className="section-title">
           {title}
         </h2>
-        {note && <span className="mono">{note}</span>}
+        {note && <span className="x-sub-note">{note}</span>}
       </div>
       {children}
     </section>
@@ -47,16 +47,16 @@ export function Posts() {
             { id: "old-drafts", label: "Old drafts" },
           ]}
         />
-        <Section id="scheduled" title="Scheduled on X" note="X holds these and publishes them at their time">
+        <Section id="scheduled" title="Scheduled on X">
           <Scheduled />
         </Section>
-        <Section id="log" title="Log" note="every send, skip and failure, with the work behind it">
+        <Section id="log" title="Log">
           <Log />
         </Section>
         <Section id="numbers" title="Numbers">
           <Numbers />
         </Section>
-        <Section id="your-posts" title="Your posts" note="a row opens its numbers">
+        <Section id="your-posts" title="Your posts">
           <PostTable />
         </Section>
         <Section id="stories" title="Story history">
@@ -101,8 +101,7 @@ function OldDrafts() {
     <details className="x-fold">
       <summary>
         {all.length} {all.length === 1 ? "draft" : "drafts"} in {stories.length} {stories.length === 1 ? "story" : "stories"}
-        {expired > 0 && <span className="mono"> · {expired} expired</span>}
-        <span className="mono"> · Ctrl+Z undoes a discard</span>
+        {expired > 0 && ` · ${expired} expired`}
       </summary>
       <ul className="sg-list sg-grid">
         {stories.map((story) => (

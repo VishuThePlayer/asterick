@@ -351,10 +351,13 @@ export type FreshPost = {
   card: XPost | null;
   /** The newest options written for it that nobody sent yet. */
   options: ReplyOption[];
-  /** Why autopilot did not send a reply, when it looked and held back. */
+  /**
+   * Why autopilot did not send a reply, when it looked and held back. A draft that waits for his Send has no failed
+   * check: `fail` is null and `why` starts "waiting for your approval" (x/pilot.ts, `isReady`).
+   */
   held: { fail: string | null; why: string } | null;
-  /** Draft mode: a reply passed every check and waits for his Send. Absent on an older server. */
-  ready?: boolean;
+  /** Its account or the search that found it has the Auto flag: only then may Auto send under it. Absent on an older server. */
+  auto_ok?: boolean;
   /** The pictures the vision model reads (three of the post's, one of its quote's) and what it said. */
   pictures: { url: string; frame: boolean; description: string | null; by: string | null }[];
   /** The newest request to have its pictures read. */
@@ -507,6 +510,13 @@ export type AutopilotChannel = {
   /** Why it paused itself; the user resumes it. */
   paused: string | null;
   running: boolean;
+  /* The safety layer's additions. An older server sends none of them; x/pilot.ts reads them. */
+  /** What it does with a reply or post that passed: nothing, wait for him, or send. "off" when switched off. */
+  mode?: AutopilotMode;
+  /** Why the autopilot dropped it from Auto to Draft by itself, until he chooses a mode again. */
+  fell_back?: string | null;
+  /** Drafts waiting for his Send. No more are written at five. */
+  waiting?: number;
 };
 export type Autopilot = {
   posts: AutopilotChannel;
@@ -536,14 +546,12 @@ export type Autopilot = {
   x_scheduled_url: string;
   /** Autopilot replies with under 5 views an hour in, out of those read at that age (last 14 days). */
   low_reach: { read: number; low: number };
-  /* The safety layer's additions. All optional: an older server sends none of them, and x/pilot.ts reads them. */
-  /** What each channel does with a reply or post that passed: nothing, wait for him, or send. */
-  mode?: Partial<Record<AutopilotChannelName, AutopilotMode>>;
-  /** The limits in force, set in Setup at or below the ceilings. */
+  /* The safety layer's additions (crates/server/src/autopilot.rs). All optional: an older server sends none of them. */
+  /** The limits in force, set in Setup and never looser than the ceilings. */
   limits?: AutopilotLimits;
-  /** The most each limit can be, from asterick.toml. */
+  /** The loosest each limit may be, from asterick.toml. */
   ceilings?: AutopilotLimits;
-  /** What went out today against the day's cap. */
+  /** His day, in the configured zone: what went out against the day's limit. */
   today?: Partial<Record<AutopilotChannelName, AutopilotToday>>;
   /** Every press is skipped and logged as "would have". */
   dry_run?: boolean;
@@ -551,7 +559,7 @@ export type Autopilot = {
 export type AutopilotMode = "off" | "draft" | "auto";
 /** Nested by channel, then by limit name; x/pilot.ts names the ones the UI shows. */
 export type AutopilotLimits = { [key: string]: AutopilotLimits | number | string | boolean | string[] | null | undefined };
-export type AutopilotToday = { sent?: number; cap?: number; drafts?: number; next_slot?: string | null };
+export type AutopilotToday = { sent: number; drafted: number; remaining: number; limit: number; waiting: number };
 
 /** `x_manager` is the X workspace's own conversation, which the chat lists leave out. */
 export type SessionSummary = { id: number; created_at: string; title: string | null; kind?: "chat" | "x_manager" };
@@ -1106,14 +1114,15 @@ export const api = {
   resumeAutopilot: (channel: AutopilotChannelName) => post<null>(`/api/autopilot/${channel}/resume`),
   setAutopilotMode: (channel: AutopilotChannelName, mode: AutopilotMode) =>
     request<unknown>(`/api/autopilot/${channel}/mode`, { method: "PUT", body: JSON.stringify({ mode }) }),
-  setAutopilotLimits: (limits: AutopilotLimits) => request<unknown>("/api/autopilot/limits", { method: "PUT", body: JSON.stringify(limits) }),
+  /** A partial body. Answers 422 with the reason when a value is looser than its ceiling, and stores nothing. */
+  setAutopilotLimits: (limits: AutopilotLimits) => request<AutopilotLimits>("/api/autopilot/limits", { method: "PUT", body: JSON.stringify(limits) }),
   /** Both channels Off and reading off, in one press. */
   stopAutopilot: () => post<unknown>("/api/autopilot/stop"),
   /** Tells the server he opened X Manager, so Auto does not fall back to Draft for want of him. */
   autopilotSeen: () => post<unknown>("/api/autopilot/seen"),
-  setAuthorAuto: (handle: string, auto: boolean) =>
-    request<unknown>(`/api/authors/${encodeURIComponent(handle)}/auto`, { method: "PUT", body: JSON.stringify({ auto }) }),
-  setSearchAuto: (id: number, auto: boolean) => request<unknown>(`/api/searches/${id}/auto`, { method: "PUT", body: JSON.stringify({ auto }) }),
+  setAuthorAuto: (handle: string, on: boolean) =>
+    request<unknown>(`/api/authors/${encodeURIComponent(handle)}/auto`, { method: "PUT", body: JSON.stringify({ on }) }),
+  setSearchAuto: (id: number, on: boolean) => request<unknown>(`/api/searches/${id}/auto`, { method: "PUT", body: JSON.stringify({ on }) }),
   /** "I deleted it on X": noted at once as a cancellation, which the learner reads as a strong no. */
   autopilotCancelled: (id: number) => post<null>(`/api/autopilot/log/${id}/cancelled`),
   learningSync: () => request<SyncStatus>("/api/learning/sync"),

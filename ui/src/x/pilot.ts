@@ -5,27 +5,29 @@ import { api, isMissingRoute, type Autopilot, type AutopilotChannelName, type Au
 import { useToast } from "../ui/Toast";
 
 /**
- * Everything the UI reads from the safety layer's additions to `/api/autopilot`, in one place. A server without
- * them (the old binary) still works: a channel is then Off or Auto by its switch, and its limits are read-only.
+ * Everything the UI reads from the safety layer's additions to `/api/autopilot`, in one place. The shapes are the
+ * ones in the doc comment at the top of crates/server/src/autopilot.rs. A server without them (the old binary)
+ * still works: a channel is then Off or Auto by its switch, and its limits are read-only.
  */
 
 export const MODE_WORD: Record<AutopilotMode, string> = { off: "Off", draft: "Draft", auto: "Auto" };
 export const CHANNEL_WORD: Record<AutopilotChannelName, string> = { replies: "Replies", posts: "Posts" };
 
 /** Whether the server knows the three modes. */
-export const hasModes = (data: Autopilot) => data.mode !== undefined;
+export const hasModes = (data: Autopilot) => data.replies.mode !== undefined;
 
 /** The mode in force. The off switch and `enabled = false` in asterick.toml win over the stored mode. */
 export function modeOf(data: Autopilot, channel: AutopilotChannelName): AutopilotMode {
   const state = data[channel];
   if (!state.configured || state.off) return "off";
-  return data.mode?.[channel] ?? "auto";
+  return state.mode ?? "auto";
 }
 
 type Leaf = number | string | boolean | string[] | null | undefined;
 
 /** `get(limits, "replies.per_day")`. */
-function get(tree: unknown, path: string): Leaf {
+function get(tree: unknown, path: string | undefined): Leaf {
+  if (path === undefined) return undefined;
   let at: unknown = tree;
   for (const key of path.split(".")) {
     if (at === null || typeof at !== "object") return undefined;
@@ -51,11 +53,18 @@ export function nest(changes: [string, Leaf][]): AutopilotLimits {
 
 export type LimitGroup = "Caps" | "Gap" | "Hours" | "Kinds" | "Reach";
 export type LimitField = {
-  /** Where it sits in `limits`, `ceilings` and, for what the old server already had, `settings`. */
+  /** Where it sits in `limits` and `ceilings`. */
   path: string;
+  /** Where asterick.toml's value sits in `settings`, shown read-only by a server that has no `limits`. */
+  file?: string;
   group: LimitGroup;
   label: string;
-  kind: "int" | "time" | "kinds";
+  kind: "int" | "score" | "time" | "kinds";
+  /**
+   * Which way is looser, so which side the ceiling bounds: a count may not be higher (`most`); a gap, a reach
+   * figure or the first send hour may not be lower (`least`).
+   */
+  bound?: "most" | "least";
   unit?: string;
   /** What it is for, in a few words. */
   hint?: string;
@@ -64,50 +73,59 @@ export type LimitField = {
 /** The reply kinds a writer can produce; Auto sends only the ticked ones, Draft offers all of them. */
 export const REPLY_KINDS = ["add", "take", "question", "reaction"] as const;
 
-/** Every limit Setup shows. One whose path the server does not send is left out; rename a path here if the server's differs. */
+/**
+ * Every limit Setup shows, by the server's own names (`ReplyLimits` and `PostLimits`). The two with no `path` in
+ * `limits` are asterick.toml settings the server reports but does not let the UI change.
+ */
 export const LIMIT_FIELDS: LimitField[] = [
-  { path: "replies.per_hour", group: "Caps", label: "Replies an hour", kind: "int" },
-  { path: "replies.per_day", group: "Caps", label: "Replies a day", kind: "int" },
-  { path: "replies.per_author_per_day", group: "Caps", label: "Per account a day", kind: "int", hint: "Auto only" },
-  { path: "posts.project_per_day", group: "Caps", label: "Project posts a day", kind: "int" },
-  { path: "replies.min_gap_minutes", group: "Gap", label: "Shortest gap between replies", kind: "int", unit: "min" },
-  { path: "replies.max_gap_minutes", group: "Gap", label: "Longest gap between replies", kind: "int", unit: "min", hint: "Each gap is picked at random between the two" },
-  { path: "posts.project_gap_minutes", group: "Gap", label: "Gap between project posts", kind: "int", unit: "min" },
-  { path: "replies.window_start", group: "Hours", label: "Replies go out from", kind: "time" },
-  { path: "replies.window_end", group: "Hours", label: "Replies go out until", kind: "time" },
-  { path: "posts.window_start", group: "Hours", label: "Posts go out from", kind: "time" },
-  { path: "posts.window_end", group: "Hours", label: "Posts go out until", kind: "time" },
-  { path: "reading.window_start", group: "Hours", label: "X is read from", kind: "time" },
-  { path: "reading.window_end", group: "Hours", label: "X is read until", kind: "time" },
-  { path: "replies.auto_kinds", group: "Kinds", label: "Kinds Auto may send", kind: "kinds", hint: "The others still come as drafts" },
-  { path: "replies.max_age_minutes", group: "Reach", label: "Oldest post Auto replies under", kind: "int", unit: "min" },
-  { path: "replies.draft_max_age_minutes", group: "Reach", label: "Oldest post a draft is written for", kind: "int", unit: "min" },
-  { path: "replies.min_views", group: "Reach", label: "Post has at least", kind: "int", unit: "views" },
-  { path: "replies.min_followers", group: "Reach", label: "or its account has", kind: "int", unit: "followers" },
+  { path: "replies.per_hour", file: "replies.per_hour", group: "Caps", label: "Replies an hour", kind: "int", bound: "most" },
+  { path: "replies.per_day", group: "Caps", label: "Replies a day", kind: "int", bound: "most" },
+  { path: "replies.per_author_per_day", group: "Caps", label: "Replies per account a day", kind: "int", bound: "most" },
+  { path: "posts.per_day", file: "posts.project_per_day", group: "Caps", label: "Project posts a day", kind: "int", bound: "most" },
+  { path: "replies.min_gap_minutes", file: "replies.min_gap_minutes", group: "Gap", label: "Shortest gap between replies", kind: "int", unit: "min", bound: "least" },
+  { path: "replies.max_gap_minutes", file: "replies.max_gap_minutes", group: "Gap", label: "Longest gap between replies", kind: "int", unit: "min", hint: "Each gap is picked at random between the two" },
+  { path: "posts.gap_minutes", file: "posts.project_gap_minutes", group: "Gap", label: "Gap between project posts", kind: "int", unit: "min", bound: "least" },
+  { path: "replies.send_from", file: "replies.window_start", group: "Hours", label: "Replies go out from", kind: "time", bound: "least" },
+  { path: "replies.send_until", file: "replies.window_end", group: "Hours", label: "Replies go out until", kind: "time", bound: "most" },
+  { path: "file.posts.window_start", file: "posts.window_start", group: "Hours", label: "Posts go out from", kind: "time" },
+  { path: "file.posts.window_end", file: "posts.window_end", group: "Hours", label: "Posts go out until", kind: "time" },
+  { path: "replies.kinds", group: "Kinds", label: "Kinds of reply", kind: "kinds", hint: "The others still come as drafts" },
+  { path: "posts.min_score", group: "Kinds", label: "A post needs a mark of", kind: "score", unit: "of 10", bound: "least" },
+  { path: "replies.max_age_minutes", file: "replies.max_age_minutes", group: "Reach", label: "Oldest post Auto replies under", kind: "int", unit: "min", bound: "most" },
+  { path: "replies.min_views", file: "replies.min_views", group: "Reach", label: "Post has at least", kind: "int", unit: "views", bound: "least" },
+  { path: "replies.min_followers", file: "replies.min_followers", group: "Reach", label: "or its account has", kind: "int", unit: "followers", bound: "least" },
 ];
 
 export type LimitValue = { field: LimitField; value: Leaf; ceiling: Leaf; /** False when the server only reports it. */ editable: boolean };
 
-/** Each limit the server reports, with its ceiling. Values the old server keeps in `settings` are shown read-only. */
+/** Each limit the server reports, with its ceiling. Values that only asterick.toml holds are shown read-only. */
 export function limitValues(data: Autopilot): LimitValue[] {
   return LIMIT_FIELDS.flatMap((field) => {
     const set = get(data.limits, field.path);
-    const value = set ?? get(data.settings, field.path);
+    const value = set ?? get(data.settings, field.file);
     if (value === undefined || value === null) return [];
     return [{ field, value, ceiling: get(data.ceilings, field.path), editable: set !== undefined }];
   });
 }
 
-/** "3 of 8 today": what went out, and the day's cap. Nulls where the server does not say. */
-export function todayOf(data: Autopilot, channel: AutopilotChannelName): { sent: number | null; cap: number | null; drafts: number | null } {
+/** One limit's value now, by its path in `limits`. */
+export const limitOf = (data: Autopilot, path: string): Leaf => limitValues(data).find((row) => row.field.path === path)?.value;
+
+/** "3 of 8 today": what went out, the day's limit, and the drafts that wait. Nulls where the server does not say. */
+export function todayOf(data: Autopilot, channel: AutopilotChannelName): { sent: number | null; cap: number | null; waiting: number | null } {
   const today = data.today?.[channel];
-  const capPath = channel === "replies" ? "replies.per_day" : "posts.project_per_day";
-  const cap = today?.cap ?? get(data.limits, capPath) ?? get(data.settings, capPath);
-  return { sent: today?.sent ?? null, cap: typeof cap === "number" ? cap : null, drafts: today?.drafts ?? null };
+  const cap = today?.limit ?? limitOf(data, channel === "replies" ? "replies.per_day" : "posts.per_day");
+  return { sent: today?.sent ?? null, cap: typeof cap === "number" ? cap : null, waiting: today?.waiting ?? data[channel].waiting ?? null };
 }
 
-/** A reply that passed every check and waits for his Send (Draft mode logs it as skipped with an `approval` check). */
-export const isReady = (post: FreshPost) => post.options.length > 0 && !post.reply && (post.ready ?? post.held?.fail === "approval");
+/**
+ * A reply that passed every check and waits for his Send. Draft mode logs it as skipped with a passed `approval`
+ * check, so the post's `held` then has no failed check and says it waits for his approval.
+ */
+export function isReady(post: FreshPost): boolean {
+  if (post.options.length === 0 || post.reply || !post.held) return false;
+  return (post.held.fail === null || post.held.fail === "approval") && /^wait(s|ing) for your (approval|send)/i.test(post.held.why);
+}
 
 const KEYS = [["autopilot"], ["authors"], ["searches"], ["build-in-public"], ["fresh-posts"]];
 
@@ -116,7 +134,10 @@ function useRefreshPilot() {
   return () => Promise.all(KEYS.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
 }
 
-/** Sets a channel's mode. On a server without modes, Off and Auto fall back to the old switch. */
+/**
+ * Sets a channel's mode. Draft and Auto switch the channel on and Off is the off switch, all on the server.
+ * On a server without modes, Off and Auto fall back to the old switch.
+ */
 export function useSetMode(data: Autopilot | undefined) {
   const toast = useToast();
   const refresh = useRefreshPilot();
@@ -128,8 +149,6 @@ export function useSetMode(data: Autopilot | undefined) {
         return api.switchAutopilot(channel, mode === "auto");
       }
       await api.setAutopilotMode(channel, mode);
-      // The off switch wins over the mode, so leaving Off also means turning the switch back on.
-      if (mode !== "off" && data[channel].off) await api.switchAutopilot(channel, true);
     },
     onError: (error) => toast.show({ message: error.message, tone: "error" }),
     onSettled: refresh,
@@ -155,9 +174,27 @@ export function useStopEverything() {
   });
 }
 
-/** Tells the server he is here, once per visit. An older server has no such route; that is fine. */
+const SEEN_EVERY = 10 * 60_000;
+
+/**
+ * Tells the server he is here: when X Manager opens, then about every ten minutes while it is open and on screen,
+ * and again when he comes back to it. Eighteen hours without it drop Auto to Draft, so a tab left hidden must not
+ * count as him. An older server has no such route; that is fine.
+ */
 export function useSeenInXManager() {
   useEffect(() => {
-    void api.autopilotSeen().catch(() => undefined);
+    let last = 0;
+    const tell = () => {
+      if (document.visibilityState !== "visible" || Date.now() - last < SEEN_EVERY - 5_000) return;
+      last = Date.now();
+      void api.autopilotSeen().catch(() => undefined);
+    };
+    tell();
+    const timer = window.setInterval(tell, SEEN_EVERY);
+    document.addEventListener("visibilitychange", tell);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tell);
+    };
   }, []);
 }
