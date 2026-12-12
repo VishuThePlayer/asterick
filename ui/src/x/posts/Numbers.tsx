@@ -1,8 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
+import { lazy, Suspense } from "react";
 
 import { api, type GroupMedian, type ImpressionKind } from "../../api";
 import { count } from "../../format";
-import { SkeletonList } from "../../ui/Skeleton";
+import { Skeleton, SkeletonList } from "../../ui/Skeleton";
+
+/** The chart library loads only when Posts is opened. */
+const ViewsChart = lazy(() => import("./ViewsChart"));
 
 const KIND: Record<ImpressionKind, string> = {
   original: "Originals",
@@ -92,6 +96,10 @@ export function Numbers() {
           <span className="an-delta">{data.reply_share ? `autopilot replies' views over their parent's, median of ${data.reply_share.n}` : "no autopilot reply measured yet"}</span>
         </div>
       </div>
+
+      <Suspense fallback={<Skeleton height={220} />}>
+        <ViewsChart daily={data.daily} />
+      </Suspense>
 
       <div className="an-grid">
         <table className="an-table">

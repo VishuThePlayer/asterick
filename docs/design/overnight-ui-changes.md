@@ -18,7 +18,7 @@ One line per item: what it was, why it went, and where its function lives now.
 | The reviewer section and "Measure it now" | Whether the reviewer chooses which draft goes out, its score, and a button to measure it | The reviewer was right 43 to 56% of the time against a bar of 70% and is deleted in step 3c | Nowhere. The pass/fail checks decide, and their results are in "How this was made" on every draft |
 | Posts gate sentence in the Posts tooltip | "Reviewer: right 53% of the time, needs 70%…" | It described the reviewer above | Nowhere |
 | "Can a judge tell your lines from its drafts?" | The voice check and its button | It had no results (0 rows) and is cut in step 3e | Nowhere |
-| Daily bars | Impressions by day, last 28 days, as a bar chart | The plan removes it: with about 40 posts it showed noise | The 7-day and 28-day impression tiles and the per-kind tables on Posts, Numbers |
+| Daily bars (the hand-drawn one) | Impressions by day, last 28 days, as a bare SVG with no axis or tooltip | The plan removed it; the owner then asked for real charts, so it is back as a proper one | Posts, Numbers: "Views by day posted", with an axis, a tooltip per day and the same numbers as a folded table |
 | Heat map | Median views by weekday and hour | The plan removes it: too few posts per cell to mean anything | The line on Posts under "From your own work" still says which hours and days posts go out at |
 | Limits inside tooltips | Each channel chip's tooltip listed its limits | A limit he can change should not hide in a tooltip | Setup, Automation, as a form; the main ones also stand on each channel's card on Today |
 | "A file dropped there is read within ten minutes" | The note under the import folder | The 10-minute import loop is cut in step 3e | The "Read the folder now" button, same place |
@@ -70,3 +70,19 @@ Nothing he needs was dropped, but these take one more click than before:
 - **The posts on X's scheduled list.** They were rows inside the feed; they now have their own section at the top of Posts, and still show in the log.
 
 Nothing was put back in folded form: every other removal is a control whose server route is cut tonight, so a kept control would only fail.
+
+## New dependencies
+
+Added after the owner allowed installs. After merging, run `npm install` in `ui/`.
+
+| Package | Version | License | Why | Cost |
+|---|---|---|---|---|
+| `recharts` | ^3.11.3 | MIT | The "Views by day posted" chart on Posts, Numbers: a real axis, a tooltip per day and resizing, which the removed hand-drawn bars lacked. Styled only with our tokens (`--accent`, `--line`, `--text-3`, the mono face) | A separate chunk of 418 kB (119 kB gzipped) that loads only when Posts is opened; the main bundle is unchanged |
+
+Considered and not added:
+
+- **evilcharts** (MIT): it is Recharts plus shadcn and Tailwind styling. We use its base, Recharts, directly, so nothing of it is needed.
+- **affectui** (free items MIT): its files arrive through the shadcn CLI and carry their own class names and colours, so a verbatim copy would need restyling to our tokens anyway. `ui/ApprovalCard.tsx` and `ui/AgentCard.tsx` keep its structure in our own parts. I did not download its files to compare line by line.
+- **beui, boardui, uiarc**: all need Tailwind (boardui also React Aria and TanStack Table); uiarc's free licence was not verified. Not usable without converting the app.
+- **kobra, horizonx**: personal-use or paid only.
+- **A second chart for the medians.** Six numbers read better as the table they already are; the heat map stays out because there are too few posts per cell.
