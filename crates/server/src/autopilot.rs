@@ -27,7 +27,6 @@ const TICK: Duration = Duration::from_secs(30);
 const POSTS_EVERY: Duration = Duration::from_mins(5);
 /// X's own list of scheduled posts, where the user can see and delete what the autopilot scheduled.
 const X_SCHEDULED_URL: &str = "https://x.com/compose/post/unsent/scheduled";
-const LOG_LIMIT: usize = 100;
 
 /// Everything the loop works with.
 pub struct Autopilot {
@@ -99,6 +98,9 @@ pub async fn run(autopilot: Autopilot) {
                 Ok(posts::Tick::Scheduled { draft, at }) => {
                     tracing::info!(draft, %at, "autopilot scheduled a post");
                 }
+                Ok(posts::Tick::Posted { draft }) => {
+                    tracing::info!(draft, "autopilot posted on X");
+                }
                 Ok(posts::Tick::Failed(why)) => {
                     tracing::warn!(why, "autopilot's posts channel paused");
                 }
@@ -150,26 +152,18 @@ struct ChannelView {
     running: bool,
 }
 
-/// Which gate the posts channel runs under.
-#[derive(Serialize)]
-struct PostsGate {
-    /// `interim`: pass/fail checks and the second reader decide alone. `full`: the reviewer has
-    /// been measured, is trusted, and chooses which draft goes out.
-    mode: &'static str,
-    /// The reviewer's measurement and the pace in force, in plain words.
-    detail: String,
-}
-
 #[derive(Serialize)]
 struct Panel {
     posts: ChannelView,
     replies: ChannelView,
-    posts_gate: PostsGate,
     settings: Settings,
     /// Scheduled on X and not yet out, soonest first.
     scheduled: Vec<LogRow>,
-    /// What the autopilot decided, newest first.
-    log: Vec<LogRow>,
+    /// When the next automatic post can go out.
+    posts_next_slot: Option<chrono::DateTime<Utc>>,
+    /// The gate in force for originals and quotes: `interim`, where pass/fail checks and the
+    /// second reader decide alone, or `full`, where the measured reviewer chooses; and why.
+    posts_gate: autopilot::gate::Gate,
     x_scheduled_url: &'static str,
 }
 
@@ -186,30 +180,13 @@ async fn view(store: &Store, channel: Channel, configured: bool) -> Result<Chann
 async fn panel(State(state): State<AppState>) -> Result<Json<Panel>, ApiError> {
     let store = &state.agent.store;
     let settings = autopilot::published_settings();
-    let calibration = store.reviewer_calibration().await?;
-    let posts_gate = if calibration.ready {
-        PostsGate {
-            mode: "full",
-            detail: format!(
-                "{} At most {} a day.",
-                calibration.detail, settings.posts.per_day
-            ),
-        }
-    } else {
-        PostsGate {
-            mode: "interim",
-            detail: format!(
-                "{} Pass/fail checks and the second reader decide; at most {} a day.",
-                calibration.detail, settings.posts.interim_per_day
-            ),
-        }
-    };
+    let outlook = crate::xpages::posts_outlook(&state).await?;
     Ok(Json(Panel {
-        posts_gate,
         posts: view(store, Channel::Posts, settings.posts.enabled).await?,
         replies: view(store, Channel::Replies, settings.replies.enabled).await?,
         scheduled: store.autopilot_scheduled_list().await?,
-        log: store.autopilot_log(LOG_LIMIT).await?,
+        posts_next_slot: outlook.next_slot,
+        posts_gate: outlook.gate,
         settings,
         x_scheduled_url: X_SCHEDULED_URL,
     }))
@@ -231,10 +208,21 @@ async fn switch(
     Path(channel): Path<String>,
     Json(body): Json<Switch>,
 ) -> Result<StatusCode, ApiError> {
+    let channel = channel_of(&channel)?;
+    let settings = autopilot::published_settings();
+    let configured = match channel {
+        Channel::Posts => settings.posts.enabled,
+        Channel::Replies => settings.replies.enabled,
+    };
+    if body.on && !configured {
+        return Err(ApiError::Conflict(
+            "this channel is disabled in asterick.toml".to_owned(),
+        ));
+    }
     state
         .agent
         .store
-        .set_autopilot_off(channel_of(&channel)?, !body.on)
+        .set_autopilot_off(channel, !body.on)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

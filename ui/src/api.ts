@@ -65,6 +65,10 @@ export type Draft = {
   story_url?: string | null;
   /** How the draft stood against known posts when the reviewer compared them; null until it has. */
   reviewer?: Standing | null;
+  /** The post a quote answers, as its card. */
+  target?: XPost | null;
+  /** What the autopilot will do with it; absent for drafts that are not waiting. */
+  auto?: DraftAuto | null;
 };
 
 /** The reviewer's comparison of one draft with posts whose outcome is known. */
@@ -77,6 +81,67 @@ export type Standing = {
   lines: string[];
   judged_at: string;
 };
+
+export type XMedia = { kind: "image" | "video" | "gif"; /** The picture, or a video's first frame. */ url: string };
+export type XAuthor = { handle: string; name: string | null; avatar_url: string | null; /** Null when the page did not say. */ verified: boolean | null };
+export type XQuoted = { id: string | null; handle: string | null; text: string | null; media: XMedia[] };
+export type XPost = XAuthor & {
+  id: string;
+  posted_at: string | null;
+  text: string;
+  media: XMedia[];
+  quoted: XQuoted | null;
+  counts: { replies: number | null; reposts: number | null; likes: number | null; views: number | null };
+  /** When the counts were read. */
+  captured_at: string | null;
+};
+
+export type ModelCall = {
+  provider: "glm" | "gemini" | "groq" | "openrouter" | "relay";
+  model: string;
+  /** What Relay says answered. */
+  served_by: string | null;
+  /** The key's place in key_envs, when the provider has more than one. */
+  key: number | null;
+  outcome: "ok" | "rate_limited" | "server_error" | "timeout" | "down" | "error";
+  ms: number;
+  tokens_in: number;
+  tokens_out: number;
+};
+export type StepKind = "read" | "vision" | "writer" | "checks" | "review" | "reader" | "action" | "pause" | "outcome";
+export type StepState = "ok" | "failed" | "skipped" | "waiting";
+export type Step = {
+  id: string;
+  /** One pass over the post; round numbers start again in each. */
+  run: number;
+  /** 1 to 3 inside a write round, null outside the rounds. */
+  round: number | null;
+  kind: StepKind;
+  state: StepState;
+  at: string | null;
+  summary: string;
+  /** The check that failed, by name: "adds_something". */
+  fail: string | null;
+  lines: { ok: boolean | null; label: string; text: string }[];
+  /** Providers and keys that were tried or passed over before the one that answered. */
+  fallbacks: string[];
+  calls: ModelCall[];
+};
+export type AutomationItem = {
+  row: AutopilotRow;
+  /** The post answered or quoted. */
+  target: XPost | null;
+  /** His post once it is found on X; until then the page draws row.text as a draft. */
+  sent: XPost | null;
+  steps: Step[];
+};
+
+export type ReplyOption = { id: number; kind: string; text: string };
+export type DraftAuto =
+  | { state: "waiting"; looks_at: string }
+  | { state: "held" }
+  | { state: "skipped"; why: string }
+  | { state: "scheduled"; at: string | null; log_id: number };
 
 export type Story = {
   id: number;
@@ -112,6 +177,32 @@ export type Post = {
   /** For a reply: whom it answered and the views the parent had. */
   reply_to_handle: string | null;
   parent_views: number | null;
+  /** The post as the card draws it. */
+  card: XPost | null;
+  /** What the learner measured: who wrote it, its views by 2 h and 24 h, how it stands among his own posts. */
+  outcome: Outcome | null;
+};
+
+export type ImpressionKind = "original" | "reply_autopilot" | "reply_manual" | "quote";
+/** His numbers for Your posts; views are X's impressions, the latest read of each post. */
+export type Analytics = {
+  impressions: { days: number; total: number; previous: number; by_kind: { kind: ImpressionKind; total: number; previous: number }[] }[];
+  daily: { date: string; views: number; posts: number }[];
+  kinds: {
+    kind: "original" | "reply" | "quote";
+    median_7d: number | null;
+    n_7d: number;
+    previous_7d: number | null;
+    median_28d: number | null;
+    n_28d: number;
+    previous_28d: number | null;
+  }[];
+  engagement: { rate_7d: number | null; previous_7d: number | null; rate_28d: number | null; previous_28d: number | null };
+  followers: { week_start: string; followers: number }[];
+  reply_share: { median: number; n: number } | null;
+  /** Monday is day 0; null until 30 posts have settled views. */
+  heatmap: { day: number; hour: number; posts: number; median_views: number }[] | null;
+  top: { id: string; text: string; kind: ImpressionKind; views: number; posted_at: string }[];
 };
 
 /** What one engine run did with a story; drafts land in the drafts list. */
@@ -154,7 +245,7 @@ export type TaskNotice = Pick<Task, "id" | "kind" | "title" | "owner" | "state" 
 /** What a route that starts a task answers; `deduped` means the same work was already open. */
 export type Queued<Result = unknown> = { task: Task<Result>; deduped: boolean };
 
-export type ReplySuggestion = { kind: string; text: string; intent_url: string };
+type ReplySuggestion = { kind: string; text: string; intent_url: string };
 
 export type ReplySuggestions = {
   post: { id: string; handle: string; text: string; views: number | null; replies: number | null };
@@ -192,6 +283,16 @@ export type FreshPost = {
   quoted_id: string | null;
   quoted_handle: string | null;
   quoted_text: string | null;
+  /** The post as the card draws it. */
+  card: XPost | null;
+  /** The newest options written for it that nobody sent yet. */
+  options: ReplyOption[];
+  /** Why autopilot did not send a reply, when it looked and held back. */
+  held: { fail: string | null; why: string } | null;
+  /** The pictures the vision model reads (three of the post's, one of its quote's) and what it said. */
+  pictures: { url: string; frame: boolean; description: string | null; by: string | null }[];
+  /** The newest request to have its pictures read. */
+  describe: Task | null;
 };
 
 export type ModelUsage = {
@@ -295,6 +396,8 @@ export type AutopilotRow = {
   views_2h: number | null;
   views_24h: number | null;
   finished_at: string | null;
+  /** "you" when he pressed Send now or Schedule now. */
+  actor: "autopilot" | "you";
 };
 export type AutopilotChannel = {
   channel: AutopilotChannelName;
@@ -310,13 +413,24 @@ export type Autopilot = {
   posts: AutopilotChannel;
   replies: AutopilotChannel;
   settings: {
-    posts: { per_day: number; interim_per_day: number; min_gap_hours: number; window_start: string; window_end: string; lead_minutes: number };
+    posts: {
+      /** What Comma presses for an original or quote that clears the gate. */
+      press: "post" | "schedule";
+      hold_minutes: number;
+      interim_per_day: number;
+      per_day: number;
+      min_gap_hours: number;
+      window_start: string;
+      window_end: string;
+      lead_minutes: number;
+    };
     replies: { per_hour: number; min_gap_minutes: number; window_start: string; window_end: string; max_age_minutes: number };
   };
   /** `interim`: pass/fail checks decide alone. `full`: the measured reviewer chooses the draft. */
   posts_gate: { mode: "interim" | "full"; detail: string };
   scheduled: AutopilotRow[];
-  log: AutopilotRow[];
+  /** When the next automatic post can go out. */
+  posts_next_slot: string | null;
   x_scheduled_url: string;
 };
 
@@ -558,8 +672,9 @@ export const LOCKED_EVENT = "asterick:locked";
 export class ApiError extends Error {}
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  // A file upload sets its own content type, with the form's boundary.
-  const headers = init.body instanceof FormData ? init.headers : { "content-type": "application/json", ...init.headers };
+  // Only a JSON body gets the JSON content type: a body-less POST that claims JSON fails to parse on
+  // the server. A file upload sets its own content type, with the form's boundary.
+  const headers = typeof init.body === "string" ? { "content-type": "application/json", ...init.headers } : init.headers;
   const response = await fetch(path, { ...init, headers });
   const body = await response.text();
   // A phone whose pairing was revoked: the phone app asks for the code again.
@@ -580,7 +695,8 @@ function errorMessage(body: string): string | undefined {
     const parsed = JSON.parse(body) as { error?: string; message?: string };
     return parsed.error ?? parsed.message;
   } catch {
-    return undefined;
+    // axum's own rejections (400, 415, 422) are plain text.
+    return body.trim().slice(0, 200) || undefined;
   }
 }
 
@@ -597,7 +713,7 @@ const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
 /** Comma opened the composer itself, or the user has to open X's compose link. */
-export type ComposeResult = { kind: "awaiting_user"; intent_url: string } | { kind: "opened_on_x"; gif_attached: boolean; note: string };
+type ComposeResult = { kind: "awaiting_user"; intent_url: string } | { kind: "opened_on_x"; gif_attached: boolean; note: string };
 
 export type Publication = { attempt: PublishInfo | null } & ComposeResult;
 
@@ -627,6 +743,7 @@ export const api = {
   notPosted: (id: number, declined?: string) => post<Draft>(`/api/drafts/${id}/not-posted`, declined ? { declined } : undefined),
   restoreSiblings: (id: number) => post<{ restored: number }>(`/api/drafts/${id}/restore-siblings`),
   myPosts: () => request<Post[]>("/api/me/posts"),
+  myAnalytics: () => request<Analytics>("/api/me/analytics"),
   refreshMyPosts: () => post<Queued>("/api/me/refresh"),
   draftNext: () => post<Queued>("/api/engine/next"),
   rules: () => optional(request<Rule[]>("/api/learning/rules"), []),
@@ -646,7 +763,15 @@ export const api = {
   suggestForFresh: (id: string) => post<Queued<ReplySuggestions>>(`/api/replies/candidates/${id}/suggest`),
   /** Drafts quotes of a fresh post into the Queue. */
   quoteFresh: (id: string) => post<Queued>(`/api/replies/candidates/${id}/quote`),
-  dismissFresh: (id: string) => post<null>(`/api/replies/candidates/${id}/dismiss`),
+  dismissFresh: (id: string, reason?: string) => post<null>(`/api/replies/candidates/${id}/dismiss`, reason ? { reason } : undefined),
+  sendReply: (id: string, text: string, suggestionId?: number) =>
+    post<AutopilotRow | Queued>(`/api/replies/candidates/${id}/send`, { text, suggestion_id: suggestionId ?? null }),
+  scheduleDraft: (id: number, text?: string) => post<AutopilotRow | Queued>(`/api/drafts/${id}/schedule`, text === undefined ? undefined : { text }),
+  postDraft: (id: number, text?: string) => post<AutopilotRow | Queued>(`/api/drafts/${id}/post`, text === undefined ? undefined : { text }),
+  holdDraft: (id: number, held: boolean) => post<null>(`/api/drafts/${id}/hold`, { held }),
+  autopilotFeed: () => request<AutomationItem[]>("/api/autopilot/feed?limit=40"),
+  xTrace: (trace: string) => request<Step[]>(`/api/x/trace/${encodeURIComponent(trace)}`),
+  xMe: () => request<XAuthor>("/api/x/me"),
   /** Opens X's composer with the reply written in it, and starts looking for the reply on X. The user presses Post there. */
   composeReply: (postId: string, text: string) => post<ReplyOpened>("/api/replies/compose", { post_id: postId, text }),
   /** "Check again" for a reply that may already be on X, including one sent before Asterick was watching. */

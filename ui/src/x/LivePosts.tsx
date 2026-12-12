@@ -5,6 +5,7 @@ import { useTasksRunning } from "../shell/tasks";
 import { Button, buttonClass } from "../ui/Button";
 import { TOO_OLD_MS } from "./fresh";
 import { useMyPosts, useNow, useRefreshMyPosts } from "./hooks";
+import { XPostCard } from "./XPostCard";
 
 /** His own posts in their first hour, when answering the replies they get counts most. Hidden when there are none. */
 export function LivePosts() {
@@ -23,14 +24,18 @@ export function LivePosts() {
           Refresh numbers
         </Button>
       </div>
-      <ul className="fresh-list">
+      <ul className="sg-list">
         {live.map((post) => (
-          <li key={post.id} className="fresh-row">
-            <p className="post-text">{post.text || "(media only)"}</p>
-            <span className="mono">
-              {post.created_at && relativeTime(post.created_at)} · {count(post.views)} views · {count(post.replies)} replies
-            </span>
-            <div className="fresh-actions">
+          <li key={post.id} className="sg-item">
+            {post.card ? (
+              <XPostCard post={post.card} />
+            ) : (
+              <p className="post-text">{post.text || "(media only)"}</p>
+            )}
+            <div className="sg-head">
+              <span className="mono">
+                {post.created_at && relativeTime(post.created_at)} · {count(post.views)} views · {count(post.replies)} replies
+              </span>
               <a className={buttonClass({ size: "sm" })} href={`https://x.com/i/status/${post.id}`} target="_blank" rel="noreferrer">
                 Open on X <ArrowUpRight aria-hidden="true" />
               </a>

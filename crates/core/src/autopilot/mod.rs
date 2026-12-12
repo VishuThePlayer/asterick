@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::bridge::{BridgeClient, BridgeError};
 
+pub mod gate;
 pub mod posts;
 mod reader;
 pub mod replies;
@@ -74,11 +75,24 @@ impl Channel {
     }
 }
 
+/// What Comma presses for an original or a quote that clears the gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Press {
+    /// X's "Schedule post", at least 60 minutes ahead.
+    Schedule,
+    /// Post, at once (the user's decision of 2026-12-12). It is looked for on his profile after.
+    Post,
+}
+
 /// `[autopilot.posts]` in `asterick.toml`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PostSettings {
     pub enabled: bool,
+    pub press: Press,
+    /// A draft rests this long in Suggestions, where Hold is one tap, before the autopilot takes it.
+    pub hold_minutes: i64,
     /// Posts a day once the reviewer is measured and trusted: it then chooses which draft goes.
     pub per_day: u32,
     /// Posts a day until then, when only the pass/fail checks and the second reader decide.
@@ -99,7 +113,9 @@ impl Default for PostSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            per_day: 3,
+            press: Press::Schedule,
+            hold_minutes: 30,
+            per_day: 2,
             interim_per_day: 1,
             min_gap_hours: 3,
             window_start: "09:00".to_owned(),
@@ -228,38 +244,55 @@ fn round_up(at: DateTime<Utc>, step: TimeDelta) -> DateTime<Utc> {
     DateTime::from_timestamp(rounded, 0).unwrap_or(at)
 }
 
+/// Whether a post may go out at `at`: inside the window, at least the gap from every post already
+/// out or scheduled (`busy`), and not over `per_day` that day.
+fn fits(at: DateTime<Utc>, busy: &[DateTime<Utc>], settings: &PostSettings, per_day: u32) -> bool {
+    let (day, _) = local(at, settings.utc_offset_minutes);
+    let taken = busy
+        .iter()
+        .filter(|other| local(**other, settings.utc_offset_minutes).0 == day)
+        .count();
+    let gap = TimeDelta::hours(settings.min_gap_hours);
+    in_window(
+        at,
+        settings.utc_offset_minutes,
+        &settings.window_start,
+        &settings.window_end,
+    ) && busy.iter().all(|other| (at - *other).abs() >= gap)
+        && taken < per_day as usize
+}
+
 /// The first minute a post may go out: at least the lead from `now`, on a 15-minute mark, inside
-/// the window, at least the gap from every post already out or scheduled (`busy`), and not the
-/// day's fourth. `None` when nothing fits in the next day and a half.
+/// the window, at least the gap from every post already out or scheduled (`busy`), and not over
+/// `per_day` that day. `None` when nothing fits in the next day and a half.
 #[must_use]
 pub fn plan_slot(
     now: DateTime<Utc>,
     busy: &[DateTime<Utc>],
     settings: &PostSettings,
+    per_day: u32,
 ) -> Option<DateTime<Utc>> {
     let lead = TimeDelta::minutes(settings.lead_minutes).max(MIN_LEAD);
-    let gap = TimeDelta::hours(settings.min_gap_hours);
     let mut at = round_up(now + lead, SLOT);
     let end = now + lead + HORIZON;
     while at <= end {
-        let (day, _) = local(at, settings.utc_offset_minutes);
-        let taken = busy
-            .iter()
-            .filter(|other| local(**other, settings.utc_offset_minutes).0 == day)
-            .count();
-        if in_window(
-            at,
-            settings.utc_offset_minutes,
-            &settings.window_start,
-            &settings.window_end,
-        ) && busy.iter().all(|other| (at - *other).abs() >= gap)
-            && taken < settings.per_day as usize
-        {
+        if fits(at, busy, settings, per_day) {
             return Some(at);
         }
         at += SLOT;
     }
     None
+}
+
+/// Whether a post may go out now, for the Post press: the same window, gap and day's count.
+#[must_use]
+pub fn may_post_now(
+    now: DateTime<Utc>,
+    busy: &[DateTime<Utc>],
+    settings: &PostSettings,
+    per_day: u32,
+) -> bool {
+    fits(now, busy, settings, per_day)
 }
 
 /// Why a reply may not go out now, or `None` when pacing allows one. `recent` are the times of
@@ -340,6 +373,10 @@ pub struct PostInput<'a> {
     pub copied_from: Option<&'a str>,
     /// Why the house rules or the privacy rule reject the text, if they do.
     pub house_rules: Option<String>,
+    /// How long the draft has waited in Suggestions.
+    pub rested: TimeDelta,
+    /// He pressed Hold, or edited it.
+    pub held: bool,
 }
 
 /// The pass/fail checks every draft passes before it is scheduled, as far as the draft itself
@@ -376,7 +413,28 @@ pub fn post_checks(input: &PostInput<'_>, settings: &PostSettings) -> Vec<Check>
         },
     ));
     checks.push(fresh_check(input, settings));
+    checks.push(rested_check(input, settings));
     checks
+}
+
+/// The undo window inside Asterick: a draft waits `hold_minutes` where Hold is one tap.
+fn rested_check(input: &PostInput<'_>, settings: &PostSettings) -> Check {
+    let minutes = input.rested.num_minutes();
+    if input.held {
+        return Check::new("rested", false, "you held it");
+    }
+    Check::new(
+        "rested",
+        minutes >= settings.hold_minutes,
+        if minutes >= settings.hold_minutes {
+            format!("waited {minutes} min in Suggestions")
+        } else {
+            format!(
+                "{minutes} min old; it waits {} min in Suggestions first",
+                settings.hold_minutes
+            )
+        },
+    )
 }
 
 fn fresh_check(input: &PostInput<'_>, settings: &PostSettings) -> Check {
@@ -637,6 +695,25 @@ pub fn schedule_request(
     request
 }
 
+/// The request that has Comma post `text` at once. The `autopilot` token with `press: "post"` is
+/// what lets Comma press Post, for this caller only.
+#[must_use]
+pub fn post_request(text: &str, quote_url: Option<&str>, gif_query: Option<&str>) -> Value {
+    let mut request = serde_json::json!({
+        "text": text,
+        "mode": if quote_url.is_some() { "quote" } else { "post" },
+        "autopilot": "posts",
+        "press": "post",
+    });
+    if let Some(url) = quote_url {
+        request["quote_url"] = url.into();
+    }
+    if let Some(query) = gif_query {
+        request["gif_query"] = query.into();
+    }
+    request
+}
+
 /// The request that has Comma send `text` as a reply to `post_id`. The `autopilot` token is what
 /// lets Comma press Reply; no other request ever carries it.
 #[must_use]
@@ -678,7 +755,7 @@ mod tests {
     fn a_slot_is_an_hour_out_on_a_quarter_mark() {
         let settings = PostSettings::default();
         let now = ist(12, 10, 7);
-        let slot = plan_slot(now, &[], &settings).unwrap();
+        let slot = plan_slot(now, &[], &settings, settings.per_day).unwrap();
         assert_eq!(slot, ist(12, 11, 15));
         assert!(slot - now >= MIN_LEAD);
     }
@@ -690,7 +767,7 @@ mod tests {
             ..PostSettings::default()
         };
         let now = ist(12, 10, 0);
-        assert!(plan_slot(now, &[], &settings).unwrap() - now >= MIN_LEAD);
+        assert!(plan_slot(now, &[], &settings, settings.per_day).unwrap() - now >= MIN_LEAD);
     }
 
     #[test]
@@ -698,17 +775,17 @@ mod tests {
         let settings = PostSettings::default();
         // 22:30 plus an hour is 23:30, outside the window: the next slot is tomorrow at 09:00.
         assert_eq!(
-            plan_slot(ist(12, 22, 30), &[], &settings).unwrap(),
+            plan_slot(ist(12, 22, 30), &[], &settings, settings.per_day).unwrap(),
             ist(13, 9, 0)
         );
         // Small hours too.
         assert_eq!(
-            plan_slot(ist(12, 3, 0), &[], &settings).unwrap(),
+            plan_slot(ist(12, 3, 0), &[], &settings, settings.per_day).unwrap(),
             ist(12, 9, 0)
         );
         // 22:00 plus an hour is 23:00, which is still inside.
         assert_eq!(
-            plan_slot(ist(12, 22, 0), &[], &settings).unwrap(),
+            plan_slot(ist(12, 22, 0), &[], &settings, settings.per_day).unwrap(),
             ist(12, 23, 0)
         );
     }
@@ -717,10 +794,16 @@ mod tests {
     fn posts_are_three_hours_apart() {
         let settings = PostSettings::default();
         let busy = [ist(12, 12, 0)];
-        let slot = plan_slot(ist(12, 10, 0), &busy, &settings).unwrap();
+        let slot = plan_slot(ist(12, 10, 0), &busy, &settings, settings.per_day).unwrap();
         assert_eq!(slot, ist(12, 15, 0));
         // Both sides of an existing post.
-        let before = plan_slot(ist(12, 6, 0), &[ist(12, 12, 0)], &settings).unwrap();
+        let before = plan_slot(
+            ist(12, 6, 0),
+            &[ist(12, 12, 0)],
+            &settings,
+            settings.per_day,
+        )
+        .unwrap();
         assert_eq!(before, ist(12, 9, 0));
     }
 
@@ -730,7 +813,7 @@ mod tests {
         let busy = [ist(12, 9, 0), ist(12, 12, 0), ist(12, 15, 0)];
         // The day is full: the next slot is the next morning.
         assert_eq!(
-            plan_slot(ist(12, 8, 0), &busy, &settings).unwrap(),
+            plan_slot(ist(12, 8, 0), &busy, &settings, settings.per_day).unwrap(),
             ist(13, 9, 0)
         );
     }
@@ -778,6 +861,8 @@ mod tests {
             story_taken: false,
             copied_from: None,
             house_rules: None,
+            rested: TimeDelta::hours(1),
+            held: false,
         }
     }
 
@@ -793,7 +878,38 @@ mod tests {
     fn a_clean_fresh_draft_passes_every_check() {
         let checks = post_checks(&input(), &PostSettings::default());
         assert!(failed_names(&checks).is_empty(), "{checks:?}");
-        assert_eq!(checks.len(), 4);
+        assert_eq!(checks.len(), 5);
+    }
+
+    #[test]
+    fn a_young_or_held_draft_waits() {
+        let settings = PostSettings::default();
+        let mut young = input();
+        young.rested = TimeDelta::minutes(10);
+        assert_eq!(failed_names(&post_checks(&young, &settings)), ["rested"]);
+        let mut held = input();
+        held.held = true;
+        assert_eq!(failed_names(&post_checks(&held, &settings)), ["rested"]);
+    }
+
+    #[test]
+    fn posting_now_keeps_the_window_the_gap_and_the_day() {
+        let settings = PostSettings::default();
+        assert!(may_post_now(ist(12, 10, 0), &[], &settings, 1));
+        assert!(!may_post_now(ist(12, 3, 0), &[], &settings, 1));
+        assert!(!may_post_now(
+            ist(12, 10, 0),
+            &[ist(12, 9, 0)],
+            &settings,
+            3
+        ));
+        assert!(!may_post_now(
+            ist(12, 20, 0),
+            &[ist(12, 9, 0)],
+            &settings,
+            1
+        ));
+        assert!(may_post_now(ist(12, 20, 0), &[ist(12, 9, 0)], &settings, 2));
     }
 
     #[test]
@@ -929,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_autopilot_requests_carry_the_token() {
+    fn only_the_autopilot_requests_carry_the_token() {
         let at = Utc.with_ymd_and_hms(2027, 1, 3, 4, 45, 0).unwrap();
         let schedule = schedule_request("hello", None, Some("cat"), at);
         assert_eq!(schedule["autopilot"], "posts");
@@ -938,6 +1054,10 @@ mod tests {
         assert_eq!(schedule["gif_query"], "cat");
         let quote = schedule_request("hello", Some("https://x.com/a/status/1"), None, at);
         assert_eq!(quote["mode"], "quote");
+        let post = post_request("hello", None, None);
+        assert_eq!(post["autopilot"], "posts");
+        assert_eq!(post["press"], "post");
+        assert!(post.get("schedule_at").is_none());
         let reply = reply_request("42", "hi there");
         assert_eq!(reply["autopilot"], "replies");
         assert_eq!(reply["mode"], "reply");

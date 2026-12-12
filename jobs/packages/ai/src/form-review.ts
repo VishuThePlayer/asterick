@@ -4,6 +4,11 @@
  * expected one); showing every answer next to its question lets the user catch that before
  * anything is sent. Pure text logic, so it can be tested without a browser.
  */
+import { REF_SOURCE } from '@asterick/shared';
+
+// k3x-16 textarea "Current CTC ✱" = "7 LPA" required     |     k3x-6 input[email] "Email ✱" required
+const FIELD_LINE = new RegExp(`^${REF_SOURCE} (input|textarea|select)(?:\\[[^\\]]*\\])? "(.*?)"(?: = "(.*?)")?(?: options: [^\\n]*?)?( required)?(?: focused| disabled)*(?: \\(autocomplete[^)]*\\))?$`);
+
 export function formReview(pageText: string, maxLines = 40): string[] {
   const lines: string[] = [];
   for (const raw of pageText.split('\n')) {
@@ -17,8 +22,7 @@ export function formReview(pageText: string, maxLines = 40): string[] {
       else if (required) lines.push(`${question[1]}: **(not answered)**`);
       continue;
     }
-    // r16 textarea "Current CTC ✱" = "7 LPA" required     |     r6 input[email] "Email ✱" required
-    const field = /^r\d+ (input|textarea|select)(?:\[[^\]]*\])? "(.*?)"(?: = "(.*?)")?(?: options: [^\n]*?)?( required)?(?: focused| disabled)*(?: \(autocomplete[^)]*\))?$/.exec(line);
+    const field = FIELD_LINE.exec(line);
     if (!field) continue;
     const [, kind, label, value, required] = field;
     if (/\[(checkbox|radio|file|hidden|submit|button)\]/.test(line)) continue;

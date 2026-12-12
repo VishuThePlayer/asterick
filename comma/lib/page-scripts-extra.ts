@@ -391,11 +391,14 @@ export function pageSuggestions(ref: string): PageResult {
     const list = lists.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
     if (list) options = [...list.children].filter(child => visible(child) && (child.textContent ?? '').trim() !== '');
   }
-  const w = window as unknown as { __asterickRef?: number };
+  const w = window as unknown as { __asterickRef?: number; __asterickEpoch?: string };
   w.__asterickRef = w.__asterickRef ?? 0;
+  // Same epoch rule as pageReadPage ("k3x-15": refs from another page load never match here).
+  w.__asterickEpoch = w.__asterickEpoch ?? (Math.floor(Math.random() * 33_696) + 12_960).toString(36);
+  const epoch = `${w.__asterickEpoch}-`;
   const found = options.slice(0, 15).map(el => {
     let optionRef = el.getAttribute('data-asterick-ref');
-    if (!optionRef) { optionRef = `r${++w.__asterickRef!}`; el.setAttribute('data-asterick-ref', optionRef); }
+    if (!optionRef?.startsWith(epoch)) { optionRef = `${epoch}${++w.__asterickRef!}`; el.setAttribute('data-asterick-ref', optionRef); }
     return { ref: optionRef, text: ((el as HTMLElement).innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100) };
   }).filter(option => !/no (results|location|matches) found|loading|searching/i.test(option.text));
   return { ok: found.length > 0, text: JSON.stringify(found) };
@@ -515,6 +518,7 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
     media_type: 'none' | 'image' | 'video' | 'gif' | 'card'; has_link: boolean; is_pinned: boolean; is_repost: boolean;
     reposted_by: string | null; is_reply: boolean; quoted_id: string | null; is_ad: boolean;
     images: string[]; quoted_handle: string | null; quoted_text: string | null; quoted_images: string[];
+    avatar: string | null; verified: boolean | null;
   };
   const out = new Map<string, XPost>();
   /** True when `el` sits inside a quoted post nested within `article` (X may also wrap whole posts in links). */
@@ -558,6 +562,11 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
       const videos = own<HTMLVideoElement>('video');
       // The first frame of a video or GIF, so the writer can be told what it opens on.
       const posters = [...videos.map(v => v.poster || ''), ...images].filter(src => /^https:\/\/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(src));
+      // The card's author: the article's own profile picture (not the quoted post's) and the verified mark in
+      // the name block. Best effort: null when the markup does not carry them. Selectors not checked live.
+      const avatar = images.find(src => /^https:\/\/pbs\.twimg\.com\/profile_images\//.test(src)) ?? null;
+      const nameBlock = own('[data-testid="User-Name"]')[0];
+      const verified = nameBlock ? nameBlock.querySelector('[data-testid="icon-verified"], [aria-label*="Verified"]') !== null : null;
       const media_type: XPost['media_type'] = videos.some(v => /tweet_video/.test(v.getAttribute('src') ?? v.poster ?? '')) ? 'gif'
         : videos.length ? 'video' : images.some(src => /pbs\.twimg\.com\/media\//.test(src)) ? 'image'
         : images.some(src => /card_img/.test(src)) ? 'card' : 'none';
@@ -586,6 +595,7 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
         quoted_text: quotedText || null,
         quoted_images: mediaOf([...(quoteBox?.querySelectorAll('img') ?? [])].map(img => img.getAttribute('src') ?? '')),
         is_ad: /(^|\n)(Ad|Promoted)(\n|$)/.test(head),
+        avatar, verified,
       };
       const previous = out.get(id);
       if (!previous || (post.views ?? -1) >= (previous.views ?? -1)) out.set(id, post);
@@ -622,12 +632,13 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
 export function pageArticle(maxChars: number): PageResult {
   const clean = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim();
   const meta = (...names: string[]) => names.map(name => document.querySelector<HTMLMetaElement>(`meta[property="${name}"], meta[name="${name}"]`)?.content).find(Boolean) ?? '';
-  const noise = 'nav, header, footer, aside, form, dialog, [role=navigation], [role=complementary], [role=banner], [role=contentinfo], [aria-hidden=true], [hidden], .comments, #comments, .related, .newsletter, .share, .social';
+  const noise = 'nav, header, footer, aside, form, dialog, [role=navigation], [role=complementary], [role=banner], [role=contentinfo], [aria-hidden=true], [hidden], .comments, #comments, .related, .newsletter, .share, .social, [id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], [id*=onetrust i], [class*=onetrust i], [class*=privacy-notice i], [aria-label*=cookie i]';
+  const consent = /\b(this (web)?site uses cookies|we use cookies|accept all cookies|cookie (policy|settings|preferences)|manage (your )?(cookie|privacy) (settings|preferences))\b/i;
   // Score each ancestor (up to 3 levels) of a real paragraph by the text below it.
   const scores = new Map<Element, number>();
   for (const p of document.querySelectorAll('p')) {
     const length = clean(p.textContent).length;
-    if (length < 40 || p.closest(noise)) continue;
+    if (length < 40 || p.closest(noise) || consent.test(p.textContent ?? '')) continue;
     let node = p.parentElement;
     for (let depth = 0; node && depth < 3; depth += 1, node = node.parentElement) scores.set(node, (scores.get(node) ?? 0) + length / (depth + 1));
   }
@@ -637,14 +648,113 @@ export function pageArticle(maxChars: number): PageResult {
     if (el.closest(noise) || (el.parentElement?.closest('p, li, blockquote, pre') && el.tagName !== 'PRE')) continue;
     const text = el.tagName === 'PRE' ? (el.textContent ?? '').trim() : clean(el.textContent);
     const tag = el.tagName;
-    if (text.length < (tag === 'P' ? 25 : 3) || lines[lines.length - 1]?.endsWith(text)) continue;
+    if (text.length < (tag === 'P' ? 25 : 3) || lines[lines.length - 1]?.endsWith(text) || consent.test(text)) continue;
     lines.push(tag.startsWith('H') ? `## ${text}` : tag === 'LI' ? `- ${text}` : tag === 'BLOCKQUOTE' ? `> ${text}` : text);
   }
-  const title = clean(meta('og:title', 'twitter:title') || document.querySelector('h1')?.textContent || document.title);
-  const byline = [meta('author', 'article:author'), meta('article:published_time', 'date', 'pubdate').slice(0, 10), meta('og:site_name') || location.hostname].filter(Boolean).join(' · ');
+  // schema.org Article/NewsArticle/BlogPosting JSON-LD is the most reliable source of headline, author and date.
+  let ld: Record<string, unknown> | null = null;
+  const findLd = (value: unknown): void => {
+    if (ld || !value || typeof value !== 'object') return;
+    if (Array.isArray(value)) { value.forEach(findLd); return; }
+    const node = value as Record<string, unknown>;
+    const type = ([] as unknown[]).concat(node['@type'] ?? []).join(' ');
+    if (/Article|BlogPosting|Report/.test(type) && node.headline) { ld = node; return; }
+    findLd(node['@graph']);
+  };
+  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) { try { findLd(JSON.parse(script.textContent ?? '')); } catch { /* malformed block */ } }
+  const ldText = (value: unknown): string => Array.isArray(value) ? value.map(ldText).filter(Boolean).join(', ') : value && typeof value === 'object' ? ldText((value as Record<string, unknown>).name) : typeof value === 'string' ? clean(value) : '';
+  const title = clean((ld ? ldText((ld as Record<string, unknown>).headline) : '') || meta('og:title', 'twitter:title') || document.querySelector('h1')?.textContent || document.title);
+  const byline = [(ld ? ldText((ld as Record<string, unknown>).author) : '') || meta('author', 'article:author'), (ld ? ldText((ld as Record<string, unknown>).datePublished) : '').slice(0, 10) || meta('article:published_time', 'date', 'pubdate').slice(0, 10), meta('og:site_name') || location.hostname].filter(Boolean).join(' · ');
   const header = [`Title: ${title}`, `URL: ${location.href}`, byline ? `By: ${byline}` : ''].filter(Boolean).join('\n');
   let body = lines.join('\n');
+  // Mostly links, many short lines: a front page or section index, not one article.
+  const linkText = Array.from(root.querySelectorAll('a')).reduce((sum, a) => sum + clean(a.textContent).length, 0);
+  const listing = lines.length > 8 && linkText > clean(root.textContent).length * 0.5;
+  if (listing) body = `(This looks like a list of stories, not one article. Open one story and read it.)\n${body}`;
   if (!body) return { ok: false, text: `${header}\nNo article text found on this page. Try get_page_text.` };
   if (body.length > maxChars) body = `${body.slice(0, maxChars).replace(/\s+\S*$/, '')}\n…(cut: ${body.length - maxChars} more characters; ask with a larger max_chars)`;
   return { ok: true, text: `${header}\n\n${body}` };
+}
+/**
+ * click_sequence, in one injected call: click the first visible match of step 1, then wait (polling every
+ * 100 ms, up to waitMs) for each next step and click it; with `repeat`, start over until step 1 matches
+ * nothing, `max` rounds are done or the budget runs out. Matching is case-sensitive on the aria-label or
+ * the visible text. Only buttons, links, menu items, options and tabs are ever clicked (never a field,
+ * so never a password or card input), and nothing is typed. max 0 only counts step 1's matches.
+ * text is JSON: { clicked: labels in order, rounds, remaining, stopped? }.
+ */
+export async function pageClickSequence(steps: Array<{ label: string; match: 'exact' | 'prefix' | 'contains'; role?: string; scope?: string }>, repeat: boolean, max: number, waitMs: number, budgetMs: number): Promise<PageResult> {
+  const deadline = Date.now() + budgetMs;
+  const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
+  const clean = (value: string | null | undefined, limit = 200) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+  // Opacity is not checked: row actions ("More options") are often transparent until hovered.
+  const shown = (el: Element) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const topmost = (selector: string) => [...document.querySelectorAll(selector)].filter(shown).pop() ?? null;
+  const rootsFor = (scope?: string): ParentNode[] => {
+    if (!scope) return [document];
+    if (scope === 'dialog') return [topmost('[role=dialog], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog], mat-dialog-container')].filter((root): root is Element => root !== null);
+    if (scope === 'menu') return [topmost('[role=menu], [role=listbox], .mat-mdc-menu-panel, .mat-menu-panel, .cdk-overlay-pane')].filter((root): root is Element => root !== null);
+    try { return [...document.querySelectorAll(scope)].filter(shown); } catch { return []; }
+  };
+  const clickable = 'button, a[href], input[type=button], input[type=submit], [role=button], [role=link], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=tab], mat-option';
+  const roleOf = (el: Element) => el.getAttribute('role') ?? (el.matches('button, input[type=button], input[type=submit]') ? 'button' : el.matches('a[href]') ? 'link' : el.matches('mat-option') ? 'option' : '');
+  const labelOf = (el: Element) => clean(el.getAttribute('aria-label')) || clean((el as HTMLElement).innerText) || clean((el as HTMLInputElement).value);
+  const fits = (el: Element, step: typeof steps[number]) => {
+    if (step.role && roleOf(el) !== step.role) return false;
+    if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    return [clean(el.getAttribute('aria-label')), clean((el as HTMLElement).innerText), clean((el as HTMLInputElement).value)].filter(Boolean)
+      .some(text => step.match === 'exact' ? text === step.label : step.match === 'prefix' ? text.startsWith(step.label) : text.includes(step.label));
+  };
+  const matches = (step: typeof steps[number]) => {
+    const found = new Set<Element>();
+    for (const root of rootsFor(step.scope)) for (const el of root.querySelectorAll(clickable)) if (shown(el) && fits(el, step)) found.add(el);
+    // A match nested in another match (an icon button inside a list item button): keep the innermost.
+    return [...found].filter(el => ![...found].some(other => other !== el && el.contains(other)));
+  };
+  const press = (el: Element) => {
+    (el as HTMLElement).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+    const rect = el.getBoundingClientRect();
+    const opts = { bubbles: true, cancelable: true, composed: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, view: window, button: 0 };
+    el.dispatchEvent(new PointerEvent('pointerover', opts)); el.dispatchEvent(new MouseEvent('mouseover', opts));
+    el.dispatchEvent(new PointerEvent('pointerdown', opts)); el.dispatchEvent(new MouseEvent('mousedown', opts));
+    if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+    el.dispatchEvent(new PointerEvent('pointerup', opts)); el.dispatchEvent(new MouseEvent('mouseup', opts));
+    if (el instanceof HTMLElement) el.click(); else el.dispatchEvent(new MouseEvent('click', opts));
+  };
+  const waitFor = async (step: typeof steps[number]) => {
+    for (const until = Math.min(deadline, Date.now() + waitMs); ;) {
+      const found = matches(step)[0];
+      if (found) return found;
+      if (Date.now() >= until) return null;
+      await sleep(100);
+    }
+  };
+  const clicked: string[] = [];
+  let rounds = 0;
+  let stopped = '';
+  const report = (ok: boolean) => ({ ok, text: JSON.stringify({ clicked, rounds, remaining: matches(steps[0]!).length, ...(stopped ? { stopped } : {}) }) });
+  if (max <= 0) return report(true);
+  outer: while (rounds < max) {
+    if (Date.now() >= deadline) { stopped = 'time budget used up'; break; }
+    const first = matches(steps[0]!)[0];
+    if (!first) { if (rounds === 0) stopped = `nothing matches step 1 "${steps[0]!.label}"`; break; }
+    clicked.push(labelOf(first)); press(first);
+    for (const [index, step] of steps.slice(1).entries()) {
+      const next = await waitFor(step);
+      if (!next) { stopped = `step ${index + 2} "${step.label}" did not appear within ${waitMs} ms`; break outer; }
+      clicked.push(labelOf(next)); press(next);
+    }
+    rounds++;
+    if (!repeat) break;
+    // The item must go away before the next round, or the same one would be clicked again.
+    let gone = false;
+    for (const until = Math.min(deadline, Date.now() + waitMs); Date.now() < until; await sleep(100)) if (!first.isConnected || !shown(first)) { gone = true; break; }
+    if (!gone) { stopped = `"${labelOf(first)}" was still there ${waitMs} ms after the last step; stopped so it is not clicked twice`; break; }
+  }
+  if (!stopped && repeat && rounds >= max && matches(steps[0]!).length) stopped = `max ${max} rounds reached`;
+  return report(rounds > 0);
 }

@@ -178,7 +178,7 @@ impl Store {
             let mut statement = conn.prepare_cached(&format!(
                 "{DRAFT_SELECT} WHERE d.expired_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM autopilot_log l WHERE l.draft_id = d.id
-                                   AND l.status IN ('scheduling', 'scheduled'))
+                                   AND l.status IN ('scheduling', 'scheduled', 'sent'))
                    AND (d.status IN ('proposed', 'approved')
                         OR (d.status = 'posted' AND EXISTS (
                             SELECT 1 FROM post_attempts a

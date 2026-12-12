@@ -66,6 +66,31 @@ describe('API surface', () => {
     vi.unstubAllGlobals();
   });
 
+  it('rejects queueing jobs that do not exist without starting a run', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-queue-'));
+    const services = new Services(
+      new JsonStore(join(dir, 'store.json')),
+      new SettingsStore(dir, {}),
+      new CredentialVault(dir),
+      { connected: true, call: async () => ({ ok: true, isError: false, text: 'ok' }) } as unknown as ExtensionBridge,
+      new RunManager(),
+      () => undefined,
+    );
+    const start = vi.spyOn(services, 'startBrowserAgent');
+    const customApp = createApp(services);
+    const post = (body: unknown) => customApp.request('/v1/queue', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-asterick': '1' },
+      body: JSON.stringify(body),
+    });
+
+    const unknown = await post({ jobIds: ['nope', 'also-nope'] });
+    expect(unknown.status).toBe(400);
+    expect(JSON.stringify(await unknown.json())).toContain('unknown job id: nope, also-nope');
+    expect((await post({ jobIds: [] })).status).toBe(400);
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('supports selective provider discovery (LinkedIn / Web Search) across 15m, 1h, and 10h windows + job enrich', async () => {
     vi.stubGlobal('fetch', async (url: string | URL) => {
       const href = String(url);

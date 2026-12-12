@@ -38,6 +38,32 @@ impl Provider {
     pub fn is_cloud(self) -> bool {
         self != Self::Glm
     }
+
+    /// The provider's name as the work steps show it.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Glm => "GLM",
+            Self::Gemini => "Gemini",
+            Self::Groq => "Groq",
+            Self::OpenRouter => "OpenRouter",
+            Self::Relay => "Claude via Relay",
+        }
+    }
+
+    /// The provider stored in the ledger under `name`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        [
+            Self::Glm,
+            Self::Gemini,
+            Self::Groq,
+            Self::OpenRouter,
+            Self::Relay,
+        ]
+        .into_iter()
+        .find(|provider| provider.as_str() == name)
+    }
 }
 
 /// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>`, `openrouter:<model>` or

@@ -15,6 +15,7 @@ mod replies;
 mod routes;
 mod scheduler;
 mod system;
+mod xpages;
 
 use std::path::PathBuf;
 use std::sync::Arc;

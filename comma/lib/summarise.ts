@@ -42,6 +42,7 @@ export function summarise(tool: string, args: Args, pageUrl: string): Summary {
     }
     case 'open_tab': return atPage('Opening', 'Opened', text('url'));
     case 'read_page': case 'get_page_text': return atPage('Reading', 'Read');
+    case 'read_job': return atPage('Reading job posting', 'Read job posting');
     case 'read_article': return atPage('Reading article', 'Read article', text('url') || pageUrl);
     case 'inspect_design': return atPage('Inspecting', 'Inspected');
     case 'find': return make('Looking for', 'Looked for', quoted(text('query')));
@@ -56,6 +57,10 @@ export function summarise(tool: string, args: Args, pageUrl: string): Summary {
     case 'select_option': return make('Choosing', 'Chose', text('ref') || 'an option');
     case 'key': return make('Pressing', 'Pressed', KEY_NAME.test(text('keys')) ? text('keys') : 'keys');
     case 'upload_resume': return make('Attaching', 'Attached', 'a file');
+    case 'click_sequence': {
+      const first = Array.isArray(args.steps) ? (args.steps[0] as { label?: unknown } | undefined)?.label : undefined;
+      return make('Clicking a sequence', 'Clicked a sequence', typeof first === 'string' ? quoted(first) : '');
+    }
     case 'tabs_list': return make('Listing tabs', 'Listed tabs');
     case 'switch_tab': return make('Switching tab', 'Switched tab');
     case 'scroll': return make('Scrolling', 'Scrolled');
@@ -94,15 +99,30 @@ export function outcomeOf(tool: string, args: Args, ok: boolean, text: string): 
   else if (VALUE_TOOLS.has(tool)) outcome = undefined;
   else switch (tool) {
     case 'navigate': outcome = /^Now at \S+ — "(.*)"\./.exec(first)?.[1]; break;
-    case 'read_article': outcome = /^Title: (.+)$/.exec(first)?.[1]; break;
+    case 'read_job': case 'read_article': outcome = /^Title: (.+)$/.exec(first)?.[1]; break;
     case 'web_search': outcome = countJson(text, 'results', parsed => parsed); break;
     case 'linkedin_search': outcome = countJson(text, 'jobs', parsed => parsed); break;
     case 'x_read_timeline': outcome = countJson(text, 'posts', parsed => (parsed as { posts?: unknown })?.posts); break;
     case 'click': outcome = first; break;
     case 'upload_resume': outcome = /^Attached (.+?) \(\d+ KB\)/.exec(first)?.[1]; break;
+    case 'click_sequence': {
+      try {
+        const parsed = JSON.parse(text) as { clicked?: unknown[]; rounds?: number; remaining?: number; stopped?: string };
+        outcome = `${parsed.rounds ?? 0} ${parsed.rounds === 1 ? 'round' : 'rounds'}, ${parsed.clicked?.length ?? 0} clicks, ${parsed.remaining ?? '?'} left${parsed.stopped ? `; stopped: ${parsed.stopped}` : ''}`;
+      } catch { outcome = first; }
+      break;
+    }
     default: break;
   }
   return outcome?.slice(0, OUTCOME_MAX) || undefined;
+}
+
+/** Every label a click_sequence pressed, in order (each at most 80 characters). Empty when the text is not its JSON result. */
+export function sequenceClicked(text: string): string[] {
+  try {
+    const parsed = JSON.parse(text) as { clicked?: unknown };
+    return Array.isArray(parsed.clicked) ? parsed.clicked.filter((label): label is string => typeof label === 'string').map(label => label.slice(0, TARGET_MAX)).slice(0, 400) : [];
+  } catch { return []; }
 }
 
 /** A click names the element it pressed: "Clicked "Next"". Better than the ref for the activity line. */

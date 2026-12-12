@@ -101,11 +101,17 @@ enum Target<'a> {
     Quote { url: &'a str },
 }
 
-fn target(draft: &ApprovedDraft, mode: PublishMode) -> Result<Target<'_>, PublishError> {
-    let length = draft.text.chars().count();
+/// X's length limit, checked at approval and again when the draft is sent.
+pub fn check_length(text: &str) -> Result<(), PublishError> {
+    let length = text.chars().count();
     if length > MAX_CHARS {
         return Err(PublishError::TooLong { length });
     }
+    Ok(())
+}
+
+fn target(draft: &ApprovedDraft, mode: PublishMode) -> Result<Target<'_>, PublishError> {
+    check_length(&draft.text)?;
     if mode == PublishMode::Post {
         return Ok(Target::Own);
     }
@@ -218,10 +224,7 @@ pub async fn compose_reply<C: Composer>(
     status: &str,
     text: &str,
 ) -> Result<Published, PublishError> {
-    let length = text.chars().count();
-    if length > MAX_CHARS {
-        return Err(PublishError::TooLong { length });
-    }
+    check_length(text)?;
     let intent_url =
         url::Url::parse_with_params(INTENT_URL, [("text", text), ("in_reply_to", status)])?.into();
     let request = json!({ "text": text, "mode": "reply", "in_reply_to": status });

@@ -647,6 +647,7 @@ mod tests {
         let write = Write::ReplySuggestions {
             parent_id: parent.into(),
             kept: vec![("question".into(), SUGGESTION.into())],
+            step_id: None,
         };
         store
             .finish_task(task.id, json!({}), Some(write))

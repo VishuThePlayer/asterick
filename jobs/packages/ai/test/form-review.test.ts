@@ -32,6 +32,9 @@ describe('formReview', () => {
       'What is your current CTC (fixed & variable)?: **7 LPA**',
     ]);
   });
+  it('reads refs with a page-load epoch ("k3x-2") the same way', () => {
+    expect(formReview(page.replace(/(^|\n)(\s*)r(\d+) /g, '$1$2k3x-$3 '))).toEqual(formReview(page));
+  });
   it('returns nothing for a page without fields', () => {
     expect(formReview('URL: x\nTitle: y\nr1 a "Home"\nr2 button "Apply"')).toEqual([]);
   });

@@ -246,6 +246,7 @@ svg[data-sends] { color:var(--attention); }
 .step-detail { display:grid; gap:2px; margin:var(--s-1) 0; padding:8px 10px; border-radius:var(--r-sm); background:var(--surface-2); font:var(--t-meta); overflow-wrap:anywhere; }
 .step-detail details { margin-top:var(--s-1); }
 .step-detail summary { cursor:pointer; color:var(--text-2); }
+.step-detail .clicked { margin:0; padding-left:18px; max-height:160px; overflow:auto; }
 .seen { max-height:200px; margin:var(--s-1) 0 0; overflow:auto; white-space:pre-wrap; font:var(--t-meta); color:var(--text-2); }
 .totals { color:var(--text-3); font:var(--t-meta); }
 .result { padding-top:var(--s-3); border-top:1px solid var(--line); color:var(--text-2); font:var(--t-caption); }

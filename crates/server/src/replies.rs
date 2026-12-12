@@ -4,14 +4,14 @@
 use asterick_core::bridge::{READS_PER_DAY, SCHEDULED_READS_PER_DAY};
 use asterick_core::engine::authors::{self, Pause};
 use asterick_core::engine::reply::ReplyError;
-use asterick_core::store::{AuthorsPanel, CandidateState, FreshPost, ReadMeter, ReplyAttempt};
+use asterick_core::store::{AuthorsPanel, FreshPost, ReadMeter, ReplyAttempt, StoreError};
 use asterick_core::tasks::handlers;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -154,10 +154,30 @@ async fn resume_loop(State(state): State<AppState>) -> Result<StatusCode, ApiErr
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Minutes before pictures that could not be read are tried again.
+const DESCRIBE_RETRY_MINUTES: i64 = 5;
+
+/// The fresh posts. A post shown with pictures nobody has read yet gets them read by the vision
+/// route in the background, so its card can say what they show. A read that ended with pictures
+/// still unread (every vision model out of quota) is tried again after a few minutes.
 async fn fresh_posts(State(state): State<AppState>) -> Result<Json<Vec<FreshPost>>, ApiError> {
-    Ok(Json(
-        state.agent.store.fresh_posts(state.handle.clone()).await?,
-    ))
+    let store = &state.agent.store;
+    let posts = store.fresh_posts(state.handle.clone()).await?;
+    let retry_before = Utc::now() - TimeDelta::minutes(DESCRIBE_RETRY_MINUTES);
+    for post in &posts {
+        let unread = post
+            .pictures
+            .iter()
+            .any(|picture| picture.description.is_none());
+        let due = post.describe.as_ref().is_none_or(|task| {
+            task.finished_at
+                .is_some_and(|finished| finished < retry_before)
+        });
+        if unread && due {
+            store.enqueue(handlers::describe_task(&post.id)).await?;
+        }
+    }
+    Ok(Json(posts))
 }
 
 /// The handle of a candidate that is still in the list, or the reason it is not.
@@ -185,15 +205,20 @@ async fn quote(
     queue(&state, handlers::quote_task(&id, &handle)).await
 }
 
+#[derive(Deserialize, Default)]
+struct Dismissal {
+    /// Why, for the learner: `not my topic`, `nothing to add`, `bad options`, `too late`,
+    /// `sensitive`. A second call with only the reason sets it.
+    reason: Option<String>,
+}
+
 async fn dismiss(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    body: Option<Json<Dismissal>>,
 ) -> Result<StatusCode, ApiError> {
-    state
-        .agent
-        .store
-        .set_candidate_state(id, CandidateState::Dismissed)
-        .await?;
+    let reason = body.and_then(|Json(body)| body.reason);
+    state.agent.store.dismiss_candidate(id, reason).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -212,6 +237,9 @@ async fn compose(
     State(state): State<AppState>,
     Json(body): Json<Compose>,
 ) -> Result<Response, ApiError> {
+    if body.text.trim().is_empty() {
+        return Err(StoreError::Invalid("the reply text is empty".to_owned()).into());
+    }
     candidate_handle(&state, &body.post_id).await?;
     let task = handlers::compose_task(&body.post_id, &body.text, body.suggestion_id);
     answer_when_done(&state, task).await

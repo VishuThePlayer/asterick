@@ -130,15 +130,14 @@ Unchanged: `drafts.score` and `drafts.scores` (the editor's rubric, `scores.risk
 | `Store::reviewer_calibration() -> Calibration { ready, detail }` | the same |
 | `pick(model, store, drafts) -> Result<Option<(DraftId, String)>, ReviewError>` | the same, in `engine::reviewer`, with its own error type `ReviewerError` (adding variants to `ReviewError` would have changed `pipeline.rs`) |
 | the model called inline | yes; `pick` labels it `Purpose::Judge` and awaits it, no task is spawned |
-| `trace::begin(Kind::Review)` inside the reviewer | not done: `trace` does not exist on this branch. Wrap the `reviewer::pick` call in `posts::tick`; the line for the step is the `String` it returns, and each judged draft's `lines` are in `drafts.reviewer` |
+| `trace::begin(Kind::Review)` inside the reviewer | after the merge with `main`: `posts::review_step` wraps `reviewer::pick` in a Review step. Its model calls are recorded under the newest draft not judged yet; every draft judged in the pass, and the one chosen, gets the step with its standing. The pipeline's stand-in Review step is now a Checks step for the editor's marks |
 | `interim_per_day`, `per_day` | the same names |
-| `rested`, `hold_minutes`, the 30-minute hold | not done here; it is the pages' check |
-| order among passing drafts: newest first | yes, in interim mode |
-| migration | `0028_learner_v3.sql`; `migrations.rs` lists it straight after 0026 and says where 0027 goes |
+| `rested`, `hold_minutes`, the 30-minute hold | from `main`: one of the pass/fail checks, in both modes |
+| order among passing drafts: newest first | yes; in full mode the reviewer then chooses among them |
+| migration | `0028_learner_v3.sql`, after `main`'s `0027_x_pages.sql` |
 
 ## 9. Open
 
 - Reply targets by velocity and earliness, the first-hour follow-up and the other ranked changes of `x-manager-advice-fable.md` are not part of the learner.
 - The reviewer does not choose among reply options. Autopilot sends the first option that passes its checks.
 - `learner-v2.md` sections 3 (topic selection) and 2.6 (skills from corrections) are not built.
-- `reply::suggest` and `reply::suggest_for_candidate` keep an unused `_handle` argument so that callers on `main` compile after the merge. Drop it then.

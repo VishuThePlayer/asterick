@@ -201,6 +201,7 @@ export function createApp(services: Services) {
     const readOnly = [
       "read_page",
       "read_article",
+      "read_job",
       "find",
       "get_page_text",
       "inspect_design",
@@ -213,7 +214,8 @@ export function createApp(services: Services) {
       "x_read_timeline",
       "web_search",
     ];
-    const acting = ["click", "type", "key", "form_input"];
+    // click_sequence is gated like click: site allow-list, then one user approval for the whole batch.
+    const acting = ["click", "type", "key", "form_input", "click_sequence"];
     // Fills X's composer for the user and never sends; the user presses Post.
     const composing = ["x_compose"];
     if (!body.tool || ![...readOnly, ...acting, ...composing].includes(body.tool))
@@ -538,6 +540,10 @@ export function createApp(services: Services) {
       ? body.jobIds.filter((id): id is string => typeof id === "string")
       : [];
     if (!jobIds.length) return context.json(bad("jobIds required."), 400);
+    const unknown = await services.unknownJobIds(jobIds);
+    if (unknown.length) {
+      return context.json(bad(`unknown job id: ${unknown.join(", ")}`), 400);
+    }
     const mode =
       body.mode === "ASSISTED" ||
       body.mode === "SUPERVISED" ||

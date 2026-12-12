@@ -3,7 +3,7 @@ import { Pin, PinOff, Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 
-import { api, type Author, type AuthorStatus, type ReplyLoop, type Rule, type RuleFile, type RuleStatus } from "../api";
+import { api, type Author, type AuthorStatus, type GroupMedian, type Reviewer, type ReplyLoop, type Rule, type RuleFile, type RuleStatus } from "../api";
 import { LearningSync } from "../components/LearningSync";
 import { ScrollPage } from "../components/ScrollPage";
 import { ago, count, relativeTime } from "../format";
@@ -69,6 +69,85 @@ function Voice({ text }: { text: string }) {
   );
 }
 
+const WHO: Record<GroupMedian["who"], string> = { him: "You", asterick: "Asterick, sent by you", autopilot: "Autopilot" };
+const KIND_TITLE: Record<string, string> = { original: "Posts", quote: "Quotes", reply: "Replies" };
+
+/** Is it learning: his posts against Asterick's by kind, and whether the reviewer decides. Views over time are on Your posts. */
+function IsItLearning() {
+  const overview = useQuery({ queryKey: ["learning-overview"], queryFn: api.learningOverview, refetchInterval: 60_000 });
+  if (overview.error) return <p className="error">{overview.error.message}</p>;
+  if (!overview.data) return <SkeletonList rows={1} height={64} />;
+  const { medians, reviewer } = overview.data;
+  const kinds = [...new Set(medians.map((group) => group.kind))];
+  return (
+    <>
+      <ReviewerSection reviewer={reviewer} />
+      {medians.length > 0 && (
+        <section className="learned-section">
+          <h2 className="section-title">Your posts against Asterick's</h2>
+          <p className="quiet">Standing is where a post stands among your own of the kind, 0 to 100, once it is a day old.</p>
+          <table className="an-table">
+            <thead>
+              <tr>
+                <th scope="col">Kind</th>
+                <th scope="col">Written by</th>
+                <th scope="col">Posts</th>
+                <th scope="col">Median views</th>
+                <th scope="col">Median standing</th>
+              </tr>
+            </thead>
+            <tbody>
+              {kinds.flatMap((kind) =>
+                medians
+                  .filter((group) => group.kind === kind)
+                  .map((group) => (
+                    <tr key={`${kind}-${group.who}`}>
+                      <th scope="row">{KIND_TITLE[kind] ?? kind}</th>
+                      <td>{WHO[group.who]}</td>
+                      <td>{group.posts}</td>
+                      <td>{group.median_views === null ? "–" : count(Math.round(group.median_views))}</td>
+                      <td>{group.median_standing === null ? "–" : Math.round(group.median_standing)}</td>
+                    </tr>
+                  )),
+              )}
+            </tbody>
+          </table>
+        </section>
+      )}
+    </>
+  );
+}
+
+/** Whether the reviewer chooses which draft goes out, why, and a way to measure it again. */
+function ReviewerSection({ reviewer }: { reviewer: Reviewer }) {
+  const queryClient = useQueryClient();
+  const measure = useMutation({
+    mutationFn: api.measureReviewer,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["learning-overview"] }),
+  });
+  const last = reviewer.runs[0];
+  return (
+    <section className="learned-section">
+      <h2 className="section-title">
+        The reviewer <Chip tone={reviewer.ready ? "accent-soft" : "muted"}>{reviewer.ready ? "chooses what goes out" : "decides nothing yet"}</Chip>
+      </h2>
+      <p>{reviewer.detail}</p>
+      {last && (
+        <p className="mono">
+          Measured {relativeTime(last.at)} with {last.judge}
+          {(last.detail.sets ?? []).map((set) => ` · ${set.name}: ${set.correct} of ${set.pairs}${set.unsure ? `, ${set.unsure} unsure` : ""}`).join("")}
+        </p>
+      )}
+      <div>
+        <Button size="sm" loading={measure.isPending} disabled={measure.isSuccess} onClick={() => measure.mutate()}>
+          {measure.isSuccess ? "Measuring; the result joins the list below" : "Measure it now"}
+        </Button>
+      </div>
+      {measure.error && <p className="error">{measure.error.message}</p>}
+    </section>
+  );
+}
+
 function Learned() {
   const queryClient = useQueryClient();
   const rules = useRules();
@@ -89,6 +168,7 @@ function Learned() {
   return (
     <>
       <LearningSync />
+      <IsItLearning />
       {change.error && <p className="error">{change.error.message}</p>}
 
       {noticed.length > 0 && (

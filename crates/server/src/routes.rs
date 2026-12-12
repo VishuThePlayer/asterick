@@ -8,8 +8,8 @@ use asterick_core::model::{GateSnapshot, Lane, Message};
 use asterick_core::providers::{Router as ModelRouter, Usage};
 use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{
-    Draft, DraftId, FeedItem, FeedKind, NewTask, OwnHandle, PostSummary, ReadMeter, Report,
-    SessionId, SessionSummary, Stage, Task, TaskEvent, TaskFilter, TaskState, TimedMessage,
+    Draft, DraftId, FeedItem, FeedKind, NewTask, OwnHandle, ReadMeter, Report, SessionId,
+    SessionSummary, Stage, Task, TaskEvent, TaskFilter, TaskState, TimedMessage,
 };
 use asterick_core::tasks::{CancelError, Runner, handlers};
 use asterick_core::xlab::checker::{self, Rehearsal};
@@ -80,7 +80,6 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/system", get(system))
         .route("/api/system/stream", get(system_stream))
         .route("/api/providers/usage", get(provider_usage))
-        .route("/api/me/posts", get(my_posts))
         .route("/api/me/refresh", post(refresh_my_posts))
         .route("/api/engine/next", post(engine_next))
         .route("/api/replies/suggest", post(suggest_replies))
@@ -90,12 +89,12 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::replies::routes())
         .merge(crate::autopilot::routes())
         .merge(crate::learning::routes())
+        .merge(crate::xpages::routes())
         .merge(crate::knowledge::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
         )
-        .route("/api/drafts", get(list_drafts))
         .route("/api/drafts/{id}/approve", post(approve_draft))
         .route("/api/drafts/{id}/reject", post(reject_draft))
         .route("/api/drafts/{id}/publish", post(publish_draft))
@@ -169,10 +168,6 @@ async fn send_message(
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
-async fn list_drafts(State(state): State<AppState>) -> Result<Json<Vec<Draft>>, ApiError> {
-    Ok(Json(state.agent.store.open_drafts().await?))
-}
-
 #[derive(Deserialize)]
 struct Approval {
     text: String,
@@ -184,6 +179,12 @@ async fn approve_draft(
     Path(id): Path<DraftId>,
     Json(body): Json<Approval>,
 ) -> Result<(), ApiError> {
+    if body.text.trim().is_empty() {
+        return Err(
+            asterick_core::store::StoreError::Invalid("the post text is empty".to_owned()).into(),
+        );
+    }
+    publish::check_length(&body.text)?;
     Ok(state.agent.store.approve_draft(id, body.text).await?)
 }
 
@@ -366,16 +367,6 @@ async fn list_sessions(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<SessionSummary>>, ApiError> {
     Ok(Json(state.agent.store.recent_sessions(LIST_LIMIT).await?))
-}
-
-async fn my_posts(State(state): State<AppState>) -> Result<Json<Vec<PostSummary>>, ApiError> {
-    Ok(Json(
-        state
-            .agent
-            .store
-            .own_posts(state.handle.clone(), LIST_LIMIT)
-            .await?,
-    ))
 }
 
 /// Queues a read of the user's own profile through the browser extension.

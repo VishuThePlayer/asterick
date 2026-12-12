@@ -49,7 +49,7 @@ describe('the composer text', () => {
 
 describe('arguments', () => {
   it('defaults to a post and trims the optional fields', () => {
-    expect(parseComposeArgs({ text: 'hi', gif_query: ' cat ' })).toEqual({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: 'cat', autopilot: '', scheduleAt: null, url: 'https://x.com/intent/post?text=hi' });
+    expect(parseComposeArgs({ text: 'hi', gif_query: ' cat ' })).toEqual({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: 'cat', autopilot: '', scheduleAt: null, press: '', url: 'https://x.com/intent/post?text=hi' });
   });
   it('explains what is missing', () => {
     expect(parseComposeArgs({})).toMatch(/needs the text/);
@@ -65,7 +65,7 @@ describe('schedule controls', () => {
 describe('the autopilot grant', () => {
   const NOW = Date.UTC(2026, 11, 12, 10, 0, 0);
   const HOUR = 3_600_000;
-  const base = (over: Partial<ComposeArgs> = {}): ComposeArgs => ({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: '', autopilot: '', scheduleAt: null, ...over });
+  const base = (over: Partial<ComposeArgs> = {}): ComposeArgs => ({ text: 'hi', mode: 'post', inReplyTo: '', quoteUrl: '', gifQuery: '', autopilot: '', scheduleAt: null, press: '', ...over });
   const ASTERICK = 'caller:asterick-auto';
 
   it('gives a plain call nothing, so Post, Reply and Send stay refused', () => {
@@ -101,6 +101,30 @@ describe('the autopilot grant', () => {
     expect(grantFor(base({ autopilot: 'posts', mode: 'reply', inReplyTo: '42', scheduleAt: NOW + 2 * HOUR }), ASTERICK, NOW)).toMatch(/never replies/);
     const grant = grantFor(base({ autopilot: 'posts', scheduleAt: NOW + 2 * HOUR }), ASTERICK, NOW);
     expect(grant && typeof grant !== 'string' && ['Post', 'Reply', 'Send', 'Tweet', 'Post all'].some(name => grant.allows.test(name))).toBe(false);
+  });
+  it('lets the posts autopilot press Post, and nothing else', () => {
+    const grant = grantFor(base({ autopilot: 'posts', press: 'post' }), ASTERICK, NOW);
+    expect(grant).toMatchObject({ kind: 'post' });
+    expect(grant && typeof grant !== 'string' && grant.allows.test('Post')).toBe(true);
+    expect(grant && typeof grant !== 'string' && ['Reply', 'Send', 'Tweet', 'Post all', 'Schedule'].some(name => grant.allows.test(name))).toBe(false);
+    const quote = grantFor(base({ autopilot: 'posts', press: 'post', mode: 'quote', quoteUrl: 'https://x.com/a/status/1' }), ASTERICK, NOW);
+    expect(quote).toMatchObject({ kind: 'post' });
+  });
+  it('refuses Post to other callers, without the posts token, for a reply or with a schedule', () => {
+    expect(grantFor(base({ autopilot: 'posts', press: 'post' }), 'caller:asterick', NOW)).toMatch(/only the posts autopilot/);
+    expect(grantFor(base({ autopilot: 'posts', press: 'post' }), 'caller:probe', NOW)).toMatch(/only Asterick/);
+    expect(grantFor(base({ press: 'post' }), ASTERICK, NOW)).toMatch(/needs autopilot "posts"/);
+    expect(grantFor(base({ autopilot: 'replies', press: 'post', mode: 'reply', inReplyTo: '42' }), ASTERICK, NOW)).toMatch(/needs autopilot "posts"/);
+    expect(grantFor(base({ autopilot: 'posts', press: 'post', mode: 'reply', inReplyTo: '42' }), ASTERICK, NOW)).toMatch(/never replies/);
+    expect(grantFor(base({ autopilot: 'posts', press: 'post', scheduleAt: NOW + 2 * HOUR }), ASTERICK, NOW)).toMatch(/not both/);
+  });
+  it('without press "post" the posts autopilot still only schedules', () => {
+    expect(grantFor(base({ autopilot: 'posts' }), ASTERICK, NOW)).toMatch(/schedule_at/);
+    expect(grantFor(base({ autopilot: 'posts', scheduleAt: NOW + HOUR }), ASTERICK, NOW)).toMatchObject({ kind: 'schedule' });
+  });
+  it('reads press from the call', () => {
+    expect(parseComposeArgs({ text: 'hi', autopilot: 'posts', press: 'post' })).toMatchObject({ press: 'post' });
+    expect(parseComposeArgs({ text: 'hi', press: 'now' })).toMatchObject({ press: '' });
   });
   it('reads schedule_at and the autopilot token from the call', () => {
     const parsed = parseComposeArgs({ text: 'hi', autopilot: 'posts', schedule_at: '2027-01-03T04:45:00Z' });

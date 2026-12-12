@@ -1,11 +1,11 @@
 //! The replies channel: answers a fresh post from a watched account on its own, only where every
 //! check says it makes sense, at a pace that protects the account from mutes. Replies cannot be
-//! scheduled on X, so this is the one place the autopilot presses a send control: Comma's Reply,
-//! and only for a call that carries the replies token (see `grantFor` in Comma).
+//! scheduled on X, so Comma presses Reply, and only for a call that carries the replies token (see
+//! `grantFor` in Comma). He can press Send now on an option himself; that goes the same way.
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use super::posts::blocked;
+use super::posts::{blocked, checks_step, reader_step_end};
 use super::{
     Channel, Check, Composed, Hands, HandsError, ReplyInput, Settings, first_failed, reader,
     reply_checks, reply_pacing, reply_request,
@@ -16,7 +16,8 @@ use crate::engine::reply::{self, ReplyError, Suggestions};
 use crate::model::{Labelled, Lane, ModelClient, Purpose};
 use crate::privacy;
 use crate::skills::SkillLibrary;
-use crate::store::{FreshPost, NewEntryOwned, OwnHandle, Store, StoreError};
+use crate::store::{FreshPost, LogRow, NewEntryOwned, OwnHandle, Store, StoreError};
+use crate::trace::{self, Kind, State};
 use crate::xlab::publish::PublishMode;
 
 /// What the replies autopilot needs to run one pass.
@@ -76,6 +77,18 @@ async fn pick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Option<FreshPost>, St
     Ok(best)
 }
 
+/// Write rounds per post: a rejected reply is written twice more before the post is skipped (the
+/// user's rule, 2026-12-12). Each round asks for fresh options.
+const ROUNDS: u32 = 3;
+/// Checks no rewrite can pass.
+const UNFIXABLE: [&str; 5] = [
+    "in_time",
+    "understood",
+    "not_sensitive",
+    "one_per_thread",
+    "target",
+];
+
 /// One pass: sends at most one reply.
 ///
 /// # Errors
@@ -98,11 +111,17 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     let Some(post) = pick(ctx, now).await? else {
         return Ok(Tick::Idle("no fresh post to look at"));
     };
+    let trace_id = format!("reply:{}", post.id);
+    trace::scope(ctx.store, trace_id, work_on(ctx, &post)).await
+}
+
+/// The write rounds for one post, then the press or the skip.
+async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Tick, StoreError> {
     let candidate = ctx.store.candidate_post(post.id.clone()).await?;
     if candidate.as_ref().is_none_or(|stored| stored.is_reply) {
         return skipped(
             ctx,
-            &post,
+            post,
             "",
             vec![Check::new(
                 "target",
@@ -119,36 +138,56 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
 
     let writer = Labelled::new(ctx.model, Lane::Background, "Autopilot: writing a reply")
         .task(Purpose::Reply);
-    let suggestions = match reply::suggest_for_candidate(
-        &writer, ctx.http, ctx.bridge, ctx.store, ctx.skills, ctx.handle, &post.id,
-    )
-    .await
-    {
-        Ok(suggestions) => suggestions,
-        Err(ReplyError::Bridge(error)) => return bridge_trouble(ctx, &error).await,
-        Err(ReplyError::Write(error)) => {
-            tracing::warn!(%error, post = post.id, "autopilot could not write a reply");
-            return Ok(Tick::Idle("the reply writer could not run"));
+    for round in 1..=ROUNDS {
+        trace::round(round);
+        let suggestions = match reply::suggest_for_candidate(
+            &writer, ctx.http, ctx.bridge, ctx.store, ctx.skills, &post.id,
+        )
+        .await
+        {
+            Ok(suggestions) => suggestions,
+            Err(ReplyError::Bridge(error)) => return bridge_trouble(ctx, &error).await,
+            Err(ReplyError::Write(error)) => {
+                tracing::warn!(%error, post = post.id, "autopilot could not write a reply");
+                return Ok(Tick::Idle("the reply writer could not run"));
+            }
+            Err(error) => {
+                return skipped(
+                    ctx,
+                    post,
+                    "",
+                    vec![Check::new("writer", false, error.to_string())],
+                )
+                .await;
+            }
+        };
+        // Each round's options are kept, so the card shows what the newest round wrote.
+        let kept = suggestions
+            .replies
+            .iter()
+            .map(|option| (option.kind.clone(), option.text.clone()))
+            .collect();
+        ctx.store
+            .save_reply_options(post.id.clone(), kept, suggestions.step)
+            .await?;
+        if let Some(tick) = judge(ctx, post, &suggestions, thread_replied, round == ROUNDS).await? {
+            return Ok(tick);
         }
-        Err(error) => {
-            return skipped(
-                ctx,
-                &post,
-                "",
-                vec![Check::new("writer", false, error.to_string())],
-            )
-            .await;
-        }
-    };
-    judge(ctx, &post, &suggestions, thread_replied).await
+        tracing::info!(post = post.id, round, "autopilot writes the reply again");
+    }
+    Ok(Tick::Idle("every round was rejected"))
+}
+
+/// A check the writer can fix by writing again; the others (too old, media it cannot see, a
+/// sensitive post, already answered) skip the post at once.
+fn rewritable(found: &[Check]) -> bool {
+    first_failed(found).is_some_and(|check| !UNFIXABLE.contains(&check.name.as_str()))
 }
 
 async fn bridge_trouble(ctx: &Ctx<'_>, error: &BridgeError) -> Result<Tick, StoreError> {
     if error.is_wall() {
         let why = "X is showing its login page".to_owned();
-        ctx.store
-            .pause_autopilot(Channel::Replies, why.clone())
-            .await?;
+        pause(ctx, why.clone()).await?;
         return Ok(Tick::Failed(why));
     }
     // A busy or over-budget read, or Comma being away, is not the post's fault: try it again later.
@@ -156,12 +195,25 @@ async fn bridge_trouble(ctx: &Ctx<'_>, error: &BridgeError) -> Result<Tick, Stor
     Ok(Tick::Idle("X cannot be read right now"))
 }
 
+async fn pause(ctx: &Ctx<'_>, reason: String) -> Result<(), StoreError> {
+    trace::event(
+        Kind::Pause,
+        State::Failed,
+        format!("Replies paused itself: {reason}. Resume at the top."),
+    )
+    .await;
+    ctx.store.pause_autopilot(Channel::Replies, reason).await
+}
+
+/// `None` asks for another round: every option failed a check the writer can fix, and this was
+/// not the last round.
 async fn judge(
     ctx: &Ctx<'_>,
     post: &FreshPost,
     suggestions: &Suggestions,
     thread_replied: bool,
-) -> Result<Tick, StoreError> {
+    last: bool,
+) -> Result<Option<Tick>, StoreError> {
     let never = ctx.store.never_mention().await?;
     let recent = ctx.store.autopilot_recent_reply_texts(20).await?;
     let age = Utc::now() - post.posted_at;
@@ -200,24 +252,38 @@ async fn judge(
                 "every option failed the house rules or the fact check",
             )]
         });
-        return skipped(ctx, post, "", found).await;
+        checks_step(&found).await;
+        if !last && rewritable(&found) {
+            return Ok(None);
+        }
+        return skipped(ctx, post, "", found).await.map(Some);
     };
+    checks_step(&found).await;
     let text = text.to_owned();
 
     let reader_model =
         Labelled::new(ctx.model, Lane::Background, "Autopilot: second reader").task(Purpose::Check);
     let shown = format!("@{}: {}", post.handle, post.text);
+    let step = trace::begin(Kind::Reader).await;
     match reader::read_reply(&reader_model, &shown, &text).await {
-        Ok(more) => found.extend(more),
+        Ok(more) => {
+            reader_step_end(step, &more, "Agrees: makes sense, adds something, not spam").await;
+            found.extend(more);
+        }
         Err(error) => {
+            step.end(State::Failed, "Could not answer", None, vec![])
+                .await;
             tracing::warn!(%error, post = post.id, "autopilot's second reader could not answer");
-            return Ok(Tick::Idle("the second reader could not run"));
+            return Ok(Some(Tick::Idle("the second reader could not run")));
         }
     }
     if first_failed(&found).is_some() {
-        return skipped(ctx, post, &text, found).await;
+        if !last && rewritable(&found) {
+            return Ok(None);
+        }
+        return skipped(ctx, post, &text, found).await.map(Some);
     }
-    send(ctx, post, text, found).await
+    send(ctx, post, text, found).await.map(Some)
 }
 
 async fn skipped(
@@ -226,9 +292,14 @@ async fn skipped(
     text: &str,
     found: Vec<Check>,
 ) -> Result<Tick, StoreError> {
-    let why = first_failed(&found).map_or_else(
+    let failed = first_failed(&found);
+    let why = failed.map_or_else(
         || "it failed a check".to_owned(),
         |check| format!("{}: {}", check.name, check.detail),
+    );
+    let plain = failed.map_or_else(
+        || "it failed a check".to_owned(),
+        |check| check.detail.clone(),
     );
     ctx.store
         .autopilot_skipped(NewEntryOwned {
@@ -244,6 +315,7 @@ async fn skipped(
             detail: Some(why.clone()),
         })
         .await?;
+    trace::event(Kind::Action, State::Skipped, format!("Skipped: {plain}")).await;
     Ok(Tick::Skipped {
         post_id: post.id.clone(),
         why,
@@ -292,8 +364,9 @@ async fn send(
     match ctx.hands.compose(reply_request(&post.id, &text)).await {
         Ok(Composed { sent: true, .. }) => {
             ctx.store
-                .autopilot_reply_sent(log, post.id.clone(), text)
+                .autopilot_reply_sent(log, post.id.clone(), text, None)
                 .await?;
+            trace::event(Kind::Action, State::Ok, "Sent the reply").await;
             tracing::info!(post = post.id, handle = post.handle, "autopilot replied");
             Ok(Tick::Sent {
                 post_id: post.id.clone(),
@@ -303,12 +376,16 @@ async fn send(
             // Pressed, but X did not close the composer: it may have gone out. Look for it, and
             // pause, since a reply that did not close may mean X is refusing them.
             ctx.store
-                .autopilot_reply_sent(log, post.id.clone(), text)
+                .autopilot_reply_sent(log, post.id.clone(), text, None)
                 .await?;
+            trace::event(
+                Kind::Action,
+                State::Ok,
+                "Pressed Reply; X did not confirm it",
+            )
+            .await;
             let why = format!("X did not confirm the reply: {}", composed.note);
-            ctx.store
-                .pause_autopilot(Channel::Replies, why.clone())
-                .await?;
+            pause(ctx, why.clone()).await?;
             Ok(Tick::Failed(why))
         }
         Ok(composed) => fail(ctx, log, composed.note).await,
@@ -319,10 +396,137 @@ async fn send(
 
 async fn fail(ctx: &Ctx<'_>, log: i64, why: String) -> Result<Tick, StoreError> {
     ctx.store.autopilot_failed(log, why.clone()).await?;
-    ctx.store
-        .pause_autopilot(Channel::Replies, format!("sending a reply failed: {why}"))
-        .await?;
+    trace::event(
+        Kind::Action,
+        State::Failed,
+        format!("Comma could not press Reply: {why}"),
+    )
+    .await;
+    pause(ctx, format!("sending a reply failed: {why}")).await?;
     Ok(Tick::Failed(why))
+}
+
+/// Why Send now did not send.
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// A check stopped it before anything was pressed.
+    #[error("{0}")]
+    Refused(String),
+    /// Comma could not press Reply.
+    #[error("{0}")]
+    Press(String),
+}
+
+/// What Send now needs: no model, no reads.
+pub struct SendCtx<'a> {
+    pub store: &'a Store,
+    pub hands: &'a dyn Hands,
+    pub handle: &'a OwnHandle,
+}
+
+/// Send now, pressed by him on an option. Only `clean` and `one_per_thread` are checked: the age,
+/// the pacing and the second reader are his call. It is logged as his and counts toward pacing. A
+/// failed press pauses the channel only for a login wall.
+///
+/// # Errors
+/// A check refused it, Comma could not press, or the database failed.
+pub async fn send_for_you(
+    ctx: &SendCtx<'_>,
+    post_id: &str,
+    text: &str,
+    suggestion_id: Option<i64>,
+) -> Result<LogRow, SendError> {
+    let Some(post) = ctx.store.candidate_post(post_id.to_owned()).await? else {
+        return Err(SendError::Refused(
+            "that post is no longer in the list".to_owned(),
+        ));
+    };
+    let never = ctx.store.never_mention().await?;
+    let house_rules = checks::check_fixed(text)
+        .err()
+        .map(|rejection| rejection.to_string())
+        .or_else(|| privacy::violation(text, &never));
+    let thread_replied = ctx
+        .store
+        .replied_under(ctx.handle.clone(), post_id.to_owned())
+        .await?;
+    let found: Vec<Check> = reply_checks(
+        &ReplyInput {
+            reply: text,
+            kind: "add",
+            post_text: &post.text,
+            notes: &[],
+            age: TimeDelta::zero(),
+            thread_replied,
+            copied_from: None,
+            house_rules,
+            recent_replies: &[],
+        },
+        &super::ReplySettings::default(),
+    )
+    .into_iter()
+    .filter(|check| check.name == "clean" || check.name == "one_per_thread")
+    .collect();
+    if let Some(failed) = first_failed(&found) {
+        return Err(SendError::Refused(format!("Not sent: {}", failed.detail)));
+    }
+    let trace_id = format!("reply:{post_id}");
+    let work = async {
+        let log = ctx
+            .store
+            .autopilot_begin_reply(NewEntryOwned {
+                channel: Channel::Replies,
+                draft_id: None,
+                story_id: None,
+                parent_id: Some(post_id.to_owned()),
+                parent_handle: Some(post.handle.clone()),
+                text: text.to_owned(),
+                mode: PublishMode::Reply,
+                score: None,
+                checks: found,
+                detail: None,
+            })
+            .await?;
+        ctx.store.autopilot_by_you(log).await?;
+        let (why, wall) = match ctx.hands.compose(reply_request(post_id, text)).await {
+            Ok(Composed { sent: true, .. }) => {
+                ctx.store
+                    .autopilot_reply_sent(log, post_id.to_owned(), text.to_owned(), suggestion_id)
+                    .await?;
+                trace::event(Kind::Action, State::Ok, "You sent the reply").await;
+                return Ok(log);
+            }
+            Ok(composed) => (composed.note, false),
+            Err(HandsError::Wall) => ("X is showing its login page".to_owned(), true),
+            Err(HandsError::Other(error)) => (error, false),
+        };
+        ctx.store.autopilot_failed(log, why.clone()).await?;
+        trace::event(
+            Kind::Action,
+            State::Failed,
+            format!("Comma could not press Reply: {why}"),
+        )
+        .await;
+        if wall {
+            ctx.store
+                .pause_autopilot(Channel::Replies, why.clone())
+                .await?;
+            trace::event(
+                Kind::Pause,
+                State::Failed,
+                format!("Replies paused itself: {why}. Resume at the top."),
+            )
+            .await;
+        }
+        Err(SendError::Press(why))
+    };
+    let log = trace::scope(ctx.store, trace_id, work).await?;
+    ctx.store
+        .autopilot_row(log)
+        .await?
+        .ok_or_else(|| SendError::Refused("the log row is gone".to_owned()))
 }
 
 #[cfg(test)]
@@ -404,6 +608,11 @@ mod tests {
             quoted_id: None,
             quoted_handle: None,
             quoted_text: None,
+            card: None,
+            options: Vec::new(),
+            held: None,
+            pictures: Vec::new(),
+            describe: None,
         }
     }
 
@@ -423,6 +632,7 @@ mod tests {
             }],
             rejected: Vec::new(),
             notes: notes.iter().map(|note| (*note).to_owned()).collect(),
+            step: None,
         }
     }
 
@@ -482,7 +692,10 @@ mod tests {
         }
 
         async fn judge(&self, post: &FreshPost, suggestions: &Suggestions) -> Tick {
-            judge(&self.ctx(), post, suggestions, false).await.unwrap()
+            judge(&self.ctx(), post, suggestions, false, true)
+                .await
+                .unwrap()
+                .unwrap()
         }
     }
 
@@ -617,6 +830,58 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn send_now_is_his_counts_toward_pacing_and_shows_its_work() {
+        let setup = Setup::new(answers(false, false));
+        crate::engine::reply::tests::candidate(&setup.store, "77", 2).await;
+        let send = SendCtx {
+            store: &setup.store,
+            hands: &setup.fake,
+            handle: &setup.handle,
+        };
+        let row = send_for_you(&send, "77", GOOD, None).await.unwrap();
+        assert_eq!(row.actor, "you");
+        assert_eq!(row.status, "sent");
+        assert_eq!(
+            setup.fake.requests.lock().unwrap()[0]["autopilot"],
+            "replies"
+        );
+        let recent = setup
+            .store
+            .autopilot_replies_since(Utc::now() - TimeDelta::hours(1))
+            .await
+            .unwrap();
+        assert_eq!(recent.len(), 1, "it counts toward pacing");
+        let steps = setup.store.steps_of(vec!["reply:77".into()]).await.unwrap();
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.summary == "You sent the reply")
+        );
+        // A second reply under the same post is refused before anything is pressed.
+        let again = send_for_you(&send, "77", "a different reply that adds detail", None).await;
+        assert!(matches!(again, Err(SendError::Refused(_))));
+        assert_eq!(setup.fake.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_now_does_not_pause_the_channel_unless_x_walls() {
+        let setup = Setup::new(answers(false, false));
+        crate::engine::reply::tests::candidate(&setup.store, "77", 2).await;
+        *setup.fake.answer.lock().unwrap() = Err("Comma is away".into());
+        let send = SendCtx {
+            store: &setup.store,
+            hands: &setup.fake,
+            handle: &setup.handle,
+        };
+        assert!(matches!(
+            send_for_you(&send, "77", GOOD, None).await,
+            Err(SendError::Press(_))
+        ));
+        let state = setup.store.autopilot_state(Channel::Replies).await.unwrap();
+        assert!(state.paused.is_none());
     }
 
     #[tokio::test]

@@ -29,8 +29,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0024_relay.sql"),
     include_str!("../../migrations/0025_self_quotes.sql"),
     include_str!("../../migrations/0026_call_keys.sql"),
-    // 0027 is the Suggestions and Automation pages' (`0027_x_pages.sql`), on its own branch. Until
-    // the two meet this is the 27th entry; the pages' file goes in above it then.
+    include_str!("../../migrations/0027_x_pages.sql"),
     include_str!("../../migrations/0028_learner_v3.sql"),
 ];
 
@@ -272,7 +271,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!((images.as_str(), quoted), ("[]", None));
-        assert_eq!(columns(&conn, "provider_calls").len(), 7 + 4);
+        assert_eq!(columns(&conn, "provider_calls").len(), 7 + 5);
         assert_eq!(columns(&conn, "image_notes").len(), 4);
     }
 

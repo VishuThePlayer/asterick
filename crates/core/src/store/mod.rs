@@ -1,6 +1,7 @@
 //! SQLite persistence. One connection behind a mutex, used only from blocking tasks, gives a
 //! single writer by construction.
 
+mod analytics;
 mod attempts;
 mod authors;
 mod autopilot;
@@ -21,10 +22,12 @@ mod reflect;
 mod report;
 mod reviewer;
 mod sessions;
+mod steps;
 mod study;
 mod sync;
 mod tasks;
 mod voice;
+mod xcard;
 mod xlab;
 
 use std::path::Path;
@@ -32,14 +35,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
 
+pub use analytics::Analytics;
 pub use attempts::{
     Attempt, AttemptState, Claim, Owner, PostRef, PublishInfo, ReplyAttempt, ReplyStage, Schedule,
 };
 pub use authors::{
-    ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshPost,
-    MIN_FOLLOWERS, Pruned, ReplyResults, SuggestedAuthor,
+    ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshPost, Held,
+    MIN_FOLLOWERS, Picture, Pruned, ReplyOption, ReplyResults, SuggestedAuthor,
 };
-pub use autopilot::{ChannelState, LogRow, NewEntryOwned, PostCandidate, Settled};
+pub use autopilot::{ChannelState, DraftAuto, LogRow, NewEntryOwned, PostCandidate, Settled};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
 pub use feed::{FeedItem, FeedKind};
@@ -61,12 +65,14 @@ pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, 
 pub use report::{DraftOutcome, KindReport, Report};
 pub use reviewer::{Calibration, Known, NewReviewerRun, ReviewerRun, Standing, Tier, about_draft};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
+pub use steps::{StepCall, StoredLine, StoredStep};
 pub use study::{Pair, Side, Studied, StudyLesson};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};
 pub use tasks::{
     NewTask, Pool, RestartPolicy, STOPPED, Task, TaskEvent, TaskFilter, TaskState, Write,
 };
 pub use voice::Voice;
+pub use xcard::{Counts, XAuthor, XMedia, XPost, XQuoted};
 pub use xlab::PostSummary;
 
 /// Feed notifications a slow listener can fall behind by before it misses some.
@@ -90,6 +96,9 @@ pub enum StoreError {
     Invalid(String),
     #[error("draft {0} does not exist")]
     UnknownDraft(DraftId),
+    /// Something the user named by id is not there; the text says what.
+    #[error("{0}")]
+    Missing(String),
     #[error("draft {id} is {status}")]
     DraftState { id: DraftId, status: DraftStatus },
     #[error("draft {0} is being looked for on X; wait for the result or mark it posted")]
