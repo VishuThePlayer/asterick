@@ -17,6 +17,7 @@ const KNOWN: Record<string, string[]> = {
   download: ['url'],
   gemini_web: ['prompt', 'model', 'images', 'mode', 'keep_chat', 'user', 'pool'],
   gemini_models: ['refresh', 'user', 'pool'],
+  gemini_status: [],
 };
 export function unknownArgs(tool: string, args: Record<string, unknown>): string | null {
   const known = KNOWN[tool];

@@ -5,7 +5,7 @@ import { prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } 
 import { raise } from './requests';
 import { serial } from './serial';
 import { geminiAct, geminiFetchImages, geminiRead, geminiWatch, type GeminiActResult, type GeminiSample } from './gemini-page';
-import { chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, modelMissing, newChatUrl, parseGeminiArgs, SlotPool, slotOwner, DEFAULT_POOL, type GeminiArgs } from './gemini-web-rules';
+import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, DEFAULT_POOL, type GeminiArgs, type PauseState } from './gemini-web-rules';
 
 /**
  * The gemini_web and gemini_models tools: Gemini's web chat in the user's own signed-in browser. Up to `pool` requests
@@ -18,6 +18,17 @@ type Result = { ok: boolean; text: string; images?: string[] };
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const pool = new SlotPool(DEFAULT_POOL);
+/** Request starts are at least 3 s apart across all slots; a failed path waits 1, 2, 4, 8 minutes. */
+const pacer = new Pacer();
+const backoff = new Backoff();
+/** "Paused: captcha" lives in extension storage, so a restarted service worker still knows it. */
+const PAUSE_KEY = 'commaGeminiPause';
+const pause = new CaptchaPause({
+  read: async () => (await browser.storage.local.get(PAUSE_KEY))[PAUSE_KEY] as PauseState | undefined,
+  write: async state => { await browser.storage.local.set({ [PAUSE_KEY]: state }); },
+});
+export const CAPTCHA_ALARM = 'comma-gemini-captcha';
+const NEEDS_YOU = 'Gemini needs you: tick the check in the Gemini tab';
 const storageLock = serial();
 const CHATS_KEY = 'commaGeminiChats';
 type MadeChat = { id: string; owner: string; user: number };
@@ -72,22 +83,37 @@ async function loaded(tabId: number, ms = 25_000) {
 }
 
 /** This slot's own background tab on Gemini (opened once, then reused). */
-async function slotTab(owner: string, args: GeminiArgs, title: string): Promise<number> {
+async function slotTab(owner: string, args: GeminiArgs, title: string, log: string[]): Promise<number> {
   const mine = (await listTabs(owner)).find(tab => tab.open && tab.tabId !== null && tab.url.startsWith(`https://${GEMINI_HOST}/`));
   if (mine?.tabId) return mine.tabId;
   const entry = await openTab(owner, newChatUrl(args.user), 'gemini web', title);
   if (entry.tabId === null) throw new GeminiError('failed', 'Could not open a tab.');
+  log.push('load:open');
   await loaded(entry.tabId);
   return entry.tabId;
 }
 
-async function newChat(tabId: number, user: number): Promise<GeminiSample> {
-  const tab = await browser.tabs.get(tabId);
-  if (!isNewChatUrl(tab.url ?? '', user)) { await browser.tabs.update(tabId, { url: newChatUrl(user) }); await sleep(400); await loaded(tabId); }
+/** Starts a fresh chat inside the open tab with Gemini's own "New chat" (no page load). False when the page has no such button. */
+async function pressNewChat(tabId: number, user: number, log: string[]): Promise<boolean> {
+  const clicked = await act(tabId, { op: 'click', kind: 'new-chat' });
+  if (!clicked.ok) return false;
+  const there = await until(async () => isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user), Boolean, 6_000, 250);
+  await sleep(300);
+  if (there) log.push('new-chat:click');
+  return there;
+}
+
+async function newChat(tabId: number, user: number, log: string[]): Promise<GeminiSample> {
+  // A CAPTCHA already on the page is reported before anything is clicked or loaded.
+  const before = await sample(tabId).catch(() => null);
+  if (before?.blocked) throw captchaError();
+  const pressed = await pressNewChat(tabId, user, log);
+  // Only when the tab is not on a new chat and has no "New chat" button (gone or broken) is it navigated: a page load.
+  if (!isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user)) { await browser.tabs.update(tabId, { url: newChatUrl(user) }); log.push('load:navigate'); await sleep(400); await loaded(tabId); }
   await wakePage(tabId).catch(() => undefined);
-  const seen = await until(() => sample(tabId).catch(() => null), value => !!value && (value.composer || value.loginNeeded || value.blocked), 25_000);
+  const seen = await until(() => sample(tabId).catch(() => null), value => !!value && (value.loginNeeded || value.blocked || (value.composer && (!pressed || value.responses === 0))), 25_000);
   if (!seen) throw new GeminiError('no_composer', 'The Gemini page did not load.');
-  if (seen.blocked) throw new GeminiError('captcha', 'Google is asking for a CAPTCHA (unusual traffic). Solve it in the Gemini tab of the browser, wait a while, then try again.');
+  if (seen.blocked) throw captchaError();
   if (seen.loginNeeded && !seen.blocked) throw new GeminiError('not_logged_in', `Not logged in to Gemini (account /u/${user}). Sign in in the browser, then try again.`);
   if (!seen.composer) throw new GeminiError('no_composer', 'Gemini showed no prompt box (the page changed, or the account has no access).');
   // A freshly opened tab shows the prompt box before the model picker: wait for the picker too.
@@ -194,7 +220,7 @@ async function deleteChat(tabId: number, chat: MadeChat, log: string[]): Promise
   try {
     // Only a chat this tool recorded is ever opened here, and only its own sidebar entry is pressed.
     if (!(await readMade()).some(item => item.id === chat.id)) return false;
-    if (chatIdOf((await browser.tabs.get(tabId)).url ?? '') !== chat.id) { await browser.tabs.update(tabId, { url: chatUrl(chat.user, chat.id) }); await sleep(400); await loaded(tabId); }
+    if (chatIdOf((await browser.tabs.get(tabId)).url ?? '') !== chat.id) { await browser.tabs.update(tabId, { url: chatUrl(chat.user, chat.id) }); log.push('load:delete-chat'); await sleep(400); await loaded(tabId); }
     const listed = await until(() => act(tabId, { op: 'chat-menu', chatId: chat.id }), item => item.ok, 12_000, 400);
     if (!listed.ok) { log.push('delete:entry-not-found'); return false; }
     const gone = async () => !(await act(tabId, { op: 'chat-listed', chatId: chat.id })).ok || chatIdOf((await browser.tabs.get(tabId)).url ?? '') !== chat.id;
@@ -226,25 +252,103 @@ async function gate(context: Context, owner: string, user: number): Promise<void
   }
 }
 
+const captchaError = () => new GeminiError('captcha', `Google is asking for a CAPTCHA (unusual traffic). Gemini web is paused: ${NEEDS_YOU}. It resumes by itself once the check is done.`);
+const pausedError = () => new GeminiError('captcha_paused', `Gemini web is paused for a CAPTCHA. ${NEEDS_YOU}. It resumes by itself once the check is done.`);
+
+/** A CAPTCHA was seen: pause everything, bring the tab forward and tell the user (once per pause). Opens and reloads nothing. */
+async function onCaptcha(tabId: number | null, owner: string): Promise<void> {
+  const fresh = await pause.pause(tabId, owner);
+  if (!fresh) return;
+  console.warn(`[gemini_web] PAUSED: ${NEEDS_YOU}`);
+  if (tabId !== null) {
+    const tab = await browser.tabs.update(tabId, { active: true }).catch(() => null);
+    if (tab?.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+  }
+  await browser.notifications.create('comma-gemini-captcha', { type: 'basic', iconUrl: chrome.runtime.getURL('icon-128.png'), title: 'Gemini needs you', message: NEEDS_YOU, requireInteraction: true }).catch(() => undefined);
+  await browser.alarms.create(CAPTCHA_ALARM, { periodInMinutes: 1 });
+}
+
+/** The failure to report: a CAPTCHA on the page is a CAPTCHA whatever else went wrong; a failure backs its path off. */
+async function settle(error: unknown, tabId: number | null, owner: string, path: string): Promise<GeminiError> {
+  let known = error instanceof GeminiError ? error : new GeminiError('failed', error instanceof Error ? error.message : String(error));
+  if (known.code !== 'captcha' && known.code !== 'captcha_paused' && backsOff(known.code) && tabId !== null) {
+    if ((await sample(tabId).catch(() => null))?.blocked) known = captchaError();
+  }
+  if (known.code === 'captcha') await onCaptcha(tabId, owner);
+  else if (backsOff(known.code)) { const wait = backoff.failed(path); console.warn(`[gemini_web] ${known.code} on ${path}: next try in ${wait / 1000} s`); }
+  return known;
+}
+
+/** Checked before anything is opened: paused for a CAPTCHA, or this path is backing off after a failure. */
+async function refuseWhileWaiting(path: string): Promise<GeminiError | null> {
+  if (await pause.isPaused()) return pausedError();
+  const wait = backoff.remaining(path);
+  return wait > 0 ? new GeminiError('backoff', `Gemini failed a moment ago; this path waits ${Math.ceil(wait / 1000)} s before another try.`) : null;
+}
+
 export async function geminiWeb(context: Context, raw: Record<string, unknown>): Promise<Result> {
   const args = parseGeminiArgs(raw);
   if (typeof args === 'string') return fail(new GeminiError('bad_args', args));
+  const path = pathOf(args);
+  const refused = await refuseWhileWaiting(path);
+  if (refused) return fail(refused);
   pool.setLimit(args.pool);
   const slot = await pool.acquire().catch(() => -1);
   const owner = slotOwner(context.runId, slot);
   const log: string[] = [`slot:${slot}`];
+  let tabId: number | null = null;
   try {
+    const waited = await pacer.waitTurn();
+    if (waited > 0) log.push(`paced:${waited}ms`);
+    // A pause (or a failure on another slot) may have begun while this request waited its turn.
+    const stopped = await refuseWhileWaiting(path);
+    if (stopped) throw stopped;
     await gate(context, owner, args.user);
-    const tabId = await slotTab(owner, args, `Gemini web (${context.runId.replace(/^caller:/, '')})`);
+    tabId = await slotTab(owner, args, `Gemini web (${context.runId.replace(/^caller:/, '')})`, log);
     await sweepLeftovers(tabId, owner, log).catch(() => undefined);
-    return await runRequest(tabId, owner, args, log);
-  } catch (error) { return fail(error); } finally { pool.release(slot); }
+    const result = await runRequest(tabId, owner, args, log);
+    backoff.succeeded(path);
+    console.info(`[gemini_web] slot ${slot}: ${log.filter(item => item.startsWith('load:')).length} page loads (${log.join(' ')})`);
+    return result;
+  } catch (error) {
+    const known = await settle(error, tabId, owner, path);
+    console.info(`[gemini_web] slot ${slot} failed (${known.code}): ${log.filter(item => item.startsWith('load:')).length} page loads`);
+    return fail(known);
+  } finally { pool.release(slot); }
+}
+
+/** The pause state and the paths that are backing off, for the bridge's status (reads storage only). */
+export async function geminiStatus(): Promise<Result> {
+  const state = await pause.state();
+  return { ok: true, text: JSON.stringify({ paused: state.paused, reason: state.reason, since: state.since ? new Date(state.since).toISOString() : '', message: state.paused ? NEEDS_YOU : '' }) };
+}
+
+/** Every minute while paused: look at the tab's DOM (never reload it); once the prompt box is back, clear the pause. */
+export async function geminiCaptchaTick(): Promise<void> {
+  const state = await pause.state();
+  if (!state.paused) { await browser.alarms.clear(CAPTCHA_ALARM); return; }
+  let look: { tabOpen: boolean; composer: boolean; blocked: boolean } | null = null;
+  const tab = state.tabId === null ? null : await browser.tabs.get(state.tabId).catch(() => null);
+  if (!tab || state.tabId === null) look = { tabOpen: false, composer: false, blocked: false };
+  else { const seen = await sample(state.tabId).catch(() => null); look = seen ? { tabOpen: true, composer: seen.composer, blocked: seen.blocked } : null; }
+  if (pauseVerdict(look) === 'wait') return;
+  if (await pause.resume()) {
+    console.info('[gemini_web] resumed: the CAPTCHA is done');
+    await browser.notifications.create('comma-gemini-captcha', { type: 'basic', iconUrl: chrome.runtime.getURL('icon-128.png'), title: 'Gemini is back', message: 'The check is done; Gemini requests resume.' }).catch(() => undefined);
+  }
+  await browser.alarms.clear(CAPTCHA_ALARM);
+}
+
+/** On a service-worker start: if a pause is still set, keep watching for it to end. */
+export async function geminiResumeWatch(): Promise<void> {
+  if (await pause.isPaused()) await browser.alarms.create(CAPTCHA_ALARM, { periodInMinutes: 1 });
 }
 
 async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: string[]): Promise<Result> {
-  const fresh = await newChat(tabId, args.user);
+  const fresh = await newChat(tabId, args.user, log);
   let chat: MadeChat | null = null;
   let deleted = false;
+  let skipDelete = false;
   try {
     const model = args.model ? await chooseModel(tabId, args.model, log) : '';
     if (args.images.length) await attachFiles(tabId, args.images, log);
@@ -273,13 +377,15 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
     if (chat && !args.keepChat) deleted = await deleteChat(tabId, chat, log);
     chat = null;
     const shown = args.model ? model : (await act(tabId, { op: 'picker-current' }).catch(() => ({ text: '' }))).text;
-    return { ok: true, text: JSON.stringify({ text: answer.text, model: shown || modelCache.current, chat_deleted: deleted, kept_chat_id: args.keepChat ? ids.chatId : '', image_failures: imageFailures, paths: log }), ...(images.length ? { images } : {}) };
+    return { ok: true, text: JSON.stringify({ text: answer.text, model: shown || modelCache.current, chat_deleted: deleted, kept_chat_id: args.keepChat ? ids.chatId : '', image_failures: imageFailures, page_loads: log.filter(item => item.startsWith('load:')).length, paths: log }), ...(images.length ? { images } : {}) };
   } catch (error) {
+    // On a CAPTCHA nothing more is touched: no chat is opened to be deleted.
+    if (error instanceof GeminiError && (error.code === 'captcha' || error.code === 'captcha_paused')) skipDelete = true;
     if (chat && args.keepChat && error instanceof GeminiError) throw new GeminiError(error.code, `${error.message} (chat ${chat.id} kept)`);
     throw error;
   } finally {
     // A failed request still removes its own chat, unless the caller keeps it.
-    if (chat && !args.keepChat) await deleteChat(tabId, chat, log);
+    if (chat && !args.keepChat && !skipDelete && !await pause.isPaused()) await deleteChat(tabId, chat, log);
   }
 }
 
@@ -290,6 +396,7 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
 async function watchAnswer(tabId: number, baseline: number, totalMs: number, wantPicture: boolean): Promise<{ done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample }> {
   const stop = Date.now() + totalMs;
   for (;;) {
+    if (await pause.isPaused()) throw pausedError();
     await wakePage(tabId).catch(() => undefined);
     const [watched] = await browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, 25_000, 1_500, wantPicture] });
     const outcome = watched?.result as { done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample } | undefined;
@@ -308,18 +415,25 @@ export async function geminiModels(context: Context, raw: Record<string, unknown
   if (raw.refresh !== true && modelCache.names.length && modelCache.user === user && Date.now() - modelCache.at < MODELS_TTL_MS) {
     return { ok: true, text: JSON.stringify({ models: modelCache.names, current: modelCache.current, cached: true }) };
   }
+  if (await pause.isPaused()) return fail(pausedError());
   pool.setLimit(args.pool);
   const slot = await pool.acquire();
   const owner = slotOwner(context.runId, slot);
   const log: string[] = [];
+  let tabId: number | null = null;
   try {
+    await pacer.waitTurn();
+    if (await pause.isPaused()) throw pausedError();
     await gate(context, owner, user);
-    const tabId = await slotTab(owner, args, `Gemini web (${context.runId.replace(/^caller:/, '')})`);
-    await newChat(tabId, user);
+    tabId = await slotTab(owner, args, `Gemini web (${context.runId.replace(/^caller:/, '')})`, log);
+    await newChat(tabId, user, log);
     const { names, current } = await readPicker(tabId, log);
     await closePicker(tabId);
     if (!names.length) throw new GeminiError('failed', 'The model picker could not be read.');
     Object.assign(modelCache, { names, current, at: Date.now(), user });
     return { ok: true, text: JSON.stringify({ models: names, current, cached: false, paths: log }) };
-  } catch (error) { return fail(error); } finally { pool.release(slot); }
+  } catch (error) {
+    const known = error instanceof GeminiError && error.code === 'captcha_paused' ? error : await settle(error, tabId, owner, pathOf(args));
+    return fail(known);
+  } finally { pool.release(slot); }
 }

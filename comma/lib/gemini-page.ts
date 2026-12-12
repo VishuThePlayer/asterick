@@ -148,7 +148,7 @@ export async function geminiFetchImages(srcs: string[]): Promise<{ images: strin
   return { images, failed };
 }
 
-type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option'; name?: string } | { op: 'point'; kind: 'composer' | 'send' | 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'escape' };
+type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat'; name?: string } | { op: 'point'; kind: 'composer' | 'send' | 'new-chat' | 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'escape' };
 export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[] };
 
 /** One small action on the page. `click` presses from script; `point` says where a real click would land. */
@@ -201,6 +201,7 @@ export function geminiAct(action: Op): GeminiActResult {
     switch (kind) {
       case 'composer': return composer();
       case 'send': return first(all('button'), el => /^send message$/i.test(el.getAttribute('aria-label') ?? '') || el.classList.contains('send-button'));
+      case 'new-chat': return first(all('a, button'), el => /^new chat$/i.test(named(el)) || el.getAttribute('data-test-id') === 'new-chat-button');
       case 'upload-menu': return upload();
       case 'upload-item': return first(menuItems(), el => /upload (files?|from computer)|^files?$/i.test(label(el)));
       case 'picker': return pickerButton();

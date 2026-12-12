@@ -257,7 +257,7 @@ describe('Gemini web through the Comma route', () => {
     const { response, seen } = await run({ text: JSON.stringify({ text: 'done', model: 'Neon', chat_deleted: true }), images: [png] }, { tool: 'gemini_web', client: 'relay', args: { prompt: 'a fox', mode: 'image' } });
     const body = await response.json() as { ok: boolean; result: { text: string; images: string[]; chat_deleted: boolean } };
     expect(seen[0]).toMatchObject({ runId: 'caller:relay', tool: 'gemini_web', timeout: 240_000 });
-    expect(seen[0]!.args).toMatchObject({ prompt: 'a fox', user: 1, pool: 4, images: [] });
+    expect(seen[0]!.args).toMatchObject({ prompt: 'a fox', user: 1, pool: 2, images: [] });
     expect(body.ok).toBe(true);
     expect(body.result.images[0]).toMatch(/gemini-web[\\/]relay[\\/].*\.png$/);
     expect((await readFile(body.result.images[0]!)).toString()).toBe('png-bytes');

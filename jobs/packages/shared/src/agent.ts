@@ -39,6 +39,8 @@ export const BrowserToolNameSchema = z.enum([
   'gemini_web',
   /** The model names in Gemini's picker (read once, cached). */
   'gemini_models',
+  /** Whether Gemini web is paused for a CAPTCHA (reads storage only; touches no page). */
+  'gemini_status',
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 

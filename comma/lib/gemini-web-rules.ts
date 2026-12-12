@@ -3,12 +3,12 @@
 /** Callers allowed to use gemini_web (the bridge checks too; the extension is the authority). */
 export const GEMINI_CALLERS: ReadonlySet<string> = new Set(['caller:asterick', 'caller:asterick-auto', 'caller:relay']);
 export const GEMINI_HOST = 'gemini.google.com';
-export const DEFAULT_POOL = 4;
+export const DEFAULT_POOL = 2;
 export const MAX_POOL = 8;
 
 export type GeminiMode = 'text' | 'image';
 export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number };
-export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'failed';
+export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'failed';
 
 export class GeminiError extends Error {
   constructor(readonly code: GeminiCode, message: string) { super(message); }
@@ -90,3 +90,83 @@ export class SlotPool {
 
 /** The tab owner of one slot of one caller: a registry id of its own, so its tab never mixes with the caller's. */
 export const slotOwner = (runId: string, slot: number) => `gemini-web:${runId.replace(/^caller:/, '')}:${slot}`;
+
+// ---- gentle pacing: how often Gemini is asked, and what happens after a failure or a CAPTCHA ----
+
+/** At least this long between the starts of two requests, across all slots. */
+export const MIN_START_GAP_MS = 3_000;
+/** After a failure on a path: wait this long before the next try, doubling on each further failure up to the last step. */
+export const BACKOFF_STEPS_MS: readonly number[] = [60_000, 120_000, 240_000, 480_000];
+/** While paused for a CAPTCHA the tab is looked at this often (the DOM only; never a reload). */
+export const CAPTCHA_POLL_MS = 60_000;
+
+type Clock = { now: () => number; sleep: (ms: number) => Promise<void> };
+const realClock: Clock = { now: () => Date.now(), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) };
+
+/** Spaces the starts of requests: each caller is given the next free moment, in order, so a burst becomes a queue. */
+export class Pacer {
+  private next = 0;
+  constructor(private readonly gapMs = MIN_START_GAP_MS, private readonly clock: Clock = realClock) {}
+  /** Resolves when this request may start; says how long it waited. */
+  async waitTurn(): Promise<number> {
+    const at = Math.max(this.clock.now(), this.next);
+    this.next = at + this.gapMs;
+    const wait = at - this.clock.now();
+    if (wait > 0) await this.clock.sleep(wait);
+    return Math.max(0, wait);
+  }
+}
+
+/** Failures that say something about the page or the account, not about the caller's request. Only these back a path off. */
+export const backsOff = (code: string): boolean => !['bad_args', 'forbidden_caller', 'site_not_allowed', 'model_not_found', 'refused', 'captcha', 'captcha_paused', 'backoff'].includes(code);
+
+/** After a failure a path waits 1, 2, 4, then 8 minutes before it is tried again; a success starts over. */
+export class Backoff {
+  private paths = new Map<string, { fails: number; until: number }>();
+  constructor(private readonly steps: readonly number[] = BACKOFF_STEPS_MS, private readonly clock: Pick<Clock, 'now'> = realClock) {}
+  /** Milliseconds this path must still wait (0 when free). */
+  remaining(path: string): number { return Math.max(0, (this.paths.get(path)?.until ?? 0) - this.clock.now()); }
+  failed(path: string): number {
+    const fails = (this.paths.get(path)?.fails ?? 0) + 1;
+    const wait = this.steps[Math.min(fails, this.steps.length) - 1] ?? 0;
+    this.paths.set(path, { fails, until: this.clock.now() + wait });
+    return wait;
+  }
+  succeeded(path: string) { this.paths.delete(path); }
+}
+
+/** The path a request belongs to: its kind of work on one Google account. */
+export const pathOf = (args: Pick<GeminiArgs, 'mode' | 'user'>) => `${args.mode}:${args.user}`;
+
+export type PauseState = { paused: boolean; reason: 'captcha' | ''; since: number; tabId: number | null; owner: string };
+export const NOT_PAUSED: PauseState = { paused: false, reason: '', since: 0, tabId: null, owner: '' };
+type PauseStore = { read: () => Promise<PauseState | undefined>; write: (state: PauseState) => Promise<void> };
+
+/**
+ * The global "paused: captcha" state. It is kept in storage (not in memory), so a restarted service worker still
+ * knows. While it is set every gemini_web call answers `captcha_paused` at once and nothing is opened or reloaded.
+ */
+export class CaptchaPause {
+  constructor(private readonly store: PauseStore, private readonly clock: Pick<Clock, 'now'> = realClock) {}
+  async state(): Promise<PauseState> { return { ...NOT_PAUSED, ...(await this.store.read()) }; }
+  async isPaused(): Promise<boolean> { return (await this.state()).paused; }
+  /** Sets the pause. True when it was not set before (so the caller tells the user once, not on every failure). */
+  async pause(tabId: number | null, owner: string): Promise<boolean> {
+    if (await this.isPaused()) return false;
+    await this.store.write({ paused: true, reason: 'captcha', since: this.clock.now(), tabId, owner });
+    return true;
+  }
+  /** Clears the pause. True when it was set. */
+  async resume(): Promise<boolean> {
+    if (!await this.isPaused()) return false;
+    await this.store.write(NOT_PAUSED);
+    return true;
+  }
+}
+
+/** What a look at the paused tab means: the user solved it (prompt box back), the tab is gone, or still waiting. */
+export function pauseVerdict(look: { tabOpen: boolean; composer: boolean; blocked: boolean } | null): 'resume' | 'gone' | 'wait' {
+  if (!look) return 'wait';
+  if (!look.tabOpen) return 'gone';
+  return look.composer && !look.blocked ? 'resume' : 'wait';
+}

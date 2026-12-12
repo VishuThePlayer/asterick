@@ -9,6 +9,9 @@ import { readEnv } from "./env.js";
  */
 export const GEMINI_CLIENTS: ReadonlySet<string> = new Set(["asterick", "asterick-auto", "relay"]);
 export const GEMINI_TIMEOUT_MS = 240_000;
+export const GEMINI_DEFAULT_POOL = 2;
+export const GEMINI_HOURLY_CAP = 20;
+export const GEMINI_DAILY_CAP = 40;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 const EXTENSIONS: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" };
@@ -20,11 +23,95 @@ const stamp = () => `${new Date().toISOString().replace(/[:.]/g, "-")}-${Math.ra
 /** Settings the extension needs on every call: the Google account index and the pool size (see README). */
 export function geminiDefaults(env: Record<string, string | undefined> = process.env) {
   const user = Number(readEnv("GEMINI_WEB_USER", env) ?? 1);
-  const pool = Number(readEnv("GEMINI_WEB_POOL", env) ?? 4);
+  const pool = Number(readEnv("GEMINI_WEB_POOL", env) ?? GEMINI_DEFAULT_POOL);
   return {
     user: Number.isInteger(user) && user >= 0 && user < 10 ? user : 1,
-    pool: Number.isFinite(pool) ? Math.min(8, Math.max(1, Math.floor(pool))) : 4,
+    pool: Number.isFinite(pool) ? Math.min(8, Math.max(1, Math.floor(pool))) : GEMINI_DEFAULT_POOL,
   };
+}
+
+/**
+ * Web requests per UTC hour and day, per client, so Google sees a person's pace. A request is counted when it starts
+ * (`take`) and given back (`refund`) when it never reached Gemini (paused for a CAPTCHA, or backing off).
+ */
+export class RequestCaps {
+  private seen = new Map<string, number[]>();
+  constructor(
+    readonly hourly = GEMINI_HOURLY_CAP,
+    readonly daily = GEMINI_DAILY_CAP,
+    private readonly now: () => number = Date.now,
+  ) {}
+  private today(client: string): number[] {
+    const day = Math.floor(this.now() / 86_400_000);
+    const list = (this.seen.get(client) ?? []).filter((at) => Math.floor(at / 86_400_000) === day);
+    this.seen.set(client, list);
+    return list;
+  }
+  take(client: string): "hourly_cap" | "daily_cap" | null {
+    const list = this.today(client);
+    if (list.length >= this.daily) return "daily_cap";
+    const hour = Math.floor(this.now() / 3_600_000);
+    if (list.filter((at) => Math.floor(at / 3_600_000) === hour).length >= this.hourly) return "hourly_cap";
+    list.push(this.now());
+    return null;
+  }
+  refund(client: string) { this.today(client).pop(); }
+  usage(client: string) {
+    const list = this.today(client);
+    const hour = Math.floor(this.now() / 3_600_000);
+    return { hour: list.filter((at) => Math.floor(at / 3_600_000) === hour).length, day: list.length, hourly_cap: this.hourly, daily_cap: this.daily };
+  }
+}
+
+export function capsFromEnv(env: Record<string, string | undefined> = process.env, now: () => number = Date.now): RequestCaps {
+  const number = (name: string, fallback: number) => {
+    const value = Number(readEnv(name, env));
+    return Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
+  };
+  return new RequestCaps(number("GEMINI_WEB_HOURLY_CAP", GEMINI_HOURLY_CAP), number("GEMINI_WEB_DAILY_CAP", GEMINI_DAILY_CAP), now);
+}
+
+/** The reply to a call that was stopped by a cap before it reached the browser. */
+export const capReply = (code: "hourly_cap" | "daily_cap", caps: RequestCaps): GeminiToolReply => ({
+  ok: false,
+  error: { code, message: code === "hourly_cap" ? `Hourly cap of ${caps.hourly} Gemini web requests reached.` : `Daily cap of ${caps.daily} Gemini web requests reached.` },
+});
+
+const PAUSE_CODES = new Set(["captcha", "captcha_paused"]);
+/** Whether a reply means the request never really reached Gemini (so it does not count against the caps). */
+export const isNotAttempted = (reply: GeminiToolReply) => !reply.ok && (PAUSE_CODES.has(reply.error?.code ?? "") || reply.error?.code === "backoff");
+
+/** What the bridge last learned about a CAPTCHA pause: shown by GET /v1/comma/gemini-status so Asterick can put up a banner. */
+export class GeminiStatus {
+  paused = false;
+  since = "";
+  message = "";
+  constructor(private readonly log: (line: string) => void = (line) => console.warn(line), private readonly clock: () => string = () => new Date().toISOString()) {}
+  /** Learns from one tool reply. */
+  observe(reply: GeminiToolReply) {
+    if (!reply.ok && PAUSE_CODES.has(reply.error?.code ?? "")) {
+      if (!this.paused) {
+        this.paused = true;
+        this.since = this.clock();
+        this.message = "Gemini needs you: tick the check in the Gemini tab";
+        this.log(`[gemini] PAUSED for a CAPTCHA. ${this.message}.`);
+      }
+    } else if (this.paused && reply.ok) {
+      this.set(false);
+    }
+  }
+  /** Takes the extension's own word (from the gemini_status tool). */
+  adopt(live: { paused?: boolean; since?: string; message?: string }) {
+    if (live.paused && !this.paused) { this.paused = true; this.since = live.since ?? this.clock(); this.message = live.message ?? ""; this.log(`[gemini] PAUSED for a CAPTCHA. ${this.message}.`); }
+    if (!live.paused && this.paused) this.set(false);
+  }
+  private set(paused: boolean) {
+    this.paused = paused;
+    this.since = "";
+    this.message = "";
+    this.log("[gemini] resumed: the CAPTCHA is done.");
+  }
+  snapshot() { return { paused: this.paused, since: this.since, message: this.message }; }
 }
 
 /** Writes the bytes of one input image under <client>/in/ and returns the absolute path. */

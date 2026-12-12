@@ -5,6 +5,7 @@ import { refreshAttention, watchRequests } from '../lib/attention';
 import { ensureBridge } from '../lib/bridge-client';
 import { listAllowedSites } from '../lib/allowed-sites';
 import { syncAutoDownloads } from '../lib/downloads';
+import { CAPTCHA_ALARM, geminiCaptchaTick, geminiResumeWatch } from '../lib/gemini-web';
 import { peek } from '../lib/tools';
 
 /**
@@ -20,7 +21,10 @@ export default defineBackground(() => {
   browser.runtime.onStartup.addListener(() => ensureBridge());
   browser.runtime.onInstalled.addListener(() => ensureBridge());
   void browser.alarms.create('comma-bridge', { periodInMinutes: 1 });
+  // A CAPTCHA pause survives a restart of this worker: keep watching for it to end, only reading the page.
+  void geminiResumeWatch().catch(() => undefined);
   browser.alarms.onAlarm.addListener(alarm => {
+    if (alarm.name === CAPTCHA_ALARM) void geminiCaptchaTick().catch(() => undefined);
     if (alarm.name !== 'comma-bridge') return;
     ensureBridge();
     void refreshAttention().catch(() => undefined);

@@ -15,7 +15,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
-import { GEMINI_CLIENTS, GEMINI_TIMEOUT_MS, geminiDefaults, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
+import { GEMINI_CLIENTS, GEMINI_TIMEOUT_MS, GeminiStatus, capReply, capsFromEnv, geminiDefaults, isNotAttempted, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
 import { RunManager } from "./runs.js";
 import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
@@ -53,6 +53,9 @@ export function createServices(
 
 export function createApp(services: Services) {
   const app = new Hono<{ Variables: Variables }>();
+  // Gemini web pacing and the CAPTCHA pause the bridge last heard of (per app, so tests do not share them).
+  const geminiCaps = capsFromEnv();
+  const geminiStatus = new GeminiStatus();
 
   app.use(
     "*",
@@ -220,8 +223,15 @@ export function createApp(services: Services) {
       const given = { ...(body.args ?? {}) };
       try { if (body.tool === "gemini_web") given.images = await resolveImages(client, given.images); }
       catch (error) { return context.json({ ok: false, error: { code: "bad_args", message: errorText(error) } }, 400); }
+      // Hourly and daily caps for web requests (the models list is read from the cache and not counted).
+      const counted = body.tool === "gemini_web";
+      const stopped = counted ? geminiCaps.take(client) : null;
+      if (stopped) return context.json(capReply(stopped, geminiCaps));
       const output = await services.bridge.call(`caller:${client}`, body.tool, { ...geminiDefaults(), ...given }, GEMINI_TIMEOUT_MS);
-      return context.json(await shapeReply(client, output));
+      const reply = await shapeReply(client, output);
+      if (counted && isNotAttempted(reply)) geminiCaps.refund(client);
+      geminiStatus.observe(reply);
+      return context.json(reply);
     }
     const readOnly = [
       "read_page",
@@ -275,6 +285,14 @@ export function createApp(services: Services) {
       extra.image_paths = paths.map((path, index) => ({ path, at: times[index] ?? null }));
     }
     return context.json({ ...rest, ...extra });
+  });
+  // Is Gemini web paused for a CAPTCHA the user must tick? Asterick's UI can show a banner from this.
+  app.get("/v1/comma/gemini-status", async (context) => {
+    try {
+      const live = await services.bridge.call("caller:asterick", "gemini_status", {}, 4_000);
+      if (!live.isError) geminiStatus.adopt(JSON.parse(live.text) as { paused?: boolean; since?: string; message?: string });
+    } catch { /* the extension is not connected: the last known state stands */ }
+    return context.json({ ...geminiStatus.snapshot(), caps: Object.fromEntries([...GEMINI_CLIENTS].map((client) => [client, geminiCaps.usage(client)])) });
   });
   // Pictures Gemini made, for Relay (and anyone else who may call gemini_web).
   app.get("/v1/comma/gemini-files/:client/:name", async (context) => {

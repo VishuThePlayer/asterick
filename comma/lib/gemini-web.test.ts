@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
 import { geminiAct, geminiFetchImages, geminiRead, geminiSample, geminiWatch } from './gemini-page';
-import { chatIdOf, classifyNotice, imagePrompt, matchModel, parseGeminiArgs, SlotPool, slotOwner } from './gemini-web-rules';
+import { Backoff, backsOff, CaptchaPause, chatIdOf, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, type PauseState } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
 import quota from './fixtures/gemini-quota.html?raw';
@@ -164,5 +164,108 @@ describe('rules', () => {
     pool.release(a);
     await waiting;
     expect(third).toBe(0);
+  });
+});
+
+/** A clock the tests move by hand; sleeping moves it forward. */
+const fakeClock = () => { const clock = { at: 1_000_000, slept: [] as number[], now: () => clock.at, sleep: async (ms: number) => { clock.slept.push(ms); const until = clock.at + ms; await Promise.resolve(); clock.at = Math.max(clock.at, until); } }; return clock; };
+
+describe('pacing', () => {
+  it('starts nothing within 3 s of the last start, across slots', async () => {
+    const clock = fakeClock();
+    const pacer = new Pacer(3_000, clock);
+    const waits = await Promise.all([pacer.waitTurn(), pacer.waitTurn(), pacer.waitTurn()]);
+    expect(waits).toEqual([0, 3_000, 6_000]);
+    expect(clock.slept).toEqual([3_000, 6_000]);
+  });
+  it('does not wait when enough time has passed', async () => {
+    const clock = fakeClock();
+    const pacer = new Pacer(3_000, clock);
+    await pacer.waitTurn();
+    clock.at += 5_000;
+    expect(await pacer.waitTurn()).toBe(0);
+  });
+  it('defaults to a pool of 2 and still allows 8', () => {
+    expect(DEFAULT_POOL).toBe(2);
+    expect(parseGeminiArgs({ prompt: 'hi' })).toMatchObject({ pool: 2 });
+    expect(parseGeminiArgs({ prompt: 'hi', pool: 8 })).toMatchObject({ pool: 8 });
+  });
+});
+
+describe('back-off after failures', () => {
+  it('waits 1, 2, 4, 8 minutes and stays at 8, per path', () => {
+    const clock = fakeClock();
+    const backoff = new Backoff(undefined, clock);
+    expect([1, 2, 3, 4, 5].map(() => backoff.failed('text:1'))).toEqual([60_000, 120_000, 240_000, 480_000, 480_000]);
+    expect(backoff.remaining('text:1')).toBe(480_000);
+    expect(backoff.remaining('image:1')).toBe(0);
+    clock.at += 480_000;
+    expect(backoff.remaining('text:1')).toBe(0);
+  });
+  it('starts over after a success', () => {
+    const backoff = new Backoff(undefined, fakeClock());
+    backoff.failed('p'); backoff.failed('p');
+    backoff.succeeded('p');
+    expect(backoff.failed('p')).toBe(60_000);
+  });
+  it('is for failures of the page, not of the request', () => {
+    expect(['timeout', 'failed', 'quota', 'no_composer', 'not_logged_in'].every(backsOff)).toBe(true);
+    expect(['bad_args', 'refused', 'model_not_found', 'captcha', 'captcha_paused', 'backoff', 'forbidden_caller'].some(backsOff)).toBe(false);
+    expect(pathOf({ mode: 'image', user: 1 })).toBe('image:1');
+  });
+});
+
+describe('paused: captcha', () => {
+  const memory = () => { const box: { state?: PauseState } = {}; return { box, store: { read: async () => box.state, write: async (state: PauseState) => { box.state = state; } } }; };
+  it('is set once, stored, and survives a new instance (a restarted worker)', async () => {
+    const { box, store } = memory();
+    const first = new CaptchaPause(store, fakeClock());
+    expect(await first.isPaused()).toBe(false);
+    expect(await first.pause(7, 'gemini-web:relay:0')).toBe(true);
+    expect(await first.pause(7, 'gemini-web:relay:1')).toBe(false); // already paused: no second notice
+    expect(box.state).toMatchObject({ paused: true, reason: 'captcha', tabId: 7, owner: 'gemini-web:relay:0' });
+    const restarted = new CaptchaPause(store);
+    expect(await restarted.isPaused()).toBe(true);
+    expect((await restarted.state()).since).toBe(1_000_000);
+  });
+  it('is cleared once, back to not paused', async () => {
+    const { box, store } = memory();
+    const pause = new CaptchaPause(store, fakeClock());
+    expect(await pause.resume()).toBe(false);
+    await pause.pause(3, 'o');
+    expect(await pause.resume()).toBe(true);
+    expect(box.state).toEqual(NOT_PAUSED);
+    expect(await pause.isPaused()).toBe(false);
+  });
+  it('decides from a look at the tab: resume only when the prompt box is back and no check shows', () => {
+    expect(pauseVerdict({ tabOpen: true, composer: false, blocked: true })).toBe('wait');
+    expect(pauseVerdict({ tabOpen: true, composer: true, blocked: true })).toBe('wait');
+    expect(pauseVerdict({ tabOpen: true, composer: true, blocked: false })).toBe('resume');
+    expect(pauseVerdict({ tabOpen: false, composer: false, blocked: false })).toBe('gone');
+    expect(pauseVerdict(null)).toBe('wait');
+  });
+  it('reads a solved page from the DOM alone', () => {
+    load(captcha);
+    const seen = geminiSample();
+    expect(pauseVerdict({ tabOpen: true, composer: seen.composer, blocked: seen.blocked })).toBe('wait');
+    load(done);
+    const back = geminiSample();
+    expect(pauseVerdict({ tabOpen: true, composer: back.composer, blocked: back.blocked })).toBe('resume');
+  });
+});
+
+describe('new chat inside the open tab', () => {
+  it('finds Gemini\'s own New chat control, so no page load is needed', () => {
+    const { document: doc } = parseHTML('<html><body><side-navigation><a aria-label="New chat" href="/app">New chat</a><button aria-label="Main menu"></button></side-navigation></body></html>');
+    Object.assign(globals, { document: doc, window: {}, location: { href: 'https://gemini.google.com/u/1/app/abc', pathname: '/u/1/app/abc', hostname: 'gemini.google.com' } });
+    let clicked = false;
+    (doc.querySelector('a') as unknown as HTMLElement).click = () => { clicked = true; };
+    expect(geminiAct({ op: 'point', kind: 'new-chat' }).ok).toBe(true);
+    expect(geminiAct({ op: 'click', kind: 'new-chat' }).ok).toBe(true);
+    expect(clicked).toBe(true);
+  });
+  it('reports a page with no New chat so the caller can navigate as a last resort', () => {
+    load(done);
+    expect(geminiAct({ op: 'click', kind: 'new-chat' }).ok).toBe(false);
   });
 });
