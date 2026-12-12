@@ -273,6 +273,10 @@ pub async fn reply_loop(bridge: BridgeClient, store: Store, own: OwnHandle, sche
                 Ok(pruned) => tracing::info!(?pruned, "cleaned out old posts"),
                 Err(error) => tracing::warn!(%error, "cleaning out old posts failed"),
             }
+            // The ledger and the work steps it served keep 14 days.
+            if let Err(error) = store.prune_provider_calls().await {
+                tracing::warn!(%error, "cleaning out the model ledger failed");
+            }
         }
         match authors::read_next(&bridge, &store, &own, &schedule, Utc::now()).await {
             Ok(Step::Read { handle, found }) => tracing::info!(

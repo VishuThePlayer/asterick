@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
-import { api, type Queued } from "../api";
+import { api, type Queued, type XAuthor } from "../api";
 import { useTasksRunning } from "../shell/tasks";
 import { useToast } from "../ui/Toast";
 import { buildQueue } from "./stories";
@@ -23,10 +23,10 @@ function useQueue() {
   return data ? buildQueue(data) : null;
 }
 
-/** What the badges and the strip count: stories to review, plus posts only the user can settle. Null while loading. */
+/** What the badges count: posts on X only he can settle. Everything else goes out by itself. Null while loading. */
 export function useReviewCount(): number | null {
   const queue = useQueue();
-  return queue ? queue.stories.length + queue.needsUser : null;
+  return queue ? queue.needsUser : null;
 }
 
 /** The current time, refreshed every `everyMs`, for countdowns. */
@@ -44,10 +44,6 @@ export function useRules() {
   return useQuery({ queryKey: ["rules"], queryFn: api.rules });
 }
 
-export function useReport() {
-  return useQuery({ queryKey: ["x-report"], queryFn: api.xReport });
-}
-
 /** Posts under 2 hours old on watched accounts; fetched again every minute as the loop finds more. */
 export function useFreshPosts() {
   return useQuery({ queryKey: ["fresh-posts"], queryFn: api.freshPosts, refetchInterval: 60_000 });
@@ -56,6 +52,12 @@ export function useFreshPosts() {
 /** What the autopilot scheduled and replied to, and its switches; fetched again every 30 seconds. */
 export function useAutopilot() {
   return useQuery({ queryKey: ["autopilot"], queryFn: api.autopilot, refetchInterval: 30_000 });
+}
+
+/** How he appears on X, from his newest stored post; a plain handle until it loads. */
+export function useMe(): XAuthor {
+  const me = useQuery({ queryKey: ["x-me"], queryFn: api.xMe, staleTime: Infinity });
+  return me.data ?? { handle: "you", name: null, avatar_url: null, verified: null };
 }
 
 export function useAuthors() {

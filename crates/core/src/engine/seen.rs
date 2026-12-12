@@ -9,8 +9,12 @@ use std::time::Duration;
 
 use url::Url;
 
+use chrono::{DateTime, Utc};
+
 use crate::model::{Image, ModelClient};
+use crate::providers::Provider;
 use crate::store::Store;
+use crate::trace::{self, Kind, Line, State};
 use crate::xlab::Post;
 
 /// Pictures described per post, and per quoted post; X shows at most four.
@@ -40,6 +44,7 @@ pub struct Seen {
 }
 
 /// Describes the post's pictures (from the ledger when it already has them) and gathers its quote.
+/// A post with pictures gets a vision step.
 pub async fn look(
     model: &dyn ModelClient,
     http: &reqwest::Client,
@@ -47,23 +52,138 @@ pub async fn look(
     post: &Post,
 ) -> Seen {
     let mut described = Descriptions::default();
+    let video = is_video(post);
     // A video's pictures are its poster: the frame it opens on.
-    let prompt = if is_video(post) {
-        DESCRIBE_FRAME
+    let prompt = if video { DESCRIBE_FRAME } else { DESCRIBE };
+    let pictures = post.images.len().min(POST_IMAGES) + post.quoted_images.len().min(QUOTE_IMAGES);
+    let step = if pictures > 0 || video {
+        Some(trace::begin(Kind::Vision).await)
     } else {
-        DESCRIBE
+        None
     };
+    let mut outcomes = Vec::new();
     for url in post.images.iter().take(POST_IMAGES) {
+        let found = describe(model, http, store, url, prompt).await;
         described
             .post
-            .push(describe(model, http, store, url, prompt).await);
+            .push(found.as_ref().map(|found| found.text.clone()));
+        outcomes.push(found);
     }
     for url in post.quoted_images.iter().take(QUOTE_IMAGES) {
+        let found = describe(model, http, store, url, DESCRIBE).await;
         described
             .quote
-            .push(describe(model, http, store, url, DESCRIBE).await);
+            .push(found.as_ref().map(|found| found.text.clone()));
+        outcomes.push(found);
+    }
+    if let Some(step) = step {
+        let (state, summary, lines) = vision_summary(video, &outcomes);
+        step.end(state, summary, None, lines).await;
     }
     render(post, &described)
+}
+
+/// One picture put into words, and who described it when that was earlier.
+struct Described {
+    text: String,
+    earlier: Option<(String, DateTime<Utc>)>,
+}
+
+/// The vision step's line: "Described 2 images", "Used the description from 14:02".
+fn vision_summary(video: bool, outcomes: &[Option<Described>]) -> (State, String, Vec<Line>) {
+    let what = if video {
+        "video's first frame"
+    } else {
+        "image"
+    };
+    let lines = outcomes
+        .iter()
+        .enumerate()
+        .map(|(index, found)| match found {
+            Some(Described {
+                text,
+                earlier: Some((by, at)),
+            }) => Line::new(
+                Some(true),
+                format!("picture {}", index + 1),
+                format!(
+                    "{text} (described earlier by {by}, {})",
+                    at.format("%b %-d %H:%M UTC")
+                ),
+            ),
+            Some(found) => Line::new(
+                Some(true),
+                format!("picture {}", index + 1),
+                found.text.clone(),
+            ),
+            None => Line::new(
+                Some(false),
+                format!("picture {}", index + 1),
+                "could not be seen",
+            ),
+        })
+        .collect();
+    let seen = outcomes.iter().flatten().count();
+    if outcomes.is_empty() || seen == 0 {
+        let summary = if video {
+            "Could not see the video".to_owned()
+        } else {
+            "Could not see the pictures".to_owned()
+        };
+        return (State::Failed, summary, lines);
+    }
+    if seen < outcomes.len() {
+        return (
+            State::Failed,
+            format!(
+                "Could not see {} of {} pictures",
+                outcomes.len() - seen,
+                outcomes.len()
+            ),
+            lines,
+        );
+    }
+    let reused = outcomes
+        .iter()
+        .flatten()
+        .filter_map(|found| found.earlier.as_ref())
+        .map(|(_, at)| *at)
+        .max();
+    let summary = match reused {
+        Some(at)
+            if outcomes
+                .iter()
+                .flatten()
+                .all(|found| found.earlier.is_some()) =>
+        {
+            format!(
+                "Used the description from {}",
+                at.format("%b %-d %H:%M UTC")
+            )
+        }
+        _ if video => "Described the video's first frame".to_owned(),
+        _ if seen == 1 => format!("Described 1 {what}"),
+        _ => format!("Described {seen} {what}s"),
+    };
+    (State::Ok, summary, lines)
+}
+
+/// "Gemini · gemini-3.5-flash-lite", from the ledger row of the open step.
+async fn served_now(store: &Store) -> String {
+    let Some(step) = trace::step_id() else {
+        return "vision".to_owned();
+    };
+    match store.served_on_step(step).await {
+        Ok(Some((provider, model))) => {
+            let model = model.strip_prefix("claude:").unwrap_or(&model);
+            match Provider::named(&provider) {
+                Some(Provider::Glm) => "GLM · local".to_owned(),
+                Some(known) => format!("{} · {model}", known.label()),
+                None => format!("{provider} · {model}"),
+            }
+        }
+        _ => "vision".to_owned(),
+    }
 }
 
 /// The descriptions found, in the order of the post's pictures; `None` where one failed.
@@ -164,10 +284,21 @@ async fn describe(
     store: &Store,
     url: &str,
     prompt: &str,
-) -> Option<String> {
+) -> Option<Described> {
     let key = note_key(url)?;
-    match store.image_note(key.clone()).await {
-        Ok(Some(text)) => return Some(text),
+    match store.image_note_with_source(key.clone()).await {
+        Ok(Some((text, by, at))) => {
+            // A note older than the ledger keeps its word "vision": the model is not known.
+            let by = if by == "vision" {
+                "a vision model".to_owned()
+            } else {
+                by
+            };
+            return Some(Described {
+                text,
+                earlier: Some((by, at)),
+            });
+        }
         Ok(None) => {}
         Err(error) => tracing::warn!(%error, "cannot read the image notes"),
     }
@@ -181,13 +312,14 @@ async fn describe(
     match model.describe(&image, prompt).await {
         Ok(text) if !text.trim().is_empty() => {
             let text = text.trim().to_owned();
-            if let Err(error) = store
-                .save_image_note(key, text.clone(), "vision".to_owned())
-                .await
-            {
+            let by = served_now(store).await;
+            if let Err(error) = store.save_image_note(key, text.clone(), by).await {
                 tracing::warn!(%error, "cannot keep an image note");
             }
-            Some(text)
+            Some(Described {
+                text,
+                earlier: None,
+            })
         }
         Ok(_) => None,
         Err(error) => {

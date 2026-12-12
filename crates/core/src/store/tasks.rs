@@ -222,6 +222,8 @@ pub enum Write {
     ReplySuggestions {
         parent_id: String,
         kept: Vec<(String, String)>,
+        /// The writer step that wrote them, when one was recorded.
+        step_id: Option<i64>,
     },
 }
 
@@ -624,21 +626,47 @@ fn fail_in(
 
 fn apply(tx: &Transaction<'_>, write: Write) -> rusqlite::Result<()> {
     match write {
-        Write::ReplySuggestions { parent_id, kept } => {
-            for (kind, text) in &kept {
-                tx.execute(
-                    "INSERT INTO reply_suggestions (parent_id, kind, text, created_at)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![parent_id, kind, text, Utc::now()],
-                )?;
-            }
-            tx.execute(
-                "UPDATE reply_candidates SET state = 'suggested'
-                 WHERE post_id = ?1 AND state IN ('open', 'suggested')",
-                [parent_id],
-            )?;
-            Ok(())
-        }
+        Write::ReplySuggestions {
+            parent_id,
+            kept,
+            step_id,
+        } => save_suggestions(tx, &parent_id, &kept, step_id),
+    }
+}
+
+/// Keeps reply options for a post and marks the candidate as suggested.
+pub(super) fn save_suggestions(
+    conn: &rusqlite::Connection,
+    parent_id: &str,
+    kept: &[(String, String)],
+    step_id: Option<i64>,
+) -> rusqlite::Result<()> {
+    let now = Utc::now();
+    for (kind, text) in kept {
+        conn.execute(
+            "INSERT INTO reply_suggestions (parent_id, kind, text, created_at, step_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![parent_id, kind, text, now, step_id],
+        )?;
+    }
+    conn.execute(
+        "UPDATE reply_candidates SET state = 'suggested'
+         WHERE post_id = ?1 AND state IN ('open', 'suggested')",
+        [parent_id],
+    )?;
+    Ok(())
+}
+
+impl Store {
+    /// Keeps the options one write round of the autopilot wrote, with that round's writer step.
+    pub async fn save_reply_options(
+        &self,
+        parent_id: String,
+        kept: Vec<(String, String)>,
+        step_id: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| Ok(save_suggestions(conn, &parent_id, &kept, step_id)?))
+            .await
     }
 }
 

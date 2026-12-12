@@ -13,7 +13,7 @@ function autopilotText(autopilot: Autopilot): { text: string; paused: boolean } 
   return { text: `Autopilot: replies ${state(autopilot.replies)}, posts ${state(autopilot.posts)}`, paused: false };
 }
 
-/** One line under the tabs: fresh posts and the next to close, stories to review, the autopilot. Each part opens its tab. */
+/** One line under the tabs: fresh posts and the next to close, posts only he can settle, the autopilot. Each part opens its tab. */
 export function StatusLine() {
   const now = useNow(30_000);
   const fresh = (useFreshPosts().data ?? []).filter((post) => !isLate(post, now));
@@ -27,13 +27,13 @@ export function StatusLine() {
       <Link to="/x" className="stat-item">
         {fresh.length === 0 ? "Nothing fresh" : `${fresh.length} fresh, next closes in ${Math.max(1, Math.round(next / 60_000))} min`}
       </Link>
-      {waiting !== null && (
-        <Link to="/x/drafts" className="stat-item">
-          {waiting === 1 ? "1 story to review" : `${waiting} stories to review`}
+      {waiting !== null && waiting > 0 && (
+        <Link to="/x" className="stat-item attention">
+          {waiting === 1 ? "1 post on X needs you" : `${waiting} posts on X need you`}
         </Link>
       )}
       {pilot && (
-        <Link to="/x/activity" className={pilot.paused ? "stat-item attention" : "stat-item"}>
+        <Link to="/x/automation" className={pilot.paused ? "stat-item attention" : "stat-item"}>
           {pilot.text}
         </Link>
       )}

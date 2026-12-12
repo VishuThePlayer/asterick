@@ -19,9 +19,9 @@ export function XLayout() {
   }, [drafts]);
 
   const tabs: TabItem[] = [
-    { to: "/x", label: "Replies", end: true },
-    { to: "/x/drafts", label: "Drafts", count: waiting ?? undefined },
-    { to: "/x/activity", label: "Activity" },
+    { to: "/x", label: "Suggestions", end: true, count: waiting || undefined },
+    { to: "/x/automation", label: "Automation" },
+    { to: "/x/posts", label: "Your posts" },
     { to: "/x/setup", label: "Setup" },
   ];
 

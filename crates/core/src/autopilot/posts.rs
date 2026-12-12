@@ -1,11 +1,15 @@
-//! The posts channel: picks a draft that clears every check and has Comma schedule it through X's
-//! own "Schedule post", a safe hour or more ahead, so the user can still delete it there.
+//! The posts channel: picks a draft that clears the gate in force and has Comma put it on X,
+//! through X's own "Schedule post" a safe hour ahead or, when `press = "post"`, at once. A draft
+//! first rests in Suggestions, where Hold is one tap.
 
 use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::Value;
 
+use super::gate::{self, Mode};
 use super::{
-    Channel, Check, Composed, Hands, HandsError, PostInput, Settings, SourceKind, first_failed,
-    plan_slot, post_checks, reader, schedule_request,
+    Channel, Check, Composed, Hands, HandsError, PostInput, Press, SLOT, Settings, SourceKind,
+    first_failed, interim_post_checks, may_post_now, plan_slot, post_checks, post_request, reader,
+    schedule_request,
 };
 use crate::engine::checks;
 use crate::engine::dedupe::Corpus;
@@ -13,13 +17,16 @@ use crate::engine::material;
 use crate::engine::verify;
 use crate::model::{Labelled, Lane, ModelClient, Purpose};
 use crate::privacy;
-use crate::store::{NewEntryOwned, OwnHandle, PostCandidate, Store, StoreError};
+use crate::store::{DraftId, LogRow, NewEntryOwned, OwnHandle, PostCandidate, Store, StoreError};
+use crate::trace::{self, Kind, Line, State};
 use crate::xlab::publish::{PublishMode, x_status_id};
 
 /// Stored posts a draft is compared with for copied wording.
 const COPY_WINDOW: TimeDelta = TimeDelta::days(30);
 /// Drafts that get the model checks in one pass: they cost calls, and one post at a time is enough.
 const EXPENSIVE_PER_PASS: usize = 2;
+/// How far ahead a free minute to post is looked for, for the Automation page.
+const LOOK_AHEAD: TimeDelta = TimeDelta::hours(36);
 
 /// What the posts autopilot needs to run one pass.
 pub struct Ctx<'a> {
@@ -41,6 +48,10 @@ pub enum Tick {
     Scheduled {
         draft: i64,
         at: DateTime<Utc>,
+    },
+    /// Comma pressed Post; the post is looked for on his profile.
+    Posted {
+        draft: i64,
     },
     /// The press failed and the channel paused itself.
     Failed(String),
@@ -78,7 +89,91 @@ pub async fn blocked(
     Ok(state.paused.map(|why| format!("paused: {why}")))
 }
 
-/// One pass: schedules at most one post.
+/// When the next automatic post can go out under the gate in force: a schedule slot, or for the
+/// Post press the first free minute. `None` when nothing fits in the next day and a half.
+///
+/// # Errors
+/// The database failed.
+pub async fn next_slot(
+    store: &Store,
+    handle: &OwnHandle,
+    settings: &Settings,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let posts = &settings.posts;
+    let per_day = gate::current(store, posts).await?.per_day(posts);
+    let busy = store
+        .autopilot_busy_times(handle.clone(), now - TimeDelta::days(2))
+        .await?;
+    Ok(match posts.press {
+        Press::Schedule => plan_slot(now, &busy, posts, per_day),
+        Press::Post => {
+            let mut at = now;
+            while at <= now + LOOK_AHEAD && !may_post_now(at, &busy, posts, per_day) {
+                at += SLOT;
+            }
+            (at <= now + LOOK_AHEAD).then_some(at)
+        }
+    })
+}
+
+/// "Sat 19:30" in his own clock.
+fn local_when(at: DateTime<Utc>, offset_minutes: i32) -> String {
+    (at + TimeDelta::minutes(i64::from(offset_minutes)))
+        .format("%a %H:%M")
+        .to_string()
+}
+
+/// The pass/fail checks a draft needs before any model is asked, under the gate's mode.
+async fn cheap_checks(
+    ctx: &Ctx<'_>,
+    candidate: &PostCandidate,
+    corpus: &Corpus,
+    never: &crate::privacy::NeverMention,
+    slot: DateTime<Utc>,
+    mode: Mode,
+    now: DateTime<Utc>,
+) -> Result<(SourceKind, Vec<Check>), StoreError> {
+    let settings = &ctx.settings.posts;
+    let kind = kind_of(candidate.source_url.as_deref());
+    let taken = match candidate.story_id {
+        Some(story) => ctx.store.autopilot_story_taken(story, candidate.id).await?,
+        None => false,
+    };
+    let house_rules = checks::check_fixed(&candidate.text)
+        .err()
+        .map(|rejection| rejection.to_string())
+        .or_else(|| privacy::violation(&candidate.text, never));
+    // A reaction is as old as the post it reacts to, which can be older than the story's first sighting.
+    let mut started = candidate.story_started;
+    if kind == SourceKind::XPost
+        && let Some(id) = candidate.source_url.as_deref().and_then(x_status_id)
+        && let Some(posted) = ctx.store.post_created_at(id.to_owned()).await?
+    {
+        started = Some(posted);
+    }
+    let input = PostInput {
+        total: candidate.total,
+        scores: candidate.scores,
+        kind,
+        age_at_slot: started.map(|started| slot - started),
+        story_taken: taken,
+        copied_from: corpus.copied_from(&candidate.text),
+        house_rules,
+        rested: now - candidate.created_at,
+        held: candidate.held,
+    };
+    let mut found = match mode {
+        Mode::Interim => interim_post_checks(&input, settings),
+        Mode::Full => post_checks(&input, settings),
+    };
+    if kind == SourceKind::XPost {
+        found.push(source_post_check(ctx.store, candidate.source_url.as_deref()).await?);
+    }
+    Ok((kind, found))
+}
+
+/// One pass: puts at most one post on X.
 ///
 /// # Errors
 /// The database failed.
@@ -87,12 +182,23 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     if let Some(why) = blocked(ctx.store, ctx.settings, Channel::Posts).await? {
         return Ok(Tick::Off(why));
     }
+    let gate = gate::current(ctx.store, settings).await?;
+    let per_day = gate.per_day(settings);
     let busy = ctx
         .store
         .autopilot_busy_times(ctx.handle.clone(), now - TimeDelta::days(2))
         .await?;
-    let Some(slot) = plan_slot(now, &busy, settings) else {
-        return Ok(Tick::Idle("no free slot in the next day and a half"));
+    let slot = match settings.press {
+        Press::Schedule => match plan_slot(now, &busy, settings, per_day) {
+            Some(slot) => slot,
+            None => return Ok(Tick::Idle("no free slot in the next day and a half")),
+        },
+        Press::Post if may_post_now(now, &busy, settings, per_day) => now,
+        Press::Post => {
+            return Ok(Tick::Idle(
+                "not a minute to post: outside the hours, too soon after the last, or the day is full",
+            ));
+        }
     };
     let candidates = ctx.store.autopilot_post_candidates().await?;
     if candidates.is_empty() {
@@ -105,83 +211,119 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     // The cheap checks come first, for every draft; the best ones get the model checks.
     let mut ready = Vec::new();
     for candidate in candidates {
-        let kind = kind_of(candidate.source_url.as_deref());
-        let taken = match candidate.story_id {
-            Some(story) => ctx.store.autopilot_story_taken(story, candidate.id).await?,
-            None => false,
-        };
-        let house_rules = checks::check_fixed(&candidate.text)
-            .err()
-            .map(|rejection| rejection.to_string())
-            .or_else(|| privacy::violation(&candidate.text, &never));
-        // A reaction is as old as the post it reacts to, which can be older than the story's first sighting.
-        let mut started = candidate.story_started;
-        if kind == SourceKind::XPost
-            && let Some(id) = candidate.source_url.as_deref().and_then(x_status_id)
-            && let Some(posted) = ctx.store.post_created_at(id.to_owned()).await?
-        {
-            started = Some(posted);
-        }
-        let input = PostInput {
-            total: candidate.total,
-            scores: candidate.scores,
-            kind,
-            age_at_slot: started.map(|started| slot - started),
-            story_taken: taken,
-            copied_from: corpus.copied_from(&candidate.text),
-            house_rules,
-        };
-        let mut found = post_checks(&input, settings);
-        if kind == SourceKind::XPost {
-            found.push(source_post_check(ctx.store, candidate.source_url.as_deref()).await?);
-        }
+        let (kind, found) =
+            cheap_checks(ctx, &candidate, &corpus, &never, slot, gate.mode, now).await?;
         if first_failed(&found).is_none() {
             ready.push((candidate, kind, found));
         }
     }
-    ready.sort_by(|left, right| {
-        right
-            .0
-            .total
-            .unwrap_or(0.0)
-            .total_cmp(&left.0.total.unwrap_or(0.0))
-    });
+    match gate.mode {
+        // Newest story first, then the writer's own order; not by the reviewer's total.
+        Mode::Interim => ready.sort_by(|left, right| {
+            right
+                .0
+                .story_started
+                .cmp(&left.0.story_started)
+                .then(left.0.id.0.cmp(&right.0.id.0))
+        }),
+        // learner-v3's `pick` chooses here once it exists; until then the reviewer's total.
+        Mode::Full => ready.sort_by(|left, right| {
+            right
+                .0
+                .total
+                .unwrap_or(0.0)
+                .total_cmp(&left.0.total.unwrap_or(0.0))
+        }),
+    }
     if ready.is_empty() {
         return Ok(Tick::Idle("no draft clears the checks"));
     }
-    for (candidate, kind, mut found) in ready.into_iter().take(EXPENSIVE_PER_PASS) {
-        match model_checks(ctx, &candidate).await {
-            Ok(more) => found.extend(more),
-            Err(error) => {
-                tracing::warn!(
-                    draft = candidate.id.to_string(),
-                    error,
-                    "autopilot could not run the model checks"
-                );
-                return Ok(Tick::Idle("the model checks could not run"));
-            }
+    for (candidate, kind, found) in ready.into_iter().take(EXPENSIVE_PER_PASS) {
+        let trace_id = format!("draft:{}", candidate.id);
+        let done = trace::scope(
+            ctx.store,
+            trace_id,
+            consider(ctx, &candidate, kind, slot, found),
+        )
+        .await?;
+        if let Some(tick) = done {
+            return Ok(tick);
         }
-        if let Some(failed) = first_failed(&found) {
-            let detail = format!("{}: {}", failed.name, failed.detail);
-            ctx.store
-                .autopilot_skipped(NewEntryOwned {
-                    channel: Channel::Posts,
-                    draft_id: Some(candidate.id),
-                    story_id: candidate.story_id,
-                    parent_id: None,
-                    parent_handle: None,
-                    text: candidate.text.clone(),
-                    mode: PublishMode::Post,
-                    score: candidate.total,
-                    checks: found,
-                    detail: Some(detail),
-                })
-                .await?;
-            continue;
-        }
-        return schedule(ctx, &candidate, kind, slot, found).await;
     }
     Ok(Tick::Idle("the model checks stopped every draft"))
+}
+
+/// The checks as one step: "9 of 9 passed", or the first that failed.
+pub(super) async fn checks_step(found: &[Check]) {
+    let step = trace::begin(Kind::Checks).await;
+    let lines = found
+        .iter()
+        .map(|check| Line::new(Some(check.passed), check.name.clone(), check.detail.clone()))
+        .collect();
+    match first_failed(found) {
+        Some(failed) => {
+            step.end(
+                State::Failed,
+                format!("Failed: {}", failed.detail),
+                Some(&failed.name),
+                lines,
+            )
+            .await;
+        }
+        None => {
+            step.end(
+                State::Ok,
+                format!("{0} of {0} passed", found.len()),
+                None,
+                lines,
+            )
+            .await;
+        }
+    }
+}
+
+/// The model checks for one draft that passed the cheap ones, then the press. `None` when the
+/// draft was stopped and the next may be looked at.
+async fn consider(
+    ctx: &Ctx<'_>,
+    candidate: &PostCandidate,
+    kind: SourceKind,
+    slot: DateTime<Utc>,
+    mut found: Vec<Check>,
+) -> Result<Option<Tick>, StoreError> {
+    checks_step(&found).await;
+    match model_checks(ctx, candidate).await {
+        Ok(more) => found.extend(more),
+        Err(error) => {
+            tracing::warn!(
+                draft = candidate.id.to_string(),
+                error,
+                "autopilot could not run the model checks"
+            );
+            return Ok(Some(Tick::Idle("the model checks could not run")));
+        }
+    }
+    if let Some(failed) = first_failed(&found) {
+        let detail = format!("{}: {}", failed.name, failed.detail);
+        let plain = failed.detail.clone();
+        ctx.store
+            .autopilot_skipped(NewEntryOwned {
+                channel: Channel::Posts,
+                draft_id: Some(candidate.id),
+                story_id: candidate.story_id,
+                parent_id: None,
+                parent_handle: None,
+                text: candidate.text.clone(),
+                mode: PublishMode::Post,
+                score: candidate.total,
+                checks: found,
+                detail: Some(detail),
+            })
+            .await?;
+        trace::event(Kind::Action, State::Skipped, format!("Skipped: {plain}")).await;
+        return Ok(None);
+    }
+    go_out(ctx, candidate, kind, slot, found).await.map(Some)
 }
 
 /// A post on X that the draft reacts to must be fully read: no picture the writer could not see,
@@ -206,6 +348,24 @@ async fn source_post_check(store: &Store, url: Option<&str>) -> Result<Check, St
     ))
 }
 
+/// "The source: techcrunch.com", for the read step.
+fn source_words(url: Option<&str>) -> String {
+    match url {
+        Some(url) if material::is_x_post(url) => "The post on X it reacts to".to_owned(),
+        Some(url) if url.starts_with(crate::store::EPISODE_URL_PREFIX) => {
+            "The episode's facts".to_owned()
+        }
+        Some(url) => url::Url::parse(url)
+            .ok()
+            .and_then(|parsed| parsed.host_str().map(str::to_owned))
+            .map_or_else(
+                || "The source".to_owned(),
+                |host| format!("The source: {}", host.trim_start_matches("www.")),
+            ),
+        None => "The source".to_owned(),
+    }
+}
+
 /// Verifies the claims against the source again, and has a second model read the draft.
 async fn model_checks(ctx: &Ctx<'_>, candidate: &PostCandidate) -> Result<Vec<Check>, String> {
     let Some(story) = candidate.story_id else {
@@ -216,7 +376,20 @@ async fn model_checks(ctx: &Ctx<'_>, candidate: &PostCandidate) -> Result<Vec<Ch
         .story_items(story)
         .await
         .map_err(|error| error.to_string())?;
+    let read = trace::begin(Kind::Read).await;
     let source = material::gather(ctx.http, &items).await;
+    let words = source_words(candidate.source_url.as_deref());
+    if source.has_article {
+        read.end(State::Ok, words, None, vec![]).await;
+    } else {
+        read.end(
+            State::Failed,
+            format!("Could not read it again: {}", words.to_lowercase()),
+            Some("source_readable"),
+            vec![],
+        )
+        .await;
+    }
     let mut checks = vec![Check::new(
         "source_readable",
         source.has_article,
@@ -231,36 +404,88 @@ async fn model_checks(ctx: &Ctx<'_>, candidate: &PostCandidate) -> Result<Vec<Ch
     }
     let writer = Labelled::new(ctx.model, Lane::Background, "Autopilot: verifying a post")
         .task(Purpose::Post);
+    let step = trace::begin(Kind::Checks).await;
     match verify::unsupported_claim(&writer, &source.text, &candidate.text).await {
-        Ok(None) => checks.push(Check::new(
-            "claims_verified",
-            true,
-            "every claim is backed by the source",
-        )),
-        Ok(Some(claim)) => checks.push(Check::new(
-            "claims_verified",
-            false,
-            format!("\"{claim}\" is not in the source"),
-        )),
-        Err(error) => return Err(error.to_string()),
+        Ok(None) => {
+            step.end(
+                State::Ok,
+                "Every claim is backed by the source",
+                None,
+                vec![],
+            )
+            .await;
+            checks.push(Check::new(
+                "claims_verified",
+                true,
+                "every claim is backed by the source",
+            ));
+        }
+        Ok(Some(claim)) => {
+            let detail = format!("\"{claim}\" is not in the source");
+            step.end(
+                State::Failed,
+                format!("Failed: {detail}"),
+                Some("claims_verified"),
+                vec![],
+            )
+            .await;
+            checks.push(Check::new("claims_verified", false, detail));
+        }
+        Err(error) => {
+            step.end(State::Failed, "The claim check could not run", None, vec![])
+                .await;
+            return Err(error.to_string());
+        }
     }
-    let reader =
+    let reader_model =
         Labelled::new(ctx.model, Lane::Background, "Autopilot: second reader").task(Purpose::Check);
-    checks.extend(
-        reader::read_post(&reader, &source.text, &candidate.text)
-            .await
-            .map_err(|error| error.to_string())?,
-    );
+    let step = trace::begin(Kind::Reader).await;
+    match reader::read_post(&reader_model, &source.text, &candidate.text).await {
+        Ok(more) => {
+            reader_step_end(
+                step,
+                &more,
+                "Agrees: backed by the source, no reason to mute, nothing embarrassing",
+            )
+            .await;
+            checks.extend(more);
+        }
+        Err(error) => {
+            step.end(State::Failed, "Could not answer", None, vec![])
+                .await;
+            return Err(error.to_string());
+        }
+    }
     Ok(checks)
 }
 
-async fn schedule(
-    ctx: &Ctx<'_>,
+/// Ends a second reader's step with its answers.
+pub(super) async fn reader_step_end(step: trace::Step, answers: &[Check], agrees: &str) {
+    let lines = answers
+        .iter()
+        .map(|check| Line::new(Some(check.passed), check.name.clone(), check.detail.clone()))
+        .collect();
+    match first_failed(answers) {
+        Some(failed) => {
+            step.end(
+                State::Failed,
+                format!("Disagrees: {}", failed.detail),
+                Some(&failed.name),
+                lines,
+            )
+            .await;
+        }
+        None => step.end(State::Ok, agrees, None, lines).await,
+    }
+}
+
+/// How the draft goes out, and the request that has Comma do it.
+fn request_for(
     candidate: &PostCandidate,
     kind: SourceKind,
+    press: Press,
     slot: DateTime<Utc>,
-    found: Vec<Check>,
-) -> Result<Tick, StoreError> {
+) -> (PublishMode, Value) {
     let mode = if kind == SourceKind::XPost {
         PublishMode::Quote
     } else {
@@ -273,49 +498,249 @@ async fn schedule(
         .then(|| candidate.media_query.as_deref().map(str::trim))
         .flatten()
         .filter(|query| !query.is_empty());
+    let request = match press {
+        Press::Schedule => schedule_request(&candidate.text, quote_url, gif, slot),
+        Press::Post => post_request(&candidate.text, quote_url, gif),
+    };
+    (mode, request)
+}
+
+/// What Comma said, as the outcome of one press.
+enum Pressed {
+    Scheduled,
+    Posted,
+    /// It did not work, in Comma's words; `wall` when X showed its login page.
+    Failed {
+        why: String,
+        wall: bool,
+    },
+}
+
+async fn press_with(hands: &dyn Hands, press: Press, request: Value) -> Pressed {
+    match (press, hands.compose(request).await) {
+        (
+            Press::Schedule,
+            Ok(Composed {
+                ok: true,
+                scheduled: true,
+                ..
+            }),
+        ) => Pressed::Scheduled,
+        (
+            Press::Post,
+            Ok(Composed {
+                ok: true,
+                sent: true,
+                ..
+            }),
+        ) => Pressed::Posted,
+        (_, Ok(composed)) => Pressed::Failed {
+            why: composed.note,
+            wall: false,
+        },
+        (_, Err(HandsError::Wall)) => Pressed::Failed {
+            why: "X is showing its login page".to_owned(),
+            wall: true,
+        },
+        // Comma may have pressed before the answer was lost, so look before resuming.
+        (Press::Schedule, Err(HandsError::Other(error))) => Pressed::Failed {
+            why: format!(
+                "{error} (check X's scheduled list for a post of this text before resuming)"
+            ),
+            wall: false,
+        },
+        (Press::Post, Err(HandsError::Other(error))) => Pressed::Failed {
+            why: format!("{error} (check your profile for a post of this text before resuming)"),
+            wall: false,
+        },
+    }
+}
+
+fn press_name(press: Press) -> &'static str {
+    match press {
+        Press::Schedule => "Schedule",
+        Press::Post => "Post",
+    }
+}
+
+async fn go_out(
+    ctx: &Ctx<'_>,
+    candidate: &PostCandidate,
+    kind: SourceKind,
+    slot: DateTime<Utc>,
+    found: Vec<Check>,
+) -> Result<Tick, StoreError> {
+    let press = ctx.settings.posts.press;
+    let (mode, request) = request_for(candidate, kind, press, slot);
     let log = ctx
         .store
         .autopilot_begin_post(candidate, mode, slot, found)
         .await?;
-    let request = schedule_request(&candidate.text, quote_url, gif, slot);
-    let reply = ctx.hands.compose(request).await;
-    match reply {
-        Ok(Composed {
-            ok: true,
-            scheduled: true,
-            ..
-        }) => {
+    match press_with(ctx.hands, press, request).await {
+        Pressed::Scheduled => {
             ctx.store
                 .autopilot_scheduled(log, candidate.id, mode, slot)
                 .await?;
+            let when = local_when(slot, ctx.settings.posts.utc_offset_minutes);
+            trace::event(
+                Kind::Action,
+                State::Ok,
+                format!("Scheduled on X for {when}"),
+            )
+            .await;
             tracing::info!(draft = candidate.id.to_string(), %slot, "autopilot scheduled a post on X");
             Ok(Tick::Scheduled {
                 draft: candidate.id.0,
                 at: slot,
             })
         }
-        Ok(composed) => fail(ctx, log, composed.note).await,
-        Err(HandsError::Wall) => fail(ctx, log, "X is showing its login page".to_owned()).await,
-        Err(HandsError::Other(error)) => {
-            // Comma may have scheduled it before the answer was lost, so look before resuming.
-            fail(
-                ctx,
-                log,
-                format!(
-                    "{error} (check X's scheduled list for a post of this text before resuming)"
-                ),
-            )
-            .await
+        Pressed::Posted => {
+            ctx.store
+                .autopilot_posted_now(log, candidate.id, mode)
+                .await?;
+            trace::event(Kind::Action, State::Ok, "Posted it on X").await;
+            tracing::info!(draft = candidate.id.to_string(), "autopilot posted on X");
+            Ok(Tick::Posted {
+                draft: candidate.id.0,
+            })
         }
+        Pressed::Failed { why, .. } => fail(ctx, log, press, why).await,
     }
 }
 
-async fn fail(ctx: &Ctx<'_>, log: i64, why: String) -> Result<Tick, StoreError> {
+async fn fail(ctx: &Ctx<'_>, log: i64, press: Press, why: String) -> Result<Tick, StoreError> {
     ctx.store.autopilot_failed(log, why.clone()).await?;
-    ctx.store
-        .pause_autopilot(Channel::Posts, format!("scheduling failed: {why}"))
-        .await?;
+    trace::event(
+        Kind::Action,
+        State::Failed,
+        format!("Comma could not press {}: {why}", press_name(press)),
+    )
+    .await;
+    let reason = match press {
+        Press::Schedule => format!("scheduling failed: {why}"),
+        Press::Post => format!("posting failed: {why}"),
+    };
+    trace::event(
+        Kind::Pause,
+        State::Failed,
+        format!("Posts paused itself: {reason}. Resume at the top."),
+    )
+    .await;
+    ctx.store.pause_autopilot(Channel::Posts, reason).await?;
     Ok(Tick::Failed(why))
+}
+
+/// Why Schedule now or Post now did not happen.
+#[derive(Debug, thiserror::Error)]
+pub enum ActError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// A check stopped it before anything was pressed.
+    #[error("{0}")]
+    Refused(String),
+    /// Comma could not press.
+    #[error("{0}")]
+    Press(String),
+}
+
+/// Schedule now or Post now, pressed by him: approves the draft with `text` (its own when `None`)
+/// and has Comma schedule it at the next free slot, with no daily cap, or post it at once. Only
+/// the house rules are checked; the rest is his call. A failed press pauses the channel only for
+/// a login wall.
+///
+/// # Errors
+/// The house rules refused the text, Comma could not press, or the database failed.
+pub async fn press_for_you(
+    ctx: &Ctx<'_>,
+    draft: DraftId,
+    text: Option<String>,
+    press: Press,
+    now: DateTime<Utc>,
+) -> Result<LogRow, ActError> {
+    let mut candidate = ctx.store.autopilot_candidate(draft).await?;
+    let text = text.unwrap_or_else(|| candidate.text.clone());
+    let never = ctx.store.never_mention().await?;
+    let house_rules = checks::check_fixed(&text)
+        .err()
+        .map(|rejection| rejection.to_string())
+        .or_else(|| privacy::violation(&text, &never));
+    if let Some(why) = house_rules {
+        return Err(ActError::Refused(format!("Not sent to X: {why}")));
+    }
+    let found = vec![Check::new(
+        "house_rules",
+        true,
+        "no bait, link, hashtag or never-mention term",
+    )];
+    let settings = &ctx.settings.posts;
+    let slot = match press {
+        Press::Post => now,
+        Press::Schedule => {
+            let busy = ctx
+                .store
+                .autopilot_busy_times(ctx.handle.clone(), now - TimeDelta::days(2))
+                .await?;
+            plan_slot(now, &busy, settings, u32::MAX).ok_or_else(|| {
+                ActError::Refused("no free slot on X in the next day and a half".to_owned())
+            })?
+        }
+    };
+    ctx.store.approve_draft(draft, text.clone()).await?;
+    candidate.text = text;
+    let kind = kind_of(candidate.source_url.as_deref());
+    let (mode, request) = request_for(&candidate, kind, press, slot);
+    let trace_id = format!("draft:{draft}");
+    let work = async {
+        let log = ctx
+            .store
+            .autopilot_begin_own_post(&candidate, mode, slot, found)
+            .await?;
+        match press_with(ctx.hands, press, request).await {
+            Pressed::Scheduled => {
+                ctx.store
+                    .autopilot_scheduled(log, draft, mode, slot)
+                    .await?;
+                let when = local_when(slot, settings.utc_offset_minutes);
+                trace::event(
+                    Kind::Action,
+                    State::Ok,
+                    format!("You scheduled it on X for {when}"),
+                )
+                .await;
+            }
+            Pressed::Posted => {
+                ctx.store.autopilot_posted_now(log, draft, mode).await?;
+                trace::event(Kind::Action, State::Ok, "You posted it on X").await;
+            }
+            Pressed::Failed { why, wall } => {
+                ctx.store.autopilot_failed(log, why.clone()).await?;
+                trace::event(
+                    Kind::Action,
+                    State::Failed,
+                    format!("Comma could not press {}: {why}", press_name(press)),
+                )
+                .await;
+                if wall {
+                    ctx.store
+                        .pause_autopilot(Channel::Posts, why.clone())
+                        .await?;
+                    trace::event(
+                        Kind::Pause,
+                        State::Failed,
+                        format!("Posts paused itself: {why}. Resume at the top."),
+                    )
+                    .await;
+                }
+                return Err(ActError::Press(why));
+            }
+        }
+        Ok(log)
+    };
+    let log = trace::scope(ctx.store, trace_id, work).await?;
+    ctx.store
+        .autopilot_row(log)
+        .await?
+        .ok_or_else(|| ActError::Refused("the log row is gone".to_owned()))
 }
 
 #[cfg(test)]
@@ -427,10 +852,11 @@ mod pass_tests {
                              'Asterick schedules posts through the X scheduler.')",
                     [],
                 )?;
+                // It has rested in Suggestions long enough by the morning the tests run at.
                 conn.execute(
                     "INSERT INTO drafts (text, status, created_at, story_id, score, scores)
                      VALUES (?1, 'proposed', ?2, 1, 8.6, ?3)",
-                    rusqlite::params![text, Utc::now(), SCORES],
+                    rusqlite::params![text, ist_morning() - TimeDelta::hours(1), SCORES],
                 )?;
                 Ok(conn.last_insert_rowid())
             })
@@ -557,12 +983,43 @@ mod pass_tests {
     }
 
     #[tokio::test]
-    async fn a_weak_or_risky_draft_never_reaches_a_model_or_comma() {
+    async fn the_interim_gate_ignores_the_reviewers_score() {
         let setup = Setup::new(TEXT).await;
         setup
             .store
             .call(|conn| {
-                conn.execute("UPDATE drafts SET score = 7.9", [])?;
+                conn.execute("UPDATE drafts SET score = 3.0", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(matches!(setup.tick().await, Tick::Scheduled { .. }));
+        let log = setup.store.autopilot_log(1).await.unwrap();
+        assert!(
+            log[0]
+                .checks
+                .iter()
+                .all(|check| !crate::autopilot::REVIEWER_CHECKS.contains(&check.name.as_str())),
+            "{:?}",
+            log[0].checks
+        );
+        // The work is recorded under the draft: checks, the source read, claims, the reader, the press.
+        let steps = setup.store.steps_of(vec!["draft:1".into()]).await.unwrap();
+        let kinds: Vec<&str> = steps.iter().map(|step| step.kind.as_str()).collect();
+        assert_eq!(kinds, ["checks", "read", "checks", "reader", "action"]);
+        assert!(steps[4].summary.starts_with("Scheduled on X for"));
+    }
+
+    #[tokio::test]
+    async fn a_young_or_held_draft_waits_in_suggestions() {
+        let setup = Setup::new(TEXT).await;
+        setup
+            .store
+            .call(|conn| {
+                conn.execute(
+                    "UPDATE drafts SET created_at = ?1",
+                    [ist_morning() - TimeDelta::minutes(10)],
+                )?;
                 Ok(())
             })
             .await
@@ -571,8 +1028,103 @@ mod pass_tests {
             setup.tick().await,
             Tick::Idle("no draft clears the checks")
         ));
+        setup
+            .store
+            .call(|conn| {
+                conn.execute(
+                    "UPDATE drafts SET created_at = ?1",
+                    [ist_morning() - TimeDelta::hours(2)],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        setup.store.hold_draft(DraftId(1), true).await.unwrap();
+        assert!(matches!(
+            setup.tick().await,
+            Tick::Idle("no draft clears the checks")
+        ));
         assert!(setup.fake.requests.lock().unwrap().is_empty());
         assert!(setup.model.seen.lock().unwrap().is_empty());
+        setup.store.hold_draft(DraftId(1), false).await.unwrap();
+        assert!(matches!(setup.tick().await, Tick::Scheduled { .. }));
+    }
+
+    #[tokio::test]
+    async fn the_post_press_posts_at_once_and_is_looked_for_after() {
+        let mut setup = Setup::new(TEXT).await;
+        setup.settings.posts.press = Press::Post;
+        *setup.fake.answer.lock().unwrap() = Ok(Composed {
+            ok: true,
+            note: "Posted".into(),
+            scheduled: false,
+            sent: true,
+        });
+        assert!(matches!(setup.tick().await, Tick::Posted { draft: 1 }));
+        {
+            let requests = setup.fake.requests.lock().unwrap();
+            assert_eq!(requests[0]["press"], "post");
+            assert_eq!(requests[0]["autopilot"], "posts");
+            assert!(requests[0].get("schedule_at").is_none());
+        }
+        let log = setup.store.autopilot_log(1).await.unwrap();
+        assert_eq!(log[0].status, "sent");
+        // One automatic post a day under the interim gate.
+        assert!(matches!(setup.tick().await, Tick::Idle(_)));
+    }
+
+    #[tokio::test]
+    async fn schedule_now_is_his_and_skips_the_rest_and_the_gate() {
+        let setup = Setup::new(TEXT).await;
+        setup
+            .store
+            .call(|conn| {
+                conn.execute(
+                    "UPDATE drafts SET created_at = ?1, score = 2.0",
+                    [Utc::now()],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let ctx = Ctx {
+            model: &setup.model,
+            store: &setup.store,
+            hands: &setup.fake,
+            http: &setup.http,
+            handle: &setup.handle,
+            settings: &setup.settings,
+        };
+        let row = press_for_you(
+            &ctx,
+            DraftId(1),
+            Some(format!("{TEXT} Edited.")),
+            Press::Schedule,
+            ist_morning(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row.actor, "you");
+        assert_eq!(row.status, "scheduled");
+        assert!(row.text.ends_with("Edited."));
+        assert!(
+            setup.model.seen.lock().unwrap().is_empty(),
+            "no model is asked"
+        );
+        // The edit is his decision, kept for the learner.
+        let draft = setup.store.draft(DraftId(1)).await.unwrap();
+        assert!(draft.text.ends_with("Edited."));
+        // Bait is still refused before anything is pressed.
+        let refused = press_for_you(
+            &ctx,
+            DraftId(1),
+            Some("Thoughts?".into()),
+            Press::Post,
+            ist_morning(),
+        )
+        .await;
+        assert!(matches!(refused, Err(ActError::Refused(_))));
+        assert_eq!(setup.fake.requests.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

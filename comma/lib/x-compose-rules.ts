@@ -12,6 +12,8 @@ export type ComposeArgs = {
   autopilot: '' | 'posts' | 'replies';
   /** When X should publish the post, in ms since the epoch; null unless scheduling. */
   scheduleAt: number | null;
+  /** `post` asks the posts autopilot to press Post at once (the user's decision, 2026-12-12). */
+  press: '' | 'post';
 };
 
 /** Accessible names of the controls that send something. x_compose never touches one. */
@@ -33,23 +35,37 @@ export const MIN_LEAD_MS = 60 * 60_000;
 /** Who may use the autopilot grants: Asterick's own caller names, never an outside caller. */
 export const AUTOPILOT_CALLERS: ReadonlySet<string> = new Set(['caller:asterick', 'caller:asterick-auto']);
 
+/** The one caller that may press Post: Asterick's background caller, which runs the posts autopilot and Post now. */
+export const POST_CALLER = 'caller:asterick-auto';
+
 /**
  * The one exception to "x_compose never presses a send control", and what it lets through:
  * - `schedule`: the Schedule buttons, for a post whose time is at least 60 minutes ahead;
- * - `reply`: the Reply button, for an autopilot reply to a known post.
- * Post, Send and Tweet are never granted.
+ * - `reply`: the Reply button, for an autopilot reply to a known post;
+ * - `post`: the Post button, for an original or a quote the posts autopilot sends at once, and only for
+ *   `POST_CALLER` with `press: "post"`.
+ * Send, Tweet and Post all are never granted.
  */
 export type Grant =
   | { kind: 'schedule'; at: number; allows: RegExp }
-  | { kind: 'reply'; allows: RegExp };
+  | { kind: 'reply'; allows: RegExp }
+  | { kind: 'post'; allows: RegExp };
 
 const SCHEDULE_ALLOWS = /^(schedule post|schedule)$/i;
 const REPLY_ALLOWS = /^reply$/i;
+const POST_ALLOWS = /^post$/i;
 
 /** The grant a call has earned, or why it has none. A call without `autopilot` earns nothing and is not an error. */
-export function grantFor(args: Pick<ComposeArgs, 'mode' | 'autopilot' | 'scheduleAt' | 'inReplyTo'>, caller: string, now: number): Grant | null | string {
-  if (args.autopilot === '' && args.scheduleAt === null) return null;
+export function grantFor(args: Pick<ComposeArgs, 'mode' | 'autopilot' | 'scheduleAt' | 'inReplyTo' | 'press'>, caller: string, now: number): Grant | null | string {
+  if (args.autopilot === '' && args.scheduleAt === null && args.press === '') return null;
   if (!AUTOPILOT_CALLERS.has(caller)) return 'Refused: only Asterick may schedule or send for the autopilot.';
+  if (args.press === 'post') {
+    if (caller !== POST_CALLER) return 'Refused: only the posts autopilot may press Post.';
+    if (args.autopilot !== 'posts') return 'Refused: press "post" needs autopilot "posts".';
+    if (args.mode === 'reply') return 'Refused: the posts autopilot posts originals and quotes, never replies.';
+    if (args.scheduleAt !== null) return 'Refused: a post is either scheduled or posted now, not both.';
+    return { kind: 'post', allows: POST_ALLOWS };
+  }
   if (args.autopilot === 'posts') {
     if (args.mode === 'reply') return 'Refused: the posts autopilot schedules originals and quotes, never replies.';
     if (args.scheduleAt === null) return 'Refused: the posts autopilot only schedules; it needs schedule_at.';
@@ -103,7 +119,8 @@ export function parseComposeArgs(raw: Record<string, unknown>): (ComposeArgs & {
   const when = typeof raw.schedule_at === 'string' ? Date.parse(raw.schedule_at) : NaN;
   const scheduleAt = Number.isFinite(when) ? when : null;
   if (raw.schedule_at !== undefined && scheduleAt === null) return 'schedule_at must be an ISO date and time.';
-  const parsed = { text, mode, inReplyTo: pick('in_reply_to'), quoteUrl: pick('quote_url'), gifQuery: pick('gif_query'), autopilot, scheduleAt } satisfies ComposeArgs;
+  const press = raw.press === 'post' ? 'post' : '';
+  const parsed = { text, mode, inReplyTo: pick('in_reply_to'), quoteUrl: pick('quote_url'), gifQuery: pick('gif_query'), autopilot, scheduleAt, press } satisfies ComposeArgs;
   const url = composeUrl(parsed);
   return url ? { ...parsed, url } : `A ${mode} needs ${mode === 'reply' ? 'in_reply_to (a post id)' : 'quote_url (an x.com post link)'}.`;
 }

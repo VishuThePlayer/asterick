@@ -16,11 +16,11 @@ import { PhoneApp } from "./phone/PhoneApp";
 import { Settings } from "./screens/Settings";
 import { Shell } from "./shell/Shell";
 import { SkillsPage } from "./skills/SkillsPage";
-import { Activity } from "./x/Activity";
-import { Replies } from "./x/Replies";
+import { Automation } from "./x/Automation";
 import { Setup } from "./x/Setup";
+import { Suggestions } from "./x/Suggestions";
 import { XLayout } from "./x/XLayout";
-import { XQueue } from "./x/XQueue";
+import { YourPosts } from "./x/YourPosts";
 
 const SESSION_KEY = ["auth-session"];
 
@@ -51,14 +51,16 @@ function Laptop() {
         <Route path="c/:id" element={<ChatPage />} />
         <Route path="inbox" element={<Navigate to="/jobs" replace />} />
         <Route path="x" element={<XLayout />}>
-          <Route index element={<Replies />} />
-          <Route path="drafts" element={<XQueue />} />
-          <Route path="activity" element={<Activity />} />
+          <Route index element={<Suggestions />} />
+          <Route path="automation" element={<Automation />} />
+          <Route path="posts" element={<YourPosts />} />
           <Route path="setup" element={<Setup />} />
-          <Route path="queue" element={<Navigate to="/x/drafts" replace />} />
           <Route path="replies" element={<Navigate to="/x" replace />} />
-          <Route path="autopilot" element={<Navigate to="/x/activity" replace />} />
-          <Route path="performance" element={<Navigate to="/x/activity" replace />} />
+          <Route path="drafts" element={<Navigate to="/x" replace />} />
+          <Route path="queue" element={<Navigate to="/x" replace />} />
+          <Route path="activity" element={<Navigate to="/x/automation" replace />} />
+          <Route path="autopilot" element={<Navigate to="/x/automation" replace />} />
+          <Route path="performance" element={<Navigate to="/x/posts" replace />} />
           <Route path="learned" element={<Navigate to="/x/setup" replace />} />
         </Route>
         <Route path="jobs" element={<JobsLayout />}>

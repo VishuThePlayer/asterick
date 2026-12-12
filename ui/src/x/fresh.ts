@@ -20,3 +20,17 @@ const velocity = (post: FreshPost, now: number) => (post.views ?? 0) / Math.max(
 export function byPriority(posts: FreshPost[], now: number): FreshPost[] {
   return [...posts].sort((a, b) => Number(isLate(a, now)) - Number(isLate(b, now)) || velocity(b, now) - velocity(a, now));
 }
+
+/** "42:05", counting down to the moment the post turns an hour old. */
+export function clock(milliseconds: number): string {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/** Big accounts bring reach; small ones in his niche bring people who answer back. */
+export function tier(followers: number | null): string | null {
+  if (followers === null) return null;
+  if (followers >= 100_000) return "Reach";
+  if (followers >= 500 && followers <= 20_000) return "Relationship";
+  return null;
+}

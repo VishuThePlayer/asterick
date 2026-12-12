@@ -13,6 +13,8 @@ export type XPost = {
   images: string[];
   /** The quoted post as the embedded copy shows it; null when the page did not carry it. */
   quoted_handle: string | null; quoted_text: string | null; quoted_images: string[];
+  /** The author's picture (pbs.twimg.com/profile_images) and verified mark; null when the markup did not carry them. */
+  avatar: string | null; verified: boolean | null;
 };
 export type XTimeline = { page: string; captured_at: string; profile_followers: number | null; stopped_by_wall: boolean; posts: XPost[] };
 
@@ -109,6 +111,17 @@ export function videoPosters(html: string): string[] {
   return [...new Set(urls)];
 }
 
+/** The article's own profile picture, outside any quoted post. Best effort; selectors not checked live. */
+export function avatarOf(own: string): string | null {
+  const found = own.match(/<img\b[^>]*?\bsrc="(https:\/\/pbs\.twimg\.com\/profile_images\/[^"]+)"/);
+  return found ? decodeEntities(found[1]!) : null;
+}
+
+/** True when the author block shows the verified mark; null when it does not say, since its absence proves nothing. */
+export function verifiedOf(author: string): boolean | null {
+  return /data-testid="icon-verified"|aria-label="[^"]*Verified/i.test(author) ? true : null;
+}
+
 /** What an embedded quoted post shows: its author, text and pictures. */
 function quotedPost(frame: string | undefined): { handle: string | null; text: string | null; images: string[] } {
   if (!frame) return { handle: null, text: null, images: [] };
@@ -172,6 +185,7 @@ function parseArticle(raw: string): XPost | null {
     images: [...new Set([...mediaImages(attachments), ...videoPosters(attachments)])],
     quoted_handle: quoted.handle, quoted_text: quoted.text, quoted_images: quoted.images,
     is_ad: textOf(elementById(own, `${prefix}-promoted`)) !== '',
+    avatar: avatarOf(own), verified: verifiedOf(author),
   };
 }
 

@@ -50,12 +50,14 @@ pub struct LogRow {
     pub views_2h: Option<i64>,
     pub views_24h: Option<i64>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// `autopilot`, or `you` when he pressed Send now or Schedule now.
+    pub actor: String,
 }
 
 const LOG_SELECT: &str =
     "SELECT id, channel, draft_id, story_id, parent_id, parent_handle, text, mode,
         score, checks, status, detail, scheduled_for, acted_at, post_id, views_2h, views_24h,
-        finished_at FROM autopilot_log";
+        finished_at, actor FROM autopilot_log";
 
 fn log_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogRow> {
     let checks: String = row.get(9)?;
@@ -78,6 +80,7 @@ fn log_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogRow> {
         views_2h: row.get(15)?,
         views_24h: row.get(16)?,
         finished_at: row.get(17)?,
+        actor: row.get(18)?,
     })
 }
 
@@ -95,7 +98,31 @@ pub struct PostCandidate {
     pub story_started: Option<DateTime<Utc>>,
     pub media_kind: Option<String>,
     pub media_query: Option<String>,
+    pub created_at: DateTime<Utc>,
+    /// He pressed Hold, or edited it: the autopilot leaves it alone.
+    pub held: bool,
 }
+
+/// What the autopilot will do with a waiting draft, for its card.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DraftAuto {
+    /// Resting until `looks_at`, then the autopilot considers it.
+    Waiting {
+        looks_at: DateTime<Utc>,
+    },
+    Held,
+    Skipped {
+        why: String,
+    },
+    Scheduled {
+        at: Option<DateTime<Utc>>,
+        log_id: i64,
+    },
+}
+
+/// A draft's newest log row: its id, status, why in plain words, and its time on X.
+type LastLog = (i64, String, Option<String>, Option<DateTime<Utc>>);
 
 /// What one pass of `autopilot_settle` found.
 #[derive(Debug, Default)]
@@ -190,7 +217,7 @@ impl Store {
                 "SELECT d.id, d.text, d.score, d.scores, d.story_id, s.title,
                         (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
                         s.first_seen_at,
-                        d.media_kind, d.media_query
+                        d.media_kind, d.media_query, d.created_at, d.held_at IS NOT NULL
                  FROM drafts d LEFT JOIN stories s ON s.id = d.story_id
                  WHERE d.status = 'proposed' AND d.expired_at IS NULL AND d.story_id IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM autopilot_log l
@@ -211,11 +238,110 @@ impl Store {
                     story_started: row.get(7)?,
                     media_kind: row.get(8)?,
                     media_query: row.get(9)?,
+                    created_at: row.get(10)?,
+                    held: row.get(11)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await
+    }
+
+    /// One open draft as the autopilot sees it, whatever it decided about it before: for Schedule
+    /// now and Post now, which are his call.
+    pub async fn autopilot_candidate(&self, id: DraftId) -> Result<PostCandidate, StoreError> {
+        self.call(move |conn| {
+            conn.query_row(
+                "SELECT d.id, d.text, d.score, d.scores, d.story_id, s.title,
+                        (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
+                        s.first_seen_at, d.media_kind, d.media_query, d.created_at,
+                        d.held_at IS NOT NULL
+                 FROM drafts d LEFT JOIN stories s ON s.id = d.story_id
+                 WHERE d.id = ?1",
+                [id.0],
+                |row| {
+                    Ok(PostCandidate {
+                        id: DraftId(row.get(0)?),
+                        text: row.get(1)?,
+                        total: row.get(2)?,
+                        scores: row
+                            .get::<_, Option<String>>(3)?
+                            .and_then(|json| serde_json::from_str(&json).ok()),
+                        story_id: row.get(4)?,
+                        story_title: row.get(5)?,
+                        source_url: row.get(6)?,
+                        story_started: row.get(7)?,
+                        media_kind: row.get(8)?,
+                        media_query: row.get(9)?,
+                        created_at: row.get(10)?,
+                        held: row.get(11)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(StoreError::UnknownDraft(id))
+        })
+        .await
+    }
+
+    /// He pressed Schedule now or Post now on a draft he has just approved: the press is under way.
+    pub async fn autopilot_begin_own_post(
+        &self,
+        draft: &PostCandidate,
+        mode: PublishMode,
+        slot: DateTime<Utc>,
+        checks: Vec<Check>,
+    ) -> Result<i64, StoreError> {
+        let (id, text, story_id, total) =
+            (draft.id, draft.text.clone(), draft.story_id, draft.total);
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            require_status(&tx, id, DraftStatus::Approved)?;
+            let log = insert_entry(
+                &tx,
+                &NewEntry {
+                    channel: Channel::Posts,
+                    draft_id: Some(id),
+                    story_id,
+                    parent: None,
+                    text: &text,
+                    mode,
+                    score: total,
+                    checks: &checks,
+                    status: "scheduling",
+                    detail: None,
+                    scheduled_for: Some(slot),
+                },
+            )?;
+            tx.execute(
+                "UPDATE autopilot_log SET actor = 'you' WHERE id = ?1",
+                [log],
+            )?;
+            tx.commit()?;
+            Ok(log)
+        })
+        .await
+        .inspect(|_| self.notify_drafts())
+    }
+
+    /// Comma pressed Post: from now Asterick looks for the post on his profile, as for a reply.
+    pub async fn autopilot_posted_now(
+        &self,
+        log: i64,
+        draft: DraftId,
+        mode: PublishMode,
+    ) -> Result<(), StoreError> {
+        self.open_attempt(draft, mode, Utc::now()).await?;
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE autopilot_log SET status = 'sent' WHERE id = ?1",
+                [log],
+            )?;
+            Ok(())
+        })
+        .await?;
+        self.notify_drafts();
+        Ok(())
     }
 
     /// When a stored post went out, if it is stored and X said.
@@ -269,7 +395,7 @@ impl Store {
                 "SELECT EXISTS (SELECT 1 FROM drafts WHERE story_id = ?1 AND id <> ?2
                                 AND status IN ('approved', 'posted'))
                      OR EXISTS (SELECT 1 FROM autopilot_log WHERE story_id = ?1 AND draft_id <> ?2
-                                AND status IN ('scheduling', 'scheduled', 'posted'))",
+                                AND status IN ('scheduling', 'scheduled', 'sent', 'posted'))",
                 params![story_id, draft.0],
                 |row| row.get(0),
             )?)
@@ -288,7 +414,7 @@ impl Store {
             let mut times: Vec<DateTime<Utc>> = Vec::new();
             let mut scheduled = conn.prepare_cached(
                 "SELECT scheduled_for FROM autopilot_log
-                 WHERE channel = 'posts' AND status IN ('scheduling', 'scheduled', 'posted')
+                 WHERE channel = 'posts' AND status IN ('scheduling', 'scheduled', 'sent', 'posted')
                    AND scheduled_for >= ?1",
             )?;
             times.extend(
@@ -468,8 +594,9 @@ impl Store {
         log: i64,
         parent: String,
         text: String,
+        suggestion_id: Option<i64>,
     ) -> Result<(), StoreError> {
-        self.open_reply_attempt(parent, text, None, Utc::now())
+        self.open_reply_attempt(parent, text, suggestion_id, Utc::now())
             .await?;
         self.call(move |conn| {
             conn.execute(
@@ -539,6 +666,124 @@ impl Store {
                 params![own.as_str(), post_id],
                 |row| row.get(0),
             )?)
+        })
+        .await
+    }
+
+    /// Marks a row as his: he pressed Send now or Schedule now. The learner reads it.
+    pub async fn autopilot_by_you(&self, log: i64) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE autopilot_log SET actor = 'you' WHERE id = ?1",
+                [log],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn autopilot_row(&self, log: i64) -> Result<Option<LogRow>, StoreError> {
+        self.call(move |conn| {
+            Ok(conn
+                .query_row(&format!("{LOG_SELECT} WHERE id = ?1"), [log], log_from_row)
+                .optional()?)
+        })
+        .await
+    }
+
+    /// The feed: rows still in flight first, then the rest newest first, older than `before`.
+    pub async fn autopilot_feed(
+        &self,
+        limit: usize,
+        before: Option<i64>,
+    ) -> Result<Vec<LogRow>, StoreError> {
+        self.call(move |conn| {
+            let mut statement = conn.prepare_cached(&format!(
+                "{LOG_SELECT} WHERE (?2 IS NULL OR id < ?2)
+                 ORDER BY status IN ('scheduling', 'sending', 'scheduled', 'sent') DESC, id DESC
+                 LIMIT ?1"
+            ))?;
+            let rows = statement.query_map(
+                params![i64::try_from(limit).unwrap_or(i64::MAX), before],
+                log_from_row,
+            )?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// Hold or release a draft: a held draft is left alone by the autopilot.
+    pub async fn hold_draft(&self, draft: DraftId, held: bool) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let changed = conn.execute(
+                "UPDATE drafts SET held_at = CASE WHEN ?2 THEN COALESCE(held_at, ?3) END
+                 WHERE id = ?1",
+                params![draft.0, held, Utc::now()],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::UnknownDraft(draft));
+            }
+            Ok(())
+        })
+        .await
+        .inspect(|()| self.notify_drafts())
+    }
+
+    /// What the autopilot will do with each of these drafts: `rest` is how long a draft waits
+    /// before it is considered.
+    pub async fn drafts_auto(
+        &self,
+        drafts: Vec<DraftId>,
+        rest: TimeDelta,
+    ) -> Result<std::collections::HashMap<DraftId, DraftAuto>, StoreError> {
+        self.call(move |conn| {
+            let mut found = std::collections::HashMap::new();
+            let mut draft_row = conn.prepare_cached(
+                "SELECT created_at, held_at IS NOT NULL FROM drafts WHERE id = ?1",
+            )?;
+            let mut log_row = conn.prepare_cached(
+                "SELECT id, status, detail, scheduled_for, checks FROM autopilot_log
+                 WHERE draft_id = ?1 ORDER BY id DESC LIMIT 1",
+            )?;
+            for draft in drafts {
+                let Some((created, held)) = draft_row
+                    .query_row([draft.0], |row| {
+                        Ok((row.get::<_, DateTime<Utc>>(0)?, row.get::<_, bool>(1)?))
+                    })
+                    .optional()?
+                else {
+                    continue;
+                };
+                let log: Option<LastLog> = log_row
+                    .query_row([draft.0], |row| {
+                        let checks: Vec<Check> =
+                            serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default();
+                        // The check's own words read better than "name: words".
+                        let detail = crate::autopilot::first_failed(&checks)
+                            .map(|check| check.detail.clone())
+                            .or(row.get(2)?);
+                        Ok((row.get(0)?, row.get(1)?, detail, row.get(3)?))
+                    })
+                    .optional()?;
+                let auto = match log {
+                    Some((log_id, status, _, at))
+                        if matches!(status.as_str(), "scheduling" | "scheduled" | "sent") =>
+                    {
+                        DraftAuto::Scheduled { at, log_id }
+                    }
+                    _ if held => DraftAuto::Held,
+                    Some((_, status, detail, _)) if status == "skipped" || status == "failed" => {
+                        DraftAuto::Skipped {
+                            why: detail.unwrap_or_else(|| "it failed a check".to_owned()),
+                        }
+                    }
+                    _ => DraftAuto::Waiting {
+                        looks_at: created + rest,
+                    },
+                };
+                found.insert(draft, auto);
+            }
+            Ok(found)
         })
         .await
     }

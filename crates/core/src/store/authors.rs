@@ -11,6 +11,7 @@ use serde::Serialize;
 use super::attempts::{self, ReplyAttempt};
 use super::stats::median;
 use super::tasks::{Task, latest_task};
+use super::xcard::XPost;
 use super::xlab::write_timeline;
 use super::{OwnHandle, Store, StoreError};
 use crate::xlab::{Post, Timeline};
@@ -160,6 +161,8 @@ fn stored_post(row: &rusqlite::Row<'_>) -> rusqlite::Result<Post> {
         quoted_handle: row.get(11)?,
         quoted_text: row.get(12)?,
         quoted_images: super::xlab::urls(&row.get::<_, String>(13)?),
+        avatar: None,
+        verified: None,
     })
 }
 
@@ -192,6 +195,131 @@ pub struct FreshPost {
     pub quoted_id: Option<String>,
     pub quoted_handle: Option<String>,
     pub quoted_text: Option<String>,
+    /// The post as the card draws it.
+    pub card: Option<XPost>,
+    /// The newest options written for it that nobody sent yet.
+    pub options: Vec<ReplyOption>,
+    /// Why the autopilot did not send a reply, when it looked and held back.
+    pub held: Option<Held>,
+    /// The post's pictures with what the vision model read in each, when it has.
+    pub pictures: Vec<Picture>,
+    /// The newest request to have its pictures read, so a post is only queued once.
+    pub describe: Option<Task>,
+}
+
+/// One picture of a post and what the vision model said it shows.
+#[derive(Debug, Clone, Serialize)]
+pub struct Picture {
+    pub url: String,
+    /// A video's or GIF's first frame rather than a photo.
+    pub frame: bool,
+    pub description: Option<String>,
+    /// Which model read it: "Gemini · gemini-3.5-flash-lite", or "vision" for older notes.
+    pub by: Option<String>,
+}
+
+/// The post's own pictures and its quote's, matched to their notes by the address without its size
+/// options (how `image_notes` keys them).
+fn pictures(
+    conn: &Connection,
+    images: &str,
+    quoted: &str,
+    media_type: Option<&str>,
+) -> rusqlite::Result<Vec<Picture>> {
+    let frame = matches!(media_type, Some("video" | "gif"));
+    // As many as the vision step reads: three of the post's own, one of its quote's.
+    let own = super::xlab::urls(images)
+        .into_iter()
+        .take(3)
+        .map(|url| (url, frame));
+    let quote = super::xlab::urls(quoted)
+        .into_iter()
+        .take(1)
+        .map(|url| (url, false));
+    let mut statement =
+        conn.prepare_cached("SELECT description, model FROM image_notes WHERE url = ?1")?;
+    let mut found = Vec::new();
+    for (url, frame) in own.chain(quote) {
+        let key = url.split('?').next().unwrap_or(&url).to_owned();
+        let note: Option<(String, String)> = statement
+            .query_row([key], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let (description, by) = note.unzip();
+        found.push(Picture {
+            url,
+            frame,
+            description,
+            by,
+        });
+    }
+    Ok(found)
+}
+
+/// One reply option kept for a post.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplyOption {
+    pub id: i64,
+    pub kind: String,
+    pub text: String,
+}
+
+/// The check that kept the autopilot from replying, and its reason in plain words.
+#[derive(Debug, Clone, Serialize)]
+pub struct Held {
+    pub fail: Option<String>,
+    pub why: String,
+}
+
+/// The options of the newest writer step for a post, or of the newest batch written before
+/// steps were recorded, minus any already sent.
+fn newest_options(conn: &Connection, post: &str) -> rusqlite::Result<Vec<ReplyOption>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT s.id, s.kind, s.text FROM reply_suggestions s
+         WHERE s.parent_id = ?1
+           AND (CASE WHEN EXISTS (SELECT 1 FROM reply_suggestions WHERE parent_id = ?1
+                                  AND step_id IS NOT NULL)
+                     THEN s.step_id = (SELECT MAX(step_id) FROM reply_suggestions WHERE parent_id = ?1)
+                     ELSE s.created_at = (SELECT MAX(created_at) FROM reply_suggestions
+                                          WHERE parent_id = ?1)
+                END)
+           AND NOT EXISTS (SELECT 1 FROM post_attempts a WHERE a.suggestion_id = s.id)
+         ORDER BY s.id",
+    )?;
+    let rows = statement.query_map([post], |row| {
+        Ok(ReplyOption {
+            id: row.get(0)?,
+            kind: row.get(1)?,
+            text: row.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// The newest time the autopilot looked at the post and held back.
+fn held_back(conn: &Connection, post: &str) -> rusqlite::Result<Option<Held>> {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT checks, detail FROM autopilot_log
+             WHERE channel = 'replies' AND parent_id = ?1 AND status = 'skipped'
+             ORDER BY id DESC LIMIT 1",
+            [post],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(checks, detail)| {
+        let checks: Vec<crate::autopilot::Check> =
+            serde_json::from_str(&checks).unwrap_or_default();
+        match crate::autopilot::first_failed(&checks) {
+            Some(check) => Held {
+                fail: Some(check.name.clone()),
+                why: check.detail.clone(),
+            },
+            None => Held {
+                fail: None,
+                why: detail.unwrap_or_else(|| "it failed a check".to_owned()),
+            },
+        }
+    }))
 }
 
 /// What a retention pass removed.
@@ -576,7 +704,8 @@ impl Store {
             )?;
             let mut new_candidates = 0;
             if !out_of_band {
-                new_candidates = find_candidates(&tx, &handle, &owned, followers, now)?;
+                new_candidates =
+                    find_candidates(&tx, &handle, &owned, followers, page.via.as_deref(), now)?;
             }
             rebalance(&tx, &own)?;
             tx.commit()?;
@@ -644,7 +773,8 @@ impl Store {
                 .prepare_cached(
                     "SELECT p.id, p.handle, p.text, p.created_at, c.expires_at, c.views,
                             c.replies, c.followers, c.state = 'suggested',
-                            p.images, p.quoted_id, p.quoted_handle, p.quoted_text
+                            p.images, p.quoted_id, p.quoted_handle, p.quoted_text,
+                            p.quoted_images, p.media_type
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
                      WHERE c.state IN ('open', 'suggested')
                        AND (c.expires_at > ?1 OR EXISTS (SELECT 1 FROM post_attempts a
@@ -668,6 +798,13 @@ impl Store {
                     let id: String = row.get(0)?;
                     let owner = format!("candidate:{id}");
                     Ok(FreshPost {
+                        describe: latest_task(conn, &owner, "x.describe")?,
+                        pictures: pictures(
+                            conn,
+                            &row.get::<_, String>(9)?,
+                            &row.get::<_, String>(13)?,
+                            row.get::<_, Option<String>>(14)?.as_deref(),
+                        )?,
                         suggest: latest_task(conn, &owner, "reply.suggest")?,
                         quote: latest_task(conn, &owner, "reply.quote")?,
                         reply: attempts::reply_attempt(conn, &id)?,
@@ -687,6 +824,9 @@ impl Store {
                         quoted_id: row.get(10)?,
                         quoted_handle: row.get(11)?,
                         quoted_text: row.get(12)?,
+                        card: super::xcard::card(conn, &row.get::<_, String>(0)?)?,
+                        options: newest_options(conn, &row.get::<_, String>(0)?)?,
+                        held: held_back(conn, &row.get::<_, String>(0)?)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -766,6 +906,25 @@ impl Store {
                 "UPDATE reply_candidates SET state = ?2
                  WHERE post_id = ?1 AND (?2 = 'dismissed' OR state IN ('open', 'suggested'))",
                 params![id, state.as_str()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Dismisses a candidate. A reason may come with it or in a second call; the second call only
+    /// sets the reason, for the learner.
+    pub async fn dismiss_candidate(
+        &self,
+        id: String,
+        reason: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE reply_candidates SET state = 'dismissed',
+                     dismissed_why = COALESCE(?2, dismissed_why)
+                 WHERE post_id = ?1",
+                params![id, reason],
             )?;
             Ok(())
         })
@@ -864,8 +1023,14 @@ fn find_candidates(
     author: &str,
     posts: &[Post],
     followers: Option<i64>,
+    via: Option<&str>,
     now: DateTime<Utc>,
 ) -> rusqlite::Result<usize> {
+    let how = if via == Some("html") {
+        "without opening a tab"
+    } else {
+        "in a background tab"
+    };
     let mut fresh: Vec<(&Post, DateTime<Utc>)> = posts
         .iter()
         .filter(|post| !post.is_reply)
@@ -902,6 +1067,13 @@ fn find_candidates(
                 post.replies,
                 posted + REPLY_WINDOW
             ],
+        )?;
+        super::steps::finished_step(
+            conn,
+            &format!("reply:{}", post.id),
+            "read",
+            &format!("@{author}'s profile, {how}"),
+            now,
         )?;
         open += 1;
         new += 1;
@@ -1298,6 +1470,55 @@ mod tests {
             .await
             .unwrap();
         assert!(store.fresh_posts(me()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_fresh_post_carries_its_card_its_pictures_notes_and_the_read_that_found_it() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        let mut post = article("x1", "xenovacom", 5, 10, 0);
+        post["images"] = serde_json::json!([
+            "https://pbs.twimg.com/media/A?format=jpg&name=large",
+            "https://pbs.twimg.com/media/B?format=jpg&name=large",
+        ]);
+        post["author"] = "Xenova".into();
+        store
+            .record_author_page(
+                "xenovacom".into(),
+                page("https://x.com/xenovacom", Some(5_000), vec![post]),
+                me(),
+                TimeDelta::minutes(90),
+            )
+            .await
+            .unwrap();
+        // Notes are kept under the address without its size options.
+        store
+            .save_image_note(
+                "https://pbs.twimg.com/media/A".into(),
+                "A chart.".into(),
+                "Gemini · gemini-3.5-flash-lite".into(),
+            )
+            .await
+            .unwrap();
+        let fresh = store.fresh_posts(me()).await.unwrap();
+        let found = &fresh[0];
+        assert_eq!(found.pictures.len(), 2);
+        assert_eq!(found.pictures[0].description.as_deref(), Some("A chart."));
+        assert_eq!(
+            found.pictures[0].by.as_deref(),
+            Some("Gemini · gemini-3.5-flash-lite")
+        );
+        assert!(found.pictures[1].description.is_none());
+        let card = found.card.as_ref().unwrap();
+        assert_eq!(card.author.name.as_deref(), Some("Xenova"));
+        assert_eq!(card.media.len(), 2);
+        assert_eq!(
+            card.media[0].url,
+            "https://pbs.twimg.com/media/A?format=jpg&name=large"
+        );
+        let steps = store.steps_of(vec!["reply:x1".into()]).await.unwrap();
+        assert_eq!(steps[0].kind, "read");
+        assert!(steps[0].summary.starts_with("@xenovacom's profile"));
     }
 
     #[tokio::test]

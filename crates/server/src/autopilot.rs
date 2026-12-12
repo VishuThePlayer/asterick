@@ -27,7 +27,6 @@ const TICK: Duration = Duration::from_secs(30);
 const POSTS_EVERY: Duration = Duration::from_mins(5);
 /// X's own list of scheduled posts, where the user can see and delete what the autopilot scheduled.
 const X_SCHEDULED_URL: &str = "https://x.com/compose/post/unsent/scheduled";
-const LOG_LIMIT: usize = 100;
 
 /// Everything the loop works with.
 pub struct Autopilot {
@@ -99,6 +98,9 @@ pub async fn run(autopilot: Autopilot) {
                 Ok(posts::Tick::Scheduled { draft, at }) => {
                     tracing::info!(draft, %at, "autopilot scheduled a post");
                 }
+                Ok(posts::Tick::Posted { draft }) => {
+                    tracing::info!(draft, "autopilot posted on X");
+                }
                 Ok(posts::Tick::Failed(why)) => {
                     tracing::warn!(why, "autopilot's posts channel paused");
                 }
@@ -157,8 +159,10 @@ struct Panel {
     settings: Settings,
     /// Scheduled on X and not yet out, soonest first.
     scheduled: Vec<LogRow>,
-    /// What the autopilot decided, newest first.
-    log: Vec<LogRow>,
+    /// When the next automatic post can go out.
+    posts_next_slot: Option<chrono::DateTime<Utc>>,
+    /// The gate in force for originals and quotes.
+    posts_gate: autopilot::gate::Gate,
     x_scheduled_url: &'static str,
 }
 
@@ -175,11 +179,13 @@ async fn view(store: &Store, channel: Channel, configured: bool) -> Result<Chann
 async fn panel(State(state): State<AppState>) -> Result<Json<Panel>, ApiError> {
     let store = &state.agent.store;
     let settings = autopilot::published_settings();
+    let outlook = crate::xpages::posts_outlook(&state).await?;
     Ok(Json(Panel {
         posts: view(store, Channel::Posts, settings.posts.enabled).await?,
         replies: view(store, Channel::Replies, settings.replies.enabled).await?,
         scheduled: store.autopilot_scheduled_list().await?,
-        log: store.autopilot_log(LOG_LIMIT).await?,
+        posts_next_slot: outlook.next_slot,
+        posts_gate: outlook.gate,
         settings,
         x_scheduled_url: X_SCHEDULED_URL,
     }))
