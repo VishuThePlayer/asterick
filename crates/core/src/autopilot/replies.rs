@@ -40,6 +40,8 @@ pub struct Ctx<'a> {
     pub settings: &'a Settings,
     /// Replies that cleared every check and wait for the pace to allow them.
     pub ready: &'a Ready,
+    /// The reading window (`[reply_first]`): Draft mode writes only inside it. `None` is any hour.
+    pub reading: Option<crate::engine::authors::Schedule>,
 }
 
 /// Replies that cleared every check while another went out, kept for the next passes. A pass
@@ -320,6 +322,9 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         room: MAX_WAITING.saturating_sub(waiting),
         sent: &sent,
     };
+    if mode == ChannelMode::Draft && ctx.reading.is_some_and(|window| !window.is_open(now)) {
+        return Ok(Tick::Idle("outside the reading hours"));
+    }
     if mode == ChannelMode::Draft && pass.room == 0 {
         return Ok(Tick::Idle("five drafts are waiting for you"));
     }
@@ -1473,6 +1478,7 @@ mod tests {
                 handle: &self.handle,
                 settings: &self.settings,
                 ready: &self.ready,
+                reading: None,
             }
         }
 
@@ -2170,6 +2176,39 @@ mod tests {
             .judge_as(&post, &suggestions(&post, "add", GOOD, &[]))
             .await;
         assert!(matches!(tick, Tick::Drafted { .. }), "{tick:?}");
+    }
+
+    #[tokio::test]
+    async fn draft_mode_writes_only_inside_the_reading_hours() {
+        let setup = Setup::new(answers(false, false));
+        setup.arm(&["500"]).await;
+        setup
+            .store
+            .set_autopilot_mode(Channel::Replies, ChannelMode::Draft)
+            .await
+            .unwrap();
+        let noon = DateTime::parse_from_rfc3339("2026-12-13T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let window = |opens: &str, closes: &str| crate::engine::authors::Schedule {
+            cadence: TimeDelta::minutes(20),
+            opens: chrono::NaiveTime::parse_from_str(opens, "%H:%M").unwrap(),
+            closes: chrono::NaiveTime::parse_from_str(closes, "%H:%M").unwrap(),
+            zone: chrono::FixedOffset::east_opt(0).unwrap(),
+        };
+        let mut ctx = setup.ctx();
+        ctx.reading = Some(window("02:00", "03:00"));
+        assert_eq!(
+            tick(&ctx, noon).await.unwrap(),
+            Tick::Idle("outside the reading hours")
+        );
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        // Inside the window the same pass gets past the hours check.
+        ctx.reading = Some(window("11:00", "13:00"));
+        assert_ne!(
+            tick(&ctx, noon).await.unwrap(),
+            Tick::Idle("outside the reading hours")
+        );
     }
 
     #[tokio::test]

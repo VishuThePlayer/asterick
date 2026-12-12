@@ -174,6 +174,7 @@ impl Ability for XAbility {
                 skills: harness.skills.clone(),
                 handle: self.handle.clone(),
                 settings: self.autopilot.clone(),
+                reading: self.schedule,
             })),
         });
         loops.push(BackgroundLoop {
