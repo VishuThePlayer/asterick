@@ -13,7 +13,7 @@ use super::verify;
 use super::voice;
 use super::write::{WriteError, complete_json};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
-use crate::model::{Message, ModelClient};
+use crate::model::{Labelled, Lane, Message, ModelClient, Purpose};
 use crate::privacy;
 use crate::providers::guard;
 use crate::skills::SkillLibrary;
@@ -75,6 +75,8 @@ pub struct Suggestion {
 pub struct RejectedReply {
     pub text: String,
     pub reason: String,
+    /// Which check dropped it, for the round's chip: `copied`, `house rules` or `fact check`.
+    pub check: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -304,13 +306,7 @@ async fn generate(
 ) -> Result<Suggestions, ReplyError> {
     let id = post.id.as_str();
     // Context is a bonus: a failed search still leaves the post itself to reply to.
-    let query: String = post
-        .text
-        .split_whitespace()
-        .take(12)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let context = search(bridge, &query).await;
+    let context = search(bridge, post).await;
 
     // The writer sees only text, so what the post shows is put into words first.
     let seen = seen::look(model, http, store, post).await;
@@ -338,6 +334,7 @@ async fn generate(
             rejected.push(RejectedReply {
                 text: suggestion.text,
                 reason: "copies wording from an existing post".to_owned(),
+                check: "copied",
             });
             continue;
         }
@@ -356,16 +353,20 @@ async fn generate(
             Err(reason) => rejected.push(RejectedReply {
                 text: suggestion.text,
                 reason,
+                check: "house rules",
             }),
         }
     }
     // Last, the options that survive are checked against everything the writer was shown: a
-    // reply that asserts something the post, its quote or its picture never said is dropped.
+    // reply that asserts something the post, its quote or its picture never said is dropped. A
+    // model other than the writer checks, on the `check` route.
     let texts: Vec<&str> = passing.iter().map(|reply| reply.text.as_str()).collect();
+    let checker =
+        Labelled::new(model, Lane::Background, "Fact-checking replies").task(Purpose::Check);
     let verdicts = if texts.is_empty() {
         Vec::new()
     } else {
-        match verify::unsupported_in_replies(model, &prompt, &texts).await {
+        match verify::unsupported_in_replies(&checker, &prompt, &texts).await {
             Ok(verdicts) => verdicts,
             Err(error) => {
                 step_failed(step, format!("The fact check could not run: {error}")).await;
@@ -387,6 +388,7 @@ async fn generate(
                     reason: format!(
                         "says \"{claim}\", which is not in the post, its quote or its picture"
                     ),
+                    check: "fact check",
                 });
             }
         }
@@ -407,25 +409,93 @@ async fn generate(
     })
 }
 
-/// A web search for context, as one read step. A failed search leaves the post itself to reply to.
-async fn search(bridge: &BridgeClient, query: &str) -> Vec<SearchResult> {
+/// Words that open a sentence with a capital without naming anything.
+const PLAIN_WORDS: [&str; 40] = [
+    "i", "i'm", "i've", "i'd", "the", "a", "an", "this", "that", "these", "those", "it", "it's",
+    "what", "why", "how", "when", "where", "who", "my", "we", "you", "so", "and", "but", "if",
+    "just", "now", "all", "no", "yes", "not", "ok", "lol", "be", "is", "are", "do", "can", "one",
+];
+/// Searched terms at most.
+const QUERY_TERMS: usize = 8;
+
+/// What the post names that a search can find: capitalised names, products and companies,
+/// numbers, handles, tags and cashtags, from the post and the post it quotes, and the quoted
+/// account. Leading words of a casual post are not searchable and make the search return junk.
+fn entities(post: &Post) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut add = |term: &str| {
+        let lower = term.to_lowercase();
+        if !lower.is_empty() && !found.iter().any(|seen| seen.to_lowercase() == lower) {
+            found.push(term.to_owned());
+        }
+    };
+    let texts = [Some(post.text.as_str()), post.quoted_text.as_deref()];
+    for text in texts.into_iter().flatten() {
+        for raw in text.split_whitespace() {
+            let word = raw.trim_matches(|c: char| !c.is_alphanumeric() && !"@#$".contains(c));
+            let bare = word.trim_start_matches(['@', '#', '$']);
+            if bare.is_empty() || PLAIN_WORDS.contains(&bare.to_lowercase().as_str()) {
+                continue;
+            }
+            let tagged = word.len() != bare.len();
+            let named = bare.chars().any(char::is_uppercase);
+            let counted = bare.chars().any(|c| c.is_ascii_digit());
+            if tagged || named || counted {
+                add(bare);
+            }
+        }
+    }
+    if let Some(handle) = post.quoted_handle.as_deref() {
+        add(handle);
+    }
+    found.truncate(QUERY_TERMS);
+    found
+}
+
+/// Whether a result is about what the post names: its title or snippet has one of the names.
+fn relevant(result: &SearchResult, names: &[String]) -> bool {
+    let text = format!("{} {}", result.title, result.snippet).to_lowercase();
+    names.iter().any(|name| text.contains(&name.to_lowercase()))
+}
+
+/// A web search for context, as one read step, only when the post names something to look up;
+/// the query is those names. Results that mention none of them are dropped. A failed search
+/// leaves the post itself to reply to.
+async fn search(bridge: &BridgeClient, post: &Post) -> Vec<SearchResult> {
     let step = trace::begin(Kind::Read).await;
-    match web_search(bridge, query).await {
+    let names = entities(post);
+    if names.is_empty() {
+        step.end(
+            State::Skipped,
+            "No search: nothing to look up",
+            None,
+            vec![],
+        )
+        .await;
+        return Vec::new();
+    }
+    let query = names.join(" ");
+    match web_search(bridge, &query).await {
         Ok(results) => {
-            let lines = results
-                .iter()
+            let found = results.len();
+            let kept: Vec<SearchResult> = results
+                .into_iter()
+                .filter(|result| relevant(result, &names))
                 .take(SEARCH_RESULTS)
+                .collect();
+            let lines = kept
+                .iter()
                 .map(|result| Line::new(None, result.url.clone(), result.title.clone()))
                 .collect();
-            let count = results.len().min(SEARCH_RESULTS);
-            step.end(
-                State::Ok,
-                format!("Web search: {count} results"),
-                None,
-                lines,
-            )
-            .await;
-            results
+            let summary = if kept.is_empty() && found > 0 {
+                format!(
+                    "Web search for \"{query}\": none of {found} results was about the post; dropped"
+                )
+            } else {
+                format!("Web search for \"{query}\": {} results", kept.len())
+            };
+            step.end(State::Ok, summary, None, lines).await;
+            kept
         }
         Err(error) => {
             tracing::debug!(%error, "reply context search failed");
@@ -464,8 +534,22 @@ async fn end_writer(
         )
     }));
     if replies.is_empty() {
-        step.end(State::Failed, "Every option broke your rules", None, lines)
-            .await;
+        // The round's chip names what dropped the options: the check that dropped the most.
+        let check = ["fact check", "house rules", "copied"]
+            .into_iter()
+            .max_by_key(|check| {
+                rejected
+                    .iter()
+                    .filter(|reply| reply.check == *check)
+                    .count()
+            })
+            .filter(|_| !rejected.is_empty());
+        let summary = match check {
+            Some("fact check") => "Every option was dropped by the fact check",
+            Some("copied") => "Every option copied an existing post",
+            _ => "Every option broke your rules",
+        };
+        step.end(State::Failed, summary, check, lines).await;
     } else {
         let options = if wrote == 1 { "option" } else { "options" };
         step.end(
@@ -634,6 +718,38 @@ pub(crate) mod tests {
         )
         .await
         .unwrap()
+    }
+
+    fn post_saying(text: &str) -> Post {
+        serde_json::from_value(json!({
+            "id": "1", "handle": "a", "author": "A", "created_at": null, "text": text,
+            "replies": null, "reposts": null, "likes": null, "bookmarks": null, "views": null,
+            "media_type": "none", "has_link": false, "is_repost": false, "is_reply": false,
+            "quoted_id": null, "is_ad": false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_what_a_post_names_is_searched_and_results_about_none_of_it_are_dropped() {
+        let casual = post_saying(
+            "all i want now is\ni pick the harness\ni pick the model\nnow i also pick whose \
+             subscription pays for it\nno account ban ofc",
+        );
+        assert_eq!(entities(&casual), Vec::<String>::new());
+        let named = post_saying("I moved to Claude Code, the $20 plan. @AnthropicAI please");
+        assert_eq!(entities(&named), ["Claude", "Code", "20", "AnthropicAI"]);
+        let looked_for = entities(&named);
+        let found = |title: &str| SearchResult {
+            title: title.to_owned(),
+            url: String::new(),
+            snippet: String::new(),
+        };
+        assert!(relevant(&found("Claude Code pricing"), &looked_for));
+        assert!(!relevant(
+            &found("Bengaluru RTO fancy numbers"),
+            &looked_for
+        ));
     }
 
     #[tokio::test]

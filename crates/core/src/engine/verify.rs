@@ -81,17 +81,100 @@ pub async fn unsupported_in_replies(
         Message::User { content: prompt },
     ];
     let checked: RepliesChecked = complete_json(model, &messages, VERIFY_REPLIES_TOKENS).await?;
-    Ok((0..replies.len())
-        .map(|index| {
+    Ok(replies
+        .iter()
+        .enumerate()
+        .map(|(index, reply)| {
             let claims: Vec<Claim> = checked
                 .replies
                 .iter()
-                .filter(|reply| reply.index == index)
-                .flat_map(|reply| reply.claims.iter().cloned())
+                .filter(|checked| checked.index == index)
+                .flat_map(|checked| checked.claims.iter().cloned())
+                .filter(|claim| checkable(&claim.claim, reply))
                 .collect();
             first_unsupported(&claims, source)
         })
         .collect())
+}
+
+/// Words that start a question even when the writer left out the question mark.
+const ASKING: [&str; 18] = [
+    "how", "why", "what", "who", "when", "where", "which", "would", "could", "should", "does",
+    "do", "did", "is", "are", "can", "will", "anyone",
+];
+
+/// Words that make a claim checkable against the source: something someone did or said, or
+/// what a picture shows. A claim with none of them, no number and no quote is an opinion or a
+/// general remark, which the source cannot back or refute.
+const EVENT_WORDS: [&str; 28] = [
+    "said",
+    "says",
+    "announced",
+    "released",
+    "launched",
+    "shipped",
+    "posted",
+    "wrote",
+    "tweeted",
+    "confirmed",
+    "reported",
+    "acquired",
+    "raised",
+    "banned",
+    "fired",
+    "hired",
+    "leaked",
+    "sued",
+    "called",
+    "named",
+    "shows",
+    "showed",
+    "pictured",
+    "picture",
+    "image",
+    "photo",
+    "video",
+    "screenshot",
+];
+
+/// Whether a claim the checker listed is one the source could back: a number, a quote, an event
+/// or what a picture shows. Opinions, experiences and questions are not claims, and a question
+/// is spotted in code too, as the checking model does not always listen.
+fn checkable(claim: &str, reply: &str) -> bool {
+    if is_question(claim) || sentence_of(claim, reply).is_some_and(is_question) {
+        return false;
+    }
+    let flat = flatten(claim);
+    flat.chars().any(|c| c.is_ascii_digit() || c == '"')
+        || words(&flat).any(|word| EVENT_WORDS.contains(&word))
+}
+
+fn is_question(sentence: &str) -> bool {
+    let flat = flatten(sentence);
+    let flat = flat.trim_end_matches(['.', '!', '\u{2026}', ' ']);
+    flat.ends_with('?')
+        || words(flat)
+            .next()
+            .is_some_and(|first| ASKING.contains(&first))
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty())
+}
+
+/// The sentence of the reply that shares the most words with the claim.
+fn sentence_of<'a>(claim: &str, reply: &'a str) -> Option<&'a str> {
+    let claim = flatten(claim);
+    let claimed: Vec<&str> = words(&claim).collect();
+    reply
+        .split_inclusive(['.', '!', '?', '\n'])
+        .map(str::trim)
+        .filter(|sentence| !sentence.is_empty())
+        .max_by_key(|sentence| {
+            let flat = flatten(sentence);
+            words(&flat).filter(|word| claimed.contains(word)).count()
+        })
 }
 
 fn first_unsupported(claims: &[Claim], source: &str) -> Option<String> {
@@ -117,7 +200,58 @@ fn flatten(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use async_trait::async_trait;
+    use futures_util::stream;
+
     use super::*;
+    use crate::model::{ChatEvent, ChatRequest, ChatStream, FinishReason, ModelError};
+
+    /// A checker that lists every reply's whole text as a claim with no evidence, as a weak model
+    /// did on a live post.
+    struct Suspicious;
+
+    #[async_trait]
+    impl ModelClient for Suspicious {
+        async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            let input = request.messages[1].text();
+            let replies: Vec<serde_json::Value> = input
+                .split("\nREPLY ")
+                .skip(1)
+                .filter_map(|block| {
+                    let (index, text) = block.split_once('\n')?;
+                    Some(serde_json::json!({
+                        "index": index.trim().parse::<usize>().ok()?,
+                        "claims": [{"claim": text.trim(), "evidence": ""}],
+                    }))
+                })
+                .collect();
+            let reply = serde_json::json!({ "replies": replies }).to_string();
+            Ok(Box::pin(stream::iter([
+                Ok(ChatEvent::TextDelta(reply)),
+                Ok(ChatEvent::Done {
+                    finish: FinishReason::Stop,
+                    usage: None,
+                }),
+            ])))
+        }
+    }
+
+    #[tokio::test]
+    async fn opinions_and_a_question_survive_a_suspicious_checker_and_a_made_up_number_does_not() {
+        let source = "POST by @ramxcodes\nall i want now is\ni pick the harness\ni pick the model\n\
+                      now i also pick whose subscription pays for it\nno account ban ofc";
+        let replies = [
+            "switching between local LLMs and paid APIs just to dodge limits gets exhausting",
+            "how would billing even work if you split the harness and the sub across providers",
+            "api keys already let you route through any model\u{2026}",
+            "anthropic banned 40% of those accounts last month",
+        ];
+        let verdicts = unsupported_in_replies(&Suspicious, source, &replies)
+            .await
+            .unwrap();
+        assert_eq!(verdicts[..3], [None, None, None]);
+        assert!(verdicts[3].is_some());
+    }
 
     const SOURCE: &str =
         "GitHub took a $60 processing fee on a $1,000 donation.  The maintainer\nreceived $940.";
@@ -151,6 +285,34 @@ mod tests {
 
         let line_break = [claim("dev got $940", "The maintainer received $940.")];
         assert_eq!(first_unsupported(&line_break, SOURCE), None);
+    }
+
+    #[test]
+    fn opinions_and_questions_are_not_claims_and_invented_facts_are() {
+        // Three options a weak checker turned down on a live post: an opinion, a question with
+        // no question mark, and a general remark about the world.
+        let opinion =
+            "switching between local LLMs and paid APIs just to dodge limits gets exhausting";
+        let question =
+            "how would billing even work if you split the harness and the sub across providers";
+        let remark = "api keys already let you route through any model\u{2026}";
+        assert!(!checkable(opinion, opinion));
+        assert!(!checkable("billing works across providers", question));
+        assert!(!checkable(remark, remark));
+        assert!(!checkable("does it work?", "fair. does it work?"));
+        // A number, an event or a quote the source does not have is still a claim.
+        assert!(checkable(
+            "github kept $60",
+            "github kept $60. why would they?"
+        ));
+        assert!(checkable(
+            "anthropic banned accounts for this",
+            "anthropic banned accounts for this"
+        ));
+        assert!(checkable(
+            "he said \"never again\"",
+            "he said \"never again\" last week"
+        ));
     }
 
     #[test]

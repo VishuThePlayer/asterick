@@ -211,7 +211,7 @@ export type EngineReport = {
   angle: string | null;
   skipped: string | null;
   drafts: number[];
-  rejected: { text: string; reason: string }[];
+  rejected: { text: string; reason: string; /** Which check dropped it: "copied", "house rules" or "fact check". */ check?: string }[];
 };
 
 export type TaskState = "queued" | "running" | "done" | "failed" | "cancelled";
@@ -250,7 +250,7 @@ type ReplySuggestion = { kind: string; text: string; intent_url: string };
 export type ReplySuggestions = {
   post: { id: string; handle: string; text: string; views: number | null; replies: number | null };
   replies: ReplySuggestion[];
-  rejected: { text: string; reason: string }[];
+  rejected: { text: string; reason: string; /** Which check dropped it: "copied", "house rules" or "fact check". */ check?: string }[];
   /** What the writer could not see ("has an image I can't see"); the options are then reactions or questions only. */
   notes: string[];
 };
