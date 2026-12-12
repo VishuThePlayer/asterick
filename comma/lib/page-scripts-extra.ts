@@ -632,12 +632,13 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
 export function pageArticle(maxChars: number): PageResult {
   const clean = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim();
   const meta = (...names: string[]) => names.map(name => document.querySelector<HTMLMetaElement>(`meta[property="${name}"], meta[name="${name}"]`)?.content).find(Boolean) ?? '';
-  const noise = 'nav, header, footer, aside, form, dialog, [role=navigation], [role=complementary], [role=banner], [role=contentinfo], [aria-hidden=true], [hidden], .comments, #comments, .related, .newsletter, .share, .social';
+  const noise = 'nav, header, footer, aside, form, dialog, [role=navigation], [role=complementary], [role=banner], [role=contentinfo], [aria-hidden=true], [hidden], .comments, #comments, .related, .newsletter, .share, .social, [id*=cookie i], [class*=cookie i], [id*=consent i], [class*=consent i], [id*=onetrust i], [class*=onetrust i], [class*=privacy-notice i], [aria-label*=cookie i]';
+  const consent = /\b(this (web)?site uses cookies|we use cookies|accept all cookies|cookie (policy|settings|preferences)|manage (your )?(cookie|privacy) (settings|preferences))\b/i;
   // Score each ancestor (up to 3 levels) of a real paragraph by the text below it.
   const scores = new Map<Element, number>();
   for (const p of document.querySelectorAll('p')) {
     const length = clean(p.textContent).length;
-    if (length < 40 || p.closest(noise)) continue;
+    if (length < 40 || p.closest(noise) || consent.test(p.textContent ?? '')) continue;
     let node = p.parentElement;
     for (let depth = 0; node && depth < 3; depth += 1, node = node.parentElement) scores.set(node, (scores.get(node) ?? 0) + length / (depth + 1));
   }
@@ -647,13 +648,29 @@ export function pageArticle(maxChars: number): PageResult {
     if (el.closest(noise) || (el.parentElement?.closest('p, li, blockquote, pre') && el.tagName !== 'PRE')) continue;
     const text = el.tagName === 'PRE' ? (el.textContent ?? '').trim() : clean(el.textContent);
     const tag = el.tagName;
-    if (text.length < (tag === 'P' ? 25 : 3) || lines[lines.length - 1]?.endsWith(text)) continue;
+    if (text.length < (tag === 'P' ? 25 : 3) || lines[lines.length - 1]?.endsWith(text) || consent.test(text)) continue;
     lines.push(tag.startsWith('H') ? `## ${text}` : tag === 'LI' ? `- ${text}` : tag === 'BLOCKQUOTE' ? `> ${text}` : text);
   }
-  const title = clean(meta('og:title', 'twitter:title') || document.querySelector('h1')?.textContent || document.title);
-  const byline = [meta('author', 'article:author'), meta('article:published_time', 'date', 'pubdate').slice(0, 10), meta('og:site_name') || location.hostname].filter(Boolean).join(' · ');
+  // schema.org Article/NewsArticle/BlogPosting JSON-LD is the most reliable source of headline, author and date.
+  let ld: Record<string, unknown> | null = null;
+  const findLd = (value: unknown): void => {
+    if (ld || !value || typeof value !== 'object') return;
+    if (Array.isArray(value)) { value.forEach(findLd); return; }
+    const node = value as Record<string, unknown>;
+    const type = ([] as unknown[]).concat(node['@type'] ?? []).join(' ');
+    if (/Article|BlogPosting|Report/.test(type) && node.headline) { ld = node; return; }
+    findLd(node['@graph']);
+  };
+  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) { try { findLd(JSON.parse(script.textContent ?? '')); } catch { /* malformed block */ } }
+  const ldText = (value: unknown): string => Array.isArray(value) ? value.map(ldText).filter(Boolean).join(', ') : value && typeof value === 'object' ? ldText((value as Record<string, unknown>).name) : typeof value === 'string' ? clean(value) : '';
+  const title = clean((ld ? ldText((ld as Record<string, unknown>).headline) : '') || meta('og:title', 'twitter:title') || document.querySelector('h1')?.textContent || document.title);
+  const byline = [(ld ? ldText((ld as Record<string, unknown>).author) : '') || meta('author', 'article:author'), (ld ? ldText((ld as Record<string, unknown>).datePublished) : '').slice(0, 10) || meta('article:published_time', 'date', 'pubdate').slice(0, 10), meta('og:site_name') || location.hostname].filter(Boolean).join(' · ');
   const header = [`Title: ${title}`, `URL: ${location.href}`, byline ? `By: ${byline}` : ''].filter(Boolean).join('\n');
   let body = lines.join('\n');
+  // Mostly links, many short lines: a front page or section index, not one article.
+  const linkText = Array.from(root.querySelectorAll('a')).reduce((sum, a) => sum + clean(a.textContent).length, 0);
+  const listing = lines.length > 8 && linkText > clean(root.textContent).length * 0.5;
+  if (listing) body = `(This looks like a list of stories, not one article. Open one story and read it.)\n${body}`;
   if (!body) return { ok: false, text: `${header}\nNo article text found on this page. Try get_page_text.` };
   if (body.length > maxChars) body = `${body.slice(0, maxChars).replace(/\s+\S*$/, '')}\n…(cut: ${body.length - maxChars} more characters; ask with a larger max_chars)`;
   return { ok: true, text: `${header}\n\n${body}` };

@@ -31,6 +31,7 @@ function describeBrowserTool(name: string, args: Args, result?: ToolResult): str
     case 'tabs_list': return 'Checked open tabs';
     case 'read_page': return 'Read page';
     case 'get_page_text': return 'Read page text';
+    case 'read_job': return 'Read job posting';
     case 'inspect_design': return 'Inspected page design';
     case 'find': return text('query') ? `Looked for “${clip(text('query'), 30)}”` : 'Searched the page';
     case 'screenshot': return 'Took a screenshot';

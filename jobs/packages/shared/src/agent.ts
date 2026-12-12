@@ -23,6 +23,8 @@ export const BrowserToolNameSchema = z.enum([
   'x_compose',
   /** The readable text of an article (title, byline, body) without menus or ads, capped by max_chars. */
   'read_article',
+  /** A job posting as short structured text (title, company, location, pay, description by section, Apply ref): replaces read_page + get_page_text on a posting. */
+  'read_job',
   /** Outside callers only: click a short sequence of labelled controls, repeatedly (one approval for the batch). */
   'click_sequence',
 ]);

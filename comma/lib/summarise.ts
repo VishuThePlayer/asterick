@@ -42,6 +42,7 @@ export function summarise(tool: string, args: Args, pageUrl: string): Summary {
     }
     case 'open_tab': return atPage('Opening', 'Opened', text('url'));
     case 'read_page': case 'get_page_text': return atPage('Reading', 'Read');
+    case 'read_job': return atPage('Reading job posting', 'Read job posting');
     case 'read_article': return atPage('Reading article', 'Read article', text('url') || pageUrl);
     case 'inspect_design': return atPage('Inspecting', 'Inspected');
     case 'find': return make('Looking for', 'Looked for', quoted(text('query')));
@@ -98,7 +99,7 @@ export function outcomeOf(tool: string, args: Args, ok: boolean, text: string): 
   else if (VALUE_TOOLS.has(tool)) outcome = undefined;
   else switch (tool) {
     case 'navigate': outcome = /^Now at \S+ — "(.*)"\./.exec(first)?.[1]; break;
-    case 'read_article': outcome = /^Title: (.+)$/.exec(first)?.[1]; break;
+    case 'read_job': case 'read_article': outcome = /^Title: (.+)$/.exec(first)?.[1]; break;
     case 'web_search': outcome = countJson(text, 'results', parsed => parsed); break;
     case 'linkedin_search': outcome = countJson(text, 'jobs', parsed => parsed); break;
     case 'x_read_timeline': outcome = countJson(text, 'posts', parsed => (parsed as { posts?: unknown })?.posts); break;
