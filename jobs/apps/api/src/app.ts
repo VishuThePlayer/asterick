@@ -15,6 +15,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
+import { GEMINI_CLIENTS, GEMINI_TIMEOUT_MS, geminiDefaults, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
 import { RunManager } from "./runs.js";
 import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
@@ -213,6 +214,15 @@ export function createApp(services: Services) {
     const client = /^[a-z0-9-]{1,40}$/.test(body.client ?? "") ? (body.client as string) : null;
     if (!client)
       return context.json({ error: 'client is required: a short name of 1-40 lowercase letters, digits or dashes.' }, 400);
+    // Gemini's web chat: only Asterick and Relay, and a long timeout (an answer or a picture can take minutes).
+    if (body.tool === "gemini_web" || body.tool === "gemini_models") {
+      if (!GEMINI_CLIENTS.has(client)) return context.json({ error: "gemini_web is only for Asterick and Relay." }, 403);
+      const given = { ...(body.args ?? {}) };
+      try { if (body.tool === "gemini_web") given.images = await resolveImages(client, given.images); }
+      catch (error) { return context.json({ ok: false, error: { code: "bad_args", message: errorText(error) } }, 400); }
+      const output = await services.bridge.call(`caller:${client}`, body.tool, { ...geminiDefaults(), ...given }, GEMINI_TIMEOUT_MS);
+      return context.json(await shapeReply(client, output));
+    }
     const readOnly = [
       "read_page",
       "read_article",
@@ -264,6 +274,12 @@ export function createApp(services: Services) {
       extra.image_paths = paths.map((path, index) => ({ path, at: times[index] ?? null }));
     }
     return context.json({ ...rest, ...extra });
+  });
+  // Pictures Gemini made, for Relay (and anyone else who may call gemini_web).
+  app.get("/v1/comma/gemini-files/:client/:name", async (context) => {
+    const file = await readOutput(context.req.param("client"), context.req.param("name"));
+    if (!file) return context.json({ error: "No such file." }, 404);
+    return new Response(new Uint8Array(file.bytes), { headers: { "content-type": file.type } });
   });
   app.post("/v1/local/start", async (context) => {
     const body = z

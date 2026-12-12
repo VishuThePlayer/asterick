@@ -15,6 +15,8 @@ const KNOWN: Record<string, string[]> = {
   scroll: ['direction', 'amount', 'ref', 'x', 'y'],
   video_frames: ['ref', 'count', 'from', 'to', 'at'],
   download: ['url'],
+  gemini_web: ['prompt', 'model', 'images', 'mode', 'keep_chat', 'user', 'pool'],
+  gemini_models: ['refresh', 'user', 'pool'],
 };
 export function unknownArgs(tool: string, args: Record<string, unknown>): string | null {
   const known = KNOWN[tool];

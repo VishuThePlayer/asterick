@@ -1,0 +1,26 @@
+<html><body>
+<nav><conversations-list>
+  <div class="conversation" data-test-id="conversation"><a href="/u/1/app/aaa111" title="Old trip plan">Old trip plan</a><button aria-label="More options for Old trip plan"><mat-icon>more_vert</mat-icon></button></div>
+  <div class="conversation" data-test-id="conversation"><a href="/u/1/app/bbb222" title="Rust question">Rust question</a><button aria-label="More options for Rust question"><mat-icon>more_vert</mat-icon></button></div>
+  <div class="conversation" data-test-id="conversation"><a href="/u/1/app/ccc333" title="Rust question">Rust question</a><button aria-label="More options for Rust question"><mat-icon>more_vert</mat-icon></button></div>
+</conversations-list></nav>
+<button aria-label="Open mode picker"><span>Fast</span></button>
+<chat-window>
+ <user-query><div class="query-text">Explain ownership</div></user-query>
+ <model-response>
+  <message-content><div class="markdown">
+   <h2>Ownership</h2>
+   <p>Rust has <strong>one owner</strong> per value, see <a href="https://doc.rust-lang.org">the book</a>.</p>
+   <ul><li>move</li><li>borrow<ul><li>shared</li></ul></li></ul>
+   <pre><code class="language-rust">fn main() {}
+</code></pre>
+   <table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table>
+  </div></message-content>
+  <generated-image><img src="https://lh3.googleusercontent.com/gg/abc=s512" class="image" alt="A cat" width="512"></generated-image>
+  <img class="avatar" src="https://example.com/avatar.png" alt="Gemini logo">
+  <button aria-label="Copy"><mat-icon>content_copy</mat-icon></button>
+ </model-response>
+</chat-window>
+<div role="textbox" aria-label="Enter a prompt for Gemini" contenteditable="true"></div>
+<button aria-label="Send message"></button>
+</body></html>

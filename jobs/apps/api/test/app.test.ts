@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app, createApp } from '../src/app.js';
 import type { ExtensionBridge } from '../src/bridge.js';
+import { readOutput, saveOutputs } from '../src/gemini-web.js';
 import { RunManager } from '../src/runs.js';
 import { Services } from '../src/services.js';
 import { SettingsStore } from '../src/settings.js';
@@ -234,5 +235,61 @@ describe('Comma route', () => {
     expect((await readFile(body.image_paths[1]!.path)).toString()).toBe('b');
     expect(calls[0]!.timeout).toBe(90_000);
     await rm(dirname(body.image_paths[0]!.path), { recursive: true, force: true });
+  });
+});
+
+describe('Gemini web through the Comma route', () => {
+  const run = async (reply: Record<string, unknown>, body: unknown) => {
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-gemini-'));
+    const seen: Array<{ runId: string; tool: string; args: Record<string, unknown>; timeout: number | undefined }> = [];
+    const bridge = { connected: true, call: async (runId: string, tool: string, args: Record<string, unknown>, timeout?: number) => { seen.push({ runId, tool, args, timeout }); return reply; } } as unknown as ExtensionBridge;
+    const services = new Services(new JsonStore(join(dir, 'store.json')), new SettingsStore(dir, {}), new CredentialVault(dir), bridge, new RunManager(), () => undefined);
+    const response = await createApp(services).request('/v1/comma/call', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify(body) });
+    return { response, seen };
+  };
+
+  it('is only for Asterick and Relay', async () => {
+    expect((await run({ text: '{}' }, { tool: 'gemini_web', client: 'someone-else', args: { prompt: 'hi' } })).response.status).toBe(403);
+  });
+
+  it('calls with a long timeout, saves the pictures and returns their paths', async () => {
+    const png = `data:image/png;base64,${Buffer.from('png-bytes').toString('base64')}`;
+    const { response, seen } = await run({ text: JSON.stringify({ text: 'done', model: 'Neon', chat_deleted: true }), images: [png] }, { tool: 'gemini_web', client: 'relay', args: { prompt: 'a fox', mode: 'image' } });
+    const body = await response.json() as { ok: boolean; result: { text: string; images: string[]; chat_deleted: boolean } };
+    expect(seen[0]).toMatchObject({ runId: 'caller:relay', tool: 'gemini_web', timeout: 240_000 });
+    expect(seen[0]!.args).toMatchObject({ prompt: 'a fox', user: 1, pool: 4, images: [] });
+    expect(body.ok).toBe(true);
+    expect(body.result.images[0]).toMatch(/gemini-web[\\/]relay[\\/].*\.png$/);
+    expect((await readFile(body.result.images[0]!)).toString()).toBe('png-bytes');
+    await rm(body.result.images[0]!, { force: true });
+  });
+
+  it('saves data-URL input images as files for the browser and passes the error code on', async () => {
+    const data = `data:image/png;base64,${Buffer.from('in').toString('base64')}`;
+    const { response, seen } = await run({ text: JSON.stringify({ error: 'quota', message: 'Try again later' }), isError: true }, { tool: 'gemini_web', client: 'relay', args: { prompt: 'x', images: [data] } });
+    const body = await response.json() as { ok: boolean; error: { code: string; message: string } };
+    expect(body).toMatchObject({ ok: false, error: { code: 'quota', message: 'Try again later' } });
+    const paths = seen[0]!.args.images as string[];
+    expect(paths).toHaveLength(1);
+    expect((await readFile(paths[0]!)).toString()).toBe('in');
+    await rm(paths[0]!, { force: true });
+  });
+
+  it('refuses an image path that is not an image file', async () => {
+    const { response } = await run({ text: '{}' }, { tool: 'gemini_web', client: 'relay', args: { prompt: 'x', images: ['C:\\Windows\\win.ini'] } });
+    expect(response.status).toBe(400);
+  });
+});
+
+describe('Gemini picture files', () => {
+  it('serves only plain image names inside the client folder', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-gemini-files-'));
+    const [path] = await saveOutputs('relay', [`data:image/webp;base64,${Buffer.from('w').toString('base64')}`], dir);
+    const name = path!.split(/[\\/]/).pop()!;
+    expect((await readOutput('relay', name, dir))?.type).toBe('image/webp');
+    expect(await readOutput('relay', '..\\..\\store.json', dir)).toBeNull();
+    expect(await readOutput('relay', 'x.txt', dir)).toBeNull();
+    expect(await readOutput('../relay', name, dir)).toBeNull();
+    await rm(dir, { recursive: true, force: true });
   });
 });

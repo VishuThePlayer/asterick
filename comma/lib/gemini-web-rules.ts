@@ -1,0 +1,92 @@
+/** Pure rules of the gemini_web tool: arguments, errors, model names, chat ids and the tab pool. */
+
+/** Callers allowed to use gemini_web (the bridge checks too; the extension is the authority). */
+export const GEMINI_CALLERS: ReadonlySet<string> = new Set(['caller:asterick', 'caller:asterick-auto', 'caller:relay']);
+export const GEMINI_HOST = 'gemini.google.com';
+export const DEFAULT_POOL = 4;
+export const MAX_POOL = 8;
+
+export type GeminiMode = 'text' | 'image';
+export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number };
+export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'failed';
+
+export class GeminiError extends Error {
+  constructor(readonly code: GeminiCode, message: string) { super(message); }
+}
+
+/** The tool's arguments, or the reason they are wrong. `images` are absolute file paths (the bridge turns URLs into files). */
+export function parseGeminiArgs(raw: Record<string, unknown>): GeminiArgs | string {
+  const prompt = typeof raw.prompt === 'string' ? raw.prompt.trim() : '';
+  if (!prompt) return 'prompt is required.';
+  if (prompt.length > 30_000) return 'prompt is longer than 30000 characters.';
+  const mode = raw.mode === undefined || raw.mode === 'text' ? 'text' : raw.mode === 'image' ? 'image' : null;
+  if (!mode) return 'mode must be "text" or "image".';
+  const images = raw.images === undefined ? [] : raw.images;
+  if (!Array.isArray(images) || images.some(item => typeof item !== 'string' || !item)) return 'images must be a list of file paths.';
+  if (images.length > 6) return 'at most 6 images.';
+  const user = typeof raw.user === 'number' && Number.isInteger(raw.user) && raw.user >= 0 && raw.user < 10 ? raw.user : 1;
+  const pool = typeof raw.pool === 'number' ? Math.min(MAX_POOL, Math.max(1, Math.floor(raw.pool))) : DEFAULT_POOL;
+  return { prompt, model: typeof raw.model === 'string' ? raw.model.trim() : '', images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool };
+}
+
+/** The id in /u/1/app/<id> (or /app/<id>); '' for the empty new-chat page. */
+export const chatIdOf = (url: string): string => {
+  try { return /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(new URL(url).pathname)?.[1] ?? ''; } catch { return ''; }
+};
+export const newChatUrl = (user: number) => `https://${GEMINI_HOST}/u/${user}/app`;
+export const chatUrl = (user: number, id: string) => `https://${GEMINI_HOST}/u/${user}/app/${id}`;
+export const isNewChatUrl = (url: string, user: number) => { try { const p = new URL(url); return p.host === GEMINI_HOST && p.pathname.replace(/\/$/, '') === `/u/${user}/app`; } catch { return false; } };
+
+/** A chat error or a refusal in the page's own words, as a code. */
+export function classifyNotice(text: string, answerText = ''): { code: GeminiCode; message: string } | null {
+  const notice = text.replace(/\s+/g, ' ').trim();
+  if (/sign in|log in to continue/i.test(notice) && !answerText) return { code: 'not_logged_in', message: 'Not logged in to Gemini.' };
+  if (/try again later|reached (your|the|a) .*limit|exceeded .*(limit|quota)|too many requests|limit .*reset|come back (later|tomorrow)/i.test(notice)) return { code: 'quota', message: `Gemini says: ${notice.slice(0, 200)}` };
+  if (notice && !answerText) return { code: 'failed', message: `Gemini showed an error: ${notice.slice(0, 200)}` };
+  const answer = answerText.replace(/\s+/g, ' ').trim();
+  if (answer.length < 400 && /^(i'm sorry,? but )?i (can't|cannot|am unable to|'m unable to|won't) (help|assist|create|generate|do that|fulfil)|^i('m| am) not able to (help|assist|create|generate)|violates? (my|our|the) (policy|policies|guidelines)/i.test(answer)) return { code: 'refused', message: `Gemini declined: ${answer.slice(0, 200)}` };
+  return null;
+}
+
+/** The picker entry for a requested name: exact (ignoring case), else the only entry that starts with or contains it. */
+export function matchModel(names: string[], wanted: string): string | null {
+  const want = wanted.trim().toLowerCase();
+  if (!want) return null;
+  const exact = names.find(name => name.toLowerCase() === want);
+  if (exact) return exact;
+  for (const test of [(n: string) => n.toLowerCase().startsWith(want), (n: string) => n.toLowerCase().includes(want)]) {
+    const found = names.filter(test);
+    if (found.length === 1) return found[0]!;
+  }
+  return null;
+}
+
+export const modelMissing = (wanted: string, names: string[]) => new GeminiError('model_not_found', `Gemini has no model "${wanted}" in its picker. Available: ${names.length ? names.join(', ') : '(none could be read)'}.`);
+
+/** A prompt that makes Gemini draw (or edit) rather than describe. Left alone when it already asks for a picture. */
+export function imagePrompt(prompt: string, editing: boolean): string {
+  if (/\b(image|picture|photo|draw|illustration|render|edit)\b/i.test(prompt)) return prompt;
+  return `${editing ? 'Edit the attached image:' : 'Create an image:'} ${prompt}`;
+}
+
+/** At most `limit` slots run at once; the rest wait in order. A slot is a small number, so each keeps its own tab. */
+export class SlotPool {
+  private busy = new Set<number>();
+  private waiting: Array<() => void> = [];
+  constructor(private limit: number) {}
+  setLimit(limit: number) { this.limit = Math.min(MAX_POOL, Math.max(1, limit)); this.wake(); }
+  get size() { return this.busy.size; }
+  get queued() { return this.waiting.length; }
+  async acquire(): Promise<number> {
+    while (this.busy.size >= this.limit) await new Promise<void>(resolve => this.waiting.push(resolve));
+    let slot = 0;
+    while (this.busy.has(slot)) slot += 1;
+    this.busy.add(slot);
+    return slot;
+  }
+  release(slot: number) { this.busy.delete(slot); this.wake(); }
+  private wake() { while (this.waiting.length && this.busy.size < this.limit) this.waiting.shift()?.(); }
+}
+
+/** The tab owner of one slot of one caller: a registry id of its own, so its tab never mixes with the caller's. */
+export const slotOwner = (runId: string, slot: number) => `gemini-web:${runId.replace(/^caller:/, '')}:${slot}`;
