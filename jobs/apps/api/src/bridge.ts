@@ -49,7 +49,7 @@ export class ExtensionBridge {
     if (!item) return;
     clearTimeout(item.timer);
     this.pending.delete(parsed.data.id);
-    item.resolve({ text: parsed.data.text, ...(parsed.data.image ? { image: parsed.data.image } : {}), ...(parsed.data.ok ? {} : { isError: true }) });
+    item.resolve({ text: parsed.data.text, ...(parsed.data.image ? { image: parsed.data.image } : {}), ...(parsed.data.images ? { images: parsed.data.images } : {}), ...(parsed.data.ok ? {} : { isError: true }) });
   }
 
   call(runId: string, tool: BrowserToolName, args: Record<string, unknown>, timeoutMs = 45_000): Promise<ToolOutput> {

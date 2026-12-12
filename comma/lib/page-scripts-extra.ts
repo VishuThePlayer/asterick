@@ -518,7 +518,8 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
     media_type: 'none' | 'image' | 'video' | 'gif' | 'card'; has_link: boolean; is_pinned: boolean; is_repost: boolean;
     reposted_by: string | null; is_reply: boolean; quoted_id: string | null; is_ad: boolean;
     images: string[]; quoted_handle: string | null; quoted_text: string | null; quoted_images: string[];
-    avatar: string | null; verified: boolean | null;
+    avatar: string | null; verified: boolean | null; video_duration: string | null;
+    replied_to_handle: string | null; replied_to_id: string | null;
   };
   const out = new Map<string, XPost>();
   /** True when `el` sits inside a quoted post nested within `article` (X may also wrap whole posts in links). */
@@ -538,6 +539,7 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
     return text.trim();
   };
   const collect = () => {
+    let previous = null as { id: string; handle: string } | null;
     for (const article of document.querySelectorAll<HTMLElement>('article')) {
       const own = <T extends Element>(selector: string) => [...article.querySelectorAll<T>(selector)].filter(el => !inQuote(article, el));
       const permalink = own<HTMLAnchorElement>('a[href*="/status/"]')
@@ -549,24 +551,30 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
       const id = permalink[2] ?? '';
       const head = (article.innerText ?? '').slice(0, 300);
       const counts: Record<string, number | null> = {};
+      // X labels the action bar as one string ("5 replies, 10 reposts, 20 likes, 3 bookmarks, 1000 views") and also each button.
       for (const el of own('[aria-label]')) {
-        const label = el.getAttribute('aria-label') ?? '';
-        const kind = /repl(y|ies)\b/i.test(label) ? 'replies' : /repost/i.test(label) ? 'reposts'
-          : /\blikes?\b/i.test(label) ? 'likes' : /bookmark/i.test(label) ? 'bookmarks' : /\bviews?\b/i.test(label) ? 'views' : null;
-        const value = countFrom(label);
-        if (kind && value !== null && counts[kind] === undefined) counts[kind] = value;
+        for (const found of (el.getAttribute('aria-label') ?? '').matchAll(/(\d[\d,.]*\s*[KkMm]?)\s+(repl(?:y|ies)|reposts?|likes?|bookmarks?|views?)\b/gi)) {
+          const kind = /^repl/i.test(found[2]!) ? 'replies' : /^repost/i.test(found[2]!) ? 'reposts' : /^like/i.test(found[2]!) ? 'likes' : /^bookmark/i.test(found[2]!) ? 'bookmarks' : 'views';
+          const value = countFrom(found[1]!);
+          if (value !== null && counts[kind] === undefined) counts[kind] = value;
+        }
       }
       const textBlock = own('[lang]')[0];
       const author = own<HTMLAnchorElement>(`a[href="/${handle}"]`).map(a => (a.textContent ?? '').trim()).find(t => t && !t.startsWith('@')) ?? '';
       const images = own<HTMLImageElement>('img').map(img => img.getAttribute('src') ?? '');
       const videos = own<HTMLVideoElement>('video');
       // The first frame of a video or GIF, so the writer can be told what it opens on.
-      const posters = [...videos.map(v => v.poster || ''), ...images].filter(src => /^https:\/\/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(src));
+      const posters = [...videos.map(v => v.getAttribute('poster') || v.poster || ''), ...images].filter(src => /^https:\/\/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(src));
       // The card's author: the article's own profile picture (not the quoted post's) and the verified mark in
       // the name block. Best effort: null when the markup does not carry them. Selectors not checked live.
       const avatar = images.find(src => /^https:\/\/pbs\.twimg\.com\/profile_images\//.test(src)) ?? null;
       const nameBlock = own('[data-testid="User-Name"]')[0];
-      const verified = nameBlock ? nameBlock.querySelector('[data-testid="icon-verified"], [aria-label*="Verified"]') !== null : null;
+      // X dropped its test ids, so the badge is found by its accessible name, next to the author's name.
+      const badge = own('[aria-label*="Verified" i], [data-testid="icon-verified"]').some(el => !/verified (followers|only)/i.test(el.getAttribute('aria-label') ?? ''));
+      const verified = badge ? true : nameBlock || author ? false : null;
+      const duration = videos.map(v => (Number.isFinite(v.duration) && v.duration > 0 ? `${Math.floor(v.duration / 60)}:${String(Math.round(v.duration % 60)).padStart(2, '0')}` : '')).find(Boolean)
+        ?? (videos.length ? [...article.querySelectorAll('span, div')].filter(el => el.children.length === 0).map(el => (el.textContent ?? '').trim()).find(t => /^\d{1,2}:\d{2}(:\d{2})?$/.test(t)) : undefined) ?? null;
+      const replyingTo = /Replying to\s*@?([A-Za-z0-9_]{1,15})/i.exec((article.innerText ?? article.textContent ?? '').slice(0, 400))?.[1] ?? null;
       const media_type: XPost['media_type'] = videos.some(v => /tweet_video/.test(v.getAttribute('src') ?? v.poster ?? '')) ? 'gif'
         : videos.length ? 'video' : images.some(src => /pbs\.twimg\.com\/media\//.test(src)) ? 'image'
         : images.some(src => /card_img/.test(src)) ? 'card' : 'none';
@@ -595,10 +603,14 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
         quoted_text: quotedText || null,
         quoted_images: mediaOf([...(quoteBox?.querySelectorAll('img') ?? [])].map(img => img.getAttribute('src') ?? '')),
         is_ad: /(^|\n)(Ad|Promoted)(\n|$)/.test(head),
-        avatar, verified,
+        avatar, verified, video_duration: duration,
+        replied_to_handle: replyingTo,
+        // In a thread the post replied to sits just above, in the previous article.
+        replied_to_id: replyingTo && previous?.handle.toLowerCase() === replyingTo.toLowerCase() ? previous.id : null,
       };
-      const previous = out.get(id);
-      if (!previous || (post.views ?? -1) >= (previous.views ?? -1)) out.set(id, post);
+      previous = { id, handle };
+      const seen = out.get(id);
+      if (!seen || (post.views ?? -1) >= (seen.views ?? -1)) out.set(id, post);
     }
   };
   const loginWall = () => /Sign in to X|Log in to X|Something went wrong. Try reloading|Rate limit exceeded/i.test(document.body?.innerText.slice(0, 3000) ?? '');
@@ -757,4 +769,29 @@ export async function pageClickSequence(steps: Array<{ label: string; match: 'ex
   }
   if (!stopped && repeat && rounds >= max && matches(steps[0]!).length) stopped = `max ${max} rounds reached`;
   return report(rounds > 0);
+}
+
+/**
+ * Find the video to capture (the one under `ref`, else the largest visible), mute and pause it, and with `time`
+ * seek there and wait for the frame. Returns { x, y, width, height } of its box in CSS viewport pixels, plus its duration.
+ */
+export async function pageVideo(ref: string | null, time: number | null): Promise<PageResult & { rect?: { x: number; y: number; width: number; height: number }; duration?: number }> {
+  const area = (el: Element) => { const r = el.getBoundingClientRect(); return r.width * r.height; };
+  const given = ref ? document.querySelector(`[data-asterick-ref="${ref}"]`) : null;
+  const video = (given instanceof HTMLVideoElement ? given : given?.querySelector('video')) ?? [...document.querySelectorAll('video')].sort((a, b) => area(b) - area(a))[0];
+  if (!video || area(video) === 0) return { ok: false, text: 'No visible video on this page.' };
+  video.muted = true; video.pause();
+  if (time !== null) {
+    await new Promise<void>(done => { video.addEventListener('seeked', () => done(), { once: true }); setTimeout(done, 4000); video.currentTime = time; });
+    await new Promise(done => setTimeout(done, 150));
+  }
+  const before = video.getBoundingClientRect();
+  if (before.top < 0 || before.bottom > window.innerHeight) video.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+  const r = video.getBoundingClientRect();
+  return { ok: true, text: '', rect: { x: r.left, y: r.top, width: r.width, height: r.height }, duration: Number.isFinite(video.duration) ? video.duration : 0 };
+}
+
+/** Has the page rendered its first post yet? (X loads its feed after the page.) */
+export function pageHasArticle(): PageResult {
+  return { ok: document.querySelector('article') !== null, text: '' };
 }

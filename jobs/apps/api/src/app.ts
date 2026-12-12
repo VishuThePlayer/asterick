@@ -11,6 +11,7 @@ import {
 } from "@asterick/shared";
 import { detectBoard } from "@asterick/adapters";
 import { z } from "zod";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
@@ -187,6 +188,17 @@ export function createApp(services: Services) {
       await services.bridge.call("system", "reload_extension", {}, 5_000),
     ),
   );
+  /** Writes data-URL JPEGs under DATA_DIR/comma-shots/<client>/ and returns their absolute paths. */
+  const saveShots = async (client: string, images: string[]) => {
+    const dir = join(DATA_DIR, "comma-shots", client);
+    await mkdir(dir, { recursive: true });
+    const stamp = `${new Date().toISOString().replace(/[:.]/g, "-")}-${Math.random().toString(36).slice(2, 6)}`;
+    return Promise.all(images.map(async (image, index) => {
+      const path = join(dir, `${stamp}${images.length > 1 ? `-${index + 1}` : ""}.jpg`);
+      await writeFile(path, Buffer.from(image.replace(/^data:[^,]*,/, ""), "base64"));
+      return path;
+    }));
+  };
   // Comma for outside callers (Asterick, other AIs). Laptop only (blocked for phones in remote.ts).
   // Reading works on any page. Where clicking and typing are allowed is decided by the extension, from a
   // list only its side panel can change, so no API caller can widen it.
@@ -197,7 +209,10 @@ export function createApp(services: Services) {
       /** Caller name. Each name gets its own tab and its calls run one at a time, so two callers never move each other's page. */
       client?: string;
     };
-    const client = /^[a-z0-9-]{1,40}$/.test(body.client ?? "") ? body.client : "guest";
+    // Every caller names itself: unnamed callers used to share one tab and trip over each other.
+    const client = /^[a-z0-9-]{1,40}$/.test(body.client ?? "") ? (body.client as string) : null;
+    if (!client)
+      return context.json({ error: 'client is required: a short name of 1-40 lowercase letters, digits or dashes.' }, 400);
     const readOnly = [
       "read_page",
       "read_article",
@@ -208,8 +223,12 @@ export function createApp(services: Services) {
       "tabs_list",
       "navigate",
       "open_tab",
+      "switch_tab",
+      "close_tab",
       "scroll",
       "screenshot",
+      "video_frames",
+      "download",
       "wait",
       "x_read_timeline",
       "web_search",
@@ -220,15 +239,31 @@ export function createApp(services: Services) {
     const composing = ["x_compose"];
     if (!body.tool || ![...readOnly, ...acting, ...composing].includes(body.tool))
       return context.json({ error: "That tool is not available here." }, 400);
-    return context.json(
-      await services.bridge.call(
-        `caller:${client}`,
-        body.tool as never,
-        body.args ?? {},
-        // An X read may wait for its turn (one every 30 s) before it scrolls.
-        body.tool === "x_read_timeline" ? 150_000 : body.tool === "x_compose" ? 60_000 : 45_000,
-      ),
+    const args = body.args ?? {};
+    const xStatus = /^https:\/\/(www\.)?(x|twitter)\.com\/[^/?#]+\/status\//.test(String(args.url ?? ""));
+    const output = await services.bridge.call(
+      `caller:${client}`,
+      body.tool as never,
+      args,
+      // An X read may wait for its turn (one every 30 s) before it scrolls.
+      body.tool === "x_read_timeline" || (body.tool === "read_article" && xStatus) ? 150_000
+        : body.tool === "x_compose" ? 60_000
+        : body.tool === "video_frames" ? 90_000
+        : body.tool === "download" ? 60_000 : 45_000,
     );
+    // A CLI agent cannot see base64 in JSON: images become files it can open, and base64 stays out unless asked for.
+    const { image, images, ...rest } = output;
+    const extra: Record<string, unknown> = {};
+    if (image) {
+      extra.image_path = await saveShots(client, [image]).then((paths) => paths[0]);
+      if (args.inline === true) extra.image = image;
+    }
+    if (images?.length) {
+      const paths = await saveShots(client, images);
+      const times = (() => { try { return (JSON.parse(output.text) as { times?: number[] }).times ?? []; } catch { return []; } })();
+      extra.image_paths = paths.map((path, index) => ({ path, at: times[index] ?? null }));
+    }
+    return context.json({ ...rest, ...extra });
   });
   app.post("/v1/local/start", async (context) => {
     const body = z

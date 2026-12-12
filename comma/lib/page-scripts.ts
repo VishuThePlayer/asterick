@@ -391,12 +391,18 @@ export function pageFind(query: string, exact = false, role = '', scope = ''): P
   return { ok: unique.length > 0, text: unique.length ? unique.map(item => item.line).join('\n') : `Nothing matches "${query}". Try read_page or scroll.` };
 }
 
-export function pageText(): PageResult {
+export function pageText(maxChars = 9000, from = 0): PageResult {
   // An open dialog covers the page, so its text is what matters (same rule as pageReadPage).
   const dialog = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog]')]
     .filter(el => el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility !== 'hidden' && el.querySelector('input, select, textarea, button')).pop();
   const root = dialog ?? document.querySelector('main, [role=main], article, #content, .content') ?? document.body;
-  return { ok: true, text: ((root as HTMLElement).innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 9000) };
+  const all = ((root as HTMLElement).innerText ?? '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const end = Math.min(all.length, from + maxChars);
+  // Cut at a line or word end, never mid-word, and say where to continue.
+  const lineEnd = all.lastIndexOf('\n', end); const wordEnd = all.lastIndexOf(' ', end);
+  const cut = end >= all.length ? end : lineEnd > from + maxChars * 0.5 ? lineEnd : wordEnd > from ? wordEnd : end;
+  const text = all.slice(from, cut).trim();
+  return { ok: true, text: cut < all.length ? `${text}\n…(cut: ${all.length - cut} more characters; call get_page_text again with from: ${cut})` : text };
 }
 
 /**
@@ -870,4 +876,46 @@ export function pageReviveRef(ref: string): PageResult {
     if (matches.length > 1) break; // ambiguous: do not guess
   }
   return { ok: false, text: 'stale' };
+}
+
+/**
+ * The pane that scrolls under a point (CSS viewport pixels; null = the middle of the viewport): the nearest
+ * ancestor with its own scroll, else the page. text is JSON { x, y, label, top, max, page }.
+ */
+export function pageScrollerAt(x: number | null, y: number | null): PageResult {
+  const px = x ?? window.innerWidth / 2; const py = y ?? window.innerHeight / 2;
+  let el: Element | null = document.elementFromPoint(px, py);
+  const scrolls = (item: Element) => {
+    const overflow = getComputedStyle(item).overflowY;
+    return /auto|scroll|overlay/.test(overflow) && item.scrollHeight > item.clientHeight + 1;
+  };
+  while (el && el !== document.body && el !== document.documentElement && !scrolls(el)) el = el.parentElement;
+  const page = !el || el === document.body || el === document.documentElement;
+  const target = (page ? document.scrollingElement ?? document.documentElement : el) as HTMLElement;
+  const label = page ? 'the page' : (target.getAttribute('aria-label') || target.id || target.getAttribute('role') || target.tagName.toLowerCase()).slice(0, 40);
+  return { ok: true, text: JSON.stringify({ x: px, y: py, label, top: Math.round(target.scrollTop), max: Math.max(0, Math.round(target.scrollHeight - target.clientHeight)), view: window.innerHeight, page }) };
+}
+
+/** Is this (or the focused) element a message box: a chat composer or a reply, comment or post box? Search boxes are not. ok=true means it is. */
+export function pageMessageBox(ref: string | null): PageResult {
+  const start = ref ? document.querySelector(`[data-asterick-ref="${ref}"]`) : document.activeElement;
+  const el = start?.closest('[contenteditable=""], [contenteditable=true], [contenteditable=plaintext-only], textarea, [role=textbox]') ?? null;
+  if (!el) return { ok: false, text: '' };
+  const byId = (ids: string | null) => (ids ?? '').split(/\s+/).map(id => document.getElementById(id)?.textContent ?? '').join(' ');
+  const forLabel = el.id ? document.querySelector(`label[for="${el.id}"]`)?.textContent ?? '' : '';
+  const name = ['aria-label', 'aria-placeholder', 'placeholder', 'data-placeholder', 'title', 'name'].map(attribute => el.getAttribute(attribute) ?? '').join(' ') + ` ${byId(el.getAttribute('aria-labelledby'))} ${forLabel}`;
+  if (/search|find|filter/i.test(name) || el.getAttribute('role') === 'searchbox') return { ok: false, text: '' };
+  const box = /\b(message|reply|comment|post|tweet|chat|compose)\b/i.test(name) && !/(post|zip)\W?code|postal/i.test(name);
+  return { ok: box, text: name.replace(/\s+/g, ' ').trim().slice(0, 60) };
+}
+
+/** Focus a ref for typing. ok=false (text says why) when it is not something that takes text. */
+export function pageFocusRef(ref: string): PageResult {
+  const el = document.querySelector(`[data-asterick-ref="${ref}"]`) as HTMLElement | null;
+  if (!el) return { ok: false, text: `No element for ${ref}. Call read_page again.` };
+  const editable = el instanceof HTMLInputElement ? !['button', 'checkbox', 'radio', 'file', 'submit', 'image', 'range', 'color'].includes(el.type)
+    : el instanceof HTMLTextAreaElement || el.isContentEditable || el.getAttribute('role') === 'textbox' || el.getAttribute('contenteditable') !== null;
+  if (!editable) return { ok: false, text: 'not-editable' };
+  if (document.activeElement !== el && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
+  return { ok: true, text: '' };
 }

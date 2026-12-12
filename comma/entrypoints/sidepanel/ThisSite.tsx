@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { allowSite, hostOf, removeSite, type AllowedSites } from '../../lib/allowed-sites';
+import { autoDownloadHosts, setAutoDownloads } from '../../lib/downloads';
 import { noWww } from '../../lib/run-start';
+import { browser } from 'wxt/browser';
 import { Button } from './ui';
 import { ChevronRight } from 'lucide-react';
 
@@ -16,6 +18,8 @@ export function ThisSite({ url, sites, now }: { url: string; sites: AllowedSites
   useEffect(() => setAsking(false), [host]);
   const until = host && host in sites && (sites[host] === null || (sites[host] ?? 0) > now) ? sites[host] : undefined;
   const timed = typeof until === 'number';
+  const [downloads, setDownloads] = useState(false);
+  useEffect(() => { void autoDownloadHosts(browser.storage.local).then(hosts => setDownloads(hosts.includes(host))); }, [host, until]);
   const allowed = Object.entries(sites).filter(([, expiry]) => expiry === null || expiry > now);
 
   const explained = 'Applies to Asterick and other outside agents. Job runs you start work on the sites they are sent to and ask before submitting.';
@@ -40,6 +44,10 @@ export function ThisSite({ url, sites, now }: { url: string; sites: AllowedSites
           {until !== null && <Button variant="ghost" onClick={() => setAsking(true)}>Always</Button>}
           {until !== undefined && <Button variant="ghost" onClick={() => void removeSite(host)}>Remove</Button>}
         </div>)}
+      {host && until !== undefined && <label className="dim row-actions">
+        <input type="checkbox" checked={downloads} onChange={event => { setDownloads(event.target.checked); void setAutoDownloads(browser.storage.local, host, event.target.checked); }} />
+        Allow automatic downloads here (several files in a row)
+      </label>}
       <p className="dim faint">{host
         ? 'Password and card fields always stay off limits.'
         : 'Only https pages can be allowed.'}</p>

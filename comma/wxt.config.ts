@@ -6,7 +6,7 @@ export default defineConfig({
   manifest: () => ({
     name: 'Comma',
     description: "Asterick's hands in your browser: reads pages and fills forms for your agents, and asks before submitting.",
-    permissions: ['storage', 'scripting', 'tabs', 'tabGroups', 'activeTab', 'sidePanel', 'notifications', 'alarms', 'debugger'],
+    permissions: ['storage', 'scripting', 'tabs', 'tabGroups', 'activeTab', 'sidePanel', 'notifications', 'alarms', 'debugger', 'downloads', 'contentSettings'],
     // Local API and x.com (x_read_timeline reads profile pages); other sites are granted at runtime via "Allow on all sites".
     host_permissions: ['http://127.0.0.1:8787/*', 'https://x.com/*'],
     optional_host_permissions: ['<all_urls>'],
