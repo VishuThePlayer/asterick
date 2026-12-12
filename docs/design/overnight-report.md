@@ -56,7 +56,7 @@ Work in progress. This file is the log of decisions as they are made.
 | Step | Commit | What went |
 |---|---|---|
 | 3a | 5b30e09 | `formats.rs`, `remix.rs`, `engine/home.rs`, `remix_breakdown.md`, `feed_loop`, the remix task and 2 routes |
-| 3b | a943aec | Study step, reflection, `refresh_lessons`, the learner timer, 2 routes. `learn::run` stays behind Sync now |
+| 3b | a943aec | Study step, reflection, `refresh_lessons`, the learner timer, routes `/api/learning/ledger` and `/api/learning/sync/settings`. `learn::run` stays behind Sync now |
 | 3c | 6406c5f | `engine/reviewer.rs`, `store/reviewer.rs`, `autopilot/gate.rs`, `server/calibrate.rs`, `reviewer_pairs.md`, the reviewer routes, the Full gate. `interim_per_day` is the single posts pace |
 | 3d | 818f4d4 | The news ingest and drafting loops, `[engine]` with its 18 sources, `/api/engine/next`, the feed, HN and X-list fetchers, the `feed-rs` crate |
 | 3e | 8e9cc5a | `voice_check.rs`, its prompt and route, the 10-minute import loop. "Read the folder now" stays |
