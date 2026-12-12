@@ -1,0 +1,16 @@
+/* Arc's Tree View (MIT), on the page: rows of 32 px two apart, a chevron for a branch, a hairline down the side of
+   what a branch holds, and a quiet figure at the right end. */
+.tree { display: block; width: 100%; min-width: 0; color: var(--text); }
+/* Rows clip only while their height animates (Motion sets overflow). */
+.row { position: relative; display: flow-root; min-width: 0; height: 34px; }
+.item { position: relative; display: flex; width: 100%; min-width: 0; height: 32px; margin-top: 2px; align-items: center; gap: var(--s-2); padding: 0 var(--s-2); padding-left: calc(var(--s-2) + (var(--tree-depth) - 1) * 18px); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); font: var(--t-caption); text-align: left; cursor: pointer; transition: color var(--dur-exit) var(--ease-out), background-color var(--dur-exit) var(--ease-out); }
+.item[data-leaf] { cursor: default; }
+.item[aria-expanded="true"] { color: var(--text); }
+.item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.branch { position: absolute; top: -1px; bottom: -1px; left: calc(14.5px + (var(--tree-depth) - 2) * 18px); width: 1px; background: var(--line); transform-origin: top; pointer-events: none; }
+.disclosure { display: grid; width: 14px; height: 16px; flex: 0 0 14px; place-items: center; color: var(--text-3); }
+/* Its own line height: the clipped box (needed for the ellipsis) would cut descenders like g. */
+.label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meta { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .item:hover { background: var(--hover); color: var(--text); } }
+@media (prefers-reduced-motion: reduce) { .item { transition: none; } }
