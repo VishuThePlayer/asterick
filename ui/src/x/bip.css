@@ -80,8 +80,8 @@
 a.bip-thumb:hover { border-color: var(--text-3); }
 
 /* today's candidates */
-.bip-candidates > summary { padding: var(--s-1) 0; }
-.bip-candidate { display: flex; gap: var(--s-3); align-items: flex-start; padding: var(--s-2) 0; border-top: 1px solid var(--line); }
+.bip-candidate { display: flex; gap: var(--s-3); align-items: flex-start; padding: var(--s-2) 0; }
+.bip-candidate + .bip-candidate { border-top: 1px solid var(--line); }
 .bip-candidate-main { flex: 1; min-width: 0; display: grid; gap: var(--s-1); }
 
 /* projects */
