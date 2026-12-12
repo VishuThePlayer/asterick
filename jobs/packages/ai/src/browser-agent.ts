@@ -1,5 +1,5 @@
 import { formReview } from './form-review.js';
-import { normalizeReadFilter, type BrowserToolName, type CandidateProfile } from '@asterick/shared';
+import { normalizeReadFilter, REF_SOURCE, type BrowserToolName, type CandidateProfile } from '@asterick/shared';
 import type { GroqMessage } from './groq.js';
 import { runToolLoop, type LoopEvent, type LoopResult, type ToolDef, type ToolOutput } from './loop.js';
 import { modelFor } from './registry.js';
@@ -36,8 +36,10 @@ export type BrowserAgentDeps = {
   signal?: AbortSignal;
 };
 
+/** A listed element (`  k3x-12 radio "Yes"`): indent, ref, label. */
+const REF_LABEL_LINE = new RegExp(`^(\\s*)(${REF_SOURCE}) \\S+ "([^"]*)"`);
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, ...(required.length ? { required } : {}) });
-const ref = { type: 'string', description: 'Ref from read_page/find, e.g. "r42".' };
+const ref = { type: 'string', description: 'Ref from read_page/find, e.g. "k3x-42".' };
 const intent = { type: 'string', enum: ['navigate', 'fill', 'open', 'submit', 'other'], description: 'Use "submit" for anything that sends/applies/submits/confirms.' };
 
 const browserTool = (bridge: BrowserBridge, name: BrowserToolName, description: string, parameters: Record<string, unknown>, extra: Partial<ToolDef> = {}): ToolDef => ({
@@ -141,7 +143,7 @@ async function executeFormPlan(
 
 export function browserTools(deps: Pick<BrowserAgentDeps, 'bridge' | 'skills' | 'mode' | 'askUser' | 'credentials' | 'waitForHuman'> & Partial<Pick<BrowserAgentDeps, 'profile' | 'planLlm' | 'llm'>>): ToolDef[] {
   // What each ref on the page is called, taken from the page reads this run has seen. Used so an
-  // approval can name the real button ("Submit application") instead of a meaningless "r336".
+  // approval can name the real button ("Submit application") instead of a meaningless "k3x-336".
   const refLabels = new Map<string, string>();
   const bridge: typeof deps.bridge = async (tool, args) => {
     const output = await deps.bridge(tool, args);
@@ -151,7 +153,7 @@ export function browserTools(deps: Pick<BrowserAgentDeps, 'bridge' | 'skills' | 
       for (const line of output.text.split('\n')) {
         const header = /^Question: "(.*)" \(/.exec(line);
         if (header) { question = header[1]!; continue; }
-        const match = /^(\s*)(r\d+) \S+ "([^"]*)"/.exec(line);
+        const match = REF_LABEL_LINE.exec(line);
         if (!match) continue;
         refLabels.set(match[2]!, match[1] && question ? `${question} -> ${match[3]}` : match[3]!);
         if (!match[1]) question = '';
@@ -166,7 +168,7 @@ export function browserTools(deps: Pick<BrowserAgentDeps, 'bridge' | 'skills' | 
   /** "Follow <company>" comes pre-ticked on some sites and models forget it: untick it before anything is sent. */
   const unfollow = async () => {
     const page = await deps.bridge('read_page', { filter: 'form', full: true, peek: true }).catch(() => null);
-    const box = page?.text.match(/^\s*(r\d+) \S+ "Follow [^"]*" \[checked\]/m)?.[1];
+    const box = page?.text.match(new RegExp(`^\\s*(${REF_SOURCE}) \\S+ "Follow [^"]*" \\[checked\\]`, 'm'))?.[1];
     if (box) await deps.bridge('form_input', { ref: box, value: false });
   };
   const submitGate = async (args: Record<string, unknown>) => {
