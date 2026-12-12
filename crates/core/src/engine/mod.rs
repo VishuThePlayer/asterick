@@ -25,6 +25,7 @@ pub mod reviewer;
 pub mod search;
 pub mod seen;
 pub mod spelling;
+pub mod substance;
 pub mod verify;
 pub mod voice;
 pub mod voice_check;

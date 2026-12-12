@@ -292,7 +292,8 @@ pub struct RoutingConfig(HashMap<Purpose, Vec<String>>);
 
 const NEMOTRON: &str = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free";
 /// The free cloud models first, the local model last.
-const REPLY_ROUTE: [&str; 4] = [
+const REPLY_ROUTE: [&str; 5] = [
+    "gemini:gemini-3.5-flash",
     "gemini:gemini-3.5-flash-lite",
     "groq:openai/gpt-oss-120b",
     NEMOTRON,
@@ -513,6 +514,7 @@ mod tests {
         assert_eq!(
             reply,
             [
+                Provider::Gemini,
                 Provider::Gemini,
                 Provider::Groq,
                 Provider::OpenRouter,

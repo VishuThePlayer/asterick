@@ -186,8 +186,9 @@ const ROUNDS: u32 = 2;
 /// Fewer of his lines than this are too few to rewrite against.
 const MIN_VOICE_LINES: usize = 4;
 /// Checks no rewrite can pass.
-const UNFIXABLE: [&str; 5] = [
+const UNFIXABLE: [&str; 6] = [
     "in_time",
+    "judge_strength",
     "understood",
     "not_sensitive",
     "one_per_thread",
@@ -471,6 +472,28 @@ enum Judged {
     },
 }
 
+/// How strong a model on a route is: 2 for the ones that can judge a reply, 1 for the light
+/// fallbacks (Flash-Lite, Haiku, the local model). Unknown models count as strong, since only
+/// the ledger names what really answered.
+fn strength(model: &str) -> u8 {
+    let weak = model.contains("lite") || model.contains("haiku") || model.starts_with("glm");
+    if weak { 1 } else { 2 }
+}
+
+/// Why the judge that ran is too weak to trust with this writer's options, if it is: a judge
+/// must never be weaker than the writer, and a light fallback never judges.
+fn weak_judge(writer: Option<&str>, judge: Option<&str>) -> Option<String> {
+    let judge = judge?;
+    let judge_strength = strength(judge);
+    let writer_strength = writer.map_or(0, strength);
+    (judge_strength < 2 || judge_strength < writer_strength).then(|| {
+        format!(
+            "the judge fell back to {judge}, too weak to check {}; skipped rather than risk it",
+            writer.unwrap_or("the writer")
+        )
+    })
+}
+
 /// The post a round's options are judged for.
 struct Judging<'a> {
     post: &'a FreshPost,
@@ -502,6 +525,21 @@ async fn judge(
     let mut options: Vec<&reply::Suggestion> = suggestions.replies.iter().collect();
     options.sort_by_key(|option| kind_order(&option.kind));
     let his = his_voice::pick_lines(ctx.store.his_replies().await?, his_voice::SHOWN);
+    let ledger_model = |step: Option<i64>| async move {
+        match step {
+            Some(id) => ctx.store.model_on_step(id).await.ok().flatten(),
+            None => None,
+        }
+    };
+    let (writer_model, judge_model) = (
+        ledger_model(suggestions.step).await,
+        ledger_model(suggestions.judge_step).await,
+    );
+    if let Some(why) = weak_judge(writer_model.as_deref(), judge_model.as_deref()) {
+        let found = vec![Check::new("judge_strength", false, why)];
+        checks_step(&found).await;
+        return skipped(ctx, post, "", found).await.map(Judged::Done);
+    }
     let check = |text: &str, option: &reply::Suggestion| {
         let house_rules = checks::check_fixed(text)
             .and_then(|()| checks::check_names(text, &source))
@@ -1026,6 +1064,8 @@ mod tests {
         unsupported: None,
         fits: Some(true),
         noise: Some(false),
+        understood: Some(true),
+        sensible: Some(true),
         spelling: None,
         why: String::new(),
     };
@@ -1444,7 +1484,7 @@ mod tests {
     async fn a_reply_goes_out_with_plain_spaces() {
         let setup = Setup::new(answers(false, false));
         let post = fresh("Principal of the 7B crypto fund is due Dec 2, about 200 k in total");
-        let text = "Principal due dec 2\u{202F}and 200\u{202F}k is a lot";
+        let text = "Principal due dec 2\u{202F}and 200\u{202F}k is a heavy bill for a fund";
         let tick = setup
             .judge(&post, &suggestions(&post, "take", text, &[]))
             .await;
@@ -1452,7 +1492,7 @@ mod tests {
         let requests = setup.fake.requests.lock().unwrap();
         assert_eq!(
             requests[0]["text"],
-            "Principal due dec 2 and 200 k is a lot"
+            "Principal due dec 2 and 200 k is a heavy bill for a fund"
         );
     }
 
@@ -1511,6 +1551,104 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((worth.reply, worth.reason.as_str()), (true, "the 7B size"));
+    }
+
+    const KALSHI: &str =
+        "JUST IN: Southwest Airlines now has 111 planes equipped with SpaceX's Starlink";
+
+    #[tokio::test]
+    async fn a_bare_headline_with_nothing_to_add_is_not_worth_a_reply() {
+        let skip = json!({"decision": "skip", "angle": "", "reason": "a bare number in a headline, nothing to add"});
+        let setup = Setup::new(skip);
+        let post = fresh(KALSHI);
+        let tick = not_worth_it(&setup.ctx(), &post).await.unwrap();
+        assert!(
+            matches!(tick, Some(Tick::Skipped { ref why, .. }) if why.starts_with("worth")),
+            "{tick:?}"
+        );
+        let rule = include_str!("../../prompts/worth.md");
+        assert!(rule.contains("bare number or headline"));
+    }
+
+    #[tokio::test]
+    async fn the_kalshi_awe_reply_is_skipped_and_a_specific_one_goes() {
+        let post = fresh(KALSHI);
+        let setup = Setup::new(answers(false, false));
+        // His catchphrase is his own style; what fails is the empty awe.
+        for text in [
+            "111 planes is a crazy number",
+            "Wadu heck 111 planes is a crazy number",
+        ] {
+            let awe = suggestions(&post, "reaction", text, &[]);
+            let tick = setup.judge(&post, &awe).await;
+            assert!(
+                matches!(&tick, Tick::Skipped { why, .. } if why.starts_with("says_something")),
+                "{text}: {tick:?}"
+            );
+        }
+        let lost = Verdict {
+            understood: Some(false),
+            ..FITS
+        };
+        let confused = judged(
+            &post,
+            (
+                "reaction",
+                "barely an eighth of the fleet, curious how long the rest takes",
+            ),
+            &[],
+            lost,
+            Some(false),
+        );
+        let setup = Setup::new(answers(false, false));
+        assert!(
+            matches!(setup.judge(&post, &confused).await, Tick::Skipped { why, .. } if why.starts_with("judge_understood"))
+        );
+        let random = Verdict {
+            sensible: Some(false),
+            ..FITS
+        };
+        let odd = judged(
+            &post,
+            ("reaction", "Wadu heck airports are always packed"),
+            &[],
+            random,
+            Some(false),
+        );
+        let setup = Setup::new(answers(false, false));
+        assert!(
+            matches!(setup.judge(&post, &odd).await, Tick::Skipped { why, .. } if why.starts_with("judge_sensible"))
+        );
+        let good = suggestions(
+            &post,
+            "reaction",
+            "Wadu heck barely an eighth of the fleet, curious how long the rest takes",
+            &[],
+        );
+        let setup = Setup::new(answers(false, false));
+        let tick = setup.judge(&post, &good).await;
+        assert!(!matches!(tick, Tick::Skipped { .. }), "{tick:?}");
+    }
+
+    #[test]
+    fn a_light_fallback_never_judges_and_never_judges_a_stronger_writer() {
+        assert!(weak_judge(Some("gemini:gemini-3.5-flash"), Some("relay:claude:haiku")).is_some());
+        assert!(
+            weak_judge(
+                Some("gemini:gemini-3.1-flash-lite"),
+                Some("relay:claude:haiku")
+            )
+            .is_some()
+        );
+        assert!(
+            weak_judge(
+                Some("gemini:gemini-3.5-flash"),
+                Some("groq:openai/gpt-oss-120b")
+            )
+            .is_none()
+        );
+        assert!(weak_judge(Some("gemini:gemini-3.5-flash"), Some("relay:claude:sonnet")).is_none());
+        assert!(weak_judge(Some("gemini:gemini-3.5-flash"), None).is_none());
     }
 
     #[tokio::test]
