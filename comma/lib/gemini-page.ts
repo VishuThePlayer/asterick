@@ -126,9 +126,10 @@ export function geminiRead(): { text: string; images: string[] } {
 }
 
 /** Fetches pictures with the page's own session (blob: and googleusercontent addresses) as data URLs. */
-export async function geminiFetchImages(srcs: string[]): Promise<{ images: string[]; failed: number }> {
+export async function geminiFetchImages(srcs: string[]): Promise<{ images: string[]; failed: number; sizes: Array<[number, number]> }> {
   const toData = (blob: Blob) => new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('read failed')); reader.readAsDataURL(blob); });
   const images: string[] = [];
+  const sizes: Array<[number, number]> = [];
   let failed = 0;
   for (const src of srcs) {
     // Gemini shows a small copy; the same address with =s0 is the original size.
@@ -140,15 +141,18 @@ export async function geminiFetchImages(srcs: string[]): Promise<{ images: strin
         if (!response.ok) continue;
         const blob = await response.blob();
         if (!blob.type.startsWith('image/') || blob.size < 1_000) continue;
-        images.push(await toData(blob)); got = true; break;
+        images.push(await toData(blob));
+        // The real width and height of the picture read (0 when the page cannot decode it).
+        sizes.push(await createImageBitmap(blob).then(bitmap => { const size: [number, number] = [bitmap.width, bitmap.height]; bitmap.close(); return size; }).catch(() => [0, 0] as [number, number]));
+        got = true; break;
       } catch { /* try the next address */ }
     }
     if (!got) failed += 1;
   }
-  return { images, failed };
+  return { images, failed, sizes };
 }
 
-type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat'; name?: string } | { op: 'point'; kind: 'composer' | 'send' | 'new-chat' | 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'escape' };
+type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option'; name?: string } | { op: 'point'; kind: 'composer' | 'send' | 'new-chat' | 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'thinking' | 'thinking-option'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' };
 export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[] };
 
 /** One small action on the page. `click` presses from script; `point` says where a real click would land. */
@@ -173,7 +177,9 @@ export function geminiAct(action: Op): GeminiActResult {
    * ("Deeper analysis"), a second line ("4 Neon": version and model name; or a description for Auto) and maybe a badge
    * ("New") or a lock. The bare model name is the second line without its version number.
    */
-  const models = () => all('gem-menu [role="menuitemradio"], [role="menu"] [role="menuitemradio"]').map(el => {
+  const levelName = (el: Element) => { const leaf = [...el.querySelectorAll('*')].filter(child => !child.children.length && !/^(mat-icon|svg)$/i.test(child.tagName)).map(child => norm(child.textContent)).find(Boolean); return leaf ?? label(el); };
+  const isLevel = (el: Element) => /^(low|medium|high)$/i.test(levelName(el));
+  const models = () => all('gem-menu [role="menuitemradio"], [role="menu"] [role="menuitemradio"]').filter(el => !isLevel(el)).map(el => {
     const leaves = [...el.querySelectorAll('*')].filter(child => !child.children.length);
     const icon = (child: Element) => /^(mat-icon|svg)$/i.test(child.tagName) || /icon|symbol/i.test(child.className?.toString?.() ?? '');
     const lines = leaves.filter(child => !icon(child)).map(child => norm(child.textContent)).filter(Boolean);
@@ -182,6 +188,10 @@ export function geminiAct(action: Op): GeminiActResult {
     const locked = leaves.some(child => icon(child) && /^lock/i.test(`${norm(child.textContent)} ${child.getAttribute('data-mat-icon-name') ?? ''}`.trim()));
     return { el, title, subtitle, name, locked };
   });
+  /** The "Thinking level" entry at the bottom of the model picker (it exists for some models only). */
+  const thinkingTrigger = () => first(all('gem-menu [role="menuitem"], gem-menu gem-menu-item, [role="menu"] [role="menuitem"], gem-menu-item'), el => /^thinking level/i.test(label(el)));
+  /** The levels of its submenu, with the one that is ticked. */
+  const levels = () => all('[role="menuitemradio"], [role="menuitem"], [role="option"], gem-menu-item').filter(isLevel).filter((el, _, list) => !list.some(other => other !== el && el.contains(other))).map(el => ({ el, name: levelName(el), checked: el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true' || !!el.querySelector('[class*="check"], [data-mat-icon-name="check"]') || [...el.querySelectorAll('mat-icon, .mat-icon')].some(icon => /^check/i.test(norm(icon.textContent))) }));
   const pickerButton = () => first(all('button'), el => /mode picker|model picker|choose.*model|select.*model|switch model/i.test(el.getAttribute('aria-label') ?? '') || el.getAttribute('data-test-id') === 'bard-mode-menu-button');
   const upload = () => first(all('button'), el => /upload|add files?|open upload/i.test(el.getAttribute('aria-label') ?? ''));
   const dialog = () => all('[role="dialog"], mat-dialog-container').find(el => /delete chat/i.test(el.textContent ?? '')) ?? null;
@@ -205,6 +215,8 @@ export function geminiAct(action: Op): GeminiActResult {
       case 'upload-menu': return upload();
       case 'upload-item': return first(menuItems(), el => /upload (files?|from computer)|^files?$/i.test(label(el)));
       case 'picker': return pickerButton();
+      case 'thinking': return thinkingTrigger();
+      case 'thinking-option': return levels().find(l => l.name.toLowerCase() === (name ?? '').toLowerCase())?.el ?? null;
       case 'option': return models().find(m => !m.locked && [m.name, m.title, m.subtitle].some(text => text.toLowerCase() === (name ?? '').toLowerCase()))?.el ?? null;
       case 'more': return moreFor(chatId);
       case 'menu-delete': return first(menuItems(), el => /^delete$/i.test(label(el)));
@@ -254,6 +266,8 @@ export function geminiAct(action: Op): GeminiActResult {
       const text = button ? named(button) : '';
       return { ok: !!button, text: /currently (.+)$/i.exec(text)?.[1]?.trim() ?? text };
     }
+    case 'thinking-names': { const found = levels(); return { ok: found.length > 0, text: found.map(l => l.name).join(', '), names: found.map(l => l.name) }; }
+    case 'thinking-current': { const found = levels(); return { ok: found.length > 0, text: found.find(l => l.checked)?.name ?? '', names: found.map(l => l.name) }; }
     case 'chat-menu': return { ok: !!moreFor(action.chatId), text: moreFor(action.chatId)?.getAttribute('aria-label') ?? '' };
     case 'chat-listed': return { ok: !!chatLink(action.chatId), text: '' };
     case 'escape': { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); return { ok: true, text: '' }; }

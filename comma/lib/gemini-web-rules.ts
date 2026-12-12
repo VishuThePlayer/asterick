@@ -9,7 +9,14 @@ export const MAX_POOL = 2;
 export const MAX_WAITING = 2;
 
 export type GeminiMode = 'text' | 'image';
-export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number };
+/** The thinking levels asked for (ours; Comma maps them to the page's own labels). */
+export type Thinking = 'low' | 'medium' | 'high';
+export const THINKING_LEVELS: readonly Thinking[] = ['low', 'medium', 'high'];
+/** The picture shapes accepted, written the way a person would ask for them. */
+export const ASPECT_RATIOS: readonly string[] = ['16:9', '1:1', '4:5', '3:2', '2:3'];
+/** The model used when a request names none: never "whatever the tab had last". */
+export const DEFAULT_MODEL = 'Auto';
+export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string };
 export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed';
 
 export class GeminiError extends Error {
@@ -28,7 +35,12 @@ export function parseGeminiArgs(raw: Record<string, unknown>): GeminiArgs | stri
   if (images.length > 6) return 'at most 6 images.';
   const user = typeof raw.user === 'number' && Number.isInteger(raw.user) && raw.user >= 0 && raw.user < 10 ? raw.user : 1;
   const pool = typeof raw.pool === 'number' ? Math.min(MAX_POOL, Math.max(1, Math.floor(raw.pool))) : DEFAULT_POOL;
-  return { prompt, model: typeof raw.model === 'string' ? raw.model.trim() : '', images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool };
+  const rawThinking = raw.thinking === undefined || raw.thinking === '' ? '' : raw.thinking;
+  if (rawThinking !== '' && !THINKING_LEVELS.includes(rawThinking as Thinking)) return 'thinking must be "low", "medium" or "high".';
+  const rawAspect = raw.aspect_ratio === undefined || raw.aspect_ratio === '' ? '' : raw.aspect_ratio;
+  if (rawAspect !== '' && !ASPECT_RATIOS.includes(rawAspect as string)) return `aspect_ratio must be one of ${ASPECT_RATIOS.join(', ')}.`;
+  const model = typeof raw.model === 'string' ? raw.model.trim() : '';
+  return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool };
 }
 
 /** The id in /u/1/app/<id> (or /app/<id>); '' for the empty new-chat page. */
@@ -63,13 +75,21 @@ export function matchModel(names: string[], wanted: string): string | null {
   return null;
 }
 
+/** The picker's thinking level for a requested one: exact (ignoring case) among the labels the page shows. */
+export function matchThinking(labels: string[], wanted: string): string | null {
+  const want = wanted.trim().toLowerCase();
+  if (!want) return null;
+  return labels.find(label => label.trim().toLowerCase() === want) ?? null;
+}
+
 export const modelMissing = (wanted: string, names: string[]) => new GeminiError('model_not_found', `Gemini has no model "${wanted}" in its picker. Available: ${names.length ? names.join(', ') : '(none could be read)'}.`);
 
 /** A prompt that makes Gemini draw (or edit) rather than describe. Left alone when it already asks for a picture. */
-export function imagePrompt(prompt: string, editing: boolean): string {
-  if (/\b(image|picture|photo|draw|illustration|render|edit)\b/i.test(prompt)) return prompt;
-  return `${editing ? 'Edit the attached image:' : 'Create an image:'} ${prompt}`;
+export function imagePrompt(prompt: string, editing: boolean, aspect = ''): string {
+  const base = /\b(image|picture|photo|draw|illustration|render|edit)\b/i.test(prompt) ? prompt : `${editing ? 'Edit the attached image:' : 'Create an image:'} ${prompt}`;
+  return aspect && !/aspect ratio/i.test(base) ? `${base}\n\nAspect ratio ${aspect}${ASPECT_WORDS[aspect] ? ` (${ASPECT_WORDS[aspect]})` : ''}.` : base;
 }
+const ASPECT_WORDS: Record<string, string> = { '16:9': 'landscape', '3:2': 'landscape', '1:1': 'square', '4:5': 'portrait', '2:3': 'portrait' };
 
 /** At most `limit` slots run at once; the rest wait in order. A slot is a small number, so each keeps its own tab. */
 export class SlotPool {

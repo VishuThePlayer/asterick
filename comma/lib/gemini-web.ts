@@ -5,7 +5,7 @@ import { prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } 
 import { raise } from './requests';
 import { serial } from './serial';
 import { geminiAct, geminiFetchImages, geminiRead, geminiWatch, type GeminiActResult, type GeminiSample } from './gemini-page';
-import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, DEFAULT_POOL, MAX_POOL, MAX_WAITING, type GeminiArgs, type PauseState } from './gemini-web-rules';
+import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, matchThinking, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, DEFAULT_POOL, MAX_POOL, MAX_WAITING, type GeminiArgs, type PauseState } from './gemini-web-rules';
 
 /**
  * The gemini_web and gemini_models tools: Gemini's web chat in the user's own signed-in browser. Up to `pool` requests
@@ -148,6 +148,34 @@ async function chooseModel(tabId: number, wanted: string, log: string[]): Promis
   await sleep(400);
   modelCache.current = (await act(tabId, { op: 'picker-current' })).text || current;
   return match;
+}
+
+/**
+ * Sets the thinking level in the model picker's "Thinking level" submenu. It only reads first and clicks when the level
+ * differs. A level is a wish, not a gate: when the control is missing (Auto has none), locked, or has no such level,
+ * nothing fails; the answer just says `thinking_set: false`.
+ */
+async function chooseThinking(tabId: number, wanted: string, log: string[]): Promise<boolean> {
+  if (!wanted) return false;
+  try {
+    const opened = await press(tabId, 'picker', undefined, async () => (await act(tabId, { op: 'picker-names' })).ok, log);
+    if (!opened || !(await act(tabId, { op: 'point', kind: 'thinking' })).ok) { log.push('thinking:absent'); await closePicker(tabId); return false; }
+    const shown = await press(tabId, 'thinking', undefined, async () => (await act(tabId, { op: 'thinking-names' })).ok, log);
+    const read = shown ? await act(tabId, { op: 'thinking-current' }) : null;
+    const match = read ? matchThinking(read.names ?? [], wanted) : null;
+    if (!read || !match) { log.push('thinking:absent'); await closePicker(tabId); return false; }
+    if (read.text.toLowerCase() === match.toLowerCase()) { log.push('thinking:same'); await closePicker(tabId); return true; }
+    const ok = await press(tabId, 'thinking-option', match, async () => !(await act(tabId, { op: 'thinking-names' })).ok || (await act(tabId, { op: 'thinking-current' })).text.toLowerCase() === match.toLowerCase(), log);
+    await sleep(300);
+    await closePicker(tabId);
+    log.push(ok ? 'thinking:set' : 'thinking:failed');
+    return ok;
+  } catch (error) {
+    if (error instanceof GeminiError) throw error;
+    log.push('thinking:error');
+    await closePicker(tabId).catch(() => undefined);
+    return false;
+  }
 }
 
 // ---- attachments ----
@@ -352,9 +380,10 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
   let deleted = false;
   let skipDelete = false;
   try {
-    const model = args.model ? await chooseModel(tabId, args.model, log) : '';
+    const model = await chooseModel(tabId, args.model, log);
+    const thinkingSet = await chooseThinking(tabId, args.thinking, log);
     if (args.images.length) await attachFiles(tabId, args.images, log);
-    const prompt = args.mode === 'image' ? imagePrompt(args.prompt, args.images.length > 0) : args.prompt;
+    const prompt = args.mode === 'image' ? imagePrompt(args.prompt, args.images.length > 0, args.aspect) : args.prompt;
     await typePrompt(tabId, prompt, log);
     await sendPrompt(tabId, fresh.responses, log);
     const ids = await until(() => sample(tabId), value => value.chatId !== '', 8_000, 300);
@@ -369,17 +398,19 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
     if (refusal && answer.images.length === 0) throw refusal;
     let images: string[] = [];
     let imageFailures = 0;
+    let sizes: Array<[number, number]> = [];
     if (answer.images.length) {
       const [fetched] = await browser.scripting.executeScript({ target: { tabId }, func: geminiFetchImages, args: [answer.images] });
-      const got = fetched?.result as { images: string[]; failed: number } | undefined;
+      const got = fetched?.result as { images: string[]; failed: number; sizes?: Array<[number, number]> } | undefined;
       images = got?.images ?? [];
+      sizes = got?.sizes ?? [];
       imageFailures = got?.failed ?? answer.images.length;
     }
     if (args.mode === 'image' && images.length === 0) throw new GeminiError(imageFailures ? 'failed' : 'refused', imageFailures ? 'Gemini made a picture but it could not be read from the page.' : `Gemini made no picture: ${answer.text.slice(0, 200)}`);
     if (chat && !args.keepChat) deleted = await deleteChat(tabId, chat, log);
     chat = null;
-    const shown = args.model ? model : (await act(tabId, { op: 'picker-current' }).catch(() => ({ text: '' }))).text;
-    return { ok: true, text: JSON.stringify({ text: answer.text, model: shown || modelCache.current, chat_deleted: deleted, kept_chat_id: args.keepChat ? ids.chatId : '', image_failures: imageFailures, page_loads: log.filter(item => item.startsWith('load:')).length, paths: log }), ...(images.length ? { images } : {}) };
+    const shown = model;
+    return { ok: true, text: JSON.stringify({ text: answer.text, model: shown || modelCache.current, thinking: thinkingSet ? args.thinking : '', thinking_set: thinkingSet, ...(images.length ? { sizes } : {}), chat_deleted: deleted, kept_chat_id: args.keepChat ? ids.chatId : '', image_failures: imageFailures, page_loads: log.filter(item => item.startsWith('load:')).length, paths: log }), ...(images.length ? { images } : {}) };
   } catch (error) {
     // On a CAPTCHA nothing more is touched: no chat is opened to be deleted.
     if (error instanceof GeminiError && (error.code === 'captcha' || error.code === 'captcha_paused')) skipDelete = true;

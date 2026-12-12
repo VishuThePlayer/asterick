@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { Services } from '../src/services.js';
 import type { ExtensionBridge } from '../src/bridge.js';
-import { capsFromEnv, GeminiStatus, geminiDefaults, RequestCaps } from '../src/gemini-web.js';
+import { capsFromEnv, GeminiStatus, geminiDefaults, isNotAttempted, RequestCaps } from '../src/gemini-web.js';
 import { CredentialVault } from '../src/vault.js';
 import { JsonStore } from '../src/store.js';
 import { SettingsStore } from '../src/settings.js';
@@ -23,12 +23,31 @@ describe('gemini web pacing', () => {
     const caps = new RequestCaps(20, 40, () => now);
     for (let i = 0; i < 20; i++) expect(caps.take('relay')).toBeNull();
     expect(caps.take('relay')).toBe('hourly_cap');
-    expect(caps.take('asterick')).toBeNull(); // another client has its own count
     now += 3_600_000;
     for (let i = 0; i < 20; i++) expect(caps.take('relay')).toBeNull();
     expect(caps.take('relay')).toBe('daily_cap');
     now += 86_400_000;
     expect(caps.take('relay')).toBeNull();
+  });
+
+  it('shares one count between clients, so two clients cannot reach 80 a day', () => {
+    const caps = new RequestCaps(100, 40, () => 0);
+    for (let i = 0; i < 20; i++) expect(caps.take('asterick')).toBeNull();
+    for (let i = 0; i < 20; i++) expect(caps.take('relay')).toBeNull();
+    expect(caps.take('asterick')).toBe('daily_cap');
+    expect(caps.take('relay')).toBe('daily_cap');
+    expect(caps.usage('relay')).toEqual(caps.usage('asterick'));
+    expect(caps.usage('relay').day).toBe(40);
+  });
+
+  it('names a default model for every request', () => {
+    expect(geminiDefaults({}).model).toBe('Auto');
+    expect(geminiDefaults({ ASTERICK_GEMINI_WEB_MODEL: 'Neon' }).model).toBe('Neon');
+  });
+
+  it('counts busy replies as not attempted', () => {
+    expect(isNotAttempted({ ok: false, error: { code: 'busy', message: '' } })).toBe(true);
+    expect(isNotAttempted({ ok: false, error: { code: 'timeout', message: '' } })).toBe(false);
   });
 
   it('gives back a request that never reached Gemini', () => {

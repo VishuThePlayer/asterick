@@ -10,6 +10,7 @@ import { readEnv } from "./env.js";
 export const GEMINI_CLIENTS: ReadonlySet<string> = new Set(["asterick", "asterick-auto", "relay"]);
 export const GEMINI_TIMEOUT_MS = 240_000;
 export const GEMINI_DEFAULT_POOL = 2;
+export const GEMINI_DEFAULT_MODEL = "Auto";
 export const GEMINI_HOURLY_CAP = 20;
 export const GEMINI_DAILY_CAP = 40;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -24,40 +25,44 @@ const stamp = () => `${new Date().toISOString().replace(/[:.]/g, "-")}-${Math.ra
 export function geminiDefaults(env: Record<string, string | undefined> = process.env) {
   const user = Number(readEnv("GEMINI_WEB_USER", env) ?? 1);
   const pool = Number(readEnv("GEMINI_WEB_POOL", env) ?? GEMINI_DEFAULT_POOL);
+  const model = (readEnv("GEMINI_WEB_MODEL", env) ?? "").trim();
   return {
+    // The model every request runs on when the caller names none (never "whatever the tab had last").
+    model: model || GEMINI_DEFAULT_MODEL,
     user: Number.isInteger(user) && user >= 0 && user < 10 ? user : 1,
     pool: Number.isFinite(pool) ? Math.min(2, Math.max(1, Math.floor(pool))) : GEMINI_DEFAULT_POOL,
   };
 }
 
 /**
- * Web requests per UTC hour and day, per client, so Google sees a person's pace. A request is counted when it starts
- * (`take`) and given back (`refund`) when it never reached Gemini (paused for a CAPTCHA, or backing off).
+ * Web requests per UTC hour and day, ONE count for every client (Asterick and Relay share the same Google
+ * account, so Google sees one pace). A request is counted when it starts (`take`) and given back (`refund`) when
+ * it never reached Gemini (paused for a CAPTCHA, busy, or backing off). The `client` argument is kept for the
+ * callers' sake and ignored.
  */
 export class RequestCaps {
-  private seen = new Map<string, number[]>();
+  private seen: number[] = [];
   constructor(
     readonly hourly = GEMINI_HOURLY_CAP,
     readonly daily = GEMINI_DAILY_CAP,
     private readonly now: () => number = Date.now,
   ) {}
-  private today(client: string): number[] {
+  private today(): number[] {
     const day = Math.floor(this.now() / 86_400_000);
-    const list = (this.seen.get(client) ?? []).filter((at) => Math.floor(at / 86_400_000) === day);
-    this.seen.set(client, list);
-    return list;
+    this.seen = this.seen.filter((at) => Math.floor(at / 86_400_000) === day);
+    return this.seen;
   }
-  take(client: string): "hourly_cap" | "daily_cap" | null {
-    const list = this.today(client);
+  take(_client?: string): "hourly_cap" | "daily_cap" | null {
+    const list = this.today();
     if (list.length >= this.daily) return "daily_cap";
     const hour = Math.floor(this.now() / 3_600_000);
     if (list.filter((at) => Math.floor(at / 3_600_000) === hour).length >= this.hourly) return "hourly_cap";
     list.push(this.now());
     return null;
   }
-  refund(client: string) { this.today(client).pop(); }
-  usage(client: string) {
-    const list = this.today(client);
+  refund(_client?: string) { this.today().pop(); }
+  usage(_client?: string) {
+    const list = this.today();
     const hour = Math.floor(this.now() / 3_600_000);
     return { hour: list.filter((at) => Math.floor(at / 3_600_000) === hour).length, day: list.length, hourly_cap: this.hourly, daily_cap: this.daily };
   }
@@ -79,7 +84,7 @@ export const capReply = (code: "hourly_cap" | "daily_cap", caps: RequestCaps): G
 
 const PAUSE_CODES = new Set(["captcha", "captcha_paused"]);
 /** Whether a reply means the request never really reached Gemini (so it does not count against the caps). */
-export const isNotAttempted = (reply: GeminiToolReply) => !reply.ok && (PAUSE_CODES.has(reply.error?.code ?? "") || reply.error?.code === "backoff");
+export const isNotAttempted = (reply: GeminiToolReply) => !reply.ok && (PAUSE_CODES.has(reply.error?.code ?? "") || reply.error?.code === "backoff" || reply.error?.code === "busy");
 
 /** What the bridge last learned about a CAPTCHA pause: shown by GET /v1/comma/gemini-status so Asterick can put up a banner. */
 export class GeminiStatus {

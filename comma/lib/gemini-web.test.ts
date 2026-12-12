@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
 import { geminiAct, geminiFetchImages, geminiRead, geminiSample, geminiWatch } from './gemini-page';
-import { Backoff, backsOff, CaptchaPause, chatIdOf, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, type PauseState } from './gemini-web-rules';
+import { Backoff, backsOff, CaptchaPause, chatIdOf, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, type PauseState } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
 import quota from './fixtures/gemini-quota.html?raw';
@@ -10,6 +10,7 @@ import image from './fixtures/gemini-image.html?raw';
 import captcha from './fixtures/gemini-captcha.html?raw';
 import menu from './fixtures/gemini-menu.html?raw';
 import picker from './fixtures/gemini-picker.html?raw';
+import thinkingMenu from './fixtures/gemini-thinking.html?raw';
 
 const globals = globalThis as Record<string, unknown>;
 function load(html: string, path = '/u/1/app') {
@@ -281,5 +282,47 @@ describe('new chat inside the open tab', () => {
   it('reports a page with no New chat so the caller can navigate as a last resort', () => {
     load(done);
     expect(geminiAct({ op: 'click', kind: 'new-chat' }).ok).toBe(false);
+  });
+});
+
+describe('thinking level and picture options', () => {
+  it('reads the levels and the ticked one, and keeps them out of the model list', () => {
+    load(thinkingMenu);
+    expect(geminiAct({ op: 'point', kind: 'thinking' }).ok).toBe(true);
+    const read = geminiAct({ op: 'thinking-current' });
+    expect(read).toMatchObject({ ok: true, text: 'Low', names: ['Low', 'Medium', 'High'] });
+    expect(geminiAct({ op: 'picker-names' }).names).toEqual(['Auto', 'Hydrogen', 'Neon']);
+  });
+  it('points at one level by label, and not at a level that does not exist', () => {
+    load(thinkingMenu);
+    expect(geminiAct({ op: 'point', kind: 'thinking-option', name: 'High' }).ok).toBe(true);
+    expect(geminiAct({ op: 'point', kind: 'thinking-option', name: 'Extreme' }).ok).toBe(false);
+  });
+  it('finds no control on a page without one (so the request still runs, thinking_set false)', () => {
+    load(picker.replace(/<gem-menu-item role="menuitem">.*?<\/gem-menu-item>/s, ''));
+    expect(geminiAct({ op: 'point', kind: 'thinking' }).ok).toBe(false);
+    expect(geminiAct({ op: 'thinking-names' }).ok).toBe(false);
+    expect(geminiAct({ op: 'thinking-current' }).ok).toBe(false);
+  });
+  it('matches a wanted level to the page label, ignoring case', () => {
+    expect(matchThinking(['Low', 'Medium', 'High'], 'high')).toBe('High');
+    expect(matchThinking(['Low', 'Medium'], 'high')).toBeNull();
+    expect(matchThinking(['Low'], '')).toBeNull();
+  });
+  it('reads thinking and aspect_ratio, and a bad value is bad_args', () => {
+    expect(parseGeminiArgs({ prompt: 'hi', thinking: 'high', aspect_ratio: '16:9' })).toMatchObject({ thinking: 'high', aspect: '16:9' });
+    expect(parseGeminiArgs({ prompt: 'hi' })).toMatchObject({ thinking: '', aspect: '' });
+    expect(parseGeminiArgs({ prompt: 'hi', thinking: 'extreme' })).toMatch(/thinking/);
+    expect(parseGeminiArgs({ prompt: 'hi', aspect_ratio: '7:3' })).toMatch(/aspect_ratio/);
+  });
+  it('always names a model: the default when the request names none', () => {
+    expect(parseGeminiArgs({ prompt: 'hi' })).toMatchObject({ model: 'Auto' });
+    expect(parseGeminiArgs({ prompt: 'hi', model: ' Neon ' })).toMatchObject({ model: 'Neon' });
+  });
+  it('adds the aspect ratio line once', () => {
+    const once = imagePrompt('a fox', false, '16:9');
+    expect(once).toBe('Create an image: a fox\n\nAspect ratio 16:9 (landscape).');
+    expect(imagePrompt(once, false, '16:9')).toBe(once);
+    expect(imagePrompt('a fox', false)).toBe('Create an image: a fox');
   });
 });
