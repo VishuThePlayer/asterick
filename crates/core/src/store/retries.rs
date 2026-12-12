@@ -481,16 +481,32 @@ impl Store {
         .await
     }
 
-    /// Whether any post about his work has ever been posted: the account is introduced.
+    /// Whether the account is introduced: a post about his work has been posted, or the account
+    /// already has a history (`ESTABLISHED` posts of his own in the database), so an intro
+    /// would be wrong whatever this program has posted.
     pub async fn account_introduced(&self) -> Result<bool, StoreError> {
         self.call(|conn| {
-            Ok(conn.query_row(
+            let posted: bool = conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM made_stories m
                                 JOIN drafts d ON d.story_id = m.story_id AND d.status = 'posted'
                                 WHERE m.project IS NOT NULL)",
                 [],
                 |row| row.get(0),
-            )?)
+            )?;
+            if posted {
+                return Ok(true);
+            }
+            // His own handle is the one whose posts carry follower counts.
+            let own: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM posts
+                 WHERE is_repost = 0 AND handle = (
+                     SELECT p.handle FROM metric_snapshots m JOIN posts p ON p.id = m.post_id
+                     WHERE m.followers_at IS NOT NULL
+                     GROUP BY p.handle ORDER BY COUNT(*) DESC LIMIT 1)",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(own >= ESTABLISHED)
         })
         .await
     }
@@ -517,6 +533,9 @@ impl Store {
     }
 }
 
+/// Posts of his own after which the account is no longer new.
+const ESTABLISHED: i64 = 10;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,5 +550,32 @@ mod tests {
         let long = "word ".repeat(100);
         assert!(clean_reason(&long).is_err() || rule_line(&long).chars().count() <= RULE_CHARS);
         assert!(rule_line(&"x".repeat(300)).chars().count() <= RULE_CHARS);
+    }
+
+    #[tokio::test]
+    async fn an_account_with_a_history_is_already_introduced() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!store.account_introduced().await.unwrap());
+        store
+            .call(|conn| {
+                for n in 0..142 {
+                    conn.execute(
+                        "INSERT INTO posts (id, handle, created_at, created_precision, text,
+                             has_link, is_reply, is_repost, first_seen_at)
+                         VALUES (?1, 'me', '2026-01-01T00:00:00Z', 'exact', ?1, 0, 0, 0,
+                             '2026-01-01T00:00:00Z')",
+                        [format!("p{n}")],
+                    )?;
+                }
+                conn.execute(
+                    "INSERT INTO metric_snapshots (post_id, captured_at, followers_at)
+                     VALUES ('p0', '2026-01-02T00:00:00Z', 500)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(store.account_introduced().await.unwrap());
     }
 }
