@@ -3,18 +3,20 @@ import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 
 import { api, type AutomationItem, type AutopilotRow, type AutopilotStatus, type XAuthor } from "../../api";
-import { ago } from "../../format";
+import { Timeline, type TimelineEvent, type TimelineTally } from "../../kit/arc/Timeline";
 import { Button, buttonClass } from "../../ui/Button";
-import { EmptyState } from "../../ui/EmptyState";
 import { SegmentedControl } from "../../ui/SegmentedControl";
-import { SkeletonList } from "../../ui/Skeleton";
-import { StatusChip, type Status } from "../../ui/Status";
-import { useAutopilot, useMe } from "../hooks";
+import { Skeleton } from "../../ui/Skeleton";
+import { StatusDot, type Status } from "../../ui/Status";
+import { useAutopilot, useMe, useNow } from "../hooks";
 import { StepTimeline } from "../StepTimeline";
 import { asQuoted, draftPost, XPostCard } from "../XPostCard";
 import { ScheduledActions } from "./Scheduled";
 
-/** A state is a shape and a word. Only a failure and a draft that waits for him are coloured. */
+/**
+ * A state is a shape on the line and, when it is not the usual one, a word. "Posted" is the usual one: it is a grey
+ * tick and no word. Only a failure and a draft that waits for him are coloured.
+ */
 const STATUS: Record<AutopilotStatus, { label: string; mark: Status; title: string }> = {
   scheduling: { label: "Putting on X", mark: "running", title: "Comma is setting it up on X" },
   scheduled: { label: "Scheduled", mark: "queued", title: "X holds it and will publish it at its time" },
@@ -52,24 +54,33 @@ const hasCheck = (row: AutopilotRow, name: string) => row.checks.some((check) =>
 const isDry = (row: AutopilotRow) => hasCheck(row, "dry_run");
 const waitsForHim = (row: AutopilotRow) => row.status === "skipped" && hasCheck(row, "approval");
 const groupOf = (row: AutopilotRow): Exclude<Filter, "all"> => (isDry(row) ? "dry" : GROUP[row.status]);
+/** The figures beside a day, in this order. */
+const TALLY: [Filter, string][] = [["sent", "sent"], ["skipped", "skipped"], ["look", "failed"], ["dry", "dry run"]];
 
 function useFeed() {
   return useQuery({ queryKey: ["autopilot-feed"], queryFn: api.autopilotFeed, refetchInterval: 30_000 });
 }
 
-/** Everything that was sent, scheduled, skipped or only rehearsed, newest first; a row opens its posts and the work under them. */
+/** Everything that was sent, scheduled, skipped or only rehearsed, by day, newest first; a row opens its posts and the work under them. */
 export function Log() {
   const feed = useFeed();
   const me = useMe();
+  const now = useNow(60_000);
   const scheduledUrl = useAutopilot().data?.x_scheduled_url ?? "https://x.com/compose/post/unsent/scheduled";
   const [filter, setFilter] = useState<Filter>("all");
   const [all, setAll] = useState(false);
   const items = feed.data ?? [];
-  const of = (group: Filter) => (group === "all" ? items : items.filter((item) => groupOf(item.row) === group));
-  const today = new Date().toDateString();
-  const todays = (group: Filter) => of(group).filter((item) => new Date(item.row.acted_at).toDateString() === today).length;
-  const matching = of(filter);
+  const matching = filter === "all" ? items : items.filter((item) => groupOf(item.row) === filter);
   const shown = all ? matching : matching.slice(0, FIRST_ROWS);
+  const groups = new Map(matching.map((item) => [String(item.row.id), groupOf(item.row)]));
+  /** What a day came to, from all of its rows that match the filter, not only the ones shown yet. */
+  const tally = (ids: string[]): TimelineTally[] => {
+    const first = ids[0] ? matching.find((item) => String(item.row.id) === ids[0]) : undefined;
+    const day = first ? new Date(first.row.acted_at).toDateString() : "";
+    const ofDay = matching.filter((item) => new Date(item.row.acted_at).toDateString() === day);
+    const count = (group: Filter) => ofDay.filter((item) => groups.get(String(item.row.id)) === group).length;
+    return TALLY.map(([group, label]) => ({ key: group, value: count(group), label }));
+  };
 
   return (
     <>
@@ -79,30 +90,38 @@ export function Log() {
           value={filter}
           onChange={setFilter}
           options={[
-            { value: "all", label: "All", count: todays("all") },
-            { value: "sent", label: "Sent", count: todays("sent") },
-            { value: "skipped", label: "Skipped", count: todays("skipped") },
-            { value: "look", label: "Failed", count: todays("look") },
-            { value: "dry", label: "Dry run", count: todays("dry") },
+            { value: "all", label: "All" },
+            { value: "sent", label: "Sent" },
+            { value: "skipped", label: "Skipped" },
+            { value: "look", label: "Failed" },
+            { value: "dry", label: "Dry run" },
           ]}
         />
-        <span className="x-sub-note">the counts are today's</span>
       </div>
-      {feed.error && (
-        <EmptyState title="The log could not load" action={<Button onClick={() => void feed.refetch()}>Try again</Button>}>
-          {feed.error.message}
-        </EmptyState>
+      {feed.error && !feed.data && (
+        <p className="error x-error-line">
+          The log could not load: {feed.error.message}
+          <Button size="sm" onClick={() => void feed.refetch()}>
+            Try again
+          </Button>
+        </p>
       )}
-      {feed.isLoading && <SkeletonList rows={4} height={40} />}
-      {shown.length > 0 && (
-        <ul className="log-list">
-          {shown.map((item) => (
-            <LogRow key={item.row.id} item={item} me={me} scheduledUrl={scheduledUrl} />
+      {feed.isLoading && (
+        <div className="log-loading" aria-busy="true" aria-label="Loading">
+          {[62, 48, 71, 55].map((width) => (
+            <span key={width}>
+              <Skeleton width="9rem" height={12} />
+              <Skeleton width={`${width}%`} height={12} />
+            </span>
           ))}
-        </ul>
+        </div>
+      )}
+      {shown.length > 0 && (
+        // A new filter is a new list: nothing in it is "new", so nothing slides in or is announced.
+        <Timeline key={filter} className="log" label="Log" now={now} tally={tally} events={shown.map((item) => logEvent(item, me, scheduledUrl))} />
       )}
       {matching.length > shown.length && (
-        <div>
+        <div className="log-more">
           <Button size="sm" variant="ghost" onClick={() => setAll(true)}>
             Show all {matching.length}
           </Button>
@@ -122,53 +141,78 @@ export function Log() {
 }
 
 /** One thing that was done or decided: a line that opens to the posts as X shows them and the steps behind it. */
-function LogRow({ item, me, scheduledUrl }: { item: AutomationItem; me: XAuthor; scheduledUrl: string }) {
-  const { row, target, steps } = item;
-  const [open, setOpen] = useState(false);
+function logEvent(item: AutomationItem, me: XAuthor, scheduledUrl: string): TimelineEvent {
+  const { row } = item;
   const status = isDry(row) ? DRY : waitsForHim(row) ? WAITS : STATUS[row.status];
   const reply = row.mode === "reply";
-  // His post as X will show it: a quote carries its target inside; a reply sits under it.
-  const own = item.sent ?? (row.text ? draftPost(me, row.text, row.mode === "quote" && target ? asQuoted(target) : null) : null);
+  const what = reply ? `Reply to @${row.parent_handle ?? "someone"}` : row.mode === "quote" ? "Quote" : "Post";
   // A dry run's row says what would have gone out; a skip or a failure says why.
   const would = row.checks.find((check) => check.name === "dry_run")?.detail;
   const why = would ? would.charAt(0).toUpperCase() + would.slice(1) : row.status === "skipped" || row.status === "failed" ? (row.checks.find((check) => !check.passed)?.detail ?? row.detail) : null;
+  // The usual outcome is not printed. A scheduled post says when it goes out.
+  const word = row.status === "posted" && status === STATUS.posted ? null : row.status === "scheduled" && row.scheduled_for ? `Scheduled for ${when(row.scheduled_for)}` : status.label;
+  const tone = status.mark === "failed" ? "danger" : status.mark === "needs-you" ? "attention" : "neutral";
 
-  return (
-    <li className="log-row" data-group={groupOf(row)}>
-      <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-        <summary className="log-line">
-          <span className="mono log-time">{row.scheduled_for && row.status === "scheduled" ? `for ${when(row.scheduled_for)}` : ago(row.acted_at)}</span>
-          <span title={status.title}>
-            <StatusChip status={status.mark} label={status.label} />
-          </span>
-          <span className="log-what">{reply ? `Reply to @${row.parent_handle ?? "someone"}` : row.mode === "quote" ? "Quote" : "Post"}</span>
-          <span className="log-text truncate">{why ?? row.text}</span>
-          {row.actor === "you" && (
-            <span className="log-by" title="You pressed Send or Schedule here">
-              by you
+  return {
+    id: String(row.id),
+    at: row.acted_at,
+    tone,
+    marker: (
+      <span className="log-mark" title={status.title}>
+        <StatusDot status={status.mark} />
+      </span>
+    ),
+    announce: `${status.label}: ${what}`,
+    content: (
+      <span className="log-line" data-quiet={status === DRY || (row.status === "skipped" && status !== WAITS) || undefined}>
+        <span className="log-what truncate">{what}</span>
+        <span className="log-text truncate">
+          {word ? (
+            <span className="log-state" data-tone={tone} title={status.title}>
+              {word}
             </span>
+          ) : (
+            <span className="sr-only">{status.label}: </span>
           )}
-        </summary>
-        {open && (
-          <div className="log-body">
-            {(target || own) && (
-              <div className="xp-convo">
-                {target && (reply || !own) && <XPostCard post={target} thread={reply && own !== null} />}
-                {own && <XPostCard post={own} draft={item.sent === null} label={LEFT[row.status]} />}
-              </div>
-            )}
-            <StepTimeline steps={steps} verdict={isDry(row) ? "would have gone out" : VERDICT[row.status]} />
-            <div className="sg-option-foot">
-              {row.post_id && (
-                <a className={buttonClass({ size: "sm", variant: "ghost" })} href={`https://x.com/i/status/${row.post_id}`} target="_blank" rel="noreferrer">
-                  Open on X <ArrowUpRight aria-hidden="true" />
-                </a>
-              )}
-              {row.status === "scheduled" && <ScheduledActions row={row} url={scheduledUrl} />}
-            </div>
-          </div>
+          {why ?? row.text}
+        </span>
+        {row.actor === "you" && (
+          <span className="log-by" title="You pressed Send or Schedule here">
+            by you
+          </span>
         )}
-      </details>
-    </li>
+      </span>
+    ),
+    detail: () => <LogBody item={item} me={me} scheduledUrl={scheduledUrl} />,
+  };
+}
+
+function LogBody({ item, me, scheduledUrl }: { item: AutomationItem; me: XAuthor; scheduledUrl: string }) {
+  const { row, target, steps } = item;
+  const reply = row.mode === "reply";
+  // His post as X will show it: a quote carries its target inside; a reply sits under it.
+  const own = item.sent ?? (row.text ? draftPost(me, row.text, row.mode === "quote" && target ? asQuoted(target) : null) : null);
+  return (
+    <div className="log-body">
+      {(target || own) && (
+        <div className="xp-convo">
+          {target && (reply || !own) && <XPostCard post={target} thread={reply && own !== null} />}
+          {own && <XPostCard post={own} draft={item.sent === null} label={LEFT[row.status]} />}
+        </div>
+      )}
+      <StepTimeline steps={steps} verdict={isDry(row) ? "would have gone out" : VERDICT[row.status]} />
+      {(row.post_id || row.status === "scheduled") && (
+        <div className="log-foot">
+          {row.post_id && (
+            <a className={buttonClass({ size: "sm" })} href={`https://x.com/i/status/${row.post_id}`} target="_blank" rel="noreferrer">
+              <span className="btn-content">
+                Open on X <ArrowUpRight aria-hidden="true" />
+              </span>
+            </a>
+          )}
+          {row.status === "scheduled" && <ScheduledActions row={row} url={scheduledUrl} />}
+        </div>
+      )}
+    </div>
   );
 }

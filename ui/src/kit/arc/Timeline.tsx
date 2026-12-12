@@ -7,8 +7,8 @@
  * arrow keys, Home and End between rows, the live announcement of a new row, and the reduced-motion paths.
  * Changed: a marker is the state's own shape on the line, not a ringed node with an avatar; a row is whatever the
  * caller draws, usually one line; controls can sit at a row's end outside the button that opens it; the count beside
- * a day can be several figures; the order can run forward for things still to come; day groups and the time column
- * can be left out; a row counts as new only when it is newer than everything already shown, so a filter or "Show
+ * a day can be several figures; the order can run forward for things still to come, or stay as given for the steps
+ * of one job; day groups and the time column can be left out, and the time can be the clock only; a row counts as new only when it is newer than everything already shown, so a filter or "Show
  * all" does not replay the entrance; the scrolling box with its feathered edge is gone, because the page scrolls.
  */
 import { ChevronDown } from "lucide-react";
@@ -22,8 +22,8 @@ import styles from "./timeline.module.css";
 
 export interface TimelineEvent {
   id: string;
-  /** When it happened or will happen, as an ISO string or epoch milliseconds. */
-  at: string | number;
+  /** When it happened or will happen, as an ISO string or epoch milliseconds. Null (no time is shown) only in the given order. */
+  at: string | number | null;
   /** The state's shape, drawn on the line. */
   marker?: ReactNode;
   /** Always say the outcome in the row too, so it never rests on colour. */
@@ -50,12 +50,14 @@ export interface TimelineProps {
   now: number;
   /** Accessible name for the feed. */
   label: string;
-  /** "newest" for what happened, "oldest" for what is still to come. */
-  order?: "newest" | "oldest";
+  /** "newest" for what happened, "oldest" for what is still to come, "given" to keep the caller's order. */
+  order?: "newest" | "oldest" | "given";
   /** Group rows under day labels. */
   days?: boolean;
-  /** Show each row's time at its end. */
-  time?: boolean;
+  /** Each row's time at its end: "relative" turns to the clock after twelve hours or on another day. */
+  time?: "relative" | "clock" | false;
+  /** "region" makes the feed a landmark; a small list inside something else is a "group". */
+  role?: "region" | "group";
   /** The figures beside a day label, from the ids of its rows. Without it: the number of rows. */
   tally?: (ids: string[]) => TimelineTally[];
   locale?: string;
@@ -154,9 +156,9 @@ function DaySection({ id, fresh, reduced, children }: { id: string | undefined; 
   );
 }
 
-type RowProps = { row: Row; last: boolean; expanded: boolean; onToggle: () => void; time: { label: string; full: string } | null };
+type RowProps = { row: Row; last: boolean; expanded: boolean; onToggle: () => void; time: { label: string; full: string } | null; /** Keep the chevron's room on a row that does not open, so the times line up with the rows that do. */ gutter: boolean };
 
-function TimelineRow({ row, last, expanded, onToggle, time }: RowProps) {
+function TimelineRow({ row, last, expanded, onToggle, time, gutter }: RowProps) {
   const clock = useContext(RevealClock)!;
   const { reduced } = clock;
   const detailId = useId();
@@ -182,6 +184,7 @@ function TimelineRow({ row, last, expanded, onToggle, time }: RowProps) {
           <ChevronDown size={16} strokeWidth={1.75} />
         </motion.span>
       )}
+      {!row.detail && gutter && <span className={styles.chevron} aria-hidden="true" />}
     </>
   );
 
@@ -196,7 +199,7 @@ function TimelineRow({ row, last, expanded, onToggle, time }: RowProps) {
       transition={reduced ? { duration: 0 } : motionTokens.spring.smooth}
       onAnimationComplete={() => setEntering(false)}
       onViewportEnter={() => setRevealDelay((current) => current ?? clock.schedule())}
-      viewport={{ once: true, amount: 0.2 }}
+      viewport={{ once: true, amount: "some", margin: "0px 0px -16px 0px" }}
     >
       <motion.span className={styles.marker} data-tone={row.tone ?? "neutral"} aria-hidden="true" initial={{ scale: 0.4, opacity: 0 }} animate={shown ? { scale: 1, opacity: 1 } : undefined} transition={pop}>
         {row.marker}
@@ -246,9 +249,9 @@ function TimelineRow({ row, last, expanded, onToggle, time }: RowProps) {
   );
 }
 
-const stampOf = (event: TimelineEvent) => new Date(event.at).getTime();
+const stampOf = (event: TimelineEvent) => (event.at === null ? NaN : new Date(event.at).getTime());
 
-export function Timeline({ events, now, label, order = "newest", days = true, time = true, tally, locale, defaultExpanded = [], headingLevel = 3, className }: TimelineProps) {
+export function Timeline({ events, now, label, order = "newest", days = true, time = "relative", role = "region", tally, locale, defaultExpanded = [], headingLevel = 3, className }: TimelineProps) {
   const reduced = useReducedMotion() ?? false;
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -257,11 +260,12 @@ export function Timeline({ events, now, label, order = "newest", days = true, ti
   // A row added after the first render is new when nothing shown before is as recent: it slides in, the rest glide
   // along, and it is announced. A row that only came back from behind a filter, or from "Show all", just appears.
   const ids = events.map((event) => event.id).join("|");
-  const edge = (list: TimelineEvent[]) => list.reduce((most, event) => (order === "newest" ? Math.max(most, stampOf(event)) : Math.min(most, stampOf(event))), order === "newest" ? -Infinity : Infinity);
-  const [known, setKnown] = useState(() => ({ ids, set: new Set(events.map((event) => event.id)), edge: edge(events), fresh: new Set<string>(), freshDays: new Set<string>(), days: new Set(events.map((event) => dayKey(stampOf(event)))), announcement: "" }));
+  const edge = (list: TimelineEvent[]) => list.reduce((most, event) => (order === "oldest" ? Math.min(most, stampOf(event)) : Math.max(most, stampOf(event))), order === "oldest" ? Infinity : -Infinity);
+  const dayOf = (event: TimelineEvent) => (days ? dayKey(stampOf(event)) : "all");
+  const [known, setKnown] = useState(() => ({ ids, set: new Set(events.map((event) => event.id)), edge: edge(events), fresh: new Set<string>(), freshDays: new Set<string>(), days: new Set(events.map(dayOf)), announcement: "" }));
   if (known.ids !== ids) {
-    const added = events.filter((event) => !known.set.has(event.id) && (order === "newest" ? stampOf(event) > known.edge : stampOf(event) < known.edge));
-    const addedDays = added.map((event) => dayKey(stampOf(event))).filter((day) => !known.days.has(day));
+    const added = events.filter((event) => !known.set.has(event.id) && (order === "given" || (order === "newest" ? stampOf(event) > known.edge : stampOf(event) < known.edge)));
+    const addedDays = added.map(dayOf).filter((day) => !known.days.has(day));
     const said = added.map((event) => event.announce).filter(Boolean);
     setKnown({
       ids,
@@ -269,7 +273,7 @@ export function Timeline({ events, now, label, order = "newest", days = true, ti
       edge: edge(events),
       fresh: new Set([...known.fresh, ...added.map((event) => event.id)]),
       freshDays: new Set([...known.freshDays, ...addedDays]),
-      days: new Set(events.map((event) => dayKey(stampOf(event)))),
+      days: new Set(events.map(dayOf)),
       announcement: said.length ? `New: ${said.join(". ")}` : known.announcement,
     });
   }
@@ -279,14 +283,13 @@ export function Timeline({ events, now, label, order = "newest", days = true, ti
     const near: Record<string, string> = { [today]: "Today", [dayKey(now - 24 * HOUR)]: "Yesterday", [dayKey(now + 24 * HOUR)]: "Tomorrow" };
     const heading = new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric" });
     const byDay = new Map<string, Row[]>();
-    events
-      .map((event) => ({ ...event, stamp: stampOf(event) }))
-      .sort((a, b) => (order === "newest" ? b.stamp - a.stamp : a.stamp - b.stamp))
+    const stamped = events.map((event) => ({ ...event, stamp: stampOf(event) }));
+    (order === "given" ? stamped : stamped.sort((a, b) => (order === "newest" ? b.stamp - a.stamp : a.stamp - b.stamp)))
       .forEach((event) => {
-        const day = days ? dayKey(event.stamp) : "all";
+        const day = dayOf(event);
         byDay.set(day, [...(byDay.get(day) ?? []), { ...event, day }]);
       });
-    return [...byDay].map(([day, rows]) => ({ day, rows, label: near[day] ?? heading.format(new Date(rows[0]!.stamp)) }));
+    return [...byDay].map(([day, rows]) => ({ day, rows, label: near[day] ?? (days ? heading.format(new Date(rows[0]!.stamp)) : "") }));
   }, [events, now, locale, order, days]);
   const formats = useMemo(
     () => ({
@@ -306,6 +309,8 @@ export function Timeline({ events, now, label, order = "newest", days = true, ti
     return start - current;
   }, [reduced]);
   const clock = useMemo<Clock>(() => ({ schedule, reduced, fresh: known.fresh }), [schedule, reduced, known.fresh]);
+
+  const opens = events.some((event) => event.detail);
 
   function toggle(row: string) {
     setExpanded((current) => {
@@ -327,13 +332,13 @@ export function Timeline({ events, now, label, order = "newest", days = true, ti
 
   return (
     <RevealClock.Provider value={clock}>
-      <div ref={rootRef} className={[styles.root, className].filter(Boolean).join(" ")} role="region" aria-label={label} onKeyDown={onKeyDown}>
+      <div ref={rootRef} className={[styles.root, className].filter(Boolean).join(" ")} role={role} aria-label={label} onKeyDown={onKeyDown}>
         {/* Presence starts enabled so markers keep their hidden first frame; rows and days present at mount opt out of entering themselves. */}
         <AnimatePresence>
           {groups.map((group) => {
             const figures = tally ? tally(group.rows.map((row) => row.id)) : [{ key: "all", value: group.rows.length, label: group.rows.length === 1 ? "row" : "rows" }];
             return (
-              <DaySection key={group.day} id={days ? `${id}-${group.day}` : undefined} fresh={known.freshDays.has(group.day)} reduced={reduced}>
+              <DaySection key={group.day} id={days ? `${id}-${group.day}` : undefined} fresh={days && known.freshDays.has(group.day)} reduced={reduced}>
                 {days && (
                   <div className={styles.day} role="heading" aria-level={headingLevel} id={`${id}-${group.day}`}>
                     <span>{group.label}</span>
@@ -357,11 +362,12 @@ export function Timeline({ events, now, label, order = "newest", days = true, ti
                 <ol className={styles.list}>
                   <AnimatePresence>
                     {group.rows.map((row, index) => {
-                      const recent = (!days || group.label === "Today") && now >= row.stamp && now - row.stamp < 12 * HOUR;
+                      // The clock passed in ticks once a minute, so a row can be a few seconds ahead of it.
+                      const recent = time === "relative" && (!days || group.label === "Today") && row.stamp - now < 60_000 && now - row.stamp < 12 * HOUR;
                       const ago = relative(row.stamp, now);
-                      const full = formats.full.format(new Date(row.stamp));
-                      const shown = time ? { label: recent ? ago.short : formats.clock.format(new Date(row.stamp)), full: recent ? `${ago.long}, ${full}` : full } : null;
-                      return <TimelineRow key={row.id} row={row} last={index === group.rows.length - 1} expanded={expanded.has(row.id)} onToggle={() => toggle(row.id)} time={shown} />;
+                      const full = Number.isNaN(row.stamp) ? "" : formats.full.format(new Date(row.stamp));
+                      const shown = time && full ? { label: recent ? ago.short : formats.clock.format(new Date(row.stamp)), full: recent ? `${ago.long}, ${full}` : full } : null;
+                      return <TimelineRow key={row.id} row={row} last={index === group.rows.length - 1} expanded={expanded.has(row.id)} onToggle={() => toggle(row.id)} time={shown} gutter={opens} />;
                     })}
                   </AnimatePresence>
                 </ol>

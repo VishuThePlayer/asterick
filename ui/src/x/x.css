@@ -162,30 +162,25 @@ a.xp-time:hover { text-decoration: underline; }
 .sg-state { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); color: var(--text-2); font: var(--t-caption); }
 .sg-work > .steps { margin-top: var(--s-2); }
 
-/* the work done for one post */
-.steps { display: grid; margin: 0; padding: 0; list-style: none; }
-.step { position: relative; display: grid; grid-template-columns: 18px 6.5rem 2.75rem minmax(0, 1fr); gap: 0 var(--s-2); align-items: start; padding: 3px 0; font: var(--t-caption); }
-.step::before { content: ""; position: absolute; left: 8.5px; top: 0; bottom: 0; width: 1px; background: var(--line); }
-.step:first-child::before { top: 12px; }
-.step:last-child::before { bottom: auto; height: 12px; }
-.step:only-child::before { display: none; }
-.step-mark { position: relative; display: grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 50%; background: var(--bg); color: var(--text-3); }
-.step-mark svg { width: 10px; height: 10px; stroke-width: 3; }
-.step[data-state="failed"] > .step-mark { border-color: var(--danger); color: var(--danger); }
-.step[data-state="waiting"] > .step-mark { border-style: dashed; }
+/* The work done for one post (kit/arc/Timeline, in the order it ran): the step, what it came to, who served it. */
+.steps { --timeline-row: 28px; }
+.step-line { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr) auto; gap: 0 var(--s-3); align-items: start; min-width: 0; }
+.step-ring { display: block; width: 7px; height: 7px; border: 1.5px dashed var(--text-3); border-radius: 50%; }
 .step-kind { color: var(--text-2); }
-.step-time { text-align: right; }
 .step-body { display: grid; gap: 2px; min-width: 0; }
-.step-summary { overflow-wrap: anywhere; }
+.step-summary { color: var(--text); overflow-wrap: anywhere; }
 .step-summary code { margin-left: var(--s-2); }
-.step[data-state="failed"] > .step-body > .step-summary { color: var(--danger); }
-.step[data-state="skipped"] > .step-body > .step-summary, .step[data-state="waiting"] > .step-body > .step-summary { color: var(--text-2); }
-.step-model { color: var(--text-2); }
-.step-fallback { display: flex; align-items: center; gap: var(--s-1); color: var(--attention); font: var(--t-meta); }
+.step-line[data-state="failed"] .step-summary { color: var(--danger); }
+.step-line[data-state="skipped"] .step-summary, .step-line[data-state="waiting"] .step-summary { color: var(--text-2); }
+/* Who was passed over and who answered: facts, not alarms, so they are the quiet ink. */
+.step-model, .step-fallback, .step-count { color: var(--text-3); font: var(--t-meta); }
+.step-count { line-height: 18px; white-space: nowrap; }
+.step-fallback { display: flex; align-items: center; gap: var(--s-1); }
 .step-fallback svg { flex: none; width: 12px; height: 12px; }
-.step-lines ul { display: grid; gap: 2px; margin-top: 2px; padding-left: var(--s-3); border-left: 1px solid var(--line); }
-.step-lines li { color: var(--text-2); overflow-wrap: anywhere; }
+.step-lines { display: grid; gap: 2px; margin: 0 0 0 calc(5.5rem + var(--s-3)); padding: 0 0 0 var(--s-3); border-left: 1px solid var(--line); list-style: none; color: var(--text-2); font: var(--t-caption); }
+.step-lines li { overflow-wrap: anywhere; }
 .step-lines li[data-ok="false"] { color: var(--danger); }
+.step-lines-label { color: var(--text-3); font: var(--t-meta); }
 
 .round-chips { display: flex; flex-wrap: wrap; gap: var(--s-1); }
 .round-chip { display: inline-flex; align-items: center; gap: var(--s-1); height: 22px; padding: 0 6px; border: 0; border-radius: var(--r-xs); background: none; color: var(--text-2); font: var(--t-meta); }
@@ -194,15 +189,13 @@ a.xp-time:hover { text-decoration: underline; }
 .round-chip svg { width: 12px; height: 12px; stroke-width: 3; }
 .round-chip[data-state="ok"] svg { color: var(--text-3); }
 .round-chip[data-state="failed"] svg { color: var(--danger); }
-.round-steps { margin-top: var(--s-1); padding-left: var(--s-2); border-left: 1px dashed var(--line); }
 /* An open round uses the row's whole width, from under the step's name. */
-.step-body > .round-steps { margin-left: calc(-6.5rem - 2.75rem - 2 * var(--s-2)); }
+.round-steps { margin: var(--s-1) 0 0 calc(-5.5rem - var(--s-3)); }
 
 @media (max-width: 639px) {
-  .step { grid-template-columns: 18px minmax(0, 1fr); }
-  .step-kind, .step-body { grid-column: 2; }
-  .step-time { display: none; }
-  .step-body > .round-steps { margin-left: 0; }
+  .step-line { grid-template-columns: minmax(0, 1fr) auto; }
+  .step-body { grid-column: 1 / -1; grid-row: 2; }
+  .round-steps, .step-lines { margin-left: 0; }
   .sg-options { margin-left: var(--s-2); }
 }
 
@@ -343,31 +336,39 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .jump-nav { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin-bottom: calc(-1 * var(--s-5)); }
 .jump-nav a { display: inline-flex; align-items: baseline; gap: 6px; color: var(--text-3); font: var(--t-caption); transition: color var(--dur-exit) var(--ease-out); }
 .jump-nav a:hover { color: var(--text); }
-.log-list { display: grid; margin: 0; padding: 0; list-style: none; }
 /* Scheduled on X (kit/arc/Timeline, soonest first): the time, then the words as they will be published, then the two ways out. */
-.sched { --timeline-marker-top: 10px; }
+.sched { --timeline-row: 18px; --timeline-marker-top: 10px; }
 .sched-row { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: var(--s-1) var(--s-4); align-items: start; padding: var(--s-2) 0 var(--s-3); }
 .sched-when { display: grid; gap: 2px; padding-top: 2px; font: var(--t-ui); font-variant-numeric: tabular-nums; }
 .sched-when strong { color: var(--text); font-weight: 500; }
 .sched-when span { color: var(--text-3); font: var(--t-caption); }
 .sched-text { max-width: var(--col); color: var(--text); font: var(--t-serif); line-height: 24px; white-space: pre-wrap; }
 .sched-actions { display: inline-flex; flex-wrap: wrap; gap: var(--s-1); }
+.sched .sched-actions { margin-top: 6px; }
 .sched-loading { display: grid; grid-template-columns: 9rem minmax(0, 28rem); gap: var(--s-4); padding: var(--s-3) 0 var(--s-3) var(--s-5); }
-.sched-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); }
-.log-row { border-bottom: 1px solid var(--line); }
-.log-line { display: grid; grid-template-columns: 5.5rem 9.5rem 11rem minmax(0, 1fr) auto; gap: var(--s-3); align-items: center; min-height: 40px; cursor: pointer; border-radius: var(--r-xs); font: var(--t-caption); list-style: none; }
-.log-line::-webkit-details-marker { display: none; }
-.log-line:hover .log-text { color: var(--text); }
-/* In a log the common outcome is not coloured: a posted tick is grey, a failure is red, a draft that waits is amber. */
-.log-line .status-done, .log-line .status-running { color: var(--text-3); background: none; }
-.log-line .status-running { box-shadow: inset 0 0 0 1.5px var(--text-3); animation: none; }
-.log-by { color: var(--text-3); }
-.log-what { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.log-text { color: var(--text-2); transition: color var(--dur-fast); }
-.log-row[data-group="skipped"] .log-what, .log-row[data-group="dry"] .log-what { color: var(--text-2); }
-.log-row > details[open] > .log-line .log-text { color: var(--text); }
-.log-body { display: grid; gap: var(--s-3); max-width: var(--col); padding: var(--s-2) 0 var(--s-5); animation: body-in var(--dur-enter) var(--ease-out); }
+/* The log (kit/arc/Timeline): one line per thing done, under its day. The usual outcome is a grey tick and no word;
+   a failure is the only red on the page and a draft that waits for him the only amber. */
+.log { --timeline-top: var(--x-sticky, 0px); }
+.log-line { display: grid; grid-template-columns: 11rem minmax(0, 1fr) auto; gap: var(--s-3); align-items: center; min-width: 0; }
+.log-mark { display: grid; place-items: center; width: 20px; height: 20px; }
+.log-mark .status-done { color: var(--text-3); }
+.log-what { color: var(--text); }
+.log-line[data-quiet] .log-what { color: var(--text-2); }
+.log-text { color: var(--text-2); transition: color var(--dur-exit) var(--ease-out); }
+.log button:hover .log-text, .log button[aria-expanded="true"] .log-text { color: var(--text); }
+.log-state { color: var(--text-2); font-weight: 500; }
+.log-state::after { content: "\00a0\00b7\00a0"; color: var(--text-3); font-weight: 400; }
+.log-state[data-tone="danger"] { color: var(--danger); }
+.log-state[data-tone="attention"] { color: var(--attention); }
+.log-by { color: var(--text-3); font: var(--t-meta); white-space: nowrap; }
+.log-body { display: grid; gap: var(--s-4); max-width: var(--col); }
+/* Used by bip.css too. */
 @keyframes body-in { from { opacity: 0; translate: 0 calc(-1 * var(--move-micro)); } }
+.log-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.log-more { margin-top: calc(-1 * var(--s-3)); padding-left: var(--s-5); }
+.log-loading { display: grid; padding-left: var(--s-6); }
+.log-loading > span { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: var(--s-3); align-items: center; height: 40px; }
+.x-error-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); }
 .an-top ul { display: grid; gap: 2px; font: var(--t-caption); }
 
 /* Setup: a rail of four sections as plain words, one open. */
@@ -416,8 +417,9 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
   .setup { grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }
   .setup-rail { position: static; grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; }
   .workspace-title { flex-wrap: wrap; }
-  .log-line { grid-template-columns: 4.5rem auto minmax(0, 1fr); }
-  .log-line > .log-text { grid-column: 1 / -1; padding-bottom: var(--s-1); }
+  .log { --timeline-row: 30px; }
+  .log-line { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+  .log-line > .log-text { grid-column: 1 / -1; grid-row: 2; }
   .sched-row { grid-template-columns: minmax(0, 1fr); }
   .limit-row, .limit-row:has(.limit-kinds) { grid-template-columns: minmax(0, 1fr); gap: var(--s-1); padding: var(--s-2) 0; }
   .limit-kinds { grid-column: 1; }

@@ -46,7 +46,7 @@ export function Scheduled() {
   }
   if (!data) {
     return error ? (
-      <p className="error sched-error">
+      <p className="error x-error-line">
         The scheduled posts could not load: {error.message}
         <Button size="sm" onClick={() => void refetch()}>
           Try again
