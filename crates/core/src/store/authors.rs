@@ -1094,7 +1094,13 @@ mod tests {
             .map(|author| author.handle)
             .collect();
         // Pinned and replied-to accounts are in; with no replies, the one added last is left out.
-        for handle in ["xenovacom", "Prince_Canuma", "xQc_dailyy", "WatcherGuru", "jmorganca"] {
+        for handle in [
+            "xenovacom",
+            "Prince_Canuma",
+            "xQc_dailyy",
+            "WatcherGuru",
+            "jmorganca",
+        ] {
             assert!(active.iter().any(|active| active == handle), "{handle}");
         }
         assert_eq!(active.len(), ACTIVE_SLOTS);

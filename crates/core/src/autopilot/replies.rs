@@ -80,6 +80,18 @@ async fn pick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Option<FreshPost>, St
 ///
 /// # Errors
 /// The database failed.
+/// Write rounds per post: a rejected reply is written twice more before the post is skipped (the
+/// user's rule, 2026-12-12). Each round asks for fresh options.
+const ROUNDS: u32 = 3;
+/// Checks no rewrite can pass.
+const UNFIXABLE: [&str; 5] = [
+    "in_time",
+    "understood",
+    "not_sensitive",
+    "one_per_thread",
+    "target",
+];
+
 pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError> {
     let settings = &ctx.settings.replies;
     if let Some(why) = blocked(ctx.store, ctx.settings, Channel::Replies).await? {
@@ -119,28 +131,41 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
 
     let writer = Labelled::new(ctx.model, Lane::Background, "Autopilot: writing a reply")
         .task(Purpose::Reply);
-    let suggestions = match reply::suggest_for_candidate(
-        &writer, ctx.http, ctx.bridge, ctx.store, ctx.skills, ctx.handle, &post.id,
-    )
-    .await
-    {
-        Ok(suggestions) => suggestions,
-        Err(ReplyError::Bridge(error)) => return bridge_trouble(ctx, &error).await,
-        Err(ReplyError::Write(error)) => {
-            tracing::warn!(%error, post = post.id, "autopilot could not write a reply");
-            return Ok(Tick::Idle("the reply writer could not run"));
+    for round in 1..=ROUNDS {
+        let suggestions = match reply::suggest_for_candidate(
+            &writer, ctx.http, ctx.bridge, ctx.store, ctx.skills, ctx.handle, &post.id,
+        )
+        .await
+        {
+            Ok(suggestions) => suggestions,
+            Err(ReplyError::Bridge(error)) => return bridge_trouble(ctx, &error).await,
+            Err(ReplyError::Write(error)) => {
+                tracing::warn!(%error, post = post.id, "autopilot could not write a reply");
+                return Ok(Tick::Idle("the reply writer could not run"));
+            }
+            Err(error) => {
+                return skipped(
+                    ctx,
+                    &post,
+                    "",
+                    vec![Check::new("writer", false, error.to_string())],
+                )
+                .await;
+            }
+        };
+        if let Some(tick) = judge(ctx, &post, &suggestions, thread_replied, round == ROUNDS).await?
+        {
+            return Ok(tick);
         }
-        Err(error) => {
-            return skipped(
-                ctx,
-                &post,
-                "",
-                vec![Check::new("writer", false, error.to_string())],
-            )
-            .await;
-        }
-    };
-    judge(ctx, &post, &suggestions, thread_replied).await
+        tracing::info!(post = post.id, round, "autopilot writes the reply again");
+    }
+    Ok(Tick::Idle("every round was rejected"))
+}
+
+/// A check the writer can fix by writing again; the others (too old, media it cannot see, a
+/// sensitive post, already answered) skip the post at once.
+fn rewritable(found: &[Check]) -> bool {
+    first_failed(found).is_some_and(|check| !UNFIXABLE.contains(&check.name.as_str()))
 }
 
 async fn bridge_trouble(ctx: &Ctx<'_>, error: &BridgeError) -> Result<Tick, StoreError> {
@@ -156,12 +181,15 @@ async fn bridge_trouble(ctx: &Ctx<'_>, error: &BridgeError) -> Result<Tick, Stor
     Ok(Tick::Idle("X cannot be read right now"))
 }
 
+/// `None` asks for another round: every option failed a check the writer can fix, and this was
+/// not the last round.
 async fn judge(
     ctx: &Ctx<'_>,
     post: &FreshPost,
     suggestions: &Suggestions,
     thread_replied: bool,
-) -> Result<Tick, StoreError> {
+    last: bool,
+) -> Result<Option<Tick>, StoreError> {
     let never = ctx.store.never_mention().await?;
     let recent = ctx.store.autopilot_recent_reply_texts(20).await?;
     let age = Utc::now() - post.posted_at;
@@ -200,7 +228,10 @@ async fn judge(
                 "every option failed the house rules or the fact check",
             )]
         });
-        return skipped(ctx, post, "", found).await;
+        if !last && rewritable(&found) {
+            return Ok(None);
+        }
+        return skipped(ctx, post, "", found).await.map(Some);
     };
     let text = text.to_owned();
 
@@ -211,13 +242,16 @@ async fn judge(
         Ok(more) => found.extend(more),
         Err(error) => {
             tracing::warn!(%error, post = post.id, "autopilot's second reader could not answer");
-            return Ok(Tick::Idle("the second reader could not run"));
+            return Ok(Some(Tick::Idle("the second reader could not run")));
         }
     }
     if first_failed(&found).is_some() {
-        return skipped(ctx, post, &text, found).await;
+        if !last && rewritable(&found) {
+            return Ok(None);
+        }
+        return skipped(ctx, post, &text, found).await.map(Some);
     }
-    send(ctx, post, text, found).await
+    send(ctx, post, text, found).await.map(Some)
 }
 
 async fn skipped(
@@ -482,8 +516,9 @@ mod tests {
         }
 
         async fn judge(&self, post: &FreshPost, suggestions: &Suggestions) -> Tick {
-            judge(&self.ctx(), post, suggestions, false)
+            judge(&self.ctx(), post, suggestions, false, true)
                 .await
+                .unwrap()
                 .unwrap()
         }
     }

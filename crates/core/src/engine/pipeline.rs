@@ -30,8 +30,9 @@ const KEPT: usize = 2;
 const READY_SCORE: f64 = 8.5;
 /// Drafts below this are not worth the user's time and are not stored.
 const MIN_SCORE: f64 = 6.5;
-/// Write rounds per story; the second is told why the first fell short.
-const ROUNDS: u32 = 2;
+/// Write rounds per story: a rejected story is written twice more (the user's rule, 2026-12-12),
+/// each round told why the one before fell short.
+const ROUNDS: u32 = 3;
 const GIF_MAX_CHARS: usize = 120;
 const STORY_CANDIDATES: usize = 100;
 /// Stored posts a draft is compared with for copied wording.
