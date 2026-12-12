@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/searches", get(overview).post(add))
         .route("/api/searches/{id}", delete(remove))
         .route("/api/searches/{id}/pause", put(pause))
+        .route("/api/searches/{id}/auto", put(auto))
 }
 
 #[derive(Serialize)]
@@ -93,6 +94,22 @@ async fn remove(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     state.agent.store.remove_search(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Auto {
+    on: bool,
+}
+
+/// `PUT /api/searches/{id}/auto {"on": bool}`: the autopilot may send replies under this search's
+/// posts on its own (on), or only draft them (off).
+async fn auto(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<Auto>,
+) -> Result<StatusCode, ApiError> {
+    state.agent.store.set_search_auto(id, body.on).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

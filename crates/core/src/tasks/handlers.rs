@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Done, Handler, Spec, TaskCtx, TaskError};
-use crate::autopilot::{self, Press, posts, replies};
+use crate::autopilot::{self, Hands, Press, posts, replies};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::engine::pipeline::{self, PipelineError};
 use crate::engine::reflect;
@@ -236,6 +236,11 @@ pub struct Env {
     pub bridge: BridgeClient,
     /// For reads nobody is watching: its own browser tabs, so the user's page never moves.
     pub background_bridge: BridgeClient,
+    /// What presses Reply, Schedule and Post for the autopilot and for Send now: Comma's
+    /// background tab, or nothing at all in a dry run.
+    pub hands: Arc<dyn Hands>,
+    /// What opens X's composer for the user: Comma, or nothing in a dry run.
+    pub composer: Arc<dyn Composer>,
     pub http: reqwest::Client,
     pub skills: Arc<SkillLibrary>,
     pub handle: OwnHandle,
@@ -273,7 +278,7 @@ pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
         Arc::new(RefreshOwn(env.clone())),
         Arc::new(Reflect(env.clone())),
         Arc::new(Compose {
-            composer: env.bridge.clone(),
+            composer: env.composer.clone(),
             store: env.store.clone(),
         }),
         Arc::new(Publish {
@@ -837,7 +842,7 @@ impl Handler for SendNow {
         let env = &self.0;
         let send = replies::SendCtx {
             store: &env.store,
-            hands: &env.background_bridge,
+            hands: &*env.hands,
             handle: &env.handle,
         };
         ctx.progress("Pressing Reply on X").await;
@@ -879,7 +884,7 @@ impl Handler for PressNow {
         let posts_ctx = posts::Ctx {
             model: &*env.model,
             store: &env.store,
-            hands: &env.background_bridge,
+            hands: &*env.hands,
             http: &env.http,
             handle: &env.handle,
             settings: &settings,
@@ -1129,6 +1134,8 @@ mod tests {
             model,
             store: store.clone(),
             background_bridge: bridge.clone(),
+            hands: Arc::new(bridge.clone()),
+            composer: Arc::new(bridge.clone()),
             bridge,
             http,
             skills: Arc::new(SkillLibrary::empty()),

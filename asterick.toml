@@ -143,8 +143,9 @@ endpoint = "http://127.0.0.1:8787/v1/comma/call"
 
 [engine]
 # One story per run. Writing runs on cloud models now (GLM only as a fallback), so the GPU no
-# longer sets the pace; drafts wait in the queue for approval.
-draft_every_minutes = 15
+# longer sets the pace; drafts wait in the queue for approval. 0 stops the news engine drafting
+# (2026-12-13: the safety layer's first night; posts come from his own projects).
+draft_every_minutes = 0
 
 # News the engine watches. More sources come from research/round2/sources.md.
 [[engine.sources]]
@@ -248,8 +249,9 @@ every_minutes = 240
 # Fresh posts are the whole game for replies (being early under a post that is taking off), so
 # each watched account is read every 20 minutes.
 cadence_minutes = 20
-window_start = "00:00"
-window_end = "23:59"
+# Reading only 09:00 to 23:00 (was all day): night reads buy nothing.
+window_start = "09:00"
+window_end = "23:00"
 utc_offset_minutes = 330
 
 # The search watch: saved X searches, with X's own operators, run on a schedule. Their fresh posts
@@ -328,10 +330,21 @@ app_url = "http://127.0.0.1:8790"
 shots_dir = "data/shots"
 # The viral remix beta: outliers (5x their author's median) broken down and rebuilt around his own
 # work, for Suggestions only, a pass this often.
-remix = true
+# Off 2026-12-13 with the safety layer: fewer reads and nothing that is not his own work.
+remix = false
 remix_every_hours = 6
 # Read his home timeline for the format library, every 10 minutes, behind every other reader.
-home_feed = true
+home_feed = false
+
+# The safety layer (docs/design/x-pipeline-plan-fable-review.md, a.2). Each channel has a mode in
+# X Manager: Off, Draft or Auto. Draft, the default, runs the whole pipeline and stops before the
+# press: the reply or post waits on Today for his Send, five at most. Auto presses it, inside the
+# limits below, which are ceilings: X Manager may set lower values, and raising one takes an edit
+# here and a restart. The off switch always wins over the mode.
+[autopilot]
+# Runs everything but the press: Comma is never called, and what would have been pressed is logged
+# as skipped with a dry_run check. Set true on a copy to test.
+dry_run = false
 
 # Autopilot, decided by the user on 2026-12-12: it starts on, without waiting for a track record,
 # and learns from its mistakes. Each channel has its own switch in X Manager (the "Autopilot" tab)
@@ -365,6 +378,9 @@ interim_per_day = 1
 # spread over his best hours, so news and remix originals never take their slots.
 project_per_day = 2
 project_gap_minutes = 240
+# In Auto, only a post about his own projects with at least this mark out of ten goes out on its
+# own; any other draft waits for his approval.
+auto_min_score = 8.5
 per_day = 2
 min_gap_hours = 3
 window_start = "09:00"
@@ -390,15 +406,22 @@ skip_authors = ["ramxcodes"]
 min_views = 1000
 min_followers = 5000
 enabled = true
-# The user wants as many replies as quality allows (2026-12-12). The checks still drop replies that
-# assert what the post does not show, and an X error or wall pauses the channel on its own.
-per_hour = 12
+# Limits on replies sent in Auto (ceilings; Draft sends nothing). 2 an hour and 8 a day, one to
+# an author a day, so the account does not answer like a machine.
+per_hour = 2
+per_day = 8
+per_author_per_day = 1
+# Only these kinds are sent on their own; a reaction is always a draft.
+auto_kinds = ["add", "take", "question"]
 # The gap after each reply is drawn between these, so the account does not answer like a clock.
-min_gap_minutes = 3
-max_gap_minutes = 7
-window_start = "08:00"
-window_end = "24:00"
-# The post answered must be younger than this when the reply is sent; a reply that passed and
-# waits for the pace is dropped once its post is older (docs/design/reply-pipeline-v2.md).
+min_gap_minutes = 20
+max_gap_minutes = 40
+# Sends only inside these hours (reading has its own window under [reply_first]).
+window_start = "09:30"
+window_end = "22:30"
+# The post answered must be younger than this when a reply is sent on its own; a reply that
+# passed and waits for the pace is dropped once its post is older
+# (docs/design/reply-pipeline-v2.md). A draft for him may answer a post up to two hours old.
 max_age_minutes = 30
+draft_max_age_minutes = 120
 utc_offset_minutes = 330

@@ -65,14 +65,21 @@ impl Store {
         channel: Channel,
         why: String,
     ) -> Result<(), StoreError> {
-        tracing::warn!(channel = channel.as_str(), why, "autopilot fell back to Draft");
+        tracing::warn!(
+            channel = channel.as_str(),
+            why,
+            "autopilot fell back to Draft"
+        );
         self.set_setting(channel.mode_key(), ChannelMode::Draft.as_str().to_owned())
             .await?;
         self.set_setting(channel.fell_back_key(), why).await
     }
 
     /// Why the autopilot dropped the channel to Draft, while it stays dropped.
-    pub async fn autopilot_fell_back(&self, channel: Channel) -> Result<Option<String>, StoreError> {
+    pub async fn autopilot_fell_back(
+        &self,
+        channel: Channel,
+    ) -> Result<Option<String>, StoreError> {
         Ok(self
             .setting(channel.fell_back_key())
             .await?
@@ -92,10 +99,7 @@ impl Store {
 
     /// When the user last opened X Manager.
     pub async fn autopilot_seen(&self) -> Result<Option<DateTime<Utc>>, StoreError> {
-        Ok(self
-            .setting(SEEN_KEY)
-            .await?
-            .and_then(|at| at.parse().ok()))
+        Ok(self.setting(SEEN_KEY).await?.and_then(|at| at.parse().ok()))
     }
 
     pub async fn autopilot_mark_seen(&self, at: DateTime<Utc>) -> Result<(), StoreError> {

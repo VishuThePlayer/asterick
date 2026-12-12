@@ -52,7 +52,6 @@ pub use authors::{
     ACTIVE_SLOTS, Author, AuthorRead, AuthorStatus, AuthorsPanel, CandidateState, FreshBySource,
     FreshPost, Held, MIN_FOLLOWERS, Picture, Pruned, ReplyOption, ReplyResults, SuggestedAuthor,
 };
-pub use safety::DayCounts;
 pub use autopilot::{
     ChannelState, DraftAuto, LogRow, LowReach, NewEntryOwned, PostCandidate, Settled,
 };
@@ -80,6 +79,7 @@ pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, 
 pub use report::{DraftOutcome, KindReport, Report};
 pub use retries::{ScheduledOnX, StoryRetry, XStage};
 pub use reviewer::{Calibration, Known, NewReviewerRun, ReviewerRun, Standing, Tier, about_draft};
+pub use safety::DayCounts;
 pub use searches::{Search, SearchRead};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
 pub use skipped::SkippedAuthor;
@@ -141,6 +141,18 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    /// Opens the database like [`Store::open`], but first copies it into `backups` when
+    /// migrations are pending (`VACUUM INTO`, then an integrity check of the copy). If the copy
+    /// cannot be made or fails its check, nothing is migrated and this returns the error.
+    pub fn open_with_backup(path: &Path, backups: &Path) -> Result<Self, StoreError> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        if let Some(copy) = migrations::backup_if_pending(&conn, backups)? {
+            tracing::info!(backup = %copy.display(), "backed up the database before migrating");
+        }
         Self::init(conn)
     }
 

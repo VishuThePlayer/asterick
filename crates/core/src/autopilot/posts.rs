@@ -913,7 +913,14 @@ async fn go_out(
             })
         }
         Pressed::Dry => {
-            dry_run(ctx.store, log, press, slot, ctx.settings.posts.utc_offset_minutes).await?;
+            dry_run(
+                ctx.store,
+                log,
+                press,
+                slot,
+                ctx.settings.posts.utc_offset_minutes,
+            )
+            .await?;
             Ok(Tick::DryRun {
                 draft: candidate.id.0,
             })
@@ -1640,7 +1647,12 @@ mod pass_tests {
         assert!(log[0].checks.iter().any(|check| check.name == "approval"));
         // The draft is untouched, and the next pass does not write a second row for it.
         assert_eq!(
-            setup.store.autopilot_candidate(DraftId(1)).await.unwrap().text,
+            setup
+                .store
+                .autopilot_candidate(DraftId(1))
+                .await
+                .unwrap()
+                .text,
             TEXT
         );
         assert!(matches!(setup.tick().await, Tick::Idle(_)));
@@ -1721,8 +1733,18 @@ mod pass_tests {
                 .unwrap()
                 .contains("your own projects")
         );
-        assert!(why_not_auto(&settings, ChannelMode::Auto, SourceKind::Episode, Some(8.5)).is_none());
-        assert!(why_not_auto(&settings, ChannelMode::Draft, SourceKind::Episode, Some(9.9)).is_some());
+        assert!(
+            why_not_auto(&settings, ChannelMode::Auto, SourceKind::Episode, Some(8.5)).is_none()
+        );
+        assert!(
+            why_not_auto(
+                &settings,
+                ChannelMode::Draft,
+                SourceKind::Episode,
+                Some(9.9)
+            )
+            .is_some()
+        );
     }
 
     #[tokio::test]
@@ -1768,9 +1790,11 @@ mod pass_tests {
         let status = setup
             .store
             .call(|conn| {
-                Ok(conn.query_row("SELECT status FROM drafts WHERE id = 1", [], |row| {
-                    row.get::<_, String>(0)
-                })?)
+                Ok(
+                    conn.query_row("SELECT status FROM drafts WHERE id = 1", [], |row| {
+                        row.get::<_, String>(0)
+                    })?,
+                )
             })
             .await
             .unwrap();

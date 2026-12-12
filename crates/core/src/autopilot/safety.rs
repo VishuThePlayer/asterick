@@ -191,10 +191,8 @@ impl Limits {
             return Err("replies max_gap_minutes is below min_gap_minutes".to_owned());
         }
         let (from, until) = (minutes_of_day(&r.send_from), minutes_of_day(&r.send_until));
-        let (ceiling_from, ceiling_until) = (
-            minutes_of_day(&c.send_from),
-            minutes_of_day(&c.send_until),
-        );
+        let (ceiling_from, ceiling_until) =
+            (minutes_of_day(&c.send_from), minutes_of_day(&c.send_until));
         match (from, until, ceiling_from, ceiling_until) {
             (Some(from), Some(until), Some(open), Some(close))
                 if from >= open && until <= close && from < until => {}
@@ -434,7 +432,10 @@ mod tests {
             .unwrap();
         assert_eq!(guards(&store, now).await.unwrap().len(), 2);
         for channel in Channel::ALL {
-            assert_eq!(store.autopilot_mode(channel).await.unwrap(), ChannelMode::Draft);
+            assert_eq!(
+                store.autopilot_mode(channel).await.unwrap(),
+                ChannelMode::Draft
+            );
             assert!(
                 store
                     .autopilot_fell_back(channel)

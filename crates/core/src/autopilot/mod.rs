@@ -235,9 +235,7 @@ impl Default for ReplySettings {
             per_hour: 2,
             per_day: 8,
             per_author_per_day: 1,
-            auto_kinds: ["add", "take", "question"]
-                .map(str::to_owned)
-                .into(),
+            auto_kinds: ["add", "take", "question"].map(str::to_owned).into(),
             draft_max_age_minutes: 120,
             min_gap_minutes: 20,
             max_gap_minutes: 40,
@@ -1743,8 +1741,7 @@ mod tests {
             );
             let gap = (19..=41)
                 .find(|minutes| {
-                    reply_pacing(last + TimeDelta::minutes(*minutes), &[last], &settings)
-                        .is_none()
+                    reply_pacing(last + TimeDelta::minutes(*minutes), &[last], &settings).is_none()
                 })
                 .unwrap();
             assert!((20..=40).contains(&gap), "{gap}");

@@ -1,12 +1,71 @@
 //! The autopilot's timer and its routes. The decisions are in `asterick_core::autopilot`; this
 //! file calls them on a clock, pauses a channel when they say so, and shows the user what the
-//! autopilot did, with a switch per channel.
+//! autopilot did, with a mode and a switch per channel.
+//!
+//! # The safety layer's API (`docs/design/x-pipeline-plan-fable-review.md`, a.2)
+//!
+//! Each channel (`posts`, `replies`) has a mode: `"off"`, `"draft"` or `"auto"`. Draft runs the
+//! whole pipeline and stops before the press: the item is logged as `skipped` with an `approval`
+//! check, and Today shows it with Send (the existing send and press tasks). At most five wait;
+//! no more are written until one is sent or dismissed. Auto presses, inside the limits, only
+//! under a post whose account or search has `auto_reply` on, and for posts only project posts
+//! that clear the bar. The off switch always wins over the mode. Draft is the default.
+//!
+//! `GET /api/autopilot` (the old fields stay: `posts`, `replies`, `settings`, `scheduled`,
+//! `posts_next_slot`, `posts_gate`, `x_scheduled_url`, `low_reach`) now also returns:
+//!
+//! ```json
+//! {
+//!   "posts":   { "channel": "posts", "configured": true, "off": false, "paused": null,
+//!                "running": true,
+//!                "mode": "draft",            // effective: "off" when switched off or not configured
+//!                "fell_back": null,          // why the autopilot dropped it to Draft itself, or text
+//!                "waiting": 0 },             // drafts waiting for his Send (at most 5)
+//!   "replies": { /* same shape */ },
+//!   "limits":   { /* what the autopilot works with now: toml ceilings tightened by what he set */
+//!     "replies": { "per_hour": 2, "per_day": 8, "per_author_per_day": 1,
+//!                  "min_gap_minutes": 20, "max_gap_minutes": 40,
+//!                  "send_from": "09:30", "send_until": "22:30",
+//!                  "kinds": ["add", "take", "question"], "max_age_minutes": 30,
+//!                  "min_views": 1000, "min_followers": 5000 },
+//!     "posts":   { "per_day": 2, "gap_minutes": 240, "min_score": 8.5 } },
+//!   "ceilings": { /* the same shape: the values in asterick.toml; a limit may not be looser */ },
+//!   "today": {                                // his day, in the configured zone
+//!     "replies": { "sent": 0, "drafted": 0, "remaining": 8, "limit": 8, "waiting": 0 },
+//!     "posts":   { "sent": 0, "drafted": 0, "remaining": 2, "limit": 2, "waiting": 0 } },
+//!   "dry_run": false                          // [autopilot] dry_run: nothing is pressed on X
+//! }
+//! ```
+//!
+//! Limits are looser when a send hour opens earlier, a gap is shorter, a count is higher, a kind
+//! is added, the post may be older, or the reach is lower. A body above the ceilings is refused
+//! with 422 and nothing is stored.
+//!
+//! * `PUT /api/autopilot/{channel}/mode` with `{"mode": "off" | "draft" | "auto"}`: 204. Draft and
+//!   Auto switch the channel on (and clear `fell_back`); Off is the off switch. 409 if the
+//!   channel is disabled in the file.
+//! * `PUT /api/autopilot/limits` with a partial body, any of the fields above, e.g.
+//!   `{"replies": {"per_day": 5, "kinds": ["take"]}, "posts": {"per_day": 1}}`: 200 with the new
+//!   `limits`. Unknown fields are refused.
+//! * `POST /api/autopilot/stop`: both channels off and the reading of accounts off. 204.
+//! * `POST /api/autopilot/seen`: "he opened X Manager"; the UI calls it when X Manager opens and
+//!   about every ten minutes while it stays open. 18 hours without it drop Auto to Draft. 204.
+//! * `PUT /api/authors/{handle}/auto` and `PUT /api/searches/{id}/auto` with `{"on": bool}`: 204.
+//!   `GET /api/authors` lists `auto_reply` per account and `GET /api/searches` per search.
+//! * `PUT /api/autopilot/{channel}/switch` (`{"on": bool}`), `POST .../resume` and
+//!   `POST /api/autopilot/log/{id}/cancelled` are as before.
+//!
+//! A draft that waits is a log row (`GET /api/autopilot/feed`) with `status: "skipped"` and a check
+//! named `approval`; in a dry run the row that would have been pressed has a check named `dry_run`
+//! ("would have replied under @x: ...", "would have scheduled for 14:15") instead.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use asterick_core::autopilot::{self, Channel, Settings, posts, replies};
+use asterick_core::autopilot::safety::{self, ChannelMode, Limits};
+use asterick_core::autopilot::{self, Channel, Hands, Settings, posts, replies};
 use asterick_core::bridge::BridgeClient;
+use asterick_core::engine::authors;
 use asterick_core::model::ModelClient;
 use asterick_core::skills::SkillLibrary;
 use asterick_core::store::{ChannelState, LogRow, LowReach, OwnHandle, Store, StoreError};
@@ -34,6 +93,8 @@ pub struct Autopilot {
     pub model: Arc<dyn ModelClient>,
     /// The background caller: its own browser tab, so the user's page never moves.
     pub bridge: BridgeClient,
+    /// What presses Reply, Schedule and Post: Comma, or nothing in a dry run.
+    pub hands: Arc<dyn Hands>,
     pub http: reqwest::Client,
     pub skills: Arc<SkillLibrary>,
     pub handle: OwnHandle,
@@ -42,20 +103,26 @@ pub struct Autopilot {
 
 /// Runs for the life of the server: settles what the checker found, schedules a post when one
 /// clears every check, and sends a reply when one does.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one loop: settle, guard, the posts pass, the replies pass"
+)]
 pub async fn run(autopilot: Autopilot) {
     let Autopilot {
         store,
         model,
         bridge,
+        hands,
         http,
         skills,
         handle,
-        settings,
+        settings: file,
     } = autopilot;
     tracing::info!(
-        posts = settings.posts.enabled,
-        replies = settings.replies.enabled,
-        "autopilot is on unless switched off in X Manager"
+        posts = file.posts.enabled,
+        replies = file.replies.enabled,
+        dry_run = file.dry_run,
+        "autopilot works in the mode set in X Manager (Draft until chosen), unless switched off"
     );
     // Replies that passed every check while another went out, until the pace allows them.
     let ready = replies::Ready::default();
@@ -67,6 +134,23 @@ pub async fn run(autopilot: Autopilot) {
     loop {
         ticker.tick().await;
         let now = Utc::now();
+        // The file's settings, tightened by the limits he set, and the guards that drop a channel
+        // from Auto to Draft when he has not looked or the replies went unseen.
+        let settings = match safety::effective(&store, &file).await {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::warn!(%error, "reading the autopilot's limits failed; using the file's");
+                file.clone()
+            }
+        };
+        match safety::guards(&store, now).await {
+            Ok(did) => {
+                for what in did {
+                    tracing::warn!(what, "autopilot dropped a channel to Draft");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "the autopilot's guards failed"),
+        }
         match store.autopilot_settle(now).await {
             Ok(settled) => {
                 if settled.found + settled.lost > 0 {
@@ -91,7 +175,7 @@ pub async fn run(autopilot: Autopilot) {
             let ctx = posts::Ctx {
                 model: &*model,
                 store: &store,
-                hands: &bridge,
+                hands: &*hands,
                 http: &http,
                 handle: &handle,
                 settings: &settings,
@@ -102,6 +186,12 @@ pub async fn run(autopilot: Autopilot) {
                 }
                 Ok(posts::Tick::Posted { draft }) => {
                     tracing::info!(draft, "autopilot posted on X");
+                }
+                Ok(posts::Tick::Drafted { draft }) => {
+                    tracing::info!(draft, "autopilot drafted a post for your approval");
+                }
+                Ok(posts::Tick::DryRun { draft }) => {
+                    tracing::info!(draft, "dry run: a post would have been pressed");
                 }
                 Ok(posts::Tick::Failed(why)) => {
                     tracing::warn!(why, "autopilot's posts channel paused");
@@ -114,7 +204,7 @@ pub async fn run(autopilot: Autopilot) {
         let ctx = replies::Ctx {
             model: &*model,
             store: &store,
-            hands: &bridge,
+            hands: &*hands,
             bridge: &bridge,
             http: &http,
             skills: &skills,
@@ -130,6 +220,12 @@ pub async fn run(autopilot: Autopilot) {
             Ok(replies::Tick::Skipped { post_id, why }) => {
                 tracing::info!(post_id, why, "autopilot left a post for you to reply to");
             }
+            Ok(replies::Tick::Drafted { post_id }) => {
+                tracing::info!(post_id, "autopilot drafted a reply for your approval");
+            }
+            Ok(replies::Tick::DryRun { post_id }) => {
+                tracing::info!(post_id, "dry run: a reply would have gone out");
+            }
             Ok(tick) => tracing::trace!(?tick, "autopilot replies pass"),
             Err(error) => tracing::warn!(%error, "autopilot replies pass failed"),
         }
@@ -140,6 +236,10 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/autopilot", get(panel))
         .route("/api/autopilot/{channel}/switch", put(switch))
+        .route("/api/autopilot/{channel}/mode", put(set_mode))
+        .route("/api/autopilot/limits", put(set_limits))
+        .route("/api/autopilot/stop", post(stop))
+        .route("/api/autopilot/seen", post(seen))
         .route("/api/autopilot/{channel}/resume", post(resume))
         .route("/api/autopilot/log/{id}/cancelled", post(cancelled))
 }
@@ -153,6 +253,28 @@ struct ChannelView {
     state: ChannelState,
     /// Whether it is acting now: configured, switched on and not paused.
     running: bool,
+    /// What it does with an item that clears every check; `off` when switched off or disabled.
+    mode: ChannelMode,
+    /// Why the autopilot dropped the channel from Auto to Draft itself, while it stays dropped.
+    fell_back: Option<String>,
+    /// Drafts waiting for his Send.
+    waiting: usize,
+}
+
+/// What one channel did today, and has left.
+#[derive(Serialize)]
+struct DayView {
+    sent: usize,
+    drafted: usize,
+    remaining: usize,
+    limit: usize,
+    waiting: usize,
+}
+
+#[derive(Serialize)]
+struct Today {
+    replies: DayView,
+    posts: DayView,
 }
 
 #[derive(Serialize)]
@@ -171,29 +293,89 @@ struct Panel {
     /// Autopilot replies that had under 5 views an hour in, out of those read at that age: the
     /// review's early sign of replies nobody sees.
     low_reach: LowReach,
+    /// What the autopilot works with now, and the file's ceilings over it.
+    limits: Limits,
+    ceilings: Limits,
+    today: Today,
+    /// `[autopilot] dry_run`: nothing is pressed or opened on X.
+    dry_run: bool,
 }
 
-async fn view(store: &Store, channel: Channel, configured: bool) -> Result<ChannelView, ApiError> {
+async fn view(store: &Store, channel: Channel, file: &Settings) -> Result<ChannelView, ApiError> {
+    let configured = match channel {
+        Channel::Posts => file.posts.enabled,
+        Channel::Replies => file.replies.enabled,
+    };
     let state = store.autopilot_state(channel).await?;
     Ok(ChannelView {
         channel,
         configured,
         running: configured && !state.off && state.paused.is_none(),
+        mode: safety::mode_of(store, file, channel).await?,
+        fell_back: store.autopilot_fell_back(channel).await?,
+        waiting: store.autopilot_waiting(channel, Utc::now()).await?,
         state,
+    })
+}
+
+async fn day(
+    store: &Store,
+    channel: Channel,
+    (limit, offset_minutes): (u32, i32),
+    now: chrono::DateTime<Utc>,
+) -> Result<DayView, ApiError> {
+    let counts = store
+        .autopilot_day_counts(channel, safety::day_start(now, offset_minutes))
+        .await?;
+    let limit = limit as usize;
+    Ok(DayView {
+        sent: counts.sent,
+        drafted: counts.drafted,
+        remaining: limit.saturating_sub(counts.sent),
+        limit,
+        waiting: store.autopilot_waiting(channel, now).await?,
     })
 }
 
 async fn panel(State(state): State<AppState>) -> Result<Json<Panel>, ApiError> {
     let store = &state.agent.store;
-    let settings = autopilot::published_settings();
+    let file = autopilot::published_settings();
+    let settings = safety::effective(store, &file).await?;
     let outlook = crate::xpages::posts_outlook(&state).await?;
+    let now = Utc::now();
+    let today = Today {
+        replies: day(
+            store,
+            Channel::Replies,
+            (
+                settings.replies.per_day,
+                settings.replies.utc_offset_minutes,
+            ),
+            now,
+        )
+        .await?,
+        posts: day(
+            store,
+            Channel::Posts,
+            (
+                settings.posts.project_per_day,
+                settings.posts.utc_offset_minutes,
+            ),
+            now,
+        )
+        .await?,
+    };
     Ok(Json(Panel {
-        posts: view(store, Channel::Posts, settings.posts.enabled).await?,
-        replies: view(store, Channel::Replies, settings.replies.enabled).await?,
+        posts: view(store, Channel::Posts, &file).await?,
+        replies: view(store, Channel::Replies, &file).await?,
+        limits: settings.limits(),
+        ceilings: file.limits(),
+        today,
+        dry_run: file.dry_run,
         scheduled: store.autopilot_scheduled_list().await?,
         posts_next_slot: outlook.next_slot,
         posts_gate: outlook.gate,
-        settings,
+        settings: file,
         x_scheduled_url: X_SCHEDULED_URL,
         low_reach: store.low_reach_replies().await?,
     }))
@@ -257,4 +439,130 @@ async fn cancelled(
     } else {
         Err(StoreError::Invalid("that post is not waiting on X".to_owned()).into())
     }
+}
+
+#[derive(Deserialize)]
+struct ModeBody {
+    mode: ChannelMode,
+}
+
+/// `PUT /api/autopilot/{channel}/mode`: Off, Draft or Auto.
+async fn set_mode(
+    State(state): State<AppState>,
+    Path(channel): Path<String>,
+    Json(body): Json<ModeBody>,
+) -> Result<StatusCode, ApiError> {
+    let channel = channel_of(&channel)?;
+    let file = autopilot::published_settings();
+    let configured = match channel {
+        Channel::Posts => file.posts.enabled,
+        Channel::Replies => file.replies.enabled,
+    };
+    if body.mode != ChannelMode::Off && !configured {
+        return Err(ApiError::Conflict(
+            "this channel is disabled in asterick.toml".to_owned(),
+        ));
+    }
+    state
+        .agent
+        .store
+        .set_autopilot_mode(channel, body.mode)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// What the UI may change in the replies' limits; a missing field is left as it is.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ReplyPatch {
+    per_hour: Option<u32>,
+    per_day: Option<u32>,
+    per_author_per_day: Option<u32>,
+    min_gap_minutes: Option<i64>,
+    max_gap_minutes: Option<i64>,
+    send_from: Option<String>,
+    send_until: Option<String>,
+    kinds: Option<Vec<String>>,
+    max_age_minutes: Option<i64>,
+    min_views: Option<i64>,
+    min_followers: Option<i64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PostPatch {
+    per_day: Option<u32>,
+    gap_minutes: Option<i64>,
+    min_score: Option<f64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct LimitsPatch {
+    replies: Option<ReplyPatch>,
+    posts: Option<PostPatch>,
+}
+
+impl LimitsPatch {
+    fn apply(self, mut limits: Limits) -> Limits {
+        if let Some(patch) = self.replies {
+            let replies = &mut limits.replies;
+            replies.per_hour = patch.per_hour.unwrap_or(replies.per_hour);
+            replies.per_day = patch.per_day.unwrap_or(replies.per_day);
+            replies.per_author_per_day = patch
+                .per_author_per_day
+                .unwrap_or(replies.per_author_per_day);
+            replies.min_gap_minutes = patch.min_gap_minutes.unwrap_or(replies.min_gap_minutes);
+            replies.max_gap_minutes = patch.max_gap_minutes.unwrap_or(replies.max_gap_minutes);
+            replies.send_from = patch.send_from.unwrap_or_else(|| replies.send_from.clone());
+            replies.send_until = patch
+                .send_until
+                .unwrap_or_else(|| replies.send_until.clone());
+            replies.kinds = patch.kinds.unwrap_or_else(|| replies.kinds.clone());
+            replies.max_age_minutes = patch.max_age_minutes.unwrap_or(replies.max_age_minutes);
+            replies.min_views = patch.min_views.unwrap_or(replies.min_views);
+            replies.min_followers = patch.min_followers.unwrap_or(replies.min_followers);
+        }
+        if let Some(patch) = self.posts {
+            let posts = &mut limits.posts;
+            posts.per_day = patch.per_day.unwrap_or(posts.per_day);
+            posts.gap_minutes = patch.gap_minutes.unwrap_or(posts.gap_minutes);
+            posts.min_score = patch.min_score.unwrap_or(posts.min_score);
+        }
+        limits
+    }
+}
+
+/// `PUT /api/autopilot/limits`: sets limits at or below the file's ceilings, or refuses them all.
+async fn set_limits(
+    State(state): State<AppState>,
+    Json(patch): Json<LimitsPatch>,
+) -> Result<Json<Limits>, ApiError> {
+    let store = &state.agent.store;
+    let file = autopilot::published_settings();
+    let ceilings = file.limits();
+    let now = safety::effective(store, &file).await?.limits();
+    let wanted = patch.apply(now);
+    wanted
+        .within(&ceilings)
+        .map_err(|why| ApiError::from(StoreError::Invalid(why)))?;
+    store.set_autopilot_limits(&wanted).await?;
+    Ok(Json(wanted))
+}
+
+/// `POST /api/autopilot/stop`: the kill switch. Both channels off, and the reading of accounts off.
+async fn stop(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    let store = &state.agent.store;
+    for channel in Channel::ALL {
+        store.set_autopilot_off(channel, true).await?;
+    }
+    authors::switch(store, false).await?;
+    tracing::warn!("autopilot: stop everything pressed; both channels and the reading are off");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/autopilot/seen`: he has X Manager open. Eighteen hours without it drop Auto to Draft.
+async fn seen(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.agent.store.autopilot_mark_seen(Utc::now()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

@@ -659,7 +659,9 @@ impl Store {
                 params![handle, on],
             )?;
             if changed == 0 {
-                return Err(StoreError::Invalid(format!("@{handle} is not a watched account")));
+                return Err(StoreError::Invalid(format!(
+                    "@{handle} is not a watched account"
+                )));
             }
             Ok(())
         })

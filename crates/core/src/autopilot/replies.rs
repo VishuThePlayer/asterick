@@ -153,12 +153,7 @@ impl Pass<'_> {
     }
 
     /// The route for a post: Auto only where the mode, the flag and the author's limit all allow.
-    fn route(
-        &self,
-        settings: &ReplySettings,
-        target: (&str, bool),
-        now: DateTime<Utc>,
-    ) -> Route {
+    fn route(&self, settings: &ReplySettings, target: (&str, bool), now: DateTime<Utc>) -> Route {
         if self.why_not_auto(settings, target, now).is_none() {
             Route::Auto
         } else {
@@ -394,14 +389,9 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
 
 /// Sends the best of the replies meant to go out on its own, and leaves the others for him as
 /// drafts, as many as may wait.
-async fn dispatch(
-    ctx: &Ctx<'_>,
-    passed: Vec<Passed>,
-    room: usize,
-) -> Result<Tick, StoreError> {
-    let (autos, drafts): (Vec<Passed>, Vec<Passed>) = passed
-        .into_iter()
-        .partition(|one| one.route == Route::Auto);
+async fn dispatch(ctx: &Ctx<'_>, passed: Vec<Passed>, room: usize) -> Result<Tick, StoreError> {
+    let (autos, drafts): (Vec<Passed>, Vec<Passed>) =
+        passed.into_iter().partition(|one| one.route == Route::Auto);
     let mut drafted = None;
     for one in drafts.into_iter().take(room) {
         let post_id = one.post.id.clone();
@@ -668,7 +658,8 @@ fn kind_order(kind: &str) -> u8 {
 /// The order options are tried in. A reply meant to go out on its own tries the kinds that may
 /// first, so a reaction (draft only) is used only when nothing else passes.
 fn option_order(kind: &str, route: Route, settings: &ReplySettings) -> (bool, u8) {
-    let blocked = route == Route::Auto && !settings.auto_kinds.iter().any(|allowed| allowed == kind);
+    let blocked =
+        route == Route::Auto && !settings.auto_kinds.iter().any(|allowed| allowed == kind);
     (blocked, kind_order(kind))
 }
 
@@ -954,6 +945,10 @@ async fn dry_run(
     })
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the last checks, the log row and what the press answered, in the order they happen"
+)]
 async fn send(
     ctx: &Ctx<'_>,
     post: &FreshPost,
@@ -985,7 +980,9 @@ async fn send(
     let now = Utc::now();
     let autonomy = safety::mode_of(ctx.store, ctx.settings, Channel::Replies).await?;
     if autonomy == ChannelMode::Off {
-        return Ok(Tick::Off("switched off while the reply was checked".to_owned()));
+        return Ok(Tick::Off(
+            "switched off while the reply was checked".to_owned(),
+        ));
     }
     let settings = &ctx.settings.replies;
     let sent = ctx
@@ -1220,7 +1217,9 @@ pub async fn send_for_you(
                     .autopilot_dry(log, Check::new("dry_run", true, would.clone()))
                     .await?;
                 trace::event(Kind::Action, State::Skipped, format!("Dry run: {would}")).await;
-                return Err(SendError::Refused(format!("Dry run: nothing was sent; {would}")));
+                return Err(SendError::Refused(format!(
+                    "Dry run: nothing was sent; {would}"
+                )));
             }
             Ok(Composed { sent: true, .. }) => {
                 ctx.store
@@ -2434,7 +2433,10 @@ mod tests {
             .iter()
             .find(|check| check.name == "dry_run")
             .unwrap();
-        assert!(dry.detail.starts_with("would have replied under @xenovacom"));
+        assert!(
+            dry.detail
+                .starts_with("would have replied under @xenovacom")
+        );
         // No pause, and the post is not looked at again.
         let state = setup.store.autopilot_state(Channel::Replies).await.unwrap();
         assert!(state.paused.is_none());
