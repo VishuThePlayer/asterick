@@ -52,6 +52,8 @@ const FORMAT_WINDOW: TimeDelta = TimeDelta::days(30);
 pub struct Report {
     pub story_id: i64,
     pub angle: Option<String>,
+    /// The writer's plain-words thinking of the last round.
+    pub reasoning: Option<String>,
     pub skipped: Option<String>,
     pub drafts: Vec<DraftId>,
     pub rejected: Vec<Rejected>,
@@ -62,6 +64,7 @@ impl Report {
         Self {
             story_id,
             angle: None,
+            reasoning: None,
             skipped: None,
             drafts: Vec::new(),
             rejected: Vec::new(),
@@ -358,6 +361,20 @@ async fn write_story(
     Ok(report)
 }
 
+/// What the strict editor said about the post it picked, in plain words.
+#[derive(Debug, Default)]
+struct Editor {
+    reasoning: String,
+    critique: String,
+}
+
+/// Claude's thinking behind a draft, kept with it so the Build in public tab can show it.
+struct Thought<'a> {
+    angle: Option<&'a str>,
+    reasoning: &'a str,
+    editor: Editor,
+}
+
 /// Stores the drafts of a round. A news or X story keeps its best two. A post about his own work
 /// keeps one at most, and only when it clears the project bar and a strict editor, which picks
 /// one with edits or turns them all down; a day with nothing good gets no post. Returns why
@@ -372,6 +389,12 @@ async fn keep_ranked(
 ) -> Result<Option<String>, PipelineError> {
     let story_id = report.story_id;
     let angle = report.angle.clone();
+    let reasoning = report.reasoning.clone().unwrap_or_default();
+    let mut thought = Thought {
+        angle: angle.as_deref(),
+        reasoning: &reasoning,
+        editor: Editor::default(),
+    };
     if writing.own_work.is_none() {
         for (version, review, total) in good.iter().map(|entry| &**entry) {
             if report.drafts.len() == KEPT {
@@ -386,7 +409,7 @@ async fn keep_ranked(
                 writing,
                 (story_id, rank),
                 (version.clone(), review, *total),
-                angle.as_deref(),
+                &thought,
             )
             .await?
             {
@@ -413,40 +436,21 @@ async fn keep_ranked(
     let picture = writing
         .attach
         .map(|file| format!("{}: {}", file.kind, file.why));
-    let step = trace::begin(Kind::Review).await;
-    let decision = editor::decide(model, writing.source, &texts, picture.as_deref()).await;
-    let (index, critique) = match decision {
-        Ok(editor::Decision::Pick { index, critique }) => {
-            step.end(
-                State::Ok,
-                format!("The strict editor picked candidate {index}"),
-                None,
-                vec![Line::new(None, "edits", critique.clone())],
-            )
-            .await;
-            (index, critique)
-        }
-        Ok(editor::Decision::Reject(why)) => {
-            step.end(
-                State::Failed,
-                format!("The strict editor turned them all down: {why}"),
-                Some("editor"),
-                vec![],
-            )
-            .await;
-            return Ok(Some(why));
-        }
-        Err(error) => {
-            step.end(
-                State::Failed,
-                "The strict editor could not run",
-                None,
-                vec![],
-            )
-            .await;
-            return Ok(Some(format!("the editor could not run: {error}")));
-        }
+    let (index, said) = match ask_editor(
+        model,
+        store,
+        story_id,
+        writing.source,
+        &texts,
+        picture.as_deref(),
+    )
+    .await?
+    {
+        Ok(chosen) => chosen,
+        Err(why) => return Ok(Some(why)),
     };
+    let critique = said.critique.clone();
+    thought.editor = said;
     let (version, review, total) = bar[index];
     let mut review = review.clone();
     review.fix = critique;
@@ -457,7 +461,7 @@ async fn keep_ranked(
         writing,
         (story_id, 0),
         (version.clone(), &review, *total),
-        angle.as_deref(),
+        &thought,
     )
     .await?
     {
@@ -467,6 +471,68 @@ async fn keep_ranked(
     Ok(Some(
         "the chosen post failed a final check or had no picture to show".to_owned(),
     ))
+}
+
+/// The strict editor's step: the candidate it picks with what it said, or why it turned them
+/// all down. Both are kept for the Build in public tab.
+async fn ask_editor(
+    model: &dyn ModelClient,
+    store: &Store,
+    story_id: i64,
+    source: &str,
+    texts: &[&str],
+    picture: Option<&str>,
+) -> Result<Result<(usize, Editor), String>, PipelineError> {
+    let step = trace::begin(Kind::Review).await;
+    let decision = editor::decide(model, source, texts, picture).await;
+    Ok(match decision {
+        Ok(editor::Decision::Pick {
+            index,
+            critique,
+            reasoning,
+        }) => {
+            store
+                .record_verdict(story_id, true, reasoning.clone(), critique.clone())
+                .await?;
+            step.end(
+                State::Ok,
+                format!("The strict editor picked candidate {index}"),
+                None,
+                vec![Line::new(None, "edits", critique.clone())],
+            )
+            .await;
+            Ok((
+                index,
+                Editor {
+                    reasoning,
+                    critique,
+                },
+            ))
+        }
+        Ok(editor::Decision::Reject { why, reasoning }) => {
+            store
+                .record_verdict(story_id, false, reasoning, why.clone())
+                .await?;
+            step.end(
+                State::Failed,
+                format!("The strict editor turned them all down: {why}"),
+                Some("editor"),
+                vec![],
+            )
+            .await;
+            Err(why)
+        }
+        Err(error) => {
+            step.end(
+                State::Failed,
+                "The strict editor could not run",
+                None,
+                vec![],
+            )
+            .await;
+            Err(format!("the editor could not run: {error}"))
+        }
+    })
 }
 
 /// How his project posts were written before, as worked examples, for a story about his own work
@@ -602,8 +668,13 @@ async fn attempt(
     } = *writing;
     let versions = match write_step(model, writing, feedback).await? {
         Written::Skipped(reason) => return Ok(Attempt::Skipped(reason)),
-        Written::Versions { angle, versions } => {
+        Written::Versions {
+            angle,
+            reasoning,
+            versions,
+        } => {
             report.angle = Some(angle);
+            report.reasoning = Some(reasoning);
             versions
         }
     };
@@ -704,7 +775,11 @@ async fn write_step(
             .await;
             Ok(Written::Skipped(reason))
         }
-        Ok(Written::Versions { angle, versions }) => {
+        Ok(Written::Versions {
+            angle,
+            reasoning,
+            versions,
+        }) => {
             let lines = versions
                 .iter()
                 .map(|version| Line::new(None, "version", version.text.clone()))
@@ -716,7 +791,11 @@ async fn write_step(
                 lines,
             )
             .await;
-            Ok(Written::Versions { angle, versions })
+            Ok(Written::Versions {
+                angle,
+                reasoning,
+                versions,
+            })
         }
         Err(error) => {
             step.end(
@@ -794,7 +873,7 @@ async fn keep(
     writing: &Writing<'_>,
     (story_id, rank): (i64, usize),
     (version, review, total): (Version, &Review, f64),
-    angle: Option<&str>,
+    thought: &Thought<'_>,
 ) -> Result<Option<DraftId>, PipelineError> {
     let Writing {
         source,
@@ -859,6 +938,14 @@ async fn keep(
         })
         .await?;
     store.record_draft_context(id, context.clone()).await?;
+    store
+        .set_draft_thinking(
+            id,
+            thought.reasoning.to_owned(),
+            thought.editor.reasoning.clone(),
+            thought.editor.critique.clone(),
+        )
+        .await?;
     if let Some(file) = writing.attach {
         store.set_draft_file(id, Some(file.path.clone())).await?;
     }
@@ -873,7 +960,7 @@ async fn keep(
             title,
             (id, &final_text, &written_format),
             proof.as_ref().or(writing.attach),
-            (angle.unwrap_or_default(), review, total),
+            (thought.angle.unwrap_or_default(), review, total),
         );
     }
     Ok(Some(id))
@@ -1364,11 +1451,19 @@ mod tests {
     #[tokio::test]
     async fn an_episode_draft_rests_on_its_facts_and_respects_the_never_mention_list() {
         async fn episode_report(store: &Store) -> Report {
-            let facts = vec!["A watchdog stops the model at 98 C.".to_owned()];
-            let episode = store
-                .start_episode(3, "A laptop GPU at 98 C".into(), facts)
-                .await
-                .unwrap();
+            let facts = ["A watchdog stops the model at 98 C.".to_owned()];
+            // A story of the retired backlog, which old rows in the store still hold.
+            let item = NewsItem {
+                source: "retired-backlog".into(),
+                url: format!("{}3", crate::store::EPISODE_URL_PREFIX),
+                title: "A laptop GPU at 98 C".into(),
+                summary: facts.join("\n"),
+                points: None,
+                published_at: None,
+                fetched_at: Utc::now(),
+            };
+            store.record_news(vec![item]).await.unwrap();
+            let episode = store.recent_stories(1).await.unwrap()[0].id;
             let model = Script {
                 draft: "My laptop gpu hits 98 C, so a watchdog stops the local model before it cooks",
                 specific: "stops the model at 98 C",
@@ -1382,7 +1477,8 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let report = episode_report(&store).await;
         assert_eq!(report.drafts.len(), 1, "{:?}", report.rejected);
-        assert_eq!(store.backlog_progress().await.unwrap()[0].drafts, 1);
+        let draft = store.draft(report.drafts[0]).await.unwrap();
+        assert_eq!(draft.story_title.as_deref(), Some("A laptop GPU at 98 C"));
 
         let store = Store::open_in_memory().unwrap();
         store.add_never_term("watchdog", "").await.unwrap();

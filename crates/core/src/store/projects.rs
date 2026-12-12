@@ -1,5 +1,5 @@
-//! Projects the user is building, the commit subjects read from their repos, the "Now building"
-//! line, the never-mention list and the build-in-public backlog's progress.
+//! Projects the user is building (synced from GitHub), the commit subjects read from their
+//! repos, the "Now building" line and the never-mention list.
 
 use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, params};
@@ -12,7 +12,7 @@ pub const MAX_NOTE_CHARS: usize = 200;
 const MAX_NAME_CHARS: usize = 60;
 const MAX_SUMMARY_CHARS: usize = 200;
 const MAX_TERM_CHARS: usize = 80;
-/// Where a backlog episode's story points: not a page, so it is never shown as a link.
+/// Where a retired backlog episode's story points: not a page, so it is never shown as a link.
 pub const EPISODE_URL_PREFIX: &str = "backlog://build-in-public/";
 
 #[derive(Debug, Clone, Serialize)]
@@ -28,9 +28,35 @@ pub struct Project {
     pub may_post: bool,
     pub last_read_at: Option<DateTime<Utc>>,
     pub last_commit_at: Option<DateTime<Utc>>,
+    /// `owner/name` when the project came from a GitHub repo.
+    pub github_repo: Option<String>,
+    pub is_private: bool,
+    /// The repo's last push on GitHub.
+    pub pushed_at: Option<DateTime<Utc>>,
+    pub language: Option<String>,
+    pub synced_at: Option<DateTime<Utc>>,
     /// Commits left out because their subject held a never-mention term.
     pub dropped: i64,
 }
+
+/// One repo as GitHub lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubRepo {
+    /// `owner/name`.
+    pub full_name: String,
+    pub name: String,
+    pub description: String,
+    pub is_private: bool,
+    pub is_fork: bool,
+    pub is_archived: bool,
+    pub pushed_at: Option<DateTime<Utc>>,
+    pub url: String,
+    pub homepage: String,
+    pub language: Option<String>,
+}
+
+/// A repo pushed to within this long ago starts out active.
+const ACTIVE_WITHIN: chrono::TimeDelta = chrono::TimeDelta::days(30);
 
 #[derive(Debug, Clone)]
 pub struct NewProject {
@@ -69,21 +95,10 @@ pub struct NeverTerm {
     pub note: String,
 }
 
-/// How far one backlog episode has come.
-#[derive(Debug, Clone, Serialize)]
-pub struct EpisodeProgress {
-    pub seq: i64,
-    pub story_id: Option<i64>,
-    /// The user posted it: a draft of it was posted, or the user said so.
-    pub posted: bool,
-    /// Drafts of it still in the Queue or already decided.
-    pub drafts: i64,
-    pub attempts: i64,
-}
-
 const PROJECT_SELECT: &str = "SELECT p.id, p.name, p.summary, p.link, p.status, p.repo_path,
         p.read_repo, p.may_post, p.last_read_at, p.dropped,
-        (SELECT MAX(committed_at) FROM project_commits WHERE project_id = p.id)
+        (SELECT MAX(committed_at) FROM project_commits WHERE project_id = p.id),
+        p.github_repo, p.is_private, p.pushed_at, p.language, p.synced_at
      FROM projects p";
 
 fn project_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
@@ -99,6 +114,11 @@ fn project_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         last_read_at: row.get(8)?,
         dropped: row.get(9)?,
         last_commit_at: row.get(10)?,
+        github_repo: row.get(11)?,
+        is_private: row.get(12)?,
+        pushed_at: row.get(13)?,
+        language: row.get(14)?,
+        synced_at: row.get(15)?,
     })
 }
 
@@ -238,6 +258,103 @@ impl Store {
             Ok(())
         })
         .await
+    }
+
+    /// Adds or updates the project of one GitHub repo. A project with the same name is adopted.
+    /// A new one is active, and may be posted about, only when the repo is public, not a fork or
+    /// archived, and was pushed to in the last 30 days; the user's own choices (status, may post,
+    /// summary, link) are never overwritten afterwards, except that a repo turned private stops
+    /// being postable. Returns the project and whether it is new.
+    pub async fn upsert_github(
+        &self,
+        repo: GithubRepo,
+        local_path: Option<String>,
+    ) -> Result<(Project, bool), StoreError> {
+        let (id, created) = self
+            .call(move |conn| {
+                let now = Utc::now();
+                let existing: Option<(i64, bool)> = conn
+                    .query_row(
+                        "SELECT id, is_private FROM projects
+                         WHERE github_repo = ?1 COLLATE NOCASE
+                            OR (github_repo IS NULL AND name = ?2 COLLATE NOCASE)
+                         ORDER BY github_repo IS NULL LIMIT 1",
+                        params![repo.full_name, repo.name],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let public_link = (!repo.is_private).then(|| {
+                    if repo.homepage.starts_with("http") {
+                        repo.homepage.clone()
+                    } else {
+                        repo.url.clone()
+                    }
+                });
+                let public_link = public_link.filter(|link| link.starts_with("http"));
+                let description: String = repo
+                    .description
+                    .trim()
+                    .chars()
+                    .take(MAX_SUMMARY_CHARS)
+                    .collect();
+                if let Some((id, was_private)) = existing {
+                    conn.execute(
+                        "UPDATE projects SET github_repo = ?2, is_private = ?3, pushed_at = ?4,
+                            language = ?5, synced_at = ?6,
+                            summary = CASE WHEN summary = '' THEN ?7 ELSE summary END,
+                            link = COALESCE(link, ?8),
+                            may_post = CASE WHEN ?3 AND NOT ?9 THEN 0 ELSE may_post END
+                         WHERE id = ?1",
+                        params![
+                            id,
+                            repo.full_name,
+                            repo.is_private,
+                            repo.pushed_at,
+                            repo.language,
+                            now,
+                            description,
+                            public_link,
+                            was_private,
+                        ],
+                    )?;
+                    return Ok((id, false));
+                }
+                let active = repo.pushed_at.is_some_and(|at| now - at <= ACTIVE_WITHIN)
+                    && !repo.is_fork
+                    && !repo.is_archived;
+                let postable = active && !repo.is_private;
+                let name: String = repo.name.trim().chars().take(MAX_NAME_CHARS).collect();
+                let taken: bool = match &local_path {
+                    Some(path) => conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM projects WHERE repo_path = ?1)",
+                        [path],
+                        |row| row.get(0),
+                    )?,
+                    None => false,
+                };
+                conn.execute(
+                    "INSERT INTO projects (name, summary, link, status, repo_path, read_repo,
+                        may_post, created_at, github_repo, is_private, pushed_at, language,
+                        synced_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?9, ?10, ?11, ?7)",
+                    params![
+                        name,
+                        description,
+                        public_link,
+                        if active { "active" } else { "paused" },
+                        local_path.filter(|_| !taken),
+                        postable,
+                        now,
+                        repo.full_name,
+                        repo.is_private,
+                        repo.pushed_at,
+                        repo.language,
+                    ],
+                )?;
+                Ok((conn.last_insert_rowid(), true))
+            })
+            .await?;
+        Ok((self.project(id).await?, created))
     }
 
     /// Keeps the commits not seen before and adds `dropped` to the project's count.
@@ -382,119 +499,6 @@ impl Store {
         })
         .await
     }
-
-    /// Where every episode stands. A posted draft marks its episode posted first, so an
-    /// episode the user has posted is never drafted again.
-    pub async fn backlog_progress(&self) -> Result<Vec<EpisodeProgress>, StoreError> {
-        self.call(|conn| {
-            conn.execute(
-                "UPDATE backlog_episodes SET posted = 1 WHERE posted = 0 AND story_id IN
-                    (SELECT story_id FROM drafts WHERE status = 'posted')",
-                [],
-            )?;
-            let mut statement = conn.prepare_cached(
-                "SELECT e.seq, e.story_id, e.posted,
-                        (SELECT COUNT(*) FROM drafts WHERE story_id = e.story_id),
-                        (SELECT COUNT(*) FROM backlog_runs WHERE seq = e.seq)
-                 FROM backlog_episodes e ORDER BY e.seq",
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok(EpisodeProgress {
-                    seq: row.get(0)?,
-                    story_id: row.get(1)?,
-                    posted: row.get(2)?,
-                    drafts: row.get(3)?,
-                    attempts: row.get(4)?,
-                })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
-        .await
-    }
-
-    /// Times the schedule started a draft since `since`, oldest first.
-    pub async fn backlog_runs_since(
-        &self,
-        since: DateTime<Utc>,
-    ) -> Result<Vec<DateTime<Utc>>, StoreError> {
-        self.call(move |conn| {
-            let mut statement = conn.prepare_cached(
-                "SELECT started_at FROM backlog_runs WHERE started_at >= ?1 ORDER BY started_at",
-            )?;
-            let rows = statement.query_map([since], |row| row.get(0))?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
-        .await
-    }
-
-    /// Records an attempt at an episode and returns its story, creating it the first time. The
-    /// story is stored as handled, so the news engine never picks it up on its own; its one
-    /// item holds the facts and nothing else.
-    pub async fn start_episode(
-        &self,
-        seq: i64,
-        title: String,
-        facts: Vec<String>,
-    ) -> Result<i64, StoreError> {
-        self.call(move |conn| {
-            let tx = conn.transaction()?;
-            let now = Utc::now();
-            tx.execute(
-                "INSERT INTO backlog_runs (seq, started_at) VALUES (?1, ?2)",
-                params![seq, now],
-            )?;
-            let known: Option<i64> = tx
-                .query_row(
-                    "SELECT story_id FROM backlog_episodes WHERE seq = ?1",
-                    [seq],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .flatten();
-            let story_id = if let Some(story_id) = known {
-                story_id
-            } else {
-                tx.execute(
-                    "INSERT INTO stories (title, first_seen_at, processed_at, engine_note)
-                     VALUES (?1, ?2, ?2, 'build-in-public episode')",
-                    params![title, now],
-                )?;
-                let story_id = tx.last_insert_rowid();
-                tx.execute(
-                    "INSERT INTO news_items (story_id, source, url, title, summary)
-                     VALUES (?1, 'build-in-public', ?2, ?3, ?4)",
-                    params![
-                        story_id,
-                        format!("{EPISODE_URL_PREFIX}{seq}"),
-                        title,
-                        facts.join("\n")
-                    ],
-                )?;
-                tx.execute(
-                    "INSERT INTO backlog_episodes (seq, story_id) VALUES (?1, ?2)
-                     ON CONFLICT (seq) DO UPDATE SET story_id = ?2",
-                    params![seq, story_id],
-                )?;
-                story_id
-            };
-            tx.commit()?;
-            Ok(story_id)
-        })
-        .await
-    }
-
-    /// The user says this episode is already posted, so the schedule skips it.
-    pub async fn mark_episode_posted(&self, seq: i64) -> Result<(), StoreError> {
-        self.call(move |conn| {
-            conn.execute(
-                "INSERT INTO backlog_episodes (seq, posted) VALUES (?1, 1)
-                 ON CONFLICT (seq) DO UPDATE SET posted = 1",
-                [seq],
-            )?;
-            Ok(())
-        })
-        .await
-    }
 }
 
 #[cfg(test)]
@@ -573,32 +577,5 @@ mod tests {
         );
         store.delete_never_term(terms[0].id).await.unwrap();
         assert!(store.never_mention_terms().await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn episodes_are_drafted_once_and_a_posted_draft_marks_them() {
-        let store = Store::open_in_memory().unwrap();
-        let first = store
-            .start_episode(1, "The idea".into(), vec!["It is local.".into()])
-            .await
-            .unwrap();
-        assert_eq!(
-            store
-                .start_episode(1, "The idea".into(), vec![])
-                .await
-                .unwrap(),
-            first
-        );
-        let progress = store.backlog_progress().await.unwrap();
-        assert_eq!((progress[0].attempts, progress[0].posted), (2, false));
-        store.mark_episode_posted(2).await.unwrap();
-        let progress = store.backlog_progress().await.unwrap();
-        assert!(
-            progress
-                .iter()
-                .any(|episode| episode.seq == 2 && episode.posted)
-        );
-        let day_ago = Utc::now() - chrono::TimeDelta::days(1);
-        assert_eq!(store.backlog_runs_since(day_ago).await.unwrap().len(), 2);
     }
 }

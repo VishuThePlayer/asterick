@@ -12,5 +12,7 @@ Reject ALL candidates (choice null) when none clears every one of these:
 
 When you pick one, "critique" is the concrete edit list for it: what to cut, reorder, name or clarify, in plain instructions the reviser can follow in one pass (not a rewrite, not praise). When you reject all, "reasons" says why each fails, in a line each, so the next round can fix it.
 
+"reasoning" is your thinking in two to four plain sentences the account's owner can read: why this candidate won (or why none did), what it has that the others lack, and the one thing that nearly sank it. No jargon, no scores.
+
 Reply with JSON only:
-{"choice": <candidate number or null>, "critique": "<edits for the chosen one, or empty>", "reasons": ["<why candidate 0 fails>", "..."]}
+{"choice": <candidate number or null>, "critique": "<edits for the chosen one, or empty>", "reasons": ["<why candidate 0 fails>", "..."], "reasoning": "<your thinking in plain words>"}

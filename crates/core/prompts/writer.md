@@ -82,5 +82,7 @@ Default is "none". Media must be the joke or the proof, never decoration.
 
 If the story has nothing for a developer/AI audience, or nothing honest to say, return {"skip": "<one-line reason>"}.
 
+Also give "reasoning": two to four plain sentences the account's owner will read: why you chose this story's angle, the one fact or number you built the posts around, and what you left out and why. No jargon.
+
 Reply with JSON only, no prose:
-{"angle": "<the one idea behind the posts>", "posts": [{"format": "reaction|contrast|discovery|take|recognition|question|measured", "text": "<the post>", "specifics": ["<exact words from the source that the post uses>"], "media": {"kind": "none|gif|image|video", "query": "<search query or empty>", "why": "<why it lands, or empty>"}}]}
+{"angle": "<the one idea behind the posts>", "reasoning": "<your thinking in plain words>", "posts": [{"format": "reaction|contrast|discovery|take|recognition|question|measured", "text": "<the post>", "specifics": ["<exact words from the source that the post uses>"], "media": {"kind": "none|gif|image|video", "query": "<search query or empty>", "why": "<why it lands, or empty>"}}]}

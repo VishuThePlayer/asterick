@@ -64,6 +64,8 @@ fn no_media() -> Media {
 pub enum Written {
     Versions {
         angle: String,
+        /// The writer's plain-words reasoning: why this story, the angle, what it left out.
+        reasoning: String,
         versions: Vec<Version>,
     },
     Skipped(String),
@@ -74,6 +76,8 @@ struct WriterReply {
     skip: Option<String>,
     #[serde(default)]
     angle: String,
+    #[serde(default)]
+    reasoning: String,
     #[serde(default)]
     posts: Vec<Version>,
 }
@@ -148,6 +152,7 @@ async fn write_for(
             Some(reason) => Written::Skipped(reason),
             None => Written::Versions {
                 angle: reply.angle,
+                reasoning: reply.reasoning.trim().to_owned(),
                 versions: reply.posts,
             },
         },

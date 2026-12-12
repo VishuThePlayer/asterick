@@ -149,7 +149,6 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             agent: abilities.chat().clone(),
             abilities,
             skills,
-            series: None,
             runner,
             handle,
             reply_schedule: schedule,
@@ -164,6 +163,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             router,
             ship_log: test_ship_log(&store),
             voice_dir: Arc::new(root.join("voice-imports")),
+            clone_root: Arc::new(root.join("clones")),
         },
         &root.join("web/dist"),
     );

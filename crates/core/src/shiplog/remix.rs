@@ -209,6 +209,11 @@ pub async fn run(
                 not_before: None,
                 source_post_id: Some(outlier.post.id.clone()),
                 media,
+                project: None,
+                thinking: format!(
+                    "A post of @{} did far better than that author's usual ones (median {:.0} views): its format is worth trying on his work.",
+                    outlier.post.handle, outlier.author_median
+                ),
             })
             .await?;
         made.push(id);
