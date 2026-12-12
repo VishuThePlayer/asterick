@@ -4,11 +4,13 @@
 export const GEMINI_CALLERS: ReadonlySet<string> = new Set(['caller:asterick', 'caller:asterick-auto', 'caller:relay']);
 export const GEMINI_HOST = 'gemini.google.com';
 export const DEFAULT_POOL = 2;
-export const MAX_POOL = 8;
+/** The user's rule (2026-12-12): never more than 2 Gemini tabs, and at most 4 tasks at once (2 running, 2 waiting). */
+export const MAX_POOL = 2;
+export const MAX_WAITING = 2;
 
 export type GeminiMode = 'text' | 'image';
 export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number };
-export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'failed';
+export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed';
 
 export class GeminiError extends Error {
   constructor(readonly code: GeminiCode, message: string) { super(message); }
@@ -77,7 +79,9 @@ export class SlotPool {
   setLimit(limit: number) { this.limit = Math.min(MAX_POOL, Math.max(1, limit)); this.wake(); }
   get size() { return this.busy.size; }
   get queued() { return this.waiting.length; }
+  /** Throws when MAX_WAITING are already waiting: a fifth task is turned away at once, not queued. */
   async acquire(): Promise<number> {
+    if (this.busy.size >= this.limit && this.waiting.length >= MAX_WAITING) throw new Error('busy');
     while (this.busy.size >= this.limit) await new Promise<void>(resolve => this.waiting.push(resolve));
     let slot = 0;
     while (this.busy.has(slot)) slot += 1;
@@ -118,7 +122,7 @@ export class Pacer {
 }
 
 /** Failures that say something about the page or the account, not about the caller's request. Only these back a path off. */
-export const backsOff = (code: string): boolean => !['bad_args', 'forbidden_caller', 'site_not_allowed', 'model_not_found', 'refused', 'captcha', 'captcha_paused', 'backoff'].includes(code);
+export const backsOff = (code: string): boolean => !['bad_args', 'forbidden_caller', 'site_not_allowed', 'model_not_found', 'refused', 'captcha', 'captcha_paused', 'backoff', 'busy'].includes(code);
 
 /** After a failure a path waits 1, 2, 4, then 8 minutes before it is tried again; a success starts over. */
 export class Backoff {

@@ -26,7 +26,7 @@ export function geminiDefaults(env: Record<string, string | undefined> = process
   const pool = Number(readEnv("GEMINI_WEB_POOL", env) ?? GEMINI_DEFAULT_POOL);
   return {
     user: Number.isInteger(user) && user >= 0 && user < 10 ? user : 1,
-    pool: Number.isFinite(pool) ? Math.min(8, Math.max(1, Math.floor(pool))) : GEMINI_DEFAULT_POOL,
+    pool: Number.isFinite(pool) ? Math.min(2, Math.max(1, Math.floor(pool))) : GEMINI_DEFAULT_POOL,
   };
 }
 

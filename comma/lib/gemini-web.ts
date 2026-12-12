@@ -5,7 +5,7 @@ import { prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } 
 import { raise } from './requests';
 import { serial } from './serial';
 import { geminiAct, geminiFetchImages, geminiRead, geminiWatch, type GeminiActResult, type GeminiSample } from './gemini-page';
-import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, DEFAULT_POOL, type GeminiArgs, type PauseState } from './gemini-web-rules';
+import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, DEFAULT_POOL, MAX_POOL, MAX_WAITING, type GeminiArgs, type PauseState } from './gemini-web-rules';
 
 /**
  * The gemini_web and gemini_models tools: Gemini's web chat in the user's own signed-in browser. Up to `pool` requests
@@ -294,7 +294,9 @@ export async function geminiWeb(context: Context, raw: Record<string, unknown>):
   if (refused) return fail(refused);
   pool.setLimit(args.pool);
   const slot = await pool.acquire().catch(() => -1);
-  const owner = slotOwner(context.runId, slot);
+  if (slot < 0) return fail(new GeminiError('busy', `Gemini web is busy: ${MAX_POOL} tasks running and ${MAX_WAITING} waiting. Try again shortly.`));
+  // Every caller shares the same tabs, so there are never more than MAX_POOL Gemini tabs in all.
+  const owner = slotOwner('shared', slot);
   const log: string[] = [`slot:${slot}`];
   let tabId: number | null = null;
   try {
@@ -417,8 +419,9 @@ export async function geminiModels(context: Context, raw: Record<string, unknown
   }
   if (await pause.isPaused()) return fail(pausedError());
   pool.setLimit(args.pool);
-  const slot = await pool.acquire();
-  const owner = slotOwner(context.runId, slot);
+  const slot = await pool.acquire().catch(() => -1);
+  if (slot < 0) return fail(new GeminiError('busy', 'Gemini web is busy. Try again shortly.'));
+  const owner = slotOwner('shared', slot);
   const log: string[] = [];
   let tabId: number | null = null;
   try {

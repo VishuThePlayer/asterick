@@ -131,7 +131,7 @@ describe('injected page functions', () => {
 describe('rules', () => {
   it('parses arguments and bounds the pool', () => {
     expect(parseGeminiArgs({})).toBe('prompt is required.');
-    expect(parseGeminiArgs({ prompt: 'hi', pool: 99 })).toMatchObject({ pool: 8, mode: 'text', user: 1, keepChat: false });
+    expect(parseGeminiArgs({ prompt: 'hi', pool: 99 })).toMatchObject({ pool: 2, mode: 'text', user: 1, keepChat: false });
     expect(parseGeminiArgs({ prompt: 'hi', mode: 'video' })).toMatch(/mode/);
     expect(parseGeminiArgs({ prompt: 'hi', images: [3] })).toMatch(/images/);
   });
@@ -185,10 +185,24 @@ describe('pacing', () => {
     clock.at += 5_000;
     expect(await pacer.waitTurn()).toBe(0);
   });
-  it('defaults to a pool of 2 and still allows 8', () => {
+  it('never goes above 2 tabs', () => {
     expect(DEFAULT_POOL).toBe(2);
     expect(parseGeminiArgs({ prompt: 'hi' })).toMatchObject({ pool: 2 });
-    expect(parseGeminiArgs({ prompt: 'hi', pool: 8 })).toMatchObject({ pool: 8 });
+    expect(parseGeminiArgs({ prompt: 'hi', pool: 8 })).toMatchObject({ pool: 2 });
+  });
+
+  it('runs 2, queues 2 and turns the fifth task away', async () => {
+    const pool = new SlotPool(2);
+    const first = await pool.acquire();
+    const second = await pool.acquire();
+    expect([first, second].sort()).toEqual([0, 1]);
+    const third = pool.acquire();
+    const fourth = pool.acquire();
+    await expect(pool.acquire()).rejects.toThrow('busy');
+    pool.release(first);
+    expect(await third).toBe(first);
+    pool.release(second);
+    expect(await fourth).toBe(second);
   });
 });
 

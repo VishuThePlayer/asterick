@@ -12,10 +12,10 @@ import { SettingsStore } from '../src/settings.js';
 import { RunManager } from '../src/runs.js';
 
 describe('gemini web pacing', () => {
-  it('defaults to a pool of 2 and still allows 8', () => {
+  it('defaults to a pool of 2 and never goes above 2', () => {
     expect(geminiDefaults({}).pool).toBe(2);
-    expect(geminiDefaults({ ASTERICK_GEMINI_WEB_POOL: '8' }).pool).toBe(8);
-    expect(geminiDefaults({ ASTERICK_GEMINI_WEB_POOL: '50' }).pool).toBe(8);
+    expect(geminiDefaults({ ASTERICK_GEMINI_WEB_POOL: '8' }).pool).toBe(2);
+    expect(geminiDefaults({ ASTERICK_GEMINI_WEB_POOL: '50' }).pool).toBe(2);
   });
 
   it('holds an hourly cap of 20 and a daily cap of 40 per client', () => {
