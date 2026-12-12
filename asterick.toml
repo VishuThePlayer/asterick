@@ -358,7 +358,7 @@ home_feed = true
 # interim_per_day a day; after, at most per_day.
 [autopilot.posts]
 enabled = true
-press = "post"
+press = "schedule"
 hold_minutes = 30
 interim_per_day = 1
 # Posts about his own projects (ship log, episodes, the weekly post) have their own count and gap,
