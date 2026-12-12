@@ -2,9 +2,11 @@
 .skill-group { display: grid; gap: var(--s-2); margin-top: var(--s-5); }
 .skill-list { display: grid; }
 .skill-row { border-top: 1px solid var(--line); }
-.skill-head { display: grid; gap: var(--s-1); width: 100%; padding: var(--s-3) 0; text-align: left; font: var(--t-ui); }
-.skill-head:hover .skill-name { color: var(--text); }
+/* The row is a button: without its own border and background the browser paints it as a grey slab. */
+.skill-head { display: grid; gap: var(--s-1); width: 100%; padding: var(--s-3) 0; border: 0; background: none; color: inherit; text-align: left; font: var(--t-ui); }
+.skill-head:hover .skill-text { color: var(--text); }
+.skill-when { color: var(--text-3); font: var(--t-caption); }
 .skill-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font-weight: 500; }
-.skill-text { color: var(--text-2); }
+.skill-text { color: var(--text-2); transition: color var(--dur-fast); }
 .skill-body { display: grid; gap: var(--s-3); padding: 0 0 var(--s-4); }
 .skill-files { display: flex; flex-wrap: wrap; gap: var(--s-1); }

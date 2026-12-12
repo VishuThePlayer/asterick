@@ -65,7 +65,7 @@ function SkillRow({ skill, open, onToggle }: { skill: SkillMeta; open: boolean; 
           {skill.warnings.length > 0 && <Chip tone="attention">{skill.warnings.length === 1 ? "1 warning" : `${skill.warnings.length} warnings`}</Chip>}
         </span>
         <span className="skill-text">{skill.description}</span>
-        {skill.when_to_use && <span className="mono muted">Use when: {skill.when_to_use}</span>}
+        {open && skill.when_to_use && <span className="skill-when">Use when: {skill.when_to_use}</span>}
       </button>
       {open && <SkillBody skill={skill} />}
     </li>

@@ -25,7 +25,7 @@ export function JobsLayout() {
 
   return (
     <div className="workspace">
-      <WorkspaceHeader title="Job Manager" tabs={tabs} action={<Link to="/jobs/jobs" className={buttonClass({ variant: "primary" })}>Find jobs</Link>} />
+      <WorkspaceHeader title="Job Manager" tabs={tabs} action={<Link to="/jobs/jobs" className={buttonClass()}>Find jobs</Link>} />
       <StatStrip
         label="Job Manager today"
         items={[
