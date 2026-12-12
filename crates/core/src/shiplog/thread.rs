@@ -65,6 +65,52 @@ fn rejected(posts: &[String], corpus: &Corpus, never: &privacy::NeverMention) ->
     None
 }
 
+/// The writer, as one step: the thread's posts, trimmed.
+async fn write_posts(
+    model: &dyn ModelClient,
+    system: String,
+    material: &str,
+) -> Result<Vec<String>, ThreadError> {
+    let messages = [
+        Message::System { content: system },
+        Message::User {
+            content: material.to_owned(),
+        },
+    ];
+    let step = trace::begin(Kind::Writer).await;
+    let reply: Reply = match write::complete_json(model, &messages, MAX_TOKENS).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            step.end(
+                State::Failed,
+                format!("The writer could not run: {error}"),
+                None,
+                vec![],
+            )
+            .await;
+            return Err(error.into());
+        }
+    };
+    let posts: Vec<String> = reply
+        .posts
+        .into_iter()
+        .map(|post| post.trim().to_owned())
+        .filter(|post| !post.is_empty())
+        .collect();
+    let lines = posts
+        .iter()
+        .map(|post| Line::new(None, "post", post.clone()))
+        .collect();
+    step.end(
+        State::Ok,
+        format!("Wrote a thread of {} posts", posts.len()),
+        None,
+        lines,
+    )
+    .await;
+    Ok(posts)
+}
+
 /// Writes the thread for a made story and keeps it as a draft, or says why it did not.
 ///
 /// # Errors
@@ -99,43 +145,7 @@ async fn write_thread(
         system.push_str("\n\n");
         system.push_str(&learned.text);
     }
-    let messages = [
-        Message::System { content: system },
-        Message::User {
-            content: made.text.clone(),
-        },
-    ];
-    let step = trace::begin(Kind::Writer).await;
-    let reply: Reply = match write::complete_json(model, &messages, MAX_TOKENS).await {
-        Ok(reply) => reply,
-        Err(error) => {
-            step.end(
-                State::Failed,
-                format!("The writer could not run: {error}"),
-                None,
-                vec![],
-            )
-            .await;
-            return Err(error.into());
-        }
-    };
-    let posts: Vec<String> = reply
-        .posts
-        .into_iter()
-        .map(|post| post.trim().to_owned())
-        .filter(|post| !post.is_empty())
-        .collect();
-    let lines = posts
-        .iter()
-        .map(|post| Line::new(None, "post", post.clone()))
-        .collect();
-    step.end(
-        State::Ok,
-        format!("Wrote a thread of {} posts", posts.len()),
-        None,
-        lines,
-    )
-    .await;
+    let posts = write_posts(model, system, &made.text).await?;
     let step = trace::begin(Kind::Checks).await;
     if let Some(why) = rejected(&posts, &corpus, &never) {
         step.end(

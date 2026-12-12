@@ -424,3 +424,156 @@ async fn set_media(
     store.set_draft_file(draft, body.path).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+/// The options of `asterick shiplog`.
+struct CliOptions {
+    config: PathBuf,
+    db: PathBuf,
+    days: i64,
+    remix: bool,
+}
+
+fn cli_options(args: &[std::ffi::OsString]) -> anyhow::Result<CliOptions> {
+    use anyhow::Context;
+    let (mut db, mut days, mut remix) = (None, 3_i64, false);
+    let mut config = PathBuf::from("asterick.toml");
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        match flag.to_string_lossy().as_ref() {
+            "--remix" => remix = true,
+            "--db" => db = args.next().map(PathBuf::from),
+            "--config" => {
+                config = args
+                    .next()
+                    .map(PathBuf::from)
+                    .context("--config needs a path")?;
+            }
+            "--days" => {
+                days = args
+                    .next()
+                    .and_then(|value| value.to_string_lossy().parse().ok())
+                    .context("--days needs a number")?;
+            }
+            other => anyhow::bail!("unknown option {other}"),
+        }
+    }
+    let db = db.context("--db <copy of the database> is required: this never uses the live one")?;
+    Ok(CliOptions {
+        config,
+        db,
+        days,
+        remix,
+    })
+}
+
+/// Drafts one made story and prints its material, its files and its drafts.
+async fn print_story(
+    model: &dyn asterick_core::model::ModelClient,
+    store: &Store,
+    skills: &asterick_core::skills::SkillLibrary,
+    what: &str,
+    id: i64,
+) -> anyhow::Result<()> {
+    let items = store.story_items(id).await?;
+    let item = items.first();
+    println!(
+        "=== {what}: {}",
+        item.map_or("", |item| item.title.as_str())
+    );
+    for line in item.map_or("", |item| item.summary.as_str()).lines() {
+        println!("  material: {line}");
+    }
+    for file in store
+        .made_for_story(id)
+        .await?
+        .map(|made| made.media)
+        .unwrap_or_default()
+    {
+        println!("  media: {} ({})", file.path, file.why);
+    }
+    let http = reqwest::Client::new();
+    let report =
+        match asterick_core::engine::pipeline::draft_story(model, &http, store, skills, id).await {
+            Ok(report) => report,
+            Err(error) => {
+                println!("  failed: {error}\n");
+                return Ok(());
+            }
+        };
+    for draft in &report.drafts {
+        let shown = store.autopilot_candidate(*draft).await?;
+        println!(
+            "  DRAFT {draft} [{}]: {}",
+            shown.format.unwrap_or_default(),
+            shown.text
+        );
+        if shown.media_kind.as_deref() == Some("file") {
+            println!("    with {}", shown.media_query.unwrap_or_default());
+        }
+    }
+    for rejected in &report.rejected {
+        println!("  dropped ({}): {}", rejected.reason, rejected.text);
+    }
+    if let Some(skipped) = &report.skipped {
+        println!("  skipped: {skipped}");
+    }
+    println!();
+    Ok(())
+}
+
+/// `asterick shiplog --db <copy of the database> [--days 3] [--remix]`: seeds the repos of
+/// `[projects]`, makes the ship log of each of the last days from the real repos, drafts it
+/// through the normal pipeline and prints the material and the drafts; with `--remix`, one remix
+/// pass too. It never touches the live database, never posts and takes no screenshots.
+pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
+    use asterick_core::model::{Labelled, Lane, Purpose};
+    use asterick_core::shiplog::remix;
+    use asterick_core::skills::{SkillLibrary, SkillRoot};
+
+    let options = cli_options(args)?;
+    let config = crate::config::Config::load(&options.config)?;
+    let (store, router) = crate::calibrate::connect(&config, &options.db)?;
+    let handle = OwnHandle::from(config.x.handle.as_str());
+    seed_repos(&store, &config.projects.repos).await?;
+    let skills = SkillLibrary::open(vec![SkillRoot {
+        dir: config.skills.dir.clone(),
+        ability: "core",
+        flat_only: false,
+    }]);
+    let model = Labelled::new(&*router, Lane::User, "Ship log on a copy").task(Purpose::Post);
+    let offset = config.ship_log.utc_offset_minutes;
+    let maker = Maker {
+        store: &store,
+        own: &handle,
+        offset_minutes: offset,
+        evening_hour: 0,
+        shots: None,
+    };
+    let timing = posts::timing(&store, &handle, &config.autopilot.posts).await?;
+    println!("posting times: {}\n", timing.detail);
+    let today = (Utc::now() + TimeDelta::minutes(i64::from(offset))).date_naive();
+    let mut stories = Vec::new();
+    for back in (0..options.days).rev() {
+        let date = today - TimeDelta::days(back);
+        if let Some(id) = make::ship_log_for(&maker, date, back > 0).await? {
+            stories.push((format!("ship log {date}"), id));
+        } else {
+            let made = store.made_by_keys(vec![format!("shiplog:{date}")]).await?;
+            let why = made.into_values().next().and_then(|made| made.skipped);
+            println!(
+                "ship log {date}: skipped ({})\n",
+                why.unwrap_or_else(|| "nothing real yet".to_owned())
+            );
+        }
+    }
+    if options.remix {
+        let http = reqwest::Client::new();
+        for id in remix::run(&model, &http, &store, &handle, Utc::now(), 2).await? {
+            stories.push(("remix".to_owned(), id));
+        }
+    }
+    for (what, id) in stories {
+        print_story(&model, &store, &skills, &what, id).await?;
+    }
+    Ok(())
+}

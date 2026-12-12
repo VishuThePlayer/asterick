@@ -52,6 +52,9 @@ async fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|arg| arg == "bench") {
         return bench::run(&args[1..]).await;
     }
+    if args.first().is_some_and(|arg| arg == "shiplog") {
+        return shiplog::cli(&args[1..]).await;
+    }
     if args.first().is_some_and(|arg| arg == "calibrate") {
         return calibrate::cli(&args[1..]).await;
     }

@@ -255,6 +255,41 @@ dir = "skills"
 # Minutes between reads of each opted-in repo's commit subjects; 0 reads only on Refresh.
 read_every_minutes = 30
 
+# Repos added as projects at start-up when they are not one yet, readable and postable (the user's
+# choice, 2026-12-12). Asterick and Portfolio came in with migration 0017; Comma lives inside Asterick.
+[[projects.repos]]
+name = "Vider"
+path = 'C:\coding\vider'
+summary = "My engine that turns a short scene description into an animated GIF."
+
+[[projects.repos]]
+name = "Relay"
+path = 'C:\coding\relay'
+summary = "My local OpenAI-compatible endpoint that lets my projects use Claude."
+
+# Posts from his own work (docs/design/todo-x-growth-voice.md): each evening the day's commits,
+# numbers from commit messages and design notes, and media (Vider renders, screenshots of this
+# app) become one ship-log story, drafted in his voice through the normal gate. Mondays a "what I
+# built" thread for a Tue-Thu morning (Suggestions only: Comma posts one post at a time), Sundays a
+# week plan of up to 7 angles, monthly an encore of his best posts of 30-90 days ago. A sharp fall
+# in his 7-day median views pauses the posts autopilot and says why.
+[ship_log]
+enabled = true
+# From this local time the day's own ship log is made; before it, yesterday's.
+evening = "18:00"
+utc_offset_minutes = 330
+# Screenshots of the app for Asterick stories: headless Chrome with a fresh profile, against the
+# app below. Empty takes none.
+chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+app_url = "http://127.0.0.1:8790"
+shots_dir = "data/shots"
+# The viral remix beta: outliers (5x their author's median) broken down and rebuilt around his own
+# work, for Suggestions only, a pass this often.
+remix = true
+remix_every_hours = 6
+# Read his home timeline for the format library, every 10 minutes, behind every other reader.
+home_feed = true
+
 [build_in_public]
 # The series about building Asterick: episodes drafted in order into the Queue, which you
 # approve and post. Each episode's facts are the only material its drafts may use.

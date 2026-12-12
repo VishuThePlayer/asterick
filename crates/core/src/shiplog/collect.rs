@@ -76,7 +76,7 @@ pub async fn work(
         match project_work(project, Path::new(path), from, to, never).await {
             Ok(work) => found.push(work),
             Err(error) => {
-                tracing::warn!(project = project.name, %error, "ship log: reading a repo failed")
+                tracing::warn!(project = project.name, %error, "ship log: reading a repo failed");
             }
         }
     }

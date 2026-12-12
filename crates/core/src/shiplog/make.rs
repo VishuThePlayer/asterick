@@ -146,44 +146,58 @@ pub async fn ship_log(maker: &Maker<'_>, now: DateTime<Utc>) -> Result<Option<i6
         days.push(today);
     }
     for date in days {
-        let key = format!("shiplog:{date}");
-        if maker.store.made_exists(key.clone()).await? {
-            continue;
-        }
-        let (works, projects) = maker.works(date, date + TimeDelta::days(1)).await?;
-        match pick::pick(&works) {
-            Err(why) => {
-                // Today can still gain commits; yesterday is over.
-                if date < today {
-                    maker.store.record_made_skip("shiplog", key, why).await?;
-                }
-            }
-            Ok(story) => {
-                let media = media_for(maker, &story, &projects, &key).await?;
-                let brief = ship_brief(&story, media.first());
-                let id = maker
-                    .store
-                    .record_made(NewMade {
-                        kind: "shiplog",
-                        key,
-                        title: story.title.clone(),
-                        brief,
-                        facts: story.facts.clone(),
-                        not_before: None,
-                        source_post_id: None,
-                        media,
-                    })
-                    .await?;
-                tracing::info!(
-                    story = id,
-                    why = story.why,
-                    "ship log: made the day's story"
-                );
-                return Ok(Some(id));
-            }
+        if let Some(id) = ship_log_for(maker, date, date < today).await? {
+            return Ok(Some(id));
         }
     }
     Ok(None)
+}
+
+/// The ship log of one local day, unless it was made already. A day that is `over` and had
+/// nothing real is recorded as skipped; a day still going can be looked at again.
+///
+/// # Errors
+/// The store failed.
+pub async fn ship_log_for(
+    maker: &Maker<'_>,
+    date: NaiveDate,
+    over: bool,
+) -> Result<Option<i64>, StoreError> {
+    let key = format!("shiplog:{date}");
+    if maker.store.made_exists(key.clone()).await? {
+        return Ok(None);
+    }
+    let (works, projects) = maker.works(date, date + TimeDelta::days(1)).await?;
+    let story = match pick::pick(&works) {
+        Ok(story) => story,
+        Err(why) => {
+            if over {
+                maker.store.record_made_skip("shiplog", key, why).await?;
+            }
+            return Ok(None);
+        }
+    };
+    let media = media_for(maker, &story, &projects, &key).await?;
+    let brief = ship_brief(&story, media.first());
+    let id = maker
+        .store
+        .record_made(NewMade {
+            kind: "shiplog",
+            key,
+            title: story.title.clone(),
+            brief,
+            facts: story.facts.clone(),
+            not_before: None,
+            source_post_id: None,
+            media,
+        })
+        .await?;
+    tracing::info!(
+        story = id,
+        why = story.why,
+        "ship log: made the day's story"
+    );
+    Ok(Some(id))
 }
 
 /// How to write a ship-log post: what the project is, one number, and the picture when there is
