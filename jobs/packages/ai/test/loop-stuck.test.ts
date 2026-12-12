@@ -6,7 +6,7 @@ const scrollReply = (): GroqResponse => ({
   id: 'x', model: 'm', usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
   choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: 'Let me scroll down to find the form.', tool_calls: [{ id: `c${++n}`, type: 'function', function: { name: 'scroll', arguments: '{"direction":"down"}' } }] } }],
 });
-const fakeLlm = (): RoleLlm => ({ role: 'chat', vision: false, lastProvider: () => null, chat: async () => scrollReply(), json: async () => { throw new Error('unused'); } });
+const fakeLlm = (): RoleLlm => ({ role: 'browser_agent', vision: false, lastProvider: () => null, chat: async () => scrollReply(), json: async () => { throw new Error('unused'); } });
 const tools = [{ name: 'scroll', description: '', parameters: {}, run: async () => ({ text: 'Scrolled.' }) }];
 
 describe('stuck detection', () => {

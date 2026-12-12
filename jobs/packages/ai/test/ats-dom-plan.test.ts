@@ -1,9 +1,5 @@
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  TrajectoryLog,
   browserTools,
   buildDomFormPlan,
   selectBrowserTools,
@@ -105,16 +101,5 @@ describe('selectBrowserTools', () => {
     const names = selectBrowserTools([{ role: 'user', content: 'Apply to https://job-boards.greenhouse.io/acme/jobs/42' }], all).map(tool => tool.name);
     expect(names).toContain('greenhouse_autofill');
     expect(names).not.toContain('autofill_form');
-  });
-});
-
-describe('TrajectoryLog serialization', () => {
-  it('allows immediate rating right after record without NOT_FOUND race', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'asterick-traj-'));
-    const log = new TrajectoryLog(join(dir, 'trajectories.jsonl'));
-    const slowRecord = log.record({ id: 'run-1', kind: 'chat', outcome: 'unknown', model: 'test', system: 'sys', messages: [], tools: [] });
-    const rate = log.rate('run-1', 'good', 'clean');
-    await Promise.all([slowRecord, rate]);
-    expect(await rate).toBe(true);
   });
 });

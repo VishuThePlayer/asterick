@@ -2,7 +2,6 @@ import { mkdtemp, readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { app } from '../src/app.js';
 import { Run, RunManager } from '../src/runs.js';
 import { JsonStore } from '../src/store.js';
 import { CredentialVault } from '../src/vault.js';
@@ -22,7 +21,7 @@ describe('Run', () => {
   });
 
   it('keeps seq monotonic after the event buffer is trimmed', () => {
-    const run = new Run('chat', 't');
+    const run = new Run('browser_agent', 't');
     for (let i = 0; i < 2100; i++) run.emit({ type: 'log', message: String(i) });
     const seqs = run.events.map(event => event.seq);
     expect(new Set(seqs).size).toBe(seqs.length);
@@ -30,7 +29,7 @@ describe('Run', () => {
   });
 
   it('a late done/failed does not overwrite stopped, and stop does not flicker to running', async () => {
-    const run = new Run('chat', 't');
+    const run = new Run('browser_agent', 't');
     const pending = run.interact('approval', 'ok?');
     const statuses: string[] = [];
     run.subscribe(event => { if (event.type === 'status') statuses.push(event.status); });
@@ -45,7 +44,7 @@ describe('Run', () => {
   it('never evicts a live run', () => {
     const manager = new RunManager();
     const live = manager.create('browser_agent', 'live');
-    for (let i = 0; i < 205; i++) manager.create('chat', String(i)).setStatus('done');
+    for (let i = 0; i < 205; i++) manager.create('browser_agent', String(i)).setStatus('done');
     expect(manager.get(live.id)).toBe(live);
   });
 });
@@ -96,14 +95,5 @@ describe('CredentialVault', () => {
     await Promise.all([vault.save('a.com', 'u1', 'p1'), vault.save('a.com', 'u1', 'p1')]);
     const fresh = new CredentialVault(dir);
     expect(await fresh.get('a.com')).toEqual({ username: 'u1', password: 'p1' });
-  });
-});
-
-describe('chat id guard', () => {
-  it('rejects path-traversal chat ids', async () => {
-    const response = await app.request('/v1/chats/..%2F..%2Fsecret');
-    expect(response.status).toBe(400);
-    const post = await app.request('/v1/chats/..%5Cx/messages', { method: 'POST', headers: { 'x-asterick': '1', 'content-type': 'application/json' }, body: JSON.stringify({ text: 'hi' }) });
-    expect(post.status).toBe(400);
   });
 });

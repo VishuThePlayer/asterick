@@ -53,7 +53,7 @@ export type RunStatus = "queued" | "running" | "waiting" | "done" | "failed" | "
 
 export type Run = {
   id: string;
-  kind: "chat" | "browser_agent" | "discovery";
+  kind: "browser_agent" | "discovery";
   title: string;
   status: RunStatus;
   createdAt: string;

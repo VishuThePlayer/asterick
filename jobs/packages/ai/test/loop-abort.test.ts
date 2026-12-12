@@ -5,7 +5,7 @@ const reply = (calls: Array<{ id: string; name: string }>): GroqResponse => ({
   id: 'x', model: 'm', usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
   choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: calls.map(call => ({ id: call.id, type: 'function', function: { name: call.name, arguments: '{}' } })) } }],
 });
-const fakeLlm = (chat: RoleLlm['chat']): RoleLlm => ({ role: 'chat', vision: false, lastProvider: () => null, chat, json: async () => { throw new Error('unused'); } });
+const fakeLlm = (chat: RoleLlm['chat']): RoleLlm => ({ role: 'browser_agent', vision: false, lastProvider: () => null, chat, json: async () => { throw new Error('unused'); } });
 
 describe('runToolLoop abort handling', () => {
   it('does not execute tool calls returned after Stop was pressed', async () => {
@@ -72,14 +72,5 @@ describe('fill_credential', () => {
 
   it('redactSecret strips case variants', () => {
     expect(redactSecret('x Hunter2 hunter2 y', 'Hunter2')).toBe('x (hidden) (hidden) y');
-  });
-});
-
-import { unbackedClaims } from '../src/chat-agent.js';
-describe('claim checker', () => {
-  it('flags an apply claim with no apply_with_browser call', () => {
-    expect(unbackedClaims('**Launching the browser assistant to start the New Relic application.**', new Set(['list_jobs']))).toEqual(['apply/launch agent']);
-    expect(unbackedClaims('Launching the browser agent now.', new Set(['apply_with_browser']))).toEqual([]);
-    expect(unbackedClaims('I can start the browser agent if you want.', new Set())).toEqual([]);
   });
 });

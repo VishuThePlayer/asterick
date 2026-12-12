@@ -8,7 +8,6 @@ import { z } from 'zod';
  * spread across models (each has its own bucket) and kept text-first.
  */
 export const AiRoleSchema = z.enum([
-  'chat',               // conversational job-search copilot with tools
   'browser_agent',      // drives the browser via the extension; sees screenshots
   'web_research',       // Groq built-in browser_search (paid-ish fallback to free search)
   'jd_normalize',       // structured extraction from job descriptions
@@ -16,7 +15,6 @@ export const AiRoleSchema = z.enum([
   'match_score_rubric', // LLM fit scoring of a shortlist
   'answer_drafting',    // application-form answers grounded in the profile
   'cover_letter',
-  'memory_summarize',   // compress chat history into MEMORY.md notes
   'adapter_recovery',   // figure out an unknown page layout from a screenshot
 ]);
 export type AiRole = z.infer<typeof AiRoleSchema>;
@@ -43,7 +41,6 @@ const GPT_OSS_20B = 'openai/gpt-oss-20b';
 const QWEN_VL = 'qwen/qwen3.8-27b'; // preview: vision + tool calling, max 3 images/request
 
 export const modelRegistry = {
-  chat: { provider: 'groq', modelId: GPT_OSS_120B, fallbackModelId: GPT_OSS_20B, params: { temperature: 0.3, maxTokens: 2_000, reasoningEffort: 'medium', jsonSchema: false, vision: false, tools: ['functions'] } },
   browser_agent: { provider: 'groq', modelId: QWEN_VL, params: { temperature: 0.1, maxTokens: 1_200, jsonSchema: false, vision: true, tools: ['functions'] } },
   web_research: { provider: 'groq', modelId: GPT_OSS_20B, fallbackModelId: GPT_OSS_120B, params: { temperature: 0.1, maxTokens: 1_500, reasoningEffort: 'low', jsonSchema: false, vision: false, tools: ['browser_search'] } },
   jd_normalize: { provider: 'groq', modelId: GPT_OSS_20B, params: { temperature: 0, maxTokens: 1_200, reasoningEffort: 'low', jsonSchema: true, vision: false, tools: [] } },
@@ -51,7 +48,6 @@ export const modelRegistry = {
   match_score_rubric: { provider: 'groq', modelId: GPT_OSS_20B, params: { temperature: 0, maxTokens: 1_500, reasoningEffort: 'low', jsonSchema: true, vision: false, tools: [] } },
   answer_drafting: { provider: 'groq', modelId: GPT_OSS_120B, params: { temperature: 0.2, maxTokens: 900, reasoningEffort: 'low', jsonSchema: true, vision: false, tools: [] } },
   cover_letter: { provider: 'groq', modelId: GPT_OSS_120B, params: { temperature: 0.3, maxTokens: 900, reasoningEffort: 'medium', jsonSchema: false, vision: false, tools: [] } },
-  memory_summarize: { provider: 'groq', modelId: GPT_OSS_20B, params: { temperature: 0, maxTokens: 800, reasoningEffort: 'low', jsonSchema: false, vision: false, tools: [] } },
   adapter_recovery: { provider: 'groq', modelId: QWEN_VL, params: { temperature: 0, maxTokens: 1_000, jsonSchema: false, vision: true, tools: ['functions'] } },
 } as const satisfies Record<AiRole, ModelConfig>;
 

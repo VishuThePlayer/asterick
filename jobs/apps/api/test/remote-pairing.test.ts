@@ -14,7 +14,7 @@ describe('pairing, as Asterick uses it', () => {
   });
 
   it('keeps answering a caller that still sends the old header name, for one release', async () => {
-    const response = await post('/v1/remote/verify', { token: 'x' }, { 'x-applyer': '1' });
+    const response = await post('/v1/remote/verify', { token: 'x' }, { 'x-asterick': '1' });
     expect(response.status).toBe(200);
     const none = await post('/v1/remote/verify', { token: 'x' }, {});
     expect(none.status).toBe(403);

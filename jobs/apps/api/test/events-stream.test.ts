@@ -3,7 +3,7 @@ import { Run } from '../src/runs.js';
 
 describe('run event history', () => {
   it('keeps one stored entry per streamed reply while subscribers get every delta', () => {
-    const run = new Run('chat', 'test');
+    const run = new Run('browser_agent', 'test');
     const live: string[] = [];
     run.subscribe(event => { if (event.type === 'text_delta') live.push(event.delta); });
     run.emit({ type: 'tool_call', id: 'a', name: 'search_jobs', args: {} });
@@ -18,7 +18,7 @@ describe('run event history', () => {
   });
 
   it('a client that reconnects mid-reply gets the whole text so far', () => {
-    const run = new Run('chat', 'test');
+    const run = new Run('browser_agent', 'test');
     for (const piece of ['one ', 'two ', 'three']) run.emit({ type: 'text_delta', messageId: 'm1', delta: piece });
     // The client had received seq 0 and 1, so it asks from 2.
     const replay = run.events.filter(event => event.seq >= 2);

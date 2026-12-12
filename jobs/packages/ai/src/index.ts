@@ -9,8 +9,6 @@ export * from './skills.js';
 export * from './resume.js';
 export * from './scoring.js';
 export * from './research.js';
-export * from './trajectories.js';
 export * from './browser-agent.js';
-export * from './chat-agent.js';
 export * from './ats-plans.js';
 export * from './form-review.js';

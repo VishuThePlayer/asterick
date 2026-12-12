@@ -34,7 +34,7 @@ describe('malformed tool call recovery', () => {
   it('names the missing parameter and retries without streaming', async () => {
     const calls: Array<{ streamed: boolean; lastUser: string }> = [];
     const llm: RoleLlm = {
-      role: 'chat', vision: false, lastProvider: () => null, json: async () => { throw new Error('unused'); },
+      role: 'browser_agent', vision: false, lastProvider: () => null, json: async () => { throw new Error('unused'); },
       chat: async (request, options) => {
         calls.push({ streamed: Boolean(options?.stream), lastUser: String([...request.messages].reverse().find(message => message.role === 'user')?.content ?? '') });
         if (calls.length === 1) throw new Error(`Groq 400: tool_use_failed: parameters for tool upload_resume did not match schema: missing properties: ['ref']`);

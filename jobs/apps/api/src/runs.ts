@@ -5,7 +5,7 @@ export type InteractionKind = 'approval' | 'question' | 'secret' | 'human';
 export type Interaction = { id: string; kind: InteractionKind; prompt: string; secretKind?: 'username' | 'password' | 'otp'; createdAt: string };
 export type RunEvent = (LoopEvent | { type: 'status'; status: RunStatus } | { type: 'interaction'; interaction: Interaction } | { type: 'interaction_resolved'; id: string } | { type: 'error'; message: string } | { type: 'log'; message: string }) & { at: string; seq: number };
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
-export type RunKind = 'chat' | 'browser_agent' | 'discovery';
+export type RunKind = 'browser_agent' | 'discovery';
 
 type Resolver = (value: { ok: boolean; value: string }) => void;
 

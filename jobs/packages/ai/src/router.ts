@@ -45,7 +45,7 @@ export const LlmSettingsSchema = z.object({
 export type LlmSettings = z.infer<typeof LlmSettingsSchema>;
 
 /** Bulk/simple roles that a local model handles fine — keep Groq's budget for chat + vision. */
-export const LOCAL_FRIENDLY_ROLES: AiRole[] = ['jd_normalize', 'match_score_rubric', 'memory_summarize'];
+export const LOCAL_FRIENDLY_ROLES: AiRole[] = ['jd_normalize', 'match_score_rubric'];
 
 export type ProviderName = 'groq' | 'local';
 export type RoleLlm = {

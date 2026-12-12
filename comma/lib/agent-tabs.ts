@@ -1,5 +1,4 @@
 import { browser } from 'wxt/browser';
-import { migrateOldKeys } from './migrate';
 
 /**
  * Persistent registry of tabs the agent works in (chrome.storage.local), so it survives
@@ -31,7 +30,6 @@ export const isInternalTestOrUiUrl = (url: string) =>
   /^https?:\/\/(localhost|127\.0\.0\.1):(8790|8787)(\/test\/|\/?$)/i.test(url);
 
 async function read(): Promise<Registry> {
-  await migrateOldKeys();
   const stored = (await browser.storage.local.get(STORE_KEY))[STORE_KEY] as (Partial<Registry> & { current?: unknown; tabs?: Array<Partial<AgentTab>> }) | undefined;
   if (!stored) return { tabs: [], current: {} };
   // Older versions stored a single current key and tabs without a run.
