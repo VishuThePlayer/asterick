@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::drafts::{DraftId, DraftStatus, log_event, require_status};
-use super::outcomes::{DAY_AGE, EARLY_AGE, views_by};
+use super::outcomes::{DAY_AGE, EARLY_AGE, HOUR_AGE, views_near};
 use super::{OwnHandle, Standing, Store, StoreError};
 use crate::autopilot::{Channel, Check, LOST_AFTER};
 use crate::engine::review::Scores;
@@ -531,6 +531,20 @@ impl Store {
     /// Records an item that failed a check and was left as a suggestion. Posts are not logged for
     /// the cheap checks (they are asked again each pass); this is for what cost a model call.
     pub async fn autopilot_skipped(&self, entry: NewEntryOwned) -> Result<i64, StoreError> {
+        self.autopilot_ended(entry, "skipped").await
+    }
+
+    /// A run that died before it could decide (a model could not answer): one `failed` row with
+    /// the reason, so it shows on Automation instead of vanishing.
+    pub async fn autopilot_run_failed(&self, entry: NewEntryOwned) -> Result<i64, StoreError> {
+        self.autopilot_ended(entry, "failed").await
+    }
+
+    async fn autopilot_ended(
+        &self,
+        entry: NewEntryOwned,
+        status: &'static str,
+    ) -> Result<i64, StoreError> {
         self.call(move |conn| {
             insert_entry(
                 conn,
@@ -546,7 +560,7 @@ impl Store {
                     mode: entry.mode,
                     score: entry.score,
                     checks: &entry.checks,
-                    status: "skipped",
+                    status,
                     detail: entry.detail.as_deref(),
                     scheduled_for: None,
                 },
@@ -1046,11 +1060,51 @@ fn settle(conn: &mut Connection, now: DateTime<Utc>) -> Result<Settled, StoreErr
     Ok(settled)
 }
 
+/// How many autopilot replies from the last two weeks have a reading an hour after they went out,
+/// and how many of those were still under five views: the early sign of a reply nobody sees.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct LowReach {
+    pub read: usize,
+    pub low: usize,
+}
+
+/// Fewer views than this an hour after sending is a reply nobody saw.
+const UNSEEN_UNDER: i64 = 5;
+
+impl Store {
+    /// The share of autopilot replies that had under five views an hour in.
+    pub async fn low_reach_replies(&self) -> Result<LowReach, StoreError> {
+        self.call(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT l.post_id, p.created_at FROM autopilot_log l
+                 JOIN posts p ON p.id = l.post_id
+                 WHERE l.channel = 'replies' AND l.status = 'posted' AND l.actor = 'autopilot'
+                   AND p.created_at >= ?1",
+            )?;
+            let sent = statement
+                .query_map([Utc::now() - TimeDelta::days(14)], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, DateTime<Utc>>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut reach = LowReach::default();
+            for (post, created) in sent {
+                if let Some(views) = views_near(conn, &post, created, HOUR_AGE)? {
+                    reach.read += 1;
+                    reach.low += usize::from(views < UNSEEN_UNDER);
+                }
+            }
+            Ok(reach)
+        })
+        .await
+    }
+}
+
 /// An item to fill views for: its row, its post, when the post went out, and the views so far.
 type ViewRow = (i64, String, DateTime<Utc>, Option<i64>, Option<i64>);
 
-/// Fills in the views of posted items once they are old enough: the highest reading taken by 3 h
-/// for the early count and by 26 h for the day's, as every post's outcome is measured.
+/// Fills in the views of posted items once their window has passed: the reading nearest 2 h
+/// (within 1.5 to 3 h) and nearest 24 h (within 20 to 30 h), as every post's outcome is measured.
+/// A window with no reading in it leaves the figure empty.
 fn fill_views(conn: &Connection, now: DateTime<Utc>) -> Result<(), StoreError> {
     let mut statement = conn.prepare(
         "SELECT l.id, l.post_id, p.created_at, l.views_2h, l.views_24h
@@ -1072,11 +1126,11 @@ fn fill_views(conn: &Connection, now: DateTime<Utc>) -> Result<(), StoreError> {
     for (id, post, created, early, day) in rows {
         let age = now - created;
         let early = match early {
-            None if age >= EARLY_AGE => views_by(conn, &post, created, EARLY_AGE)?,
+            None if age >= EARLY_AGE.latest => views_near(conn, &post, created, EARLY_AGE)?,
             other => other,
         };
         let day = match day {
-            None if age >= DAY_AGE => views_by(conn, &post, created, DAY_AGE)?,
+            None if age >= DAY_AGE.latest => views_near(conn, &post, created, DAY_AGE)?,
             other => other,
         };
         conn.execute(
@@ -1085,6 +1139,55 @@ fn fill_views(conn: &Connection, now: DateTime<Utc>) -> Result<(), StoreError> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod low_reach_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn replies_under_five_views_an_hour_in_are_counted_out_of_those_read_then() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .call(|conn| {
+                let created = Utc::now() - TimeDelta::hours(5);
+                // (reply, views read an hour after it went out, minutes the reading was taken at)
+                for (id, views, minutes, actor) in [
+                    ("r1", 2, 60, "autopilot"),
+                    ("r2", 40, 62, "autopilot"),
+                    ("r3", 3, 58, "autopilot"),
+                    // Read only at 20 minutes: no hour reading, so it is not counted.
+                    ("r4", 1, 20, "autopilot"),
+                    // Sent by hand: not autopilot's.
+                    ("r5", 0, 60, "you"),
+                ] {
+                    conn.execute(
+                        "INSERT INTO posts (id, handle, created_at, created_precision, text,
+                             has_link, is_reply, is_repost, first_seen_at)
+                         VALUES (?1, 'me', ?2, 'exact', ?1, 0, 1, 0, ?2)",
+                        params![id, created],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO autopilot_log (channel, text, mode, checks, status, acted_at,
+                             post_id, actor)
+                         VALUES ('replies', ?1, 'reply', '[]', 'posted', ?2, ?1, ?3)",
+                        params![id, created, actor],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO metric_snapshots (post_id, captured_at, views)
+                         VALUES (?1, ?2, ?3)",
+                        params![id, created + TimeDelta::minutes(minutes), views],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.low_reach_replies().await.unwrap(),
+            LowReach { read: 3, low: 2 }
+        );
+    }
 }
 
 #[cfg(test)]

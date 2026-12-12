@@ -9,7 +9,7 @@ use asterick_core::autopilot::{self, Channel, Settings, posts, replies};
 use asterick_core::bridge::BridgeClient;
 use asterick_core::model::ModelClient;
 use asterick_core::skills::SkillLibrary;
-use asterick_core::store::{ChannelState, LogRow, OwnHandle, Store, StoreError};
+use asterick_core::store::{ChannelState, LogRow, LowReach, OwnHandle, Store, StoreError};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -168,6 +168,9 @@ struct Panel {
     /// second reader decide alone, or `full`, where the measured reviewer chooses; and why.
     posts_gate: autopilot::gate::Gate,
     x_scheduled_url: &'static str,
+    /// Autopilot replies that had under 5 views an hour in, out of those read at that age: the
+    /// review's early sign of replies nobody sees.
+    low_reach: LowReach,
 }
 
 async fn view(store: &Store, channel: Channel, configured: bool) -> Result<ChannelView, ApiError> {
@@ -192,6 +195,7 @@ async fn panel(State(state): State<AppState>) -> Result<Json<Panel>, ApiError> {
         posts_gate: outlook.gate,
         settings,
         x_scheduled_url: X_SCHEDULED_URL,
+        low_reach: store.low_reach_replies().await?,
     }))
 }
 

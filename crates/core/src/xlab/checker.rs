@@ -28,8 +28,21 @@ const FAST_CHECKS: [TimeDelta; 4] = [
 ];
 /// When the tab-free read does not work, the same page costs a browser tab: two reads, no more.
 const TAB_CHECKS: [TimeDelta; 2] = [TimeDelta::minutes(3), TimeDelta::minutes(10)];
-/// After a post is found: reads that give its view curve early points, each after the one before.
-pub const FOLLOW_UP_GAPS: [TimeDelta; 2] = [TimeDelta::minutes(30), TimeDelta::minutes(90)];
+/// After a post is found: reads that give its view curve points at about 1 hour, 2 hours and
+/// 24 hours, each after the one before. They are what "views at 1 h / 2 h / 24 h" are read from.
+pub const FOLLOW_UP_GAPS: [TimeDelta; 3] = [
+    TimeDelta::minutes(60),
+    TimeDelta::minutes(60),
+    TimeDelta::hours(22),
+];
+/// A page read for the first match shows the newest few posts, which is all a fresh post needs.
+const MATCH_SCROLLS: u8 = 1;
+/// The 1-hour follow-up scrolls the profile this far, so a reply is still in view when ten newer
+/// ones sit above it. That costs a tab.
+const FOLLOW_UP_SCROLLS: u8 = 3;
+/// The 2-hour and 24-hour readings are taken from the post's own page: at volume a reply is far
+/// below the newest few on the profile by then.
+const OWN_PAGE_SCROLLS: u8 = 1;
 /// The browser extension spaces X reads this far apart.
 pub const READ_GAP: TimeDelta = TimeDelta::seconds(32);
 const BUSY_RETRY: TimeDelta = TimeDelta::seconds(40);
@@ -52,15 +65,27 @@ pub(crate) fn schedule(tab: bool) -> &'static [TimeDelta] {
 /// Where a timeline comes from; the browser extension, or a script in tests.
 #[async_trait]
 pub trait TimelineReader: Send + Sync {
-    /// With `fast_only` the read never opens a tab: it answers from X's page HTML or fails.
-    async fn read(&self, page: &str, fast_only: bool) -> Result<Timeline, BridgeError>;
+    /// With `fast_only` the read never opens a tab: it answers from X's page HTML or fails. More
+    /// than one scroll needs the tab.
+    async fn read(&self, page: &str, scrolls: u8, fast_only: bool)
+    -> Result<Timeline, BridgeError>;
 }
 
 #[async_trait]
 impl TimelineReader for BridgeClient {
-    async fn read(&self, page: &str, fast_only: bool) -> Result<Timeline, BridgeError> {
-        self.read_timeline(XRead::by_user(ReadPurpose::Verify), page, 1, fast_only)
-            .await
+    async fn read(
+        &self,
+        page: &str,
+        scrolls: u8,
+        fast_only: bool,
+    ) -> Result<Timeline, BridgeError> {
+        self.read_timeline(
+            XRead::by_user(ReadPurpose::Verify),
+            page,
+            scrolls,
+            fast_only,
+        )
+        .await
     }
 }
 
@@ -146,20 +171,29 @@ pub async fn check_due<R: TimelineReader>(
     settle(store, handle, None, None).await?;
     let due = store.due_attempts(now).await?;
 
-    let mut pages: Vec<(String, bool)> = Vec::new();
+    // A page is read once for everything due on it, as deep as the deepest of them needs.
+    let mut pages: Vec<(String, u8, bool)> = Vec::new();
     for attempt in &due {
-        let page = page_of(handle, attempt.claim.mode);
-        let may_use_tab = in_tab_mode(attempt);
-        match pages.iter_mut().find(|(known, _)| *known == page) {
-            Some((_, tab)) => *tab |= may_use_tab,
-            None => pages.push((page, may_use_tab)),
+        let (page, scrolls, may_use_tab) = reading_for(handle, attempt);
+        match pages.iter_mut().find(|(known, _, _)| *known == page) {
+            Some((_, deepest, tab)) => {
+                *deepest = (*deepest).max(scrolls);
+                *tab |= may_use_tab;
+            }
+            None => pages.push((page, scrolls, may_use_tab)),
         }
     }
     let mut reads = HashMap::new();
-    for (page, may_use_tab) in pages {
-        let read = match reader.read(&page, !may_use_tab).await {
-            Ok(timeline) => {
+    for (page, scrolls, may_use_tab) in pages {
+        let read = match reader.read(&page, scrolls, !may_use_tab).await {
+            Ok(mut timeline) => {
                 let tab = timeline.via.as_deref() == Some("page");
+                // The page of one post also lists what others answered it: not his posts.
+                if page.contains("/status/") {
+                    timeline
+                        .posts
+                        .retain(|post| post.handle.eq_ignore_ascii_case(handle.as_str()));
+                }
                 record_own_page(store, timeline, handle).await?;
                 if tab { Read::Tab } else { Read::Fast }
             }
@@ -182,13 +216,31 @@ pub async fn check_due<R: TimelineReader>(
         if attempt.state == AttemptState::Watching && !open.contains(&attempt.id) {
             continue;
         }
-        if let Some(read) = reads.get(&page_of(handle, attempt.claim.mode)) {
+        if let Some(read) = reads.get(&reading_for(handle, &attempt).0) {
             store
                 .save_check(attempt.id, next(&attempt, *read, now))
                 .await?;
         }
     }
     Ok(())
+}
+
+/// Which page an attempt reads, how far to scroll it, and whether it may cost a tab. Finding a
+/// post takes the newest few on the profile. Follow-ups are for its views: the first scrolls the
+/// profile; the 2-hour and 24-hour ones read the post's own page.
+fn reading_for(handle: &OwnHandle, attempt: &Attempt) -> (String, u8, bool) {
+    let profile = page_of(handle, attempt.claim.mode);
+    if attempt.state != AttemptState::Matched {
+        return (profile, MATCH_SCROLLS, in_tab_mode(attempt));
+    }
+    match &attempt.post_id {
+        Some(post) if attempt.checks >= 1 => (
+            format!("https://x.com/{handle}/status/{post}"),
+            OWN_PAGE_SCROLLS,
+            true,
+        ),
+        _ => (profile, FOLLOW_UP_SCROLLS, true),
+    }
 }
 
 fn in_tab_mode(attempt: &Attempt) -> bool {
@@ -317,7 +369,9 @@ pub async fn rehearse<R: TimelineReader>(
     since: Option<DateTime<Utc>>,
 ) -> Result<Rehearsal, RehearseError> {
     let claim = store.claim(draft).await?;
-    let timeline = reader.read(&page_of(handle, claim.mode), true).await?;
+    let timeline = reader
+        .read(&page_of(handle, claim.mode), MATCH_SCROLLS, true)
+        .await?;
     let via = timeline.via.clone();
     let verdict = store
         .rehearse(timeline, claim, handle.clone(), since)
@@ -350,6 +404,7 @@ mod tests {
     struct Script {
         replies: Mutex<VecDeque<Result<Timeline, BridgeError>>>,
         reads: Mutex<Vec<bool>>,
+        pages: Mutex<Vec<String>>,
     }
 
     impl Script {
@@ -357,6 +412,7 @@ mod tests {
             Self {
                 replies: Mutex::new(replies.into()),
                 reads: Mutex::default(),
+                pages: Mutex::default(),
             }
         }
 
@@ -367,8 +423,14 @@ mod tests {
 
     #[async_trait]
     impl TimelineReader for Script {
-        async fn read(&self, _page: &str, fast_only: bool) -> Result<Timeline, BridgeError> {
+        async fn read(
+            &self,
+            page: &str,
+            _scrolls: u8,
+            fast_only: bool,
+        ) -> Result<Timeline, BridgeError> {
             self.reads.lock().unwrap().push(fast_only);
+            self.pages.lock().unwrap().push(page.to_owned());
             self.replies
                 .lock()
                 .unwrap()
@@ -604,7 +666,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_found_post_gets_two_follow_up_reads() {
+    async fn a_found_post_gets_three_deeper_follow_up_reads_up_to_a_day() {
         let store = Store::open_in_memory().unwrap();
         let started = Utc::now();
         let id = sent(&store, started).await;
@@ -621,17 +683,32 @@ mod tests {
         let confirmed = Utc::now();
         assert_eq!(store.draft(id).await.unwrap().stage, Stage::Posted);
         for offset in [
-            TimeDelta::minutes(29),
-            TimeDelta::minutes(31),
+            TimeDelta::minutes(59),
+            TimeDelta::minutes(61),
             TimeDelta::minutes(100),
             TimeDelta::minutes(125),
             TimeDelta::hours(5),
+            TimeDelta::hours(25),
+            TimeDelta::hours(60),
         ] {
             check_due(&store, &reader, &"me".into(), confirmed + offset)
                 .await
                 .unwrap();
         }
-        assert_eq!(reader.reads(), 3);
+        // The first read found it; the three after cost a tab each.
+        assert_eq!(reader.reads(), 4);
+        assert_eq!(*reader.reads.lock().unwrap(), [true, false, false, false]);
+        // The 2-hour and 24-hour ones read the post's own page.
+        let pages = reader.pages.lock().unwrap().clone();
+        assert!(pages[0].ends_with("/me"), "{pages:?}");
+        assert!(
+            pages[1].ends_with("/with_replies") || pages[1].ends_with("/me"),
+            "{pages:?}"
+        );
+        assert!(
+            pages[2].ends_with("/status/99") && pages[3].ends_with("/status/99"),
+            "{pages:?}"
+        );
     }
 
     const SUGGESTION: &str = "does it still fall over on arm64 builds?";
@@ -740,14 +817,14 @@ mod tests {
         .await;
         assert_eq!(candidate, "replied");
         assert!(store.fresh_posts("me".into()).await.unwrap().is_empty());
-        // Views are tracked: the first of the follow-up reads is 30 minutes on.
+        // Views are tracked: the first of the follow-up reads is an hour on.
         let next = row(&store, "SELECT next_check_at FROM post_attempts", |row| {
             row.get::<_, DateTime<Utc>>(0)
         })
         .await;
         let wait = next - Utc::now();
         assert!(
-            wait > TimeDelta::minutes(29) && wait <= TimeDelta::minutes(30),
+            wait > TimeDelta::minutes(59) && wait <= TimeDelta::minutes(60),
             "{wait}"
         );
         let feed = store.feed(None, None, 10).await.unwrap();

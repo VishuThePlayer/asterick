@@ -51,8 +51,9 @@ export function Settings() {
             <>
               <h2 className="section-title">Providers</h2>
               <p className="quiet">
-                Gemini and Groq are free tiers the provider may learn from, so they only see public X posts, web pages and images. Keys come from the GEMINI_API_KEY and
-                GROQ_API_KEY environment variables; routes and limits from asterick.toml.
+                Gemini, Groq and OpenRouter are free tiers the provider may learn from, so they only see public X posts, web pages and images. Claude goes through Relay,
+                which holds the login and counts as cloud too. Keys come from the GEMINI_API_KEY, GROQ_API_KEY and OPENROUTER_API_KEY environment variables; routes and
+                limits from asterick.toml.
               </p>
               <Providers />
             </>

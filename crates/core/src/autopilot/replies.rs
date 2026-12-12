@@ -340,9 +340,9 @@ async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Worked, StoreError> 
             Ok(suggestions) => suggestions,
             Err(ReplyError::Write(error)) => {
                 tracing::warn!(%error, post = post.id, "autopilot could not write a reply");
-                return Ok(Worked::Done(Tick::Idle(
-                    "the reply writer or judge could not run",
-                )));
+                return run_failed(ctx, post, &error.to_string())
+                    .await
+                    .map(Worked::Done);
             }
             Err(error) => {
                 return skipped(
@@ -549,10 +549,34 @@ async fn skipped(
             mode: PublishMode::Reply,
             score: None,
             checks: found,
-            detail: Some(why.clone()),
+            detail: Some(plain.clone()),
         })
         .await?;
     trace::event(Kind::Action, State::Skipped, format!("Skipped: {plain}")).await;
+    Ok(Tick::Skipped {
+        post_id: post.id.clone(),
+        why,
+    })
+}
+
+/// The writer or the judge could not run: one `failed` row with the reason.
+async fn run_failed(ctx: &Ctx<'_>, post: &FreshPost, reason: &str) -> Result<Tick, StoreError> {
+    let why = format!("the reply writer or judge could not run: {reason}");
+    ctx.store
+        .autopilot_run_failed(NewEntryOwned {
+            channel: Channel::Replies,
+            draft_id: None,
+            story_id: None,
+            parent_id: Some(post.id.clone()),
+            parent_handle: Some(post.handle.clone()),
+            text: String::new(),
+            mode: PublishMode::Reply,
+            score: None,
+            checks: vec![Check::new("run", false, reason)],
+            detail: Some(why.clone()),
+        })
+        .await?;
+    trace::event(Kind::Action, State::Failed, format!("Failed: {why}")).await;
     Ok(Tick::Skipped {
         post_id: post.id.clone(),
         why,
@@ -681,7 +705,7 @@ async fn fail(ctx: &Ctx<'_>, log: i64, why: String) -> Result<Tick, StoreError> 
     trace::event(
         Kind::Action,
         State::Failed,
-        format!("Comma could not press Reply: {why}"),
+        super::press_failure("Reply", &why),
     )
     .await;
     pause(ctx, format!("sending a reply failed: {why}")).await?;
@@ -792,7 +816,7 @@ pub async fn send_for_you(
         trace::event(
             Kind::Action,
             State::Failed,
-            format!("Comma could not press Reply: {why}"),
+            super::press_failure("Reply", &why),
         )
         .await;
         if wall {
@@ -1138,6 +1162,36 @@ mod tests {
                 .autopilot_seen_parent("500".into())
                 .await
                 .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_that_dies_because_a_model_could_not_answer_leaves_a_failed_row() {
+        let setup = Setup::new(answers(false, false));
+        let post = fresh("Qwen released a new 7B model today");
+        let tick = run_failed(&setup.ctx(), &post, "no model had room")
+            .await
+            .unwrap();
+        assert!(matches!(tick, Tick::Skipped { .. }));
+        let log = setup.store.autopilot_log(10).await.unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].status, "failed");
+        assert_eq!(log[0].parent_id.as_deref(), Some(post.id.as_str()));
+        assert!(
+            log[0]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("no model had room"))
+        );
+        // The channel itself keeps running: a model being away is not a press that failed.
+        assert!(
+            setup
+                .store
+                .autopilot_state(Channel::Replies)
+                .await
+                .unwrap()
+                .paused
+                .is_none()
         );
     }
 

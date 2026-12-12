@@ -54,7 +54,11 @@ struct Lesson {
 /// A measured post, as the lessons read it.
 struct Measured {
     kind: String,
-    standing: f64,
+    /// He wrote it himself, not Asterick (a draft of its own or one he edited).
+    his: bool,
+    standing: Option<f64>,
+    /// Its views once settled, a day or more after it went out.
+    views: Option<i64>,
     features: Features,
 }
 
@@ -88,7 +92,13 @@ impl Store {
         let (refreshed, added) = self
             .call(|conn| {
                 let now = Utc::now();
-                let mut lessons = outcome_lessons(&measured(conn, now - WINDOW)?);
+                let posts = measured(conn, now - WINDOW)?;
+                let mut lessons = outcome_lessons(&posts);
+                // Drafts he keeps turning down for an emoji beat any "emoji do better" number.
+                if super::voice::emoji_verdicts(conn)?.overrule() {
+                    lessons.retain(|lesson| lesson.key != "emoji:better");
+                }
+                lessons.extend(gap_lessons(&posts));
                 lessons.extend(decision_lessons(&decided(conn)?));
                 let tx = conn.transaction()?;
                 let (refreshed, added) = write_lessons(&tx, &lessons, now)?;
@@ -190,34 +200,27 @@ pub(super) fn archive(
     ledger::record(conn, &entry)
 }
 
-/// Every post of the last three months that has a standing, his and Asterick's alike: what a
-/// short reply earned does not depend on who typed it.
+/// Every post of the last three months that has a standing or a day's views, with who wrote it.
+/// A feature lesson reads only his own posts; the gap lesson sets his against Asterick's.
 fn measured(conn: &Connection, since: DateTime<Utc>) -> rusqlite::Result<Vec<Measured>> {
     let mut statement = conn.prepare_cached(
-        "SELECT o.kind, o.pct, o.reach_pct, o.features FROM post_outcomes o
-         JOIN posts p ON p.id = o.post_id
-         WHERE p.created_at >= ?1 AND (o.pct IS NOT NULL OR o.reach_pct IS NOT NULL)",
+        "SELECT o.kind, o.pct, o.reach_pct, o.features, o.writer, o.settled_views
+         FROM post_outcomes o JOIN posts p ON p.id = o.post_id
+         WHERE p.created_at >= ?1
+           AND (o.pct IS NOT NULL OR o.reach_pct IS NOT NULL OR o.settled_views IS NOT NULL)",
     )?;
     let rows = statement.query_map([since], |row| {
         let features: String = row.get(3)?;
-        Ok((
-            row.get::<_, String>(0)?,
-            standing(row.get(1)?, row.get(2)?),
-            serde_json::from_str::<Features>(&features).unwrap_or_default(),
-        ))
+        let writer: String = row.get(4)?;
+        Ok(Measured {
+            kind: row.get(0)?,
+            his: writer == "him",
+            standing: standing(row.get(1)?, row.get(2)?),
+            views: row.get(5)?,
+            features: serde_json::from_str::<Features>(&features).unwrap_or_default(),
+        })
     })?;
-    let mut measured = Vec::new();
-    for row in rows {
-        let (kind, standing, features) = row?;
-        if let Some(standing) = standing {
-            measured.push(Measured {
-                kind,
-                standing,
-                features,
-            });
-        }
-    }
-    Ok(measured)
+    rows.collect()
 }
 
 /// The drafts he decided on, each once: accepted when he approved, edited or posted it. A draft
@@ -315,12 +318,16 @@ fn kind_names(kind: &str) -> &'static str {
     }
 }
 
-/// What the measured posts show, per kind: the features whose posts stand clearly higher or lower
-/// among his own than the posts without them.
+/// What his own posts show, per kind: the features whose posts stand clearly higher or lower
+/// among his own than the posts without them. Posts Asterick wrote are left out: they say what
+/// Asterick's wording earned, not what his does.
 fn outcome_lessons(posts: &[Measured]) -> Vec<Lesson> {
     let mut lessons = Vec::new();
     for kind in ["original", "quote", "reply"] {
-        let of_kind: Vec<&Measured> = posts.iter().filter(|post| post.kind == kind).collect();
+        let of_kind: Vec<&Measured> = posts
+            .iter()
+            .filter(|post| post.kind == kind && post.his && post.standing.is_some())
+            .collect();
         let mut found: Vec<(f64, Lesson)> = Vec::new();
         for (name, about, has, better, worse) in TRAITS {
             let (with, without): (Vec<&Measured>, Vec<&Measured>) =
@@ -328,7 +335,8 @@ fn outcome_lessons(posts: &[Measured]) -> Vec<Lesson> {
             if with.len() < MIN_GROUP || without.len() < MIN_GROUP {
                 continue;
             }
-            let middle = |group: &[&Measured]| median(group.iter().map(|post| post.standing));
+            let middle =
+                |group: &[&Measured]| median(group.iter().filter_map(|post| post.standing));
             let (Some(with_at), Some(without_at)) = (middle(&with), middle(&without)) else {
                 continue;
             };
@@ -360,6 +368,56 @@ fn outcome_lessons(posts: &[Measured]) -> Vec<Lesson> {
         }
         found.sort_by(|left, right| right.0.total_cmp(&left.0));
         lessons.extend(found.into_iter().take(PER_KIND).map(|(_, lesson)| lesson));
+    }
+    lessons
+}
+
+/// Posts of a kind each side needs before the gap between his and Asterick's is a lesson.
+const MIN_GAP_POSTS: usize = 3;
+/// His median views must be this many times Asterick's.
+const GAP_RATIO: f64 = 1.5;
+
+/// The gap itself: where his own posts of a kind earned clearly more than Asterick's, say so,
+/// so the writer is told to sound like him.
+fn gap_lessons(posts: &[Measured]) -> Vec<Lesson> {
+    let mut lessons = Vec::new();
+    for kind in ["original", "quote", "reply"] {
+        let views = |his: bool| -> Vec<f64> {
+            posts
+                .iter()
+                .filter(|post| post.kind == kind && post.his == his)
+                .filter_map(|post| post.views)
+                .map(|views| {
+                    #[allow(clippy::cast_precision_loss, reason = "view counts are far below 2^52")]
+                    let views = views as f64;
+                    views
+                })
+                .collect()
+        };
+        let (his, theirs) = (views(true), views(false));
+        if his.len() < MIN_GAP_POSTS || theirs.len() < MIN_GAP_POSTS {
+            continue;
+        }
+        let (Some(his_median), Some(their_median)) =
+            (median(his.iter().copied()), median(theirs.iter().copied()))
+        else {
+            continue;
+        };
+        if his_median < their_median * GAP_RATIO {
+            continue;
+        }
+        lessons.push(Lesson {
+            key: "gap:his_own".to_owned(),
+            kind: Some(kind),
+            about: "voice",
+            text: format!(
+                "his own {} got a median of {his_median:.0} views (n={}); the ones Asterick wrote \
+                 for him got {their_median:.0} (n={}): write like his own posts, not like a draft",
+                kind_names(kind),
+                his.len(),
+                theirs.len()
+            ),
+        });
     }
     lessons
 }
@@ -537,7 +595,9 @@ mod tests {
     fn post(kind: &str, standing: f64, chars: u32) -> Measured {
         Measured {
             kind: kind.to_owned(),
-            standing,
+            his: true,
+            standing: Some(standing),
+            views: None,
             features: Features {
                 chars,
                 lines: 1,
@@ -569,6 +629,53 @@ mod tests {
             "keep replies to 80 characters or fewer: they stand at 80 of 100 among his posts \
              (n=6) against 30 for the rest (n=6)"
         );
+    }
+
+    #[test]
+    fn feature_lessons_read_only_his_own_posts() {
+        let mut posts: Vec<Measured> = (0..6).map(|_| post("reply", 80.0, 40)).collect();
+        posts.extend((0..6).map(|_| post("reply", 30.0, 200)));
+        // Asterick's long replies did well and its short ones badly: that must not change a thing.
+        for (standing, chars) in [(95.0, 200), (5.0, 40)] {
+            posts.extend((0..6).map(|_| Measured {
+                his: false,
+                ..post("reply", standing, chars)
+            }));
+        }
+        let lessons = outcome_lessons(&posts);
+        assert_eq!(lessons.len(), 1);
+        assert!(
+            lessons[0]
+                .text
+                .contains("80 of 100 among his posts (n=6) against 30")
+        );
+    }
+
+    #[test]
+    fn the_gap_between_his_posts_and_asterick_s_is_a_lesson() {
+        let with_views = |his: bool, views: i64| Measured {
+            his,
+            views: Some(views),
+            ..post("original", 50.0, 40)
+        };
+        let mut posts: Vec<Measured> = [100, 107, 120, 90]
+            .map(|views| with_views(true, views))
+            .into();
+        posts.extend([20, 31, 40].map(|views| with_views(false, views)));
+        let lessons = gap_lessons(&posts);
+        assert_eq!(lessons.len(), 1);
+        assert_eq!(lessons[0].key, "gap:his_own");
+        assert_eq!(lessons[0].kind, Some("original"));
+        assert!(lessons[0].text.contains("median of 104 views (n=4)"));
+        assert!(lessons[0].text.contains("got 31 (n=3)"));
+        // Too few of Asterick's, or no real gap, is no lesson.
+        assert_eq!(gap_lessons(&posts[..6]), []);
+        let close: Vec<Measured> = [100, 110, 90, 95, 105, 100]
+            .into_iter()
+            .enumerate()
+            .map(|(index, views)| with_views(index < 3, views))
+            .collect();
+        assert_eq!(gap_lessons(&close), []);
     }
 
     #[test]

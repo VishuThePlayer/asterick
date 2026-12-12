@@ -14,10 +14,31 @@ use crate::xlab::verify::tokens;
 
 /// A post's views have mostly stopped growing after a day.
 const SETTLED_AFTER: TimeDelta = TimeDelta::hours(24);
-/// "Views at 2 hours" and "at 24 hours" are the highest reading taken by these ages: his profile
-/// is read every few hours, not on the minute.
-pub(super) const EARLY_AGE: TimeDelta = TimeDelta::hours(3);
-pub(super) const DAY_AGE: TimeDelta = TimeDelta::hours(26);
+/// A reading counts as "at 2 hours" or "at 24 hours" only inside a window around that age: the
+/// one nearest the target. A post read too early or too late has no such figure.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Window {
+    pub target: TimeDelta,
+    pub earliest: TimeDelta,
+    pub latest: TimeDelta,
+}
+
+pub(super) const EARLY_AGE: Window = Window {
+    target: TimeDelta::hours(2),
+    earliest: TimeDelta::minutes(90),
+    latest: TimeDelta::hours(3),
+};
+/// The reading an hour after a reply went out: what shows whether it was seen at all.
+pub(super) const HOUR_AGE: Window = Window {
+    target: TimeDelta::hours(1),
+    earliest: TimeDelta::minutes(45),
+    latest: TimeDelta::minutes(90),
+};
+pub(super) const DAY_AGE: Window = Window {
+    target: TimeDelta::hours(24),
+    earliest: TimeDelta::hours(20),
+    latest: TimeDelta::hours(30),
+};
 /// Percentiles are taken over posts of this age at most.
 const PERCENTILE_WINDOW: TimeDelta = TimeDelta::days(365);
 /// His voice changed: examples come from the last three months, with room for one older post.
@@ -30,6 +51,8 @@ const FLOP_EXEMPLARS: usize = 2;
 const ANSWERED_CHARS: usize = 200;
 /// Under a post smaller than this, a share of its views says nothing.
 const MIN_PARENT_VIEWS: i64 = 1_000;
+/// A post is ranked against his posts from this long before or after it.
+const PEER_SPAN: TimeDelta = TimeDelta::days(15);
 /// A percentile over fewer of his posts than this would rank by accident.
 const MIN_POPULATION: usize = 5;
 /// A post Asterick wrote that stands this low among his own is one to avoid repeating.
@@ -223,6 +246,13 @@ impl Row {
                 .created_at
                 .is_some_and(|created| now - created <= PERCENTILE_WINDOW)
     }
+}
+
+/// Whether two posts went out within `PEER_SPAN` of each other. A post with no time has no peers.
+fn same_month(row: &Row, other: &Row) -> bool {
+    row.created_at
+        .zip(other.created_at)
+        .is_some_and(|(left, right)| (left - right).abs() <= PEER_SPAN)
 }
 
 impl Store {
@@ -427,9 +457,10 @@ fn choose(measured: &[PostOutcome], topic: &str, now: DateTime<Utc>) -> Exemplar
             .is_some_and(|posted| now - posted > RECENT)
     };
     let stands = |outcome: &PostOutcome| outcome.standing.unwrap_or_default();
+    // A post that opens with a mention only reads in the thread it was written under.
     let mut his: Vec<&PostOutcome> = measured
         .iter()
-        .filter(|outcome| outcome.writer == "him")
+        .filter(|outcome| outcome.writer == "him" && !outcome.text.trim_start().starts_with('@'))
         .collect();
     // Same topic first; the list is already newest first.
     his.sort_by_key(|outcome| outcome.topic != topic);
@@ -485,7 +516,8 @@ fn own_rows(conn: &Connection, handle: &OwnHandle) -> rusqlite::Result<Vec<Row>>
                         WHERE e.kind = 'reply_edited' AND e.post_id = p.id)
                     OR EXISTS (SELECT 1 FROM draft_events e JOIN drafts d ON d.id = e.draft_id
                                WHERE e.kind = 'edited' AND d.post_id = p.id),
-                EXISTS (SELECT 1 FROM autopilot_log l WHERE l.post_id = p.id)
+                EXISTS (SELECT 1 FROM autopilot_log l
+                        WHERE l.post_id = p.id AND l.actor = 'autopilot' AND l.status = 'posted')
          FROM posts p
          WHERE p.handle = ?1 COLLATE NOCASE AND p.is_repost = 0 AND TRIM(p.text) != ''
          ORDER BY p.created_at",
@@ -561,18 +593,27 @@ fn same_words(left: &[String], right: &[String]) -> bool {
     short >= 4 && short * 5 >= long * 4 && voice::overlap(left, right) >= 0.9
 }
 
-/// The highest reading of `post` taken by `age` after it went out.
-pub(super) fn views_by(
+/// The reading of `post` nearest the window's target age, if one was taken inside the window.
+pub(super) fn views_near(
     conn: &Connection,
     post: &str,
     created: DateTime<Utc>,
-    age: TimeDelta,
+    window: Window,
 ) -> rusqlite::Result<Option<i64>> {
-    conn.query_row(
-        "SELECT MAX(views) FROM metric_snapshots WHERE post_id = ?1 AND captured_at <= ?2",
-        params![post, created + age],
-        |row| row.get(0),
-    )
+    let mut statement = conn.prepare_cached(
+        "SELECT captured_at, views FROM metric_snapshots
+         WHERE post_id = ?1 AND views IS NOT NULL AND captured_at >= ?2 AND captured_at <= ?3",
+    )?;
+    let readings = statement
+        .query_map(
+            params![post, created + window.earliest, created + window.latest],
+            |row| Ok((row.get::<_, DateTime<Utc>>(0)?, row.get::<_, i64>(1)?)),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(readings
+        .into_iter()
+        .min_by_key(|(captured, _)| ((*captured - created) - window.target).abs())
+        .map(|(_, views)| views))
 }
 
 /// Writes one row per post. Returns how many posts got a day's views for the first time.
@@ -596,9 +637,13 @@ fn write_outcomes(
     for row in rows {
         // A reply is read under someone else's post; a post or a quote on his own timeline. With
         // four quotes to his name, quotes are ranked together with his posts.
+        // Only posts of about the same age are compared: lifetime views favour old posts, so a
+        // post is ranked against those within a month of it.
         let peers = || {
             rows.iter().filter(|other| {
-                (other.kind == "reply") == (row.kind == "reply") && other.in_population(now)
+                (other.kind == "reply") == (row.kind == "reply")
+                    && other.in_population(now)
+                    && same_month(row, other)
             })
         };
         let views: Vec<i64> = peers()
@@ -607,8 +652,10 @@ fn write_outcomes(
         let reaches: Vec<f64> = peers().filter_map(|other| other.reach(now)).collect();
         let settled_views = row.settled_views(now);
         let reach = row.reach(now);
-        let aged = |age: TimeDelta| match row.created_at {
-            Some(created) if now - created >= age => views_by(&tx, &row.id, created, age),
+        let aged = |window: Window| match row.created_at {
+            Some(created) if now - created >= window.latest => {
+                views_near(&tx, &row.id, created, window)
+            }
             _ => Ok(None),
         };
         let features = voice::features(&row.text, row.media.as_deref());
@@ -906,6 +953,96 @@ mod tests {
             .await
             .unwrap();
         assert!(!without.ids().contains(&best));
+    }
+
+    #[tokio::test]
+    async fn only_replies_autopilot_sent_are_marked_autopilot() {
+        let store = Store::open_in_memory().unwrap();
+        let replies = [
+            ("901", "the first one went out by itself"),
+            ("902", "the second he sent by hand"),
+        ];
+        let posts: Vec<_> = replies
+            .iter()
+            .map(|(id, text)| post(id, ME, text, 5, 40, &json!({"is_reply": true})))
+            .collect();
+        store
+            .record_timeline(timeline(&json!(posts)))
+            .await
+            .unwrap();
+        store
+            .call(|conn| {
+                for (id, actor) in [("901", "autopilot"), ("902", "you")] {
+                    conn.execute(
+                        "INSERT INTO autopilot_log (channel, text, mode, checks, status, acted_at,
+                             post_id, actor)
+                         VALUES ('replies', ?1, 'reply', '[]', 'posted', ?2, ?3, ?4)",
+                        params![format!("log {id}"), Utc::now(), id, actor],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store.measure_posts(ME.into()).await.unwrap();
+        let found = store.outcomes().await.unwrap();
+        let flag = |id: &str| {
+            found
+                .iter()
+                .find(|post| post.post_id == id)
+                .unwrap()
+                .autopilot
+        };
+        assert!(flag("901"));
+        assert!(!flag("902"));
+    }
+
+    #[tokio::test]
+    async fn views_at_two_hours_and_a_day_are_read_inside_their_windows() {
+        let store = Store::open_in_memory().unwrap();
+        // Two posts 40 hours old, so both windows have passed.
+        let posts = [
+            post("301", ME, "read at the right ages", 40, 0, &json!({})),
+            post("302", ME, "read too early and too late", 40, 0, &json!({})),
+        ];
+        store
+            .record_timeline(timeline(&json!(posts)))
+            .await
+            .unwrap();
+        store
+            .call(|conn| {
+                let created: DateTime<Utc> =
+                    conn.query_row("SELECT created_at FROM posts WHERE id = '301'", [], |r| r.get(0))?;
+                conn.execute("DELETE FROM metric_snapshots", [])?;
+                // (post, minutes after it went out, views)
+                for (id, minutes, views) in [
+                    ("301", 30, 5),
+                    ("301", 100, 20),
+                    ("301", 150, 30),
+                    ("301", 240, 40),
+                    ("301", 1_500, 100),
+                    ("301", 2_000, 120),
+                    ("302", 30, 5),
+                    ("302", 240, 40),
+                    ("302", 900, 80),
+                ] {
+                    conn.execute(
+                        "INSERT INTO metric_snapshots (post_id, captured_at, views) VALUES (?1, ?2, ?3)",
+                        params![id, created + TimeDelta::minutes(minutes), views],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store.measure_posts(ME.into()).await.unwrap();
+        let found = store.outcomes().await.unwrap();
+        let of = |id: &str| {
+            let post = found.iter().find(|post| post.post_id == id).unwrap();
+            (post.views_2h, post.views_24h)
+        };
+        assert_eq!(of("301"), (Some(20), Some(100)));
+        assert_eq!(of("302"), (None, None));
     }
 
     #[tokio::test]

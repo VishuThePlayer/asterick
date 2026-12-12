@@ -172,9 +172,8 @@ pub async fn run(
     report.posts = measured.posts;
     report.new_outcomes = measured.settled;
     report.decisions = measured.decisions;
-    report.defaults = store
-        .file_style_defaults(voice::derive(&store.own_samples().await?))
-        .await?;
+    let derived = voice::derive(&store.own_samples().await?, store.emoji_verdicts().await?);
+    report.defaults = store.file_style_defaults(derived).await?;
     let lessons = store.refresh_lessons().await?;
     report.lessons_added = lessons.added;
     report.lessons_retired = lessons.retired;

@@ -239,7 +239,16 @@ fn from_row(row: &LogRow) -> Vec<Step> {
     let detail = row.detail.clone().unwrap_or_default();
     let action = match row.status.as_str() {
         "skipped" => Some(("skipped", format!("Skipped: {detail}"))),
-        "failed" => Some(("failed", format!("Comma could not press: {detail}"))),
+        // A run that died before it could press says why itself.
+        "failed" if row.checks.iter().any(|check| check.name == "run") => Some(("failed", detail)),
+        "failed" => {
+            let name = if row.mode == "reply" {
+                "Reply"
+            } else {
+                "the button"
+            };
+            Some(("failed", autopilot::press_failure(name, &detail)))
+        }
         "scheduled" | "posted" | "missing" if row.mode != "reply" => {
             Some(("ok", "Scheduled on X".to_owned()))
         }

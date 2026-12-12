@@ -75,14 +75,20 @@ impl Schedule {
     }
 }
 
-/// An account that posts this often an hour is read three times as often as the base cadence.
+/// An account that posts this often an hour is read three times as often as the base cadence,
+/// down to [`FASTEST`]: a post is only worth answering for its first 30 minutes, so a busy
+/// account must be read well inside that.
 const BUSY_PER_HOUR: f64 = 1.0;
 const ACTIVE_PER_HOUR: f64 = 0.4;
 /// Below these it is read half and a third as often.
 const SLOW_PER_HOUR: f64 = 0.15;
 const QUIET_PER_HOUR: f64 = 0.05;
 /// Comma spaces X reads about 30 s apart, so no account is read faster than this.
-const FASTEST: TimeDelta = TimeDelta::minutes(20);
+const FASTEST: TimeDelta = TimeDelta::minutes(10);
+/// Once this share (three fifths) of the day's scheduled reads is gone, no account is read faster
+/// than [`CALM`], so his profile, the feed and the news still get their reads.
+const CALM_AFTER: u32 = SCHEDULED_READS_PER_DAY / 5 * 3;
+const CALM: TimeDelta = TimeDelta::minutes(20);
 const SLOWEST: TimeDelta = TimeDelta::hours(6);
 
 /// The gap before an account is read again: shorter for one that posts often, longer for a quiet
@@ -192,7 +198,10 @@ pub async fn read_next(
     };
 
     let rate = store.author_post_rate(handle.clone(), now).await?;
-    let cadence = cadence_for_rate(schedule.cadence_for(active), rate);
+    let mut cadence = cadence_for_rate(schedule.cadence_for(active), rate);
+    if meter.scheduled >= CALM_AFTER {
+        cadence = cadence.max(CALM);
+    }
     let url = format!("https://x.com/{handle}");
     let read = bridge
         .read_timeline(XRead::scheduled(ReadPurpose::ReplyTier), &url, 0, true)
@@ -294,10 +303,16 @@ mod tests {
         assert_eq!(cadence_for_rate(base, Some(0.2)), base);
         assert_eq!(cadence_for_rate(base, Some(0.1)), TimeDelta::minutes(180));
         assert_eq!(cadence_for_rate(base, Some(0.0)), TimeDelta::minutes(270));
-        // Never faster than Comma's spacing allows, never slower than six hours.
+        // Never faster than every 10 minutes (Comma spaces reads about 30 s apart), never slower
+        // than six hours.
         assert_eq!(
             cadence_for_rate(TimeDelta::minutes(30), Some(5.0)),
-            TimeDelta::minutes(20)
+            TimeDelta::minutes(10)
+        );
+        // A busy account at the configured 20 minutes is read every 10, inside the 30-minute age.
+        assert_eq!(
+            cadence_for_rate(TimeDelta::minutes(20), Some(1.5)),
+            TimeDelta::minutes(10)
         );
         assert_eq!(
             cadence_for_rate(TimeDelta::hours(5), Some(0.0)),

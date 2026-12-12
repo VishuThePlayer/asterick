@@ -624,7 +624,7 @@ async fn end_judge(
     if kept.is_empty() {
         step.end(
             State::Failed,
-            format!("The judge dropped every option{about}"),
+            format!("Every option was dropped{about}"),
             most_common(dropped),
             lines,
         )
@@ -633,7 +633,7 @@ async fn end_judge(
         let all = kept.len() + dropped.len();
         step.end(
             State::Ok,
-            format!("The judge kept {} of {all}{about}", kept.len()),
+            format!("{} of {all} kept{about}", kept.len()),
             None,
             lines,
         )
@@ -699,6 +699,16 @@ fn entities(post: &Post) -> Vec<String> {
     found
 }
 
+/// A result with its e-mail addresses (and any other secret) taken out, so the privacy guard does
+/// not refuse every cloud model for the reply because a page quoted a contact address.
+fn redacted(result: SearchResult) -> SearchResult {
+    SearchResult {
+        title: privacy::scrub(&result.title),
+        snippet: privacy::scrub(&result.snippet),
+        ..result
+    }
+}
+
 /// Whether a result is about what the post names: its title or snippet has one of the names.
 fn relevant(result: &SearchResult, names: &[String]) -> bool {
     let text = format!("{} {}", result.title, result.snippet).to_lowercase();
@@ -727,6 +737,7 @@ async fn search(bridge: &BridgeClient, post: &Post) -> Vec<SearchResult> {
             let found = results.len();
             let kept: Vec<SearchResult> = results
                 .into_iter()
+                .map(redacted)
                 .filter(|result| relevant(result, &names))
                 .take(SEARCH_RESULTS)
                 .collect();
@@ -993,6 +1004,16 @@ pub(crate) mod tests {
             url: String::new(),
             snippet: String::new(),
         };
+        let mailed = redacted(SearchResult {
+            title: "Claude Code pricing".to_owned(),
+            url: "https://example.com/a".to_owned(),
+            snippet: "Questions? Write to sales@example.com for the 20 plan.".to_owned(),
+        });
+        assert_eq!(
+            mailed.snippet,
+            format!("Questions? Write to {} for the 20 plan.", privacy::REMOVED)
+        );
+        assert!(privacy::leak(&mailed.snippet).is_none());
         assert!(relevant(&found("Claude Code pricing"), &looked_for));
         assert!(!relevant(
             &found("Bengaluru RTO fancy numbers"),

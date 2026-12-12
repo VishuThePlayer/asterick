@@ -32,7 +32,7 @@ export function becauseText(rule: Rule): string | null {
   const reason = why.reason ? ` (${why.reason})` : "";
   switch (why.kind) {
     case "rejected":
-      return `because you rejected "${draft}"${reason}`;
+      return `because you turned down "${draft}"${reason}`;
     case "wrote_own":
       return `because you wrote your own instead of "${draft}"`;
     case "posted":

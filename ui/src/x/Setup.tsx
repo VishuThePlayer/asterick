@@ -132,7 +132,7 @@ function ReviewerSection({ reviewer }: { reviewer: Reviewer }) {
   return (
     <section className="learned-section">
       <h2 className="section-title">
-        The reviewer <Chip tone={reviewer.ready ? "accent-soft" : "muted"}>{reviewer.ready ? "chooses what goes out" : "decides nothing yet"}</Chip>
+        The reviewer <Chip tone={reviewer.ready ? "accent-soft" : "muted"}>{reviewer.ready ? "chooses what goes out" : "not used yet"}</Chip>
       </h2>
       <p>{reviewer.detail}</p>
       {last && (

@@ -266,14 +266,14 @@ impl Store {
                 REJECTED_EXAMPLES,
             )?;
             if !approved.is_empty() {
-                block.push_str("Drafts he approved (match this):\n");
+                block.push_str("Drafts he took (match this):\n");
                 for (text, _) in approved {
                     block.push_str(&["- ", &text.replace('\n', " / "), "\n"].concat());
                 }
                 block.push('\n');
             }
             if !rejected.is_empty() {
-                block.push_str("Drafts he rejected (avoid this):\n");
+                block.push_str("Drafts he turned down (avoid this):\n");
                 for (text, reason) in rejected {
                     let why = reason
                         .map(|reason| [" (", &reason, ")"].concat())

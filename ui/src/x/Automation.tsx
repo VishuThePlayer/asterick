@@ -54,6 +54,9 @@ const VERDICT: Record<AutopilotStatus, string> = {
   skipped: "passed",
 };
 
+/** What stands on the card where a time would be, when the post is not on X to read yet. */
+const LEFT: Partial<Record<AutopilotStatus, string>> = { sending: "Sent", sent: "Sent", posted: "Sent", unverified: "Sent", scheduled: "Scheduled", scheduling: "Scheduled" };
+
 const when = (iso: string) => new Date(iso).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 /** Everything autopilot did or decided, each with its post and the work under it. */
@@ -77,7 +80,7 @@ export function Automation() {
           { value: "all", label: "All", count: todays("all") },
           { value: "sent", label: "Sent", count: todays("sent") },
           { value: "skipped", label: "Skipped", count: todays("skipped") },
-          { value: "look", label: "Needs a look", count: todays("look") },
+          { value: "look", label: "Failed", count: todays("look") },
         ]}
       />
       {feed.error && <p className="error">{feed.error.message}</p>}
@@ -149,6 +152,13 @@ function AutopilotTop() {
           {readingText}
         </Link>
       </Tooltip>
+      {data.low_reach.read > 0 && (
+        <Tooltip label="Autopilot replies that had under 5 views an hour after they went out, of those read then (last 14 days). If it passes 40% over 20 replies, pause replies.">
+          <span className="ap-chip" data-tone={data.low_reach.read >= 20 && data.low_reach.low / data.low_reach.read > 0.4 ? "attention" : undefined}>
+            Under 5 views at 1 h · {data.low_reach.low} of {data.low_reach.read}
+          </span>
+        </Tooltip>
+      )}
       {feed && (
         <Tooltip label="His home timeline, read for the format library. It gives way to the reply loop and his profile, and slows down after a wall.">
           <span className="ap-chip" data-tone={feed.includes("slowed") ? "attention" : undefined}>
@@ -217,7 +227,7 @@ function AutomationRow({ item, me }: { item: AutomationItem; me: XAuthor }) {
       {(target || own) && (
         <div className="xp-convo">
           {target && (reply || !own) && <XPostCard post={target} thread={reply && own !== null} />}
-          {own && <XPostCard post={own} draft={item.sent === null} />}
+          {own && <XPostCard post={own} draft={item.sent === null} label={LEFT[row.status]} />}
         </div>
       )}
       <StepTimeline steps={steps} verdict={VERDICT[row.status]} />
