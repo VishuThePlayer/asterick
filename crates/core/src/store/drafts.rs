@@ -243,40 +243,36 @@ impl Store {
     /// The decision is logged for the learning loop: an edit records both versions. An approved
     /// draft can still be edited; sending it unchanged records nothing new.
     pub async fn approve_draft(&self, id: DraftId, text: String) -> Result<(), StoreError> {
-        let edited = self
-            .call(move |conn| {
-                let tx = conn.transaction()?;
-                let status = require_open(&tx, id)?;
-                let original: String =
-                    tx.query_row("SELECT text FROM drafts WHERE id = ?1", [id.0], |row| {
-                        row.get(0)
-                    })?;
-                if status == DraftStatus::Approved && text.trim() == original.trim() {
-                    return Ok(false);
-                }
-                tx.execute(
-                    "UPDATE drafts SET text = ?2, status = 'approved',
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let status = require_open(&tx, id)?;
+            let original: String =
+                tx.query_row("SELECT text FROM drafts WHERE id = ?1", [id.0], |row| {
+                    row.get(0)
+                })?;
+            if status == DraftStatus::Approved && text.trim() == original.trim() {
+                return Ok(false);
+            }
+            tx.execute(
+                "UPDATE drafts SET text = ?2, status = 'approved',
                      approved_at = COALESCE(approved_at, ?3)
                  WHERE id = ?1",
-                    params![id.0, text, Utc::now()],
-                )?;
-                let kind = if text.trim() == original.trim() {
-                    "approved"
-                } else {
-                    "edited"
-                };
-                log_event(&tx, id, kind, &original, Some(&text), None)?;
-                if kind == "approved" {
-                    credit_rules(&tx, id)?;
-                }
-                tx.commit()?;
-                Ok(kind == "edited")
-            })
-            .await?;
+                params![id.0, text, Utc::now()],
+            )?;
+            let kind = if text.trim() == original.trim() {
+                "approved"
+            } else {
+                "edited"
+            };
+            log_event(&tx, id, kind, &original, Some(&text), None)?;
+            if kind == "approved" {
+                credit_rules(&tx, id)?;
+            }
+            tx.commit()?;
+            Ok(kind == "edited")
+        })
+        .await?;
         self.notify_drafts();
-        if edited {
-            self.queue_reflection().await?;
-        }
         Ok(())
     }
 
@@ -317,7 +313,6 @@ impl Store {
         })
         .await?;
         self.notify_drafts();
-        self.queue_reflection().await?;
         Ok(())
     }
 

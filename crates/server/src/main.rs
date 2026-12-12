@@ -234,7 +234,6 @@ async fn main() -> anyhow::Result<()> {
         model: model.clone(),
     });
     let runner = start_tasks(&abilities, &sync, &store, calibrate).await?;
-    tokio::spawn(sync.clone().run_schedule());
     let app = routes::router(
         AppState {
             agent: abilities.chat().clone(),

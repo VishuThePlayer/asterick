@@ -4,11 +4,11 @@
 use asterick_core::engine::reviewer::{BAR, MIN_PAIRS};
 use asterick_core::model::Lane;
 use asterick_core::store::{
-    Calibration, GroupMedian, LedgerRow, PostOutcome, ReviewerRun, Rule, SyncTrigger, Voice,
+    Calibration, GroupMedian, PostOutcome, ReviewerRun, Rule, SyncTrigger, Voice,
 };
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{get, patch, post, put};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +17,6 @@ use crate::error::ApiError;
 use crate::learning_sync::SyncStatus;
 use crate::routes::AppState;
 
-/// How many ledger rows a page asks for.
-const LEDGER_ROWS: usize = 50;
 /// The newest measured posts a page is given.
 const OUTCOME_ROWS: usize = 100;
 const REVIEWER_RUNS: usize = 5;
@@ -26,13 +24,11 @@ const REVIEWER_RUNS: usize = 5;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/learning/sync", get(sync_status).post(sync_now))
-        .route("/api/learning/sync/settings", put(sync_settings))
         .route("/api/learning/rules", get(list_rules).post(add_rule))
         .route(
             "/api/learning/rules/{id}",
             patch(update_rule).delete(delete_rule),
         )
-        .route("/api/learning/ledger", get(rule_ledger))
         .route("/api/learning/overview", get(overview))
         .route("/api/learning/outcomes", get(outcomes))
         .route("/api/learning/reviewer", get(reviewer))
@@ -40,23 +36,6 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn sync_status(State(state): State<AppState>) -> Result<Json<SyncStatus>, ApiError> {
-    Ok(Json(state.sync.status().await?))
-}
-
-#[derive(Deserialize)]
-struct SyncSettings {
-    auto: bool,
-    every_minutes: u64,
-}
-
-async fn sync_settings(
-    State(state): State<AppState>,
-    Json(body): Json<SyncSettings>,
-) -> Result<Json<SyncStatus>, ApiError> {
-    state
-        .sync
-        .set_schedule(body.auto, body.every_minutes)
-        .await?;
     Ok(Json(state.sync.status().await?))
 }
 
@@ -119,11 +98,6 @@ async fn delete_rule(
 ) -> Result<StatusCode, ApiError> {
     state.agent.store.delete_rule(id).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// The newest changes to what the writer is taught, each with a plain sentence (`summary`).
-async fn rule_ledger(State(state): State<AppState>) -> Result<Json<Vec<LedgerRow>>, ApiError> {
-    Ok(Json(state.agent.store.ledger(LEDGER_ROWS).await?))
 }
 
 /// The reviewer as a page shows it: whether it decides, the measurement behind that, and the bar.

@@ -1,10 +1,14 @@
 //! Every change to what the writer is taught, and every refused one with its reason: the record
 //! the Learned page shows, each line in plain words.
 
-use chrono::{DateTime, Utc};
+#[cfg(test)]
+use chrono::DateTime;
+use chrono::Utc;
 use rusqlite::{Connection, params};
+#[cfg(test)]
 use serde::Serialize;
 
+#[cfg(test)]
 use super::{Store, StoreError};
 
 /// One line of the ledger as it is written.
@@ -75,6 +79,8 @@ pub(super) fn record(conn: &Connection, entry: &Entry<'_>) -> rusqlite::Result<(
     Ok(())
 }
 
+/// Only the tests read the ledger now; the screen that did is gone.
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize)]
 pub struct LedgerRow {
     pub id: i64,
@@ -93,6 +99,7 @@ pub struct LedgerRow {
     pub summary: String,
 }
 
+#[cfg(test)]
 /// A row in words, from its fields, for rows written without a sentence of their own. `rule` is
 /// the rule's text as it is now, when the rule still exists.
 fn describe(row: &LedgerRow, rule: Option<&str>) -> String {
@@ -142,6 +149,7 @@ fn describe(row: &LedgerRow, rule: Option<&str>) -> String {
     }
 }
 
+#[cfg(test)]
 impl Store {
     /// The newest changes first.
     pub async fn ledger(&self, limit: usize) -> Result<Vec<LedgerRow>, StoreError> {

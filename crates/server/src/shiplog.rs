@@ -364,11 +364,7 @@ fn cli_options(args: &[std::ffi::OsString]) -> anyhow::Result<CliOptions> {
         }
     }
     let db = db.context("--db <copy of the database> is required: this never uses the live one")?;
-    Ok(CliOptions {
-        config,
-        db,
-        days,
-    })
+    Ok(CliOptions { config, db, days })
 }
 
 /// Drafts one made story and prints its material, its files and its drafts.

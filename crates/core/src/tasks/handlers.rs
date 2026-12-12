@@ -12,15 +12,13 @@ use super::{Done, Handler, Spec, TaskCtx, TaskError};
 use crate::autopilot::{self, Hands, Press, posts, replies};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::engine::pipeline::{self, PipelineError};
-use crate::engine::reflect;
 use crate::engine::reply::{self, ReplyError};
 use crate::engine::seen;
 use crate::engine::write::WriteError;
 use crate::model::{CompleteError, Labelled, Lane, ModelClient, ModelError, Purpose};
 use crate::skills::SkillLibrary;
 use crate::store::{
-    DraftId, NewTask, OwnHandle, Pool, PublishInfo, REFLECT_KIND, ReadPurpose, ReplyAttempt, Store,
-    Write,
+    DraftId, NewTask, OwnHandle, Pool, PublishInfo, ReadPurpose, ReplyAttempt, Store, Write,
 };
 use crate::trace;
 use crate::xlab::publish::{Composer, PublishMode, Published, Publisher, compose_reply};
@@ -260,7 +258,6 @@ pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
             kind: EPISODE,
         }),
         Arc::new(RefreshOwn(env.clone())),
-        Arc::new(Reflect(env.clone())),
         Arc::new(Compose {
             composer: env.composer.clone(),
             store: env.store.clone(),
@@ -640,50 +637,6 @@ impl Handler for RefreshOwn {
     }
 }
 
-/// Reflects on the decisions nobody has reflected on yet, one model call each. The first of a
-/// burst waits a minute in the queue, so the rest of the burst is read by the same task.
-struct Reflect(Env);
-
-#[async_trait]
-impl Handler for Reflect {
-    fn spec(&self) -> Spec {
-        Spec {
-            kind: REFLECT_KIND,
-            requeue: true,
-            cancellable: true,
-        }
-    }
-
-    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
-        let env = &self.0;
-        // What he decided leaves the machine only while learning may (`learning_to_cloud`).
-        let model = Labelled::new(&*env.model, ctx.task().lane, "Learning from a decision")
-            .task(Purpose::Learn);
-        let never = env.store.never_mention().await?;
-        let mut applied = Vec::new();
-        while let Some(pending) = env.store.next_to_reflect().await? {
-            ctx.progress("Reading one decision").await;
-            let rules = env.store.rules().await?;
-            match reflect::reflect(&model, &pending, &rules, &never).await {
-                Ok(verdict) => {
-                    let done = env
-                        .store
-                        .finish_reflection(pending.id, "learn route".to_owned(), verdict)
-                        .await?;
-                    applied.push(done.op);
-                }
-                Err(error @ WriteError::Model(_)) => return Err(write_error(&error)),
-                Err(error) => {
-                    // Unusable output would come back the same: leave this decision unread.
-                    tracing::warn!(%error, decision = pending.id, "reflection output unusable");
-                    env.store.skip_reflection(pending.id).await?;
-                }
-            }
-        }
-        Done::of(&applied)
-    }
-}
-
 #[derive(Serialize)]
 struct ReplyOpened {
     #[serde(flatten)]
@@ -979,102 +932,6 @@ mod tests {
                 let _ = std::fs::remove_file(name);
             }
         }
-    }
-
-    /// Answers a reflection with one new rule, and keeps the system prompts it is asked with.
-    struct Reflector;
-
-    #[async_trait]
-    impl ModelClient for Reflector {
-        async fn chat(&self, _: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
-            let reply = json!({"op": "add", "rule_id": null, "about": "opener",
-                               "text": "opens with a capital and no 'bro'"});
-            Ok(Box::pin(stream::iter([
-                Ok(crate::model::ChatEvent::TextDelta(reply.to_string())),
-                Ok(crate::model::ChatEvent::Done {
-                    finish: crate::model::FinishReason::Stop,
-                    usage: None,
-                }),
-            ])))
-        }
-    }
-
-    /// Keeps the instructions of the last request, and skips the story.
-    struct Reading(Arc<std::sync::Mutex<String>>);
-
-    #[async_trait]
-    impl ModelClient for Reading {
-        async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
-            *self.0.lock().unwrap() = request.messages[0].text().to_owned();
-            Ok(Box::pin(stream::iter([
-                Ok(crate::model::ChatEvent::TextDelta(
-                    r#"{"skip": "no"}"#.to_owned(),
-                )),
-                Ok(crate::model::ChatEvent::Done {
-                    finish: crate::model::FinishReason::Stop,
-                    usage: None,
-                }),
-            ])))
-        }
-    }
-
-    #[tokio::test]
-    async fn rejecting_a_draft_as_not_my_voice_leaves_a_scoped_line_for_the_next_one() {
-        let store = Store::open_in_memory().unwrap();
-        let draft = store
-            .create_draft("bro this is wild".into(), Some("take".into()))
-            .await
-            .unwrap();
-        store
-            .reject_draft(draft, Some("not my voice".into()))
-            .await
-            .unwrap();
-        // The task that will reflect is queued, a minute out so a burst is one task.
-        let queued = store
-            .tasks(crate::store::TaskFilter {
-                kind: Some(REFLECT_KIND.to_owned()),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(queued.len(), 1);
-        assert!(queued[0].run_after <= Utc::now() + chrono::TimeDelta::seconds(61));
-
-        let ctx = TaskCtx {
-            task: queued[0].clone(),
-            store: store.clone(),
-        };
-        Reflect(env(&store, Arc::new(Reflector)))
-            .run(&ctx)
-            .await
-            .unwrap();
-
-        // Live at once, as a candidate, with the decision behind it, for drafts of that kind.
-        let rules = store.rules().await.unwrap();
-        assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].status, "candidate");
-        assert_eq!(rules[0].scope_format.as_deref(), Some("take"));
-        assert_eq!(rules[0].because.as_ref().unwrap()["reason"], "not my voice");
-        let learned = store.learned_prompt("original", "other").await.unwrap();
-        // The next draft of that kind and format reads it in its prompt.
-        let seen = Arc::new(std::sync::Mutex::new(String::new()));
-        crate::engine::write::write(
-            &Reading(seen.clone()),
-            "HEADLINE: a",
-            "",
-            &learned.text,
-            "",
-            &crate::engine::guidance::Guidance::plain(),
-        )
-        .await
-        .unwrap();
-        assert!(
-            seen.lock()
-                .unwrap()
-                .contains("for take drafts: opens with a capital and no 'bro'")
-        );
-        // And nothing was left to reflect on.
-        assert_eq!(store.unreflected().await.unwrap(), 0);
     }
 
     fn env(store: &Store, model: Arc<dyn ModelClient>) -> Env {

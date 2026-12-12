@@ -31,7 +31,6 @@ mod searches;
 mod sessions;
 mod skipped;
 mod steps;
-mod study;
 mod sync;
 mod tasks;
 mod versions;
@@ -61,8 +60,7 @@ pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
 pub use feed::{FeedItem, FeedKind};
 pub use learning::{Learned, MAX_RULE_CHARS, Rule};
-pub use ledger::LedgerRow;
-pub use lessons::{LessonsRefreshed, Tidied};
+pub use lessons::Tidied;
 pub use made::{MADE_URL_PREFIX, Made, MediaFile, NewMade, Outlier, TopOwnPost};
 pub use news::StorySummary;
 #[cfg(test)]
@@ -75,7 +73,7 @@ pub use projects::{
 };
 pub use providers::{KeyTotals, ModelTotals, NewCall, Outcome, TaskTotals, Window};
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
-pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, Verdict};
+pub use reflect::DraftContext;
 pub use report::{DraftOutcome, KindReport, Report};
 pub use retries::{ScheduledOnX, StoryRetry, XStage};
 pub use reviewer::{Calibration, Known, NewReviewerRun, ReviewerRun, Standing, Tier, about_draft};
@@ -84,7 +82,6 @@ pub use searches::{Search, SearchRead};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
 pub use skipped::SkippedAuthor;
 pub use steps::{StepCall, StoredLine, StoredStep};
-pub use study::{Pair, Side, Studied, StudyLesson};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};
 pub use tasks::{
     NewTask, Pool, RestartPolicy, STOPPED, Task, TaskEvent, TaskFilter, TaskState, Write,
