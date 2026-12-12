@@ -277,7 +277,10 @@ async fn write_story(
     let kind = if material.from_x { "quote" } else { "original" };
     let topic = voice::topic_of(&source);
     let learned = store.learned_prompt(kind, topic).await?;
-    let guidance = Guidance::load(store, kind, topic, &[]).await?;
+    let guidance = Guidance::load(store, kind, topic, &[])
+        .await?
+        .with_voice_lines(store, &source)
+        .await?;
     let never = store.never_mention().await?;
     let context = guidance.context(learned.rule_ids.clone(), &write::writer_prompt(&guidance));
     let writing = Writing {

@@ -456,6 +456,9 @@ impl Handler for RefreshOwn {
         // Whatever the read stored is measured now: features, percentiles, and the decisions
         // his own posts reveal.
         env.store.measure_posts(env.handle.clone()).await?;
+        // His posts and replies join the voice corpus (the sources that are on).
+        let never = env.store.never_mention().await?;
+        env.store.copy_x_lines(env.handle.clone(), never).await?;
         Done::of(&refreshed)
     }
 }

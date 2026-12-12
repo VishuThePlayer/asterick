@@ -153,6 +153,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             monitor,
             gate: gated.watch(),
             router,
+            voice_dir: Arc::new(root.join("voice-imports")),
         },
         &root.join("web/dist"),
     );

@@ -4,7 +4,9 @@
 //! use as soon as it is measured.
 
 use super::checks::Style;
+use super::corpus::{self, Candidate};
 use super::voice;
+use crate::providers::guard;
 use crate::store::{DraftContext, Exemplars, Store, StoreError, Voice};
 
 /// What stands in for a voice profile before he has enough posts for one.
@@ -20,6 +22,8 @@ pub struct Guidance {
     pub style: Style,
     /// How long his posts of this kind usually are.
     pub length: String,
+    /// The lines of his, from every source that is on, nearest to what is being answered.
+    pub voice_lines: Vec<Candidate>,
 }
 
 impl Guidance {
@@ -32,6 +36,7 @@ impl Guidance {
             exemplars: Exemplars::default(),
             style: Style::STRICT,
             length: String::new(),
+            voice_lines: Vec::new(),
         }
     }
 
@@ -68,7 +73,21 @@ impl Guidance {
             exemplars: store.own_exemplars(kinds, topic, exclude).await?,
             style: store.style_for(kind).await?,
             length: voice::length_line(&samples, length_kind).unwrap_or_default(),
+            voice_lines: Vec::new(),
         })
+    }
+
+    /// Adds the four to six lines of his nearest to `about` (the post he is answering or the
+    /// story being written), from his X posts first and then his messages. They are what he
+    /// taught the writer, so they leave the machine only while learning may.
+    pub async fn with_voice_lines(
+        mut self,
+        store: &Store,
+        about: &str,
+    ) -> Result<Self, StoreError> {
+        let all = store.voice_candidates().await?;
+        self.voice_lines = corpus::closest(&all, about).into_iter().cloned().collect();
+        Ok(self)
     }
 
     /// Fills the placeholders of a prompt: his voice, his examples and his usual length.
@@ -76,8 +95,20 @@ impl Guidance {
     pub fn fill(&self, prompt: &str) -> String {
         prompt
             .replace("{{VOICE}}", self.how_he_writes.trim_end())
-            .replace("{{EXEMPLARS}}", self.exemplars.render().trim_end())
+            .replace("{{EXEMPLARS}}", self.examples().trim_end())
             .replace("{{LENGTH}}", &self.length)
+    }
+
+    /// His best posts, then his nearest lines (marked as learned for the cloud guard).
+    fn examples(&self) -> String {
+        let lines: Vec<&Candidate> = self.voice_lines.iter().collect();
+        let real = corpus::render(&lines);
+        let mut block = self.exemplars.render();
+        if !real.is_empty() {
+            block.push('\n');
+            block.push_str(&guard::learned(real.trim_end()));
+        }
+        block
     }
 
     /// What a draft written under this guidance was shown, for the record.
