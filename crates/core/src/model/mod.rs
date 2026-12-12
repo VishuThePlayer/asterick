@@ -80,8 +80,8 @@ pub enum Purpose {
     Post,
     /// Reviewing his decisions to learn his style.
     Learn,
-    /// Studying public X posts only: his posted posts, the posts he answered, and draft text that
-    /// is about to be public. Builds the voice profile and judges the offline test.
+    /// Studying public X posts only: his posted posts and the posts he answered. Builds the voice
+    /// profile.
     Study,
     /// Reply options for someone else's public post.
     Reply,
@@ -92,12 +92,15 @@ pub enum Purpose {
     /// The autopilot's second reader: reads a reply or post it did not write, which is public text
     /// or text about to be public. Routed away from the writer's own model.
     Check,
+    /// The reviewer: compares a draft with posts of his whose outcome is known. Public text only,
+    /// and never the local model.
+    Judge,
     /// Anything that did not say what it is for; treated as private.
     Other,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Chat,
         Self::Post,
         Self::Learn,
@@ -106,6 +109,7 @@ impl Purpose {
         Self::Quote,
         Self::Vision,
         Self::Check,
+        Self::Judge,
         Self::Other,
     ];
 
@@ -115,7 +119,7 @@ impl Purpose {
     pub fn is_public(self) -> bool {
         matches!(
             self,
-            Self::Study | Self::Reply | Self::Quote | Self::Vision | Self::Check
+            Self::Study | Self::Reply | Self::Quote | Self::Vision | Self::Check | Self::Judge
         )
     }
 
@@ -139,6 +143,7 @@ impl Purpose {
             Self::Quote => "quote",
             Self::Vision => "vision",
             Self::Check => "check",
+            Self::Judge => "judge",
             Self::Other => "other",
         }
     }
@@ -256,7 +261,9 @@ pub async fn complete(
 }
 
 /// Sends everything it is asked to under one lane, label and task, so the code that builds a
-/// request need not know where in the queue it belongs or which providers may see it.
+/// request need not know where in the queue it belongs or which providers may see it. A request
+/// that already names its task keeps it: a `Labelled` wrapped around another can send one kind of
+/// work under the inner one's lane, such as the fact check of replies on the `check` route.
 pub struct Labelled<'a> {
     inner: &'a dyn ModelClient,
     lane: Lane,
@@ -286,7 +293,12 @@ impl<'a> Labelled<'a> {
 #[async_trait]
 impl ModelClient for Labelled<'_> {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
-        let (lane, label, task) = (self.lane, self.label, self.task);
+        let (lane, label) = (self.lane, self.label);
+        let task = if request.task == Purpose::Other {
+            self.task
+        } else {
+            request.task
+        };
         self.inner
             .chat(ChatRequest {
                 lane,
@@ -299,6 +311,59 @@ impl ModelClient for Labelled<'_> {
 
     async fn describe(&self, image: &Image, prompt: &str) -> Result<String, ModelError> {
         self.inner.describe(image, prompt).await
+    }
+
+    async fn chat_avoiding(
+        &self,
+        request: ChatRequest<'_>,
+        avoid: &str,
+    ) -> Result<ChatStream, ModelError> {
+        let (lane, label) = (self.lane, self.label);
+        let task = if request.task == Purpose::Other {
+            self.task
+        } else {
+            request.task
+        };
+        self.inner
+            .chat_avoiding(
+                ChatRequest {
+                    lane,
+                    label,
+                    task,
+                    ..request
+                },
+                avoid,
+            )
+            .await
+    }
+
+    fn parallel(&self, task: Purpose) -> usize {
+        self.inner.parallel(task)
+    }
+}
+
+/// Sends every request to any model but `avoid` ("provider:model"): the one that wrote what the
+/// request checks, so a judge is never the writer.
+pub struct Avoiding<'a> {
+    inner: &'a dyn ModelClient,
+    avoid: String,
+}
+
+impl<'a> Avoiding<'a> {
+    #[must_use]
+    pub fn new(inner: &'a dyn ModelClient, avoid: String) -> Self {
+        Self { inner, avoid }
+    }
+}
+
+#[async_trait]
+impl ModelClient for Avoiding<'_> {
+    async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        self.inner.chat_avoiding(request, &self.avoid).await
+    }
+
+    fn parallel(&self, task: Purpose) -> usize {
+        self.inner.parallel(task)
     }
 }
 
@@ -314,5 +379,22 @@ pub trait ModelClient: Send + Sync {
         Err(ModelError::Unavailable(
             "this model cannot read images".to_owned(),
         ))
+    }
+
+    /// The same as [`Self::chat`], on any model but `avoid` ("provider:model"). Only the router
+    /// has a choice to make; any other client answers as it would.
+    async fn chat_avoiding(
+        &self,
+        request: ChatRequest<'_>,
+        _avoid: &str,
+    ) -> Result<ChatStream, ModelError> {
+        self.chat(request).await
+    }
+
+    /// How many requests for `task` one piece of work may have in flight at once. More than one
+    /// only where the route starts with a cloud model, which keeps its own limits; the local
+    /// model takes one request at a time behind the GPU gate, so work for it goes one by one.
+    fn parallel(&self, _task: Purpose) -> usize {
+        1
     }
 }

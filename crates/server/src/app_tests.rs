@@ -127,8 +127,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
         },
     )
     .unwrap();
-    let watch = gated.watch();
-    let sync = LearningSync::new(store.clone(), gated.clone(), None, handle.clone(), watch)
+    let sync = LearningSync::new(store.clone(), gated.clone(), handle.clone())
         .await
         .unwrap();
     let mut handlers = abilities.task_handlers();
@@ -213,7 +212,7 @@ async fn a_suggestion_finishes_after_the_client_is_gone_and_is_there_when_the_pa
     let id = queued["task"]["id"].as_i64().unwrap();
     assert_eq!(queued["deduped"], false);
     until(async || app.model.calls.load(Ordering::SeqCst) == 1).await;
-    // One call writes the options, a second checks them against the post.
+    // One call writes the options, a second (the judge) checks them against the post.
     app.model.release.add_permits(2);
 
     // A new client, later: the task is done, with its options on the candidate.
@@ -223,7 +222,7 @@ async fn a_suggestion_finishes_after_the_client_is_gone_and_is_there_when_the_pa
     assert_eq!(suggest["state"], "done");
     assert_eq!(
         suggest["result"]["replies"][0]["text"],
-        "does it still fall over on arm64 builds?"
+        "Does it still fall over on arm64 builds?"
     );
     assert_eq!(posts[0]["suggested"], true);
 

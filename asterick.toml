@@ -25,6 +25,13 @@ thinking = false
 # or 403 until restart; then the next key, then the next route step. Every model's limits below
 # apply to each key, so three keys give three times the quota. All are free tiers that the provider may use to improve its products, so they only
 # ever see public X posts, web pages and images (see [routing]).
+[providers]
+# Work whose route starts with a cloud model runs this many at once: stories in a drafting run,
+# posts a reply pass judges (one is sent, the rest wait for the pace), pictures of a post, the
+# reviewer's calls. Work for glm goes one at a time through the GPU gate, as does any work once
+# every cloud quota is spent. The limits below still hold per key.
+parallel = 3
+
 [providers.gemini]
 key_envs = ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]
 base_url = "https://generativelanguage.googleapis.com/v1beta"
@@ -42,12 +49,15 @@ timeout_seconds = 60
 # never-mention list stay on the local model, and a never-mention term still keeps any request at
 # home.
 [providers.privacy]
-# Original posts (the writer, reviewer and reviser) may go to the cloud only if this is true. It is
-# off until the user confirms it; the code strips what he taught the writer and the personal profile
-# from a cloud request, and a never-mention term keeps any request at home.
+# Original posts (the writer, editor and reviser) may go to the cloud only if this is true. The
+# code strips the personal profile from a cloud request, and a never-mention term keeps any request
+# at home.
 posts_to_cloud = true
-# Learning runs (turning his decisions on drafts into rules) may go to the cloud too. Chosen by the
-# user on 2026-12-12; a never-mention term still keeps a request at home.
+# Learning (turning his decisions on drafts into rules) may go to the cloud too, and so may what it
+# produced: the rules, lessons and example drafts the writer is taught. Without this the cloud
+# writers, which write almost everything, never saw a single learned rule. Chosen by the user on
+# 2026-12-12; set it to false and both stay on the local model. A never-mention term still keeps a
+# request at home.
 learning_to_cloud = true
 
 # Relay (C:\coding\relay) now fronts Claude only; Gemini, Groq and OpenRouter are called directly
@@ -97,11 +107,15 @@ learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
 reply = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 quote = ["gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
-# Public posts only: the voice profile and the offline test's judge.
+# Public posts only: the description of how he writes, built about once a week.
 study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
 # The autopilot's second reader ("check") is not listed here: its built-in route starts with Groq,
 # then OpenRouter, Gemini, Claude (Haiku) and glm, so the model that wrote a reply or post is not
 # the one that checks it. Add a check = [...] line to change it.
+# The reviewer, which compares a draft with posts whose outcome is known and, once measured and
+# trusted, chooses which draft goes out. Never glm: a score from a judge nobody measured is not a
+# score. `asterick calibrate --db <copy> --judge <step>` measures one step on its own.
+judge = ["gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:haiku"]
 vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "gemini:gemini-flash-lite-latest", "gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3.5-super-vl:free"]
 
 [x]
@@ -265,21 +279,23 @@ utc_offset_minutes = 330
 # post that went out is looked for on the profile like a reply, and a failed press pauses the
 # channel.
 #
-# The gate: until the rebuilt reviewer says it is calibrated, its numbers decide nothing. The
-# interim gate is pass/fail checks only (house rules, no copied wording, one post per story, fresh
-# at the minute it goes out, the source readable and understood, claims checked again against the
-# source, and a second model reading it) at interim_per_day. Once the reviewer is calibrated, the
-# min_* bars below and per_day apply.
+# The gate: every pass/fail check must clear: house rules, no copied wording, one post per story,
+# fresh at the minute it goes out, the source read again and every claim backed by it
+# (grounding), and a second model that did not write it saying nothing is unsupported, mutable or
+# embarrassing (risk). The editor's marks out of ten decide nothing: that rubric scored his real
+# posts below drafts, and no draft ever cleared the old bars (total 8, voice 8, grounding 10,
+# risk 2).
+#
+# Which passing draft goes out is the reviewer's choice once it is measured and trusted: it must
+# choose the better of two known posts at least 70% of the time on comparisons it was not shown
+# the answer to (see the Learned page). Until then the newest passing draft goes, at most
+# interim_per_day a day; after, at most per_day.
 [autopilot.posts]
 enabled = true
 press = "post"
 hold_minutes = 30
 interim_per_day = 1
-min_score = 8.0
-min_voice = 8
-min_grounding = 10
-max_risk = 2
-per_day = 3
+per_day = 2
 min_gap_hours = 3
 window_start = "09:00"
 window_end = "23:00"
@@ -297,9 +313,12 @@ enabled = true
 # The user wants as many replies as quality allows (2026-12-12). The checks still drop replies that
 # assert what the post does not show, and an X error or wall pauses the channel on its own.
 per_hour = 12
-min_gap_minutes = 4
+# The gap after each reply is drawn between these, so the account does not answer like a clock.
+min_gap_minutes = 3
+max_gap_minutes = 7
 window_start = "08:00"
 window_end = "24:00"
-# The post answered must be younger than this when the reply is sent.
-max_age_minutes = 60
+# The post answered must be younger than this when the reply is sent; a reply that passed and
+# waits for the pace is dropped once its post is older (docs/design/reply-pipeline-v2.md).
+max_age_minutes = 30
 utc_offset_minutes = 330

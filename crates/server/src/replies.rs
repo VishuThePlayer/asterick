@@ -170,7 +170,8 @@ async fn fresh_posts(State(state): State<AppState>) -> Result<Json<Vec<FreshPost
             .iter()
             .any(|picture| picture.description.is_none());
         let due = post.describe.as_ref().is_none_or(|task| {
-            task.finished_at.is_some_and(|finished| finished < retry_before)
+            task.finished_at
+                .is_some_and(|finished| finished < retry_before)
         });
         if unread && due {
             store.enqueue(handlers::describe_task(&post.id)).await?;

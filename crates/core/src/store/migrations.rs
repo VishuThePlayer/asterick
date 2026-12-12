@@ -30,6 +30,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0025_self_quotes.sql"),
     include_str!("../../migrations/0026_call_keys.sql"),
     include_str!("../../migrations/0027_x_pages.sql"),
+    include_str!("../../migrations/0028_learner_v3.sql"),
+    include_str!("../../migrations/0029_reply_meta.sql"),
 ];
 
 pub(super) fn apply(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -215,7 +217,6 @@ mod tests {
             ("posts", vec!["source"]),
             ("metric_snapshots", vec!["bookmarks"]),
             ("news_items", vec!["published_at", "fetched_at"]),
-            ("learning_runs", vec!["ran_at"]),
             ("post_attempts", vec!["similarity"]),
         ] {
             let kept = columns(&conn, table);
@@ -234,7 +235,6 @@ mod tests {
             one("SELECT points FROM news_items WHERE url = 'https://example.com/a'"),
             7
         );
-        assert_eq!(one("SELECT last_event_id FROM learning_runs"), 12);
         assert_eq!(
             one("SELECT COUNT(*) FROM post_attempts WHERE state = 'matched'"),
             1
@@ -334,5 +334,91 @@ mod tests {
             [],
         );
         assert!(orphan.is_err());
+    }
+
+    #[test]
+    fn learner_v3_keeps_his_measured_posts_and_puts_what_waited_to_use() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (index, sql) in MIGRATIONS[..26].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", index + 1).unwrap();
+        }
+        let at = "'2026-12-01T10:00:00Z'";
+        for sql in [
+            format!(
+                "INSERT INTO posts (id, handle, created_at, created_precision, text, has_link,
+                     is_reply, is_repost, first_seen_at)
+                 VALUES ('p1', 'me', {at}, 'exact', 'Wadu heck', 0, 0, 0, {at})"
+            ),
+            format!(
+                "INSERT INTO own_post_features (post_id, kind, settled_views, pct, features, topic,
+                     computed_at)
+                 VALUES ('p1', 'original', 204, 80.0, '{{}}', 'other', {at})"
+            ),
+            format!(
+                "INSERT INTO voice_profiles (text, built_from, built_at, status)
+                 VALUES ('an older one', 5, {at}, 'candidate'),
+                        ('he writes short', 12, {at}, 'candidate')"
+            ),
+            format!(
+                "INSERT INTO rules (id, file, text, status, origin, check_key, mode, scope_kind,
+                     updated_at)
+                 VALUES (1, 'house', 'no emoji', 'active', 'own_posts', 'emoji', 'block',
+                         'original', {at}),
+                        (2, 'house', 'emoji are fine', 'candidate', 'own_posts', 'emoji', 'off',
+                         'original', {at}),
+                        (3, 'lessons', 'posts with media: median 33', 'active', 'stats', NULL, NULL,
+                         NULL, {at})"
+            ),
+            format!(
+                "INSERT INTO rule_ledger (at, actor, op, outcome, rule_id, after)
+                 VALUES ({at}, 'derive', 'add', 'applied', 2, 'emoji are fine')"
+            ),
+        ] {
+            conn.execute(&sql, []).unwrap();
+        }
+
+        apply(&mut conn).unwrap();
+
+        let one = |sql: &str| {
+            conn.query_row(sql, [], |row| row.get::<_, String>(0))
+                .unwrap()
+        };
+        // His measured post is kept, as his own.
+        assert_eq!(
+            one("SELECT writer || ':' || settled_views FROM post_outcomes WHERE post_id = 'p1'"),
+            "him:204"
+        );
+        // The newest profile that waited is in use; nothing waits any more.
+        assert_eq!(
+            one("SELECT text FROM voice_profiles WHERE status = 'live'"),
+            "he writes short"
+        );
+        assert_eq!(
+            one("SELECT CAST(COUNT(*) AS TEXT) FROM voice_profiles WHERE status = 'candidate'"),
+            "0"
+        );
+        // The style default that waited replaces the one before it.
+        assert_eq!(
+            one("SELECT group_concat(status, ',') FROM (SELECT status FROM rules ORDER BY id)"),
+            "archived,active,archived"
+        );
+        // The ledger keeps its rows and can take an actor it never listed.
+        assert_eq!(one("SELECT after FROM rule_ledger"), "emoji are fine");
+        conn.execute(
+            "INSERT INTO rule_ledger (at, actor, op, outcome, summary)
+             VALUES ('2026-12-12T00:00:00Z', 'reviewer', 'measured', 'applied', 'Right on 17 of 24')",
+            [],
+        )
+        .unwrap();
+        for gone in [
+            "eval_cases",
+            "eval_runs",
+            "learning_runs",
+            "own_post_features",
+        ] {
+            assert!(columns(&conn, gone).is_empty(), "{gone}");
+        }
     }
 }

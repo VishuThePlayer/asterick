@@ -7,7 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use super::stats::median;
+use super::lessons::median;
 use super::{OwnHandle, Store, StoreError};
 
 /// How far back the report looks.

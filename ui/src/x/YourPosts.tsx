@@ -1,9 +1,9 @@
 import { ArrowUpRight, RefreshCw } from "lucide-react";
 import { useState } from "react";
 
-import type { Post } from "../api";
+import type { Outcome, Post } from "../api";
 import { ScrollPage } from "../components/ScrollPage";
-import { count, median, relativeTime } from "../format";
+import { count, relativeTime } from "../format";
 import { useTasksRunning } from "../shell/tasks";
 import { Button, buttonClass } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -14,7 +14,7 @@ import { Analytics } from "./Analytics";
 import { useMyPosts, useRefreshMyPosts } from "./hooks";
 import { XPostCard } from "./XPostCard";
 
-/** How his posts are doing, then every post he made, each against the median of its kind. */
+/** How his posts are doing, then every post on his account, each with who wrote it and how it stands among his own. */
 export function YourPosts() {
   return (
     <ScrollPage wide>
@@ -24,9 +24,17 @@ export function YourPosts() {
   );
 }
 
-const viewsOf = (posts: Post[]) => posts.flatMap((post) => (post.views === null ? [] : [post.views]));
+/** Who wrote it: his own words, Asterick's that he changed, Asterick's as written, or what autopilot sent. */
+function writerText(outcome: Outcome | null): string {
+  if (!outcome) return "–";
+  if (outcome.autopilot) return "autopilot";
+  return outcome.writer === "him" ? "you" : outcome.writer === "edited" ? "you, edited" : "Asterick";
+}
 
-/** His posts, each against the median of its kind; a row opens its numbers. */
+/** Where it stands among his own posts of the kind, 0 to 100; "–" until it is a day old. */
+const standingText = (outcome: Outcome | null) => (outcome?.standing == null ? "–" : Math.round(outcome.standing).toString());
+
+/** Every post on his account; a row opens its numbers. */
 function Posts() {
   const posts = useMyPosts();
   const refresh = useRefreshMyPosts();
@@ -34,14 +42,6 @@ function Posts() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const all = posts.data ?? [];
   const selected = all.find((post) => post.id === selectedId);
-  const medians = {
-    reply: median(viewsOf(all.filter((post) => post.is_reply))),
-    original: median(viewsOf(all.filter((post) => !post.is_reply))),
-  };
-  const times = (post: Post) => {
-    const base = post.is_reply ? medians.reply : medians.original;
-    return post.views === null || !base ? "–" : `${(post.views / base).toFixed(1)}×`;
-  };
 
   const columns: Column<Post>[] = [
     { key: "posted", header: "Posted", cell: (post) => <span className="mono">{post.created_at ? relativeTime(post.created_at) : "–"}</span> },
@@ -56,8 +56,9 @@ function Posts() {
         </>
       ),
     },
+    { key: "by", header: "By", cell: (post) => <span className="mono">{writerText(post.outcome)}</span> },
     { key: "views", header: "Views", numeric: true, cell: (post) => count(post.views) },
-    { key: "times", header: "× median", numeric: true, cell: times },
+    { key: "standing", header: "Standing", numeric: true, cell: (post) => standingText(post.outcome) },
     { key: "likes", header: "Likes", numeric: true, cell: (post) => count(post.likes) },
     { key: "replies", header: "Replies", numeric: true, cell: (post) => count(post.replies) },
   ];
@@ -103,8 +104,17 @@ function PostDetails({ post }: { post: Post }) {
         <Stat label="Reposts" value={count(post.reposts)} />
       </div>
       <p className="mono">
-        Views at 2 h: {count(post.views_at_2h)} · at 24 h: {count(post.views_at_24h)} · latest: {count(post.views)}
+        Views at 2 h: {count(post.outcome?.views_2h ?? null)} · at 24 h: {count(post.outcome?.views_24h ?? null)} · latest: {count(post.views)}
       </p>
+      {post.outcome && (
+        <p className="mono">
+          Written by {writerText(post.outcome)}
+          {post.outcome.standing === null
+            ? " · ranked once it is a day old"
+            : ` · stands at ${Math.round(post.outcome.standing)} of 100 among your ${post.outcome.kind === "reply" ? "replies" : "posts"}`}
+          {post.outcome.reach !== null && ` · ${Math.round(post.outcome.reach)} views per 1,000 of the parent's`}
+        </p>
+      )}
       <p className="mono">
         {post.captured_at && `Numbers from ${relativeTime(post.captured_at)}`}
         {post.followers !== null && ` · ${count(post.followers)} followers then`}

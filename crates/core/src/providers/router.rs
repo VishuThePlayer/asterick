@@ -75,6 +75,8 @@ pub struct Router {
     http: reqwest::Client,
     relay: RelayConfig,
     privacy: PrivacyConfig,
+    /// Requests one piece of work may have in flight on a cloud-first route.
+    parallel: usize,
     routes: HashMap<Purpose, Vec<Arc<Hop>>>,
     book: Mutex<KeyBook>,
     /// Every key that is set, by provider and variable name.
@@ -294,6 +296,7 @@ impl Router {
             http,
             relay: config.relay.clone(),
             privacy: config.privacy,
+            parallel: config.parallel.max(1),
             routes,
             book: Mutex::new(KeyBook::default()),
             keys,
@@ -770,8 +773,64 @@ impl Router {
 #[async_trait]
 impl ModelClient for Router {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        self.chat_on_route(request, None).await
+    }
+
+    async fn chat_avoiding(
+        &self,
+        request: ChatRequest<'_>,
+        avoid: &str,
+    ) -> Result<ChatStream, ModelError> {
+        self.chat_on_route(request, Some(avoid)).await
+    }
+
+    /// Several at once only when the first step that has a key is a cloud model that may see
+    /// the task; otherwise the work goes to the local model, one request at a time.
+    fn parallel(&self, task: Purpose) -> usize {
+        let first = self.route(task).iter().find(|hop| !hop.slots.is_empty());
+        match first {
+            Some(hop) if hop.provider.is_cloud() && task.may_leave(self.privacy) => self.parallel,
+            _ => 1,
+        }
+    }
+
+    async fn describe(&self, image: &Image, prompt: &str) -> Result<String, ModelError> {
+        let mut last = None;
+        for hop in self.route(Purpose::Vision) {
+            let miss = match self.describe_with(hop, image, prompt).await {
+                Ok(text) => return Ok(text),
+                Err(miss) => miss,
+            };
+            self.note_miss(hop, &miss).await;
+            match miss {
+                Miss::Skipped(reason) => {
+                    tracing::debug!(model = hop.model, reason, "skipped a vision model");
+                }
+                Miss::Failed(error) | Miss::Refused(error) if falls_back(&error) => {
+                    tracing::warn!(model = hop.model, %error, "vision model failed; trying the next");
+                    last = Some(error);
+                }
+                Miss::Failed(error) | Miss::Refused(error) => return Err(error),
+            }
+        }
+        Err(last
+            .unwrap_or_else(|| ModelError::Unavailable("no vision model is available".to_owned())))
+    }
+}
+
+impl Router {
+    /// Each step of the request's route in turn, leaving out `avoid` ("provider:model").
+    async fn chat_on_route(
+        &self,
+        request: ChatRequest<'_>,
+        avoid: Option<&str>,
+    ) -> Result<ChatStream, ModelError> {
         let mut last = None;
         for hop in self.route(request.task) {
+            if avoid.is_some_and(|avoid| avoid == hop_key(hop)) {
+                tracing::debug!(model = hop.model, "left out the model that wrote the text");
+                continue;
+            }
             let miss = match self.try_hop(hop, &request).await {
                 Ok(stream) => return Ok(stream),
                 Err(miss) => miss,
@@ -800,29 +859,11 @@ impl ModelClient for Router {
             ))
         }))
     }
+}
 
-    async fn describe(&self, image: &Image, prompt: &str) -> Result<String, ModelError> {
-        let mut last = None;
-        for hop in self.route(Purpose::Vision) {
-            let miss = match self.describe_with(hop, image, prompt).await {
-                Ok(text) => return Ok(text),
-                Err(miss) => miss,
-            };
-            self.note_miss(hop, &miss).await;
-            match miss {
-                Miss::Skipped(reason) => {
-                    tracing::debug!(model = hop.model, reason, "skipped a vision model");
-                }
-                Miss::Failed(error) | Miss::Refused(error) if falls_back(&error) => {
-                    tracing::warn!(model = hop.model, %error, "vision model failed; trying the next");
-                    last = Some(error);
-                }
-                Miss::Failed(error) | Miss::Refused(error) => return Err(error),
-            }
-        }
-        Err(last
-            .unwrap_or_else(|| ModelError::Unavailable("no vision model is available".to_owned())))
-    }
+/// "provider:model", as the ledger names a call.
+fn hop_key(hop: &Hop) -> String {
+    format!("{}:{}", hop.provider.as_str(), hop.model)
 }
 
 /// One provider and model, asked directly.
@@ -838,6 +879,14 @@ impl ModelClient for Only {
             Ok(stream) => Ok(stream),
             Err(Miss::Skipped(reason)) => Err(ModelError::Unavailable(reason)),
             Err(Miss::Failed(error) | Miss::Refused(error)) => Err(error),
+        }
+    }
+
+    fn parallel(&self, task: Purpose) -> usize {
+        if self.hop.provider.is_cloud() && task.may_leave(self.router.privacy) {
+            self.router.parallel
+        } else {
+            1
         }
     }
 }
@@ -1025,6 +1074,39 @@ mod tests {
         router_with(store, local, config, keys, routes_for(&LOCAL_FIRST))
     }
 
+    #[tokio::test]
+    async fn only_a_cloud_first_route_runs_several_at_once() {
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        let mut config = config(&server);
+        config.parallel = 4;
+        let router = router(&store, &local(true), &config, true);
+        // Replies start with glm here; the study route starts with Gemini.
+        assert_eq!(router.parallel(Purpose::Reply), 1);
+        assert_eq!(router.parallel(Purpose::Study), 4);
+        // Chats never leave the machine, whatever the route says.
+        assert_eq!(router.parallel(Purpose::Chat), 1);
+        // A cloud-first post route still means glm while posts_to_cloud is off.
+        let mut cloud_posts = routes_for(&LOCAL_FIRST);
+        cloud_posts.insert(Purpose::Post, steps(&["gemini:gemini-3.5-flash", "glm"]));
+        let gemini_only = || Keys {
+            gemini: vec![key("GEMINI_API_KEY", "g")],
+            groq: vec![],
+            openrouter: vec![],
+        };
+        let private = router_with(
+            &store,
+            &local(true),
+            &config,
+            gemini_only(),
+            cloud_posts.clone(),
+        );
+        assert_eq!(private.parallel(Purpose::Post), 1);
+        config.privacy.posts_to_cloud = true;
+        let allowed = router_with(&store, &local(true), &config, gemini_only(), cloud_posts);
+        assert_eq!(allowed.parallel(Purpose::Post), 4);
+    }
+
     fn gemini_answer(text: &str) -> ResponseTemplate {
         ResponseTemplate::new(200).set_body_json(json!({
             "candidates": [{ "content": { "parts": [{ "text": text }] },
@@ -1075,6 +1157,41 @@ mod tests {
             "local"
         );
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_judge_is_never_the_model_that_wrote() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/gemini/models/gemini-3.5-flash:generateContent"))
+            .respond_with(gemini_answer("from gemini"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = router(&store, &glm, &config(&server), true);
+        let messages = [Message::User {
+            content: "check this".to_owned(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 100,
+            json: false,
+            lane: Lane::User,
+            label: "test",
+            task: Purpose::Reply,
+        };
+        // glm wrote it and is first on the route, so the next step answers.
+        let events: Vec<_> = router
+            .chat_avoiding(request, "glm:glm-test")
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(matches!(&events[0], ChatEvent::TextDelta(text) if text == "from gemini"));
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

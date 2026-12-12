@@ -5,10 +5,10 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Timelike, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 
-use super::stats::median;
+use super::lessons::median;
 use super::{OwnHandle, Store, StoreError};
 
 /// The hour-by-day map needs this many settled posts before it says anything.
@@ -344,7 +344,7 @@ fn heatmap(
     offset: TimeDelta,
 ) -> rusqlite::Result<Option<Vec<HourCell>>> {
     let mut statement = conn.prepare_cached(
-        "SELECT p.created_at, f.settled_views FROM own_post_features f
+        "SELECT p.created_at, f.settled_views FROM post_outcomes f
          JOIN posts p ON p.id = f.post_id
          WHERE p.handle = ?1 COLLATE NOCASE AND f.settled_views IS NOT NULL
            AND p.created_at IS NOT NULL",
@@ -414,44 +414,6 @@ impl Store {
                     })
                     .collect(),
             })
-        })
-        .await
-    }
-
-    /// Each post's views by 2 h and by 24 h after it went out: the highest read taken by then.
-    pub async fn views_at_ages(
-        &self,
-        ids: Vec<String>,
-    ) -> Result<HashMap<String, (Option<i64>, Option<i64>)>, StoreError> {
-        self.call(move |conn| {
-            let mut found = HashMap::new();
-            let mut posted = conn.prepare_cached(
-                "SELECT created_at FROM posts WHERE id = ?1 AND created_at IS NOT NULL",
-            )?;
-            let mut reads = conn.prepare_cached(
-                "SELECT captured_at, views FROM metric_snapshots
-                 WHERE post_id = ?1 AND views IS NOT NULL",
-            )?;
-            for id in ids {
-                let Some(at) = posted
-                    .query_row([&id], |row| row.get::<_, DateTime<Utc>>(0))
-                    .optional()?
-                else {
-                    continue;
-                };
-                let seen: Vec<(DateTime<Utc>, i64)> = reads
-                    .query_map([&id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect::<rusqlite::Result<_>>()?;
-                // A day's count is read a little late, so 26 h counts as 24 h.
-                let by = |age: TimeDelta| {
-                    seen.iter()
-                        .filter(|(read, _)| *read <= at + age)
-                        .map(|(_, views)| *views)
-                        .max()
-                };
-                found.insert(id, (by(TimeDelta::hours(2)), by(TimeDelta::hours(26))));
-            }
-            Ok(found)
         })
         .await
     }

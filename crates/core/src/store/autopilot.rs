@@ -6,9 +6,11 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::drafts::{DraftId, DraftStatus, log_event, require_status};
-use super::{OwnHandle, Store, StoreError};
+use super::outcomes::{DAY_AGE, EARLY_AGE, views_by};
+use super::{OwnHandle, Standing, Store, StoreError};
 use crate::autopilot::{Channel, Check, LOST_AFTER};
 use crate::engine::review::Scores;
 use crate::xlab::publish::PublishMode;
@@ -17,9 +19,6 @@ use crate::xlab::publish::PublishMode;
 const MISSING_AFTER: TimeDelta = TimeDelta::minutes(30);
 /// A reply that has not turned up this long after it was sent never will.
 const UNVERIFIED_AFTER: TimeDelta = TimeDelta::minutes(30);
-/// Views are counted at these ages: the highest snapshot taken by then.
-const EARLY_AGE: TimeDelta = TimeDelta::hours(3);
-const DAY_AGE: TimeDelta = TimeDelta::hours(26);
 
 /// The user's switch and any pause, for one channel.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -89,6 +88,8 @@ fn log_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogRow> {
 pub struct PostCandidate {
     pub id: DraftId,
     pub text: String,
+    /// The draft's format: reaction, contrast, question and so on.
+    pub format: Option<String>,
     pub total: Option<f64>,
     pub scores: Option<Scores>,
     pub story_id: Option<i64>,
@@ -101,6 +102,8 @@ pub struct PostCandidate {
     pub created_at: DateTime<Utc>,
     /// He pressed Hold, or edited it: the autopilot leaves it alone.
     pub held: bool,
+    /// How it stood against known posts, once the reviewer has compared them.
+    pub reviewer: Option<Standing>,
 }
 
 /// What the autopilot will do with a waiting draft, for its card.
@@ -123,6 +126,36 @@ pub enum DraftAuto {
 
 /// A draft's newest log row: its id, status, why in plain words, and its time on X.
 type LastLog = (i64, String, Option<String>, Option<DateTime<Utc>>);
+
+/// The columns `candidate_from_row` reads.
+const CANDIDATE_SELECT: &str = "SELECT d.id, d.text, d.score, d.scores, d.story_id, s.title,
+        (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
+        s.first_seen_at, d.media_kind, d.media_query, d.created_at, d.held_at IS NOT NULL,
+        d.reviewer, d.hook_type
+ FROM drafts d LEFT JOIN stories s ON s.id = d.story_id";
+
+fn candidate_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PostCandidate> {
+    Ok(PostCandidate {
+        id: DraftId(row.get(0)?),
+        text: row.get(1)?,
+        format: row.get(13)?,
+        total: row.get(2)?,
+        scores: row
+            .get::<_, Option<String>>(3)?
+            .and_then(|json| serde_json::from_str(&json).ok()),
+        story_id: row.get(4)?,
+        story_title: row.get(5)?,
+        source_url: row.get(6)?,
+        story_started: row.get(7)?,
+        media_kind: row.get(8)?,
+        media_query: row.get(9)?,
+        created_at: row.get(10)?,
+        held: row.get(11)?,
+        reviewer: row
+            .get::<_, Option<String>>(12)?
+            .and_then(|json| serde_json::from_str(&json).ok()),
+    })
+}
 
 /// What one pass of `autopilot_settle` found.
 #[derive(Debug, Default)]
@@ -213,35 +246,14 @@ impl Store {
     /// Proposed drafts the autopilot may consider, newest first.
     pub async fn autopilot_post_candidates(&self) -> Result<Vec<PostCandidate>, StoreError> {
         self.call(|conn| {
-            let mut statement = conn.prepare_cached(
-                "SELECT d.id, d.text, d.score, d.scores, d.story_id, s.title,
-                        (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
-                        s.first_seen_at,
-                        d.media_kind, d.media_query, d.created_at, d.held_at IS NOT NULL
-                 FROM drafts d LEFT JOIN stories s ON s.id = d.story_id
+            let mut statement = conn.prepare_cached(&format!(
+                "{CANDIDATE_SELECT}
                  WHERE d.status = 'proposed' AND d.expired_at IS NULL AND d.story_id IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM autopilot_log l
                                    WHERE l.draft_id = d.id AND l.status IN ('skipped', 'failed'))
-                 ORDER BY d.id DESC LIMIT 12",
-            )?;
-            let rows = statement.query_map([], |row| {
-                Ok(PostCandidate {
-                    id: DraftId(row.get(0)?),
-                    text: row.get(1)?,
-                    total: row.get(2)?,
-                    scores: row
-                        .get::<_, Option<String>>(3)?
-                        .and_then(|json| serde_json::from_str(&json).ok()),
-                    story_id: row.get(4)?,
-                    story_title: row.get(5)?,
-                    source_url: row.get(6)?,
-                    story_started: row.get(7)?,
-                    media_kind: row.get(8)?,
-                    media_query: row.get(9)?,
-                    created_at: row.get(10)?,
-                    held: row.get(11)?,
-                })
-            })?;
+                 ORDER BY d.id DESC LIMIT 12"
+            ))?;
+            let rows = statement.query_map([], candidate_from_row)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await
@@ -252,31 +264,9 @@ impl Store {
     pub async fn autopilot_candidate(&self, id: DraftId) -> Result<PostCandidate, StoreError> {
         self.call(move |conn| {
             conn.query_row(
-                "SELECT d.id, d.text, d.score, d.scores, d.story_id, s.title,
-                        (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
-                        s.first_seen_at, d.media_kind, d.media_query, d.created_at,
-                        d.held_at IS NOT NULL
-                 FROM drafts d LEFT JOIN stories s ON s.id = d.story_id
-                 WHERE d.id = ?1",
+                &format!("{CANDIDATE_SELECT} WHERE d.id = ?1"),
                 [id.0],
-                |row| {
-                    Ok(PostCandidate {
-                        id: DraftId(row.get(0)?),
-                        text: row.get(1)?,
-                        total: row.get(2)?,
-                        scores: row
-                            .get::<_, Option<String>>(3)?
-                            .and_then(|json| serde_json::from_str(&json).ok()),
-                        story_id: row.get(4)?,
-                        story_title: row.get(5)?,
-                        source_url: row.get(6)?,
-                        story_started: row.get(7)?,
-                        media_kind: row.get(8)?,
-                        media_query: row.get(9)?,
-                        created_at: row.get(10)?,
-                        held: row.get(11)?,
-                    })
-                },
+                candidate_from_row,
             )
             .optional()?
             .ok_or(StoreError::UnknownDraft(id))
@@ -621,6 +611,19 @@ impl Store {
             )?;
             let rows = statement.query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// What a sent reply is measured by later: its kind, the lag from the post, the post's views
+    /// and replies then, the writer and judge models, the rounds and the calls (JSON).
+    pub async fn autopilot_set_meta(&self, log: i64, meta: Value) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE autopilot_log SET meta = ?2 WHERE id = ?1",
+                params![log, meta.to_string()],
+            )?;
+            Ok(())
         })
         .await
     }
@@ -1043,8 +1046,8 @@ fn settle(conn: &mut Connection, now: DateTime<Utc>) -> Result<Settled, StoreErr
 /// An item to fill views for: its row, its post, when the post went out, and the views so far.
 type ViewRow = (i64, String, DateTime<Utc>, Option<i64>, Option<i64>);
 
-/// Fills in the views of posted items once they are old enough: the highest snapshot taken by 3 h
-/// for the early count and by 26 h for the day's.
+/// Fills in the views of posted items once they are old enough: the highest reading taken by 3 h
+/// for the early count and by 26 h for the day's, as every post's outcome is measured.
 fn fill_views(conn: &Connection, now: DateTime<Utc>) -> Result<(), StoreError> {
     let mut statement = conn.prepare(
         "SELECT l.id, l.post_id, p.created_at, l.views_2h, l.views_24h
@@ -1065,19 +1068,12 @@ fn fill_views(conn: &Connection, now: DateTime<Utc>) -> Result<(), StoreError> {
         .collect::<rusqlite::Result<_>>()?;
     for (id, post, created, early, day) in rows {
         let age = now - created;
-        let views_by = |limit: TimeDelta| -> rusqlite::Result<Option<i64>> {
-            conn.query_row(
-                "SELECT MAX(views) FROM metric_snapshots WHERE post_id = ?1 AND captured_at <= ?2",
-                params![post, created + limit],
-                |row| row.get(0),
-            )
-        };
         let early = match early {
-            None if age >= EARLY_AGE => views_by(EARLY_AGE)?,
+            None if age >= EARLY_AGE => views_by(conn, &post, created, EARLY_AGE)?,
             other => other,
         };
         let day = match day {
-            None if age >= DAY_AGE => views_by(DAY_AGE)?,
+            None if age >= DAY_AGE => views_by(conn, &post, created, DAY_AGE)?,
             other => other,
         };
         conn.execute(

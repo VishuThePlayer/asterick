@@ -210,7 +210,7 @@ pub fn topic_of(text: &str) -> &'static str {
 
 /// Where `value` stands among `population` as a percentage: ties count half.
 #[must_use]
-pub fn percentile(value: i64, population: &[i64]) -> f64 {
+pub fn percentile<T: PartialOrd + Copy>(value: T, population: &[T]) -> f64 {
     if population.is_empty() {
         return 50.0;
     }

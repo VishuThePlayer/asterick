@@ -52,7 +52,7 @@ Rust does the X work and serves the UI. A TypeScript sidecar (the job engine) do
 | News sources | 1 Hacker News, 13 feeds, 4 X accounts; every 30 to 240 minutes | `asterick.toml` `[[engine.sources]]` |
 | Drafting | one story every 45 minutes; paused while 6 drafts wait; drafts expire after 48 h | `crates/server/src/scheduler.rs` |
 | Own profile read | every 360 minutes | `asterick.toml` `[x]` |
-| Learning | every 30 minutes by default; a review needs 10 new decisions | `crates/server/src/learning_sync.rs` |
+| Learning | every 30 minutes by default; a run never waits for a number of decisions | `crates/server/src/learning_sync.rs` |
 | X reads | one every 30 s across all callers | `comma/lib/tools.ts` |
 | Apply runs | 2 in parallel by default (1 to 4), 40 steps each | `jobs/apps/api/src/settings.ts` |
 | Watchdog | stops the model at 98 °C, under 2.5 GB free RAM, or under 3 GB commit headroom | `jobs/apps/api/src/watchdog.ts` |
@@ -152,10 +152,10 @@ These are enforced in code, not in settings.
 | Post checker | every 5 s | Reads the profile once for every sent post or reply whose check is due, and moves each along its schedule: +20 s, +60 s, +3 min, +10 min, then two follow-up reads of a found post | `scheduler::verify_loop`, `crates/core/src/xlab/checker.rs` |
 | Build in public | one tick a minute; 3 episodes a day, 10:00 to 22:00 IST (`[build_in_public]`) | Starts the next episode of the series when the day's plan says one is due and queues the `engine.episode` task. Off when `per_day` is 0 | `scheduler::backlog_loop`, `crates/core/src/engine/backlog.rs` |
 | Projects | every 30 minutes (`[projects]`) | Reads the commit subjects of each opted-in repository | `scheduler::projects_loop`, `crates/core/src/projects.rs` |
-| Learning | every 30 minutes | Queues the `learning.sync` task: refreshes statistics lessons, then reviews new decisions | `crates/server/src/learning_sync.rs` |
+| Learning | every 30 minutes | Queues the `learning.sync` task: measures every post, works out lessons, studies new outcomes; queues `learning.calibrate` when the reviewer is due | `crates/server/src/learning_sync.rs` |
 | GPU totals | continuous | One `nvidia-smi -l 5`; restarts with a back-off from 5 s to 5 minutes | `crates/server/src/system/nvidia.rs` |
 
-Routes live in three files: `routes.rs` (chat, drafts, engine, learning, system, tasks), `replies.rs` (reply loop, watched accounts, fresh posts, reply attempts) and `knowledge.rs` (skills, projects, the Now building note, never-mention terms, the build-in-public backlog). Routes that start long work answer `202 { task, deduped }`; see [Durable tasks](#durable-tasks).
+Routes live in four files: `routes.rs` (chat, drafts, engine, system, tasks), `learning.rs` (rules, ledger, runs, outcomes, the reviewer), `replies.rs` (reply loop, watched accounts, fresh posts, reply attempts) and `knowledge.rs` (skills, projects, the Now building note, never-mention terms, the build-in-public backlog). Routes that start long work answer `202 { task, deduped }`; see [Durable tasks](#durable-tasks).
 
 | Route | Method | Purpose |
 |---|---|---|
@@ -188,7 +188,10 @@ Routes live in three files: `routes.rs` (chat, drafts, engine, learning, system,
 | `/api/now-building`, `/api/never-mention`, `/api/never-mention/{id}` | GET, PUT, POST, DELETE | The one-line Now building note; terms no draft may mention |
 | `/api/backlog`, `/api/backlog/{seq}/posted` | GET, POST | The build-in-public episodes and their progress; mark one as posted |
 | `/api/learning/rules`, `/api/learning/rules/{id}` | GET, POST, PATCH, DELETE | Learned rules; DELETE removes one for good and leaves its text in the ledger |
-| `/api/learning/ledger` | GET | The newest 50 changes to the rules, and the ones that were refused |
+| `/api/learning/ledger` | GET | The newest 50 changes to what the writer is taught, and the ones that were refused, each with a plain `summary` |
+| `/api/learning/overview` | GET | The voice profile, the medians of his posts against Asterick's, the run status and the reviewer |
+| `/api/learning/outcomes` | GET | Every measured post (the newest 100) and the medians per group |
+| `/api/learning/reviewer`, `/api/learning/reviewer/measure` | GET, POST | Whether the reviewer decides and its measurements; POST queues a new one |
 | `/api/learning/sync` | GET, POST | Status; POST queues a `learning.sync` task and returns 202 |
 | `/api/learning/sync/settings` | PUT | `auto` and `every_minutes` (15, 30, 60, 180 or 360) |
 | `/api/system`, `/api/system/stream` | GET | One snapshot; a snapshot every 2 s as SSE |
@@ -333,6 +336,8 @@ Each request carries a `Purpose` (`chat`, `post`, `learn`, `reply`, `quote`, `vi
 
 **Limits.** The cloud providers keep their own limits, set per model under `[providers.*.limits]` (requests a minute, tokens a minute, requests a day; 0 is none). They are cautious guesses, because Google shows the real per-project numbers only behind a sign-in, so raise them to what aistudio.google.com/rate-limit says. A model at its limit is skipped before it is called, and one that answered 429 is left alone for a minute. The daily count resets at midnight US Pacific time, 13:30 IST in winter. Cloud calls never wait in the GPU gate's lanes or for its cooldown.
 
+**At once.** Work whose route starts with a cloud model that may see it runs `[providers] parallel` items at a time (3): the stories of a drafting run, the posts a reply pass judges (the most viewed reply that passes is sent; the rest wait, in memory, until the pace allows them and while their posts stay fresh), the pictures of a post, the reviewer's calls. `ModelClient::parallel` says how many; the router answers 1 when the first step with a key is `glm` or the task may not leave the machine, so work for the local model goes one by one through the GPU gate. When every cloud quota is spent, the extra items wait in the gate like any other local work.
+
 **Usage.** Every call that reaches a provider is a row in `provider_calls` (migration 0021): provider, model, purpose, outcome, tokens, time. Settings, Providers shows each model's requests today (against its limit), tokens, errors, last 429, time to the daily reset, who served each purpose, and the routes. `GET /api/providers/usage` is the same data. Local calls are listed as free.
 
 **Comparing providers.** `asterick bench providers --db <copy of the database>` runs the same stored posts and stories on GLM, Gemini 3.5 Flash, Gemini 3.5 Flash-Lite and Groq gpt-oss-120b, scores them with the existing reviewer prompt run blind by Gemini 3.5 Flash, and writes `docs/benchmarks/providers-<date>.md`. It refuses to run without `--db`, so it never touches the live database; run it on a copy.
@@ -444,20 +449,22 @@ Decided by the user on 2026-12-12: no more approving each post, and no waiting f
 
 **Posts.** Every 5 minutes (after a 30 s tick settles earlier items) `posts::tick` plans a slot, then looks at up to 12 proposed drafts.
 
-| Gate | Bar (`[autopilot.posts]`) |
+| Check (all pass/fail) | What it asks |
 |---|---|
-| Reviewer | total at least `min_score` (8.0), voice at least 8, grounding 10, risk at most 2 |
 | House rules | `check_fixed` (no bait, cliché, link, hashtag, over 280) and the privacy rule |
 | Duplicate | no 6 words in a row from a post of the last 30 days |
 | One per story | no other draft of the story posted, approved or taken by the autopilot |
 | Fresh at the minute it goes out | a news story under `news_max_age_hours` (24); a reaction to a post on X under `x_max_age_hours` (12); build-in-public episodes always |
 | Source understood | a quote's source post has no picture or quoted post the writer could not see |
-| Claims verified | the source is read again just now and the claim checker (`verify.md`) must find nothing unsupported |
-| Second reader | a different pass, `Purpose::Reply` (Gemini first, public text only), answers: anything unsupported, would a stranger mute it, could it embarrass him. Any yes, or no answer, stops it |
+| Grounding | the source is read again just now and the claim checker (`verify.md`) must find nothing unsupported |
+| Risk | the second reader, a model that did not write the draft (`Purpose::Check`), answers: anything unsupported, would a stranger mute it, could it embarrass him. Any yes, or no answer, stops it |
+| Reviewer | only once it is trusted: `reviewer::pick` chooses which passing draft goes out, or none (see [Learning](#learning)) |
 
-Pacing: at most `per_day` (3) a day and `min_gap_hours` (3) apart, counting his own posts too, only between `window_start` and `window_end` (09:00 to 23:00 IST), on a 15-minute mark, and never closer than 60 minutes ahead (`lead_minutes` cannot go below 60). A draft that passes is approved by the autopilot (no `approved` event for the learner), and Comma's `x_compose` is called with `autopilot: "posts"` and `schedule_at`. Comma opens the composer, fills the text and any GIF, opens X's scheduler, sets the date and time, checks the composer says "Will send on ...", presses Schedule and waits for the composer to close. Asterick then opens a `post_attempts` row that starts at the scheduled time, so the existing checker finds the post on the profile 20 seconds after it goes out and confirms it. Drafts that were scheduled leave the Queue and show under Autopilot, "Scheduled on X", with a link to X's scheduled list.
+The editor's marks out of ten (`drafts.score`, `drafts.scores`) decide nothing here: that rubric scored his real posts below drafts, and no draft ever cleared the old bars. Until the reviewer's newest measurement is recent and above its bar the gate is *interim*: the newest passing draft goes, at most `interim_per_day` (1) a day. After, it is *full*: the reviewer chooses and `per_day` (2) is the pace. `GET /api/autopilot` says which in `posts_gate`.
 
-**Replies.** Every 30 seconds `replies::tick` takes the most viewed fresh post (reply candidate from a watched account) that is under `max_age_minutes` (60), that the user is not working on, and that the autopilot has not looked at. It asks the reply writer (`suggest_for_candidate`, which already checks copying, house rules and claims) and then needs all of: the post is not itself a reply; every picture and quoted post was understood (no `NOTE`); the post has no grief, politics, religion, legal fight, giveaway or ad (keyword list); the reply is a fact, experience or question of at least 5 words, not on the empty-reply list ("Real", "Same", "so true"), and does not begin with the same two words as any of the last 20 auto-replies (the writer already uses his own best replies as examples, so options vary in shape; skipping is the default); no mention, link, hashtag or never-mention term; no reply of his under the post, and none to that author in 24 hours; and a second reader says it makes sense, adds something, is not spam and is not sensitive. Pacing: `per_hour` (3), `min_gap_minutes` (10), 08:00 to 24:00 IST. Replies cannot be scheduled on X, so this is the one place a send control is pressed: `x_compose` with `autopilot: "replies"` presses Reply. The reply is then verified by an ordinary reply attempt.
+Pacing: `min_gap_hours` (3) apart, counting his own posts too, only between `window_start` and `window_end` (09:00 to 23:00 IST), on a 15-minute mark, and never closer than 60 minutes ahead (`lead_minutes` cannot go below 60). A draft that passes is approved by the autopilot (no `approved` event for the learner), and Comma's `x_compose` is called with `autopilot: "posts"` and `schedule_at`. Comma opens the composer, fills the text and any GIF, opens X's scheduler, sets the date and time, checks the composer says "Will send on ...", presses Schedule and waits for the composer to close. Asterick then opens a `post_attempts` row that starts at the scheduled time, so the existing checker finds the post on the profile 20 seconds after it goes out and confirms it. Drafts that were scheduled leave the Queue and show under Autopilot, "Scheduled on X", with a link to X's scheduled list.
+
+**Replies** (`docs/design/reply-pipeline-v2.md`). Every 30 seconds `replies::tick` scores the fresh posts from watched accounts that are under `max_age_minutes` (30), that the user is not working on and that the autopilot has not looked at: `ln(1 + views / age) - 0.5 ln(1 + replies) - 1` for each reply sent to that author in the last hour, a soft penalty and no limit. It reads each post once (`reply::gather_candidate`: the thread when it has 5 replies or more, the pictures, and a web search only for what the post names), then up to 2 rounds of `reply::write_and_judge`: 4 options (two reactions, a take or, with a relevant search result, an added fact, and a question), his typography (narrow and no-break spaces, no-break hyphens and curly quotes made plain, a capital first, a long dash refused), no copied wording, his style; then one judge call on the `check` route, never on the model that wrote (the router leaves it out), for typed claims (number, event, quote, picture) checked against the source, whether each option fits the post and sounds like him, whether it is noise, and whether the post is one to stay away from. The second round is told each option turned down and why. Code then needs all of: in time; understood (no `NOTE`; a video seen by its first frame takes a reaction only); not sensitive (a list of grief, religion, legal fights, ads and culture-war terms, and the judge's `post_sensitive`; politics as such is the judge's call); the judge says it fits; no "as a dev" or "in tech we" (`forced_niche`); under a post outside his niche only a short reaction; not empty (2 words or more, not "Real" or "Same"); clean; an opener none of the last 20 replies used; not a copy; no reply of his under the post; every figure in the source (`numbers_in_source`); not noise. Reactions go first. Pacing: `per_hour`, a gap drawn between `min_gap_minutes` and `max_gap_minutes` (3 to 7), 08:00 to 24:00 IST; the freshest passed reply goes first, and one that waits is dropped once its post is past `max_age_minutes`. `autopilot_log.meta` keeps the kind, the lag, the post's views and replies then, the writer and judge models, the rounds and the calls. Replies cannot be scheduled on X, so this is the one place a send control is pressed: `x_compose` with `autopilot: "replies"` presses Reply. The reply is then verified by an ordinary reply attempt.
 
 **Comma's guard** (`comma/lib/x-compose-rules.ts`, `grantFor`, with tests). `x_compose` still refuses Post, Reply, Send and Tweet. A call earns a grant only if all of these hold: the caller is `caller:asterick` or `caller:asterick-auto`; it carries `autopilot: "posts"` with `schedule_at` at least 60 minutes ahead on a 15-minute mark and a post or quote mode (the grant lifts only "Schedule" and "Schedule post"), or `autopilot: "replies"` with a reply mode and a numeric `in_reply_to` (the grant lifts only "Reply"). Asterick sends the token only for an enabled, unpaused channel. The user's own compose path (`xlab/publish.rs`) never sends it; a test checks that.
 
@@ -498,61 +505,54 @@ The scheduled budget as built: your own profile 8 reads a day (2 pages every 6 h
 
 ### Learning
 
+The design and its numbers are in `docs/design/learner-v3.md`. In short: it learns from what posts earned and from what he decided, a run never waits for a quota of decisions, and a reviewer is measured before it is trusted.
+
 ```mermaid
 flowchart LR
-  subgraph Signals["Signals"]
-    D["You approve, edit<br/>or reject a draft"] --> E[("draft_events")]
-    P["Profile reads<br/>every 6 h"] --> M[("posts,<br/>metric_snapshots")]
-  end
-  subgraph Sync["LearningSync run"]
-    S1["1. Statistics lessons:<br/>medians by feature, in code"]
-    S2["2. Review: one model call<br/>over up to 40 new decisions"]
-    S3["3. Code validates<br/>each proposal"]
-    S1 --> S2 --> S3
-  end
-  E --> S2
-  M --> S1
-  S1 --> R[("rules")]
-  S3 --> R
-  R --> W["Writer prompt:<br/>active rules, 3 approved<br/>and 2 rejected examples"]
-  R --> RP["Reply prompt:<br/>reply lessons, best replies"]
-  W --> N["Next drafts"]
-  N --> D
-  You["You: rules screen,<br/>x_remember_rule"] --> R
+  P["Profile reads"] --> O[("post_outcomes:<br/>every post on his account,<br/>his and Asterick's")]
+  D["He takes, edits or<br/>turns down a draft"] --> E[("draft_events")]
+  O --> L1["Lessons from numbers<br/>(code)"]
+  E --> L1
+  E --> R1["Reflection on one decision<br/>(model, at once)"]
+  O --> S["Study: pairs of posts<br/>(model, when new)"]
+  E --> S
+  L1 --> RU[("rules + ledger")]
+  R1 --> RU
+  S --> RU
+  O --> X["Examples: his best posts,<br/>Asterick's flops"]
+  O --> V["Voice profile"]
+  RU --> W["Writers"]
+  X --> W
+  V --> W
+  O --> K["Known texts"] --> RV["Reviewer, measured"]
+  E --> K
+  RV --> G["Posts gate"]
 ```
 
-**Events.** `approve_draft` logs `approved`, or `edited` with both versions when your text differs. `reject_draft` logs `rejected` with your one-tap reason. Expiry logs nothing, because it says nothing about your taste.
+**Outcomes** (`store/outcomes.rs`, table `post_outcomes`). After every read of his profile, code measures every post on his account: who wrote it (`him`, `asterick`, or `edited`), whether autopilot sent it, views at 2 h and 24 h (the highest reading by 3 h and 26 h), the views of the post it answered, its reach (views per 1,000 of the parent's, under parents of 1,000 views or more) and where views and reach stand among his own posts of the kind (`pct`, `reach_pct`; `standing` is the two together). A post has a standing once it is a day old.
 
-**Rules** are rows in `rules`, in two files:
+**What the writers read** (`engine/guidance.rs`, `store/learning.rs`), all of it in use as soon as it is measured:
 
-| File | Origin | How a rule appears | How it leaves |
-|---|---|---|---|
-| `style` | `review` | The review proposes `add` citing at least 2 decisions it was shown. The rule starts as a `candidate` and becomes `active` at 3 distinct supporting decisions | The review proposes `retire`; or the cap of 12 active style rules retires the one supported longest ago |
-| `style`, `lessons` | `user` | You add it in the UI or state it in chat (`x_remember_rule`) | Only you can retire or delete it |
-| `lessons` | `stats` | Code compares medians of your settled posts (older than 24 h). A group needs 5 examples and a median 1.5 times above or below the overall one | Rewritten on every run from current data |
+| Piece | From | Notes |
+|---|---|---|
+| Voice profile | his numbers (code) plus 6 to 8 lines by a `study` model, each checked against the numbers and his posts | rebuilt weekly or after 10 more measured posts |
+| Examples | his top-quartile posts of the kind, the same topic and the newest first, with the post each answered; two ordinary ones; up to two that Asterick wrote and nobody saw | at most one older than 90 days |
+| Style defaults | `voice::derive` over his posts | may relax a rule (emoji, capitals), never add a ban |
+| Lessons from numbers | `store/lessons.rs`: a feature whose posts stand 20 points higher or lower among his own, 6 posts a side; and his record with each draft format (5 decided drafts) | one row per stable key, updated in place |
+| Lessons from comparing posts | the study step (`engine/learn.rs`, `prompts/study.md`): one call over pairs (a post that did well beside one that did not, a draft he took beside one he turned down, his own words beside the draft he ignored); a lesson must hold in two pairs | at most 4 per kind |
+| Lines from one decision | the micro-reflection (`engine/reflect.rs`), queued by every edit, rejection with a reason and own-written reply | scoped to the kind and format; a standing rule after two decisions |
 
-The statistics groups are: posts under 80 characters, posts over 180, posts with a link, posts with media, and replies under posts with 10,000 or more views (`crates/core/src/store/stats.rs`).
+Every line a model proposes passes the same gates in code (`reflect::line_refusal`): one line of 140 characters, no link, handle or never-mention term, about how the text reads, and never against a fixed safety rule. What he taught the writer is marked with `guard::learned` and reaches a cloud writer only while `learning_to_cloud` is on.
 
-The review (`crates/core/src/engine/learn.rs`, `prompts/learn.md`) is one call of 900 tokens. Code then decides what is accepted: an operation may cite only event ids it was shown and only rules that exist and are not retired, and a rule is at most 140 characters. Unusable output marks the batch reviewed, since it would come back the same next time.
+**The ledger** (`rule_ledger`, `GET /api/learning/ledger`). Every change, and every refused one, is a row with a plain sentence in `summary`, written by the server.
 
-**The sync service** (`crates/server/src/learning_sync.rs`) owns all learning runs, so the timer and the Learn now button can never run two at once.
+**A run** (`engine/learn.rs::run`, queued by `crates/server/src/learning_sync.rs`): measure, style defaults, lessons from numbers, tidy; then the voice profile if one is due; then the study step if at least 4 outcomes or decisions are new (or any, after a week). The two model steps are the only calls. With nothing new the run ends as `no_changes` and says so; nothing is ever `waiting`. Each run is a row of `learning_syncs` with a `summary`.
 
-```mermaid
-stateDiagram-v2
-  [*] --> idle
-  idle --> stats: timer due, or Learn now
-  stats --> idle: fewer than 10 new decisions, outcome waiting
-  stats --> queued: review waits at the gate
-  queued --> cooling: next in line, pause running
-  cooling --> reviewing: generation starts
-  queued --> reviewing: no pause needed
-  reviewing --> idle: outcome learned, no_changes or failed
-```
+**The reviewer** (`engine/reviewer.rs`, `prompts/reviewer_pairs.md`, the `judge` route). It answers one question: of these two texts, which is the better post for this account. A call holds up to 6 pairs with no text in two of them, and above them up to 5 known texts of each kind with their outcome (drafts he took, drafts he turned down, posts in the top and bottom quarter of his own) and his record with each draft format. Every call is made twice, the second time with the two texts of each pair swapped, and an answer counts only when it is the same both times.
 
-- A manual run uses the user lane; an automatic one uses the background lane.
-- The schedule and the on/off switch are stored in `settings` (`learning.auto`, `learning.every_minutes`) and survive a restart. After a restart an overdue run waits 2 minutes.
-- Every run is a row in `learning_syncs` (the last 200 are kept). `learning_runs` stays the review cursor: the id of the last decision reviewed.
-- While queued, the status names what the review is waiting behind, taken from the gate snapshot.
+It is measured before it is trusted (`reviewer::calibrate`, the `learning.calibrate` task, weekly or after 8 new decisions and outcomes; `asterick calibrate --db <copy> [--learn] [--pick] [--judge <step>]` from the command line): each draft he took beside up to 6 he turned down, the outcome of both hidden. `Store::reviewer_calibration` is ready only while the newest measurement is under 21 days old, has 24 steady pairs or more and is right on 70% of them. How well it tells his best posts and replies from his weakest is measured too and reported beside that number; it does not decide.
+
+Once ready, `reviewer::pick` chooses which passing draft the posts autopilot schedules. A new draft meets 3 drafts he took and 3 he turned down, one per call, beside 3 pairs whose answer is known; a call that gets fewer than 2 of those right is not counted. The draft's standing (`drafts.reviewer`) is the share it beat. It goes out when that is 75% or more over at least 4 steady answers.
 
 ### Comma
 

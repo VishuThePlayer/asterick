@@ -313,7 +313,6 @@ impl Handler for Suggest {
                 &env.bridge,
                 &env.store,
                 &env.skills,
-                &env.handle,
                 &url,
             )
             .await
@@ -326,7 +325,6 @@ impl Handler for Suggest {
                 &env.bridge,
                 &env.store,
                 &env.skills,
-                &env.handle,
                 &post_id,
             );
             trace::scope(&env.store, format!("reply:{post_id}"), work).await
@@ -411,19 +409,19 @@ impl Handler for Engine {
         };
         let model = Labelled::new(&*env.model, ctx.task().lane, label).task(task);
         ctx.progress("Writing and checking drafts").await;
-        let report = if self.kind == NEXT {
-            match pipeline::draft_next(&model, &env.http, &env.store, &env.skills).await {
+        if self.kind == NEXT {
+            return match pipeline::draft_next(&model, &env.http, &env.store, &env.skills).await {
                 // Nothing new is not a failure: the timer simply comes round again.
-                Err(PipelineError::NothingToDo) => return Done::of(&Value::Null),
-                report => report,
-            }
+                Err(PipelineError::NothingToDo) => Done::of(&Value::Null),
+                Err(error) => Err(error.into()),
+                Ok(reports) => Done::of(&reports),
+            };
+        }
+        let StoryPayload { story_id } = ctx.payload()?;
+        let report = if self.kind == STORY_QUOTE {
+            pipeline::draft_quote(&model, &env.http, &env.store, &env.skills, story_id).await
         } else {
-            let StoryPayload { story_id } = ctx.payload()?;
-            if self.kind == STORY_QUOTE {
-                pipeline::draft_quote(&model, &env.http, &env.store, &env.skills, story_id).await
-            } else {
-                pipeline::draft_story(&model, &env.http, &env.store, &env.skills, story_id).await
-            }
+            pipeline::draft_story(&model, &env.http, &env.store, &env.skills, story_id).await
         }?;
         Done::of(&report)
     }
@@ -457,7 +455,7 @@ impl Handler for RefreshOwn {
             })?;
         // Whatever the read stored is measured now: features, percentiles, and the decisions
         // his own posts reveal.
-        env.store.refresh_own_features(env.handle.clone()).await?;
+        env.store.measure_posts(env.handle.clone()).await?;
         Done::of(&refreshed)
     }
 }
@@ -478,7 +476,7 @@ impl Handler for Reflect {
 
     async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
         let env = &self.0;
-        // What he decided is private: the local model is the only one that reads it.
+        // What he decided leaves the machine only while learning may (`learning_to_cloud`).
         let model = Labelled::new(&*env.model, ctx.task().lane, "Learning from a decision")
             .task(Purpose::Learn);
         let never = env.store.never_mention().await?;
@@ -490,7 +488,7 @@ impl Handler for Reflect {
                 Ok(verdict) => {
                     let done = env
                         .store
-                        .finish_reflection(pending.id, "glm".to_owned(), verdict)
+                        .finish_reflection(pending.id, "learn route".to_owned(), verdict)
                         .await?;
                     applied.push(done.op);
                 }
@@ -886,7 +884,7 @@ mod tests {
             "",
             &learned.text,
             "",
-            &crate::engine::guidance::Guidance::baseline(),
+            &crate::engine::guidance::Guidance::plain(),
         )
         .await
         .unwrap();

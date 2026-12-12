@@ -361,13 +361,12 @@ fn apply(
     })
 }
 
-/// What a draft was shown, so a rule's `helpful` count and a rule-free holdout can be worked out.
+/// What a draft was shown, so a rule's `helpful` count can be worked out.
 #[derive(Debug, Clone, Default)]
 pub struct DraftContext {
     pub rule_ids: Vec<i64>,
     pub exemplar_ids: Vec<String>,
     pub voice_id: Option<i64>,
-    pub holdout: bool,
     pub prompt_hash: String,
 }
 
@@ -380,14 +379,13 @@ impl Store {
         self.call(move |conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO draft_context
-                     (draft_id, rule_ids, exemplar_ids, voice_id, holdout, prompt_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                     (draft_id, rule_ids, exemplar_ids, voice_id, prompt_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     draft.0,
                     serde_json::json!(context.rule_ids).to_string(),
                     serde_json::json!(context.exemplar_ids).to_string(),
                     context.voice_id,
-                    context.holdout,
                     context.prompt_hash,
                 ],
             )?;

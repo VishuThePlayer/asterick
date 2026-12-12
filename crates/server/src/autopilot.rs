@@ -57,6 +57,8 @@ pub async fn run(autopilot: Autopilot) {
         replies = settings.replies.enabled,
         "autopilot is on unless switched off in X Manager"
     );
+    // Replies that passed every check while another went out, until the pace allows them.
+    let ready = replies::Ready::default();
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     // The first pass waits a tick, so a restart does not act before everything else is up.
@@ -118,6 +120,7 @@ pub async fn run(autopilot: Autopilot) {
             skills: &skills,
             handle: &handle,
             settings: &settings,
+            ready: &ready,
         };
         match replies::tick(&ctx, Utc::now()).await {
             Ok(replies::Tick::Sent { post_id }) => tracing::info!(post_id, "autopilot replied"),
@@ -161,7 +164,8 @@ struct Panel {
     scheduled: Vec<LogRow>,
     /// When the next automatic post can go out.
     posts_next_slot: Option<chrono::DateTime<Utc>>,
-    /// The gate in force for originals and quotes.
+    /// The gate in force for originals and quotes: `interim`, where pass/fail checks and the
+    /// second reader decide alone, or `full`, where the measured reviewer chooses; and why.
     posts_gate: autopilot::gate::Gate,
     x_scheduled_url: &'static str,
 }

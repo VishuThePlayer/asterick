@@ -128,18 +128,13 @@ pub async fn reflect(
     rules: &[Rule],
     never: &NeverMention,
 ) -> Result<Verdict, WriteError> {
-    match pending.reason.as_deref().map(str::to_lowercase).as_deref() {
-        Some("boring") => {
-            return Ok(Verdict::Noop(
-                "\"boring\" lowers the topic's weight; it is not a wording rule".to_owned(),
-            ));
-        }
-        Some("no context") => {
-            return Ok(Verdict::Noop(
-                "\"no context\" supports the fixed context rule and adds nothing".to_owned(),
-            ));
-        }
-        _ => {}
+    // "Boring" and "no context" are verdicts on the idea, not the wording. They count against
+    // the draft's format in the lessons that code works out (`store/lessons.rs`).
+    let reason = pending.reason.as_deref().map(str::to_lowercase);
+    if matches!(reason.as_deref(), Some("boring" | "no context")) {
+        return Ok(Verdict::Noop(
+            "a verdict on the idea, counted against the draft's format".to_owned(),
+        ));
     }
     let live: Vec<Rule> = rules
         .iter()
@@ -156,6 +151,44 @@ pub async fn reflect(
     ];
     let reply: Reply = complete_json(model, &messages, REFLECT_TOKENS).await?;
     Ok(gate(reply, pending, &live, never))
+}
+
+/// Why a line may not be taught to the writer, whoever proposed it: the gate that refuses it.
+/// `shape`: one line of 140 characters or fewer with no link, handle, secret or never-mention
+/// term. `subject`: it names an action instead of how the text reads. `fixed rule`: it would undo
+/// a safety rule that data never changes.
+#[must_use]
+pub fn line_refusal(text: &str, never: &NeverMention) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    if text.is_empty()
+        || text.chars().count() > MAX_RULE_CHARS
+        || text.contains('\n')
+        || lower.contains("http")
+        || lower.contains("www.")
+        || text.contains('@')
+        || privacy::violation(text, never).is_some()
+    {
+        return Some("shape");
+    }
+    let padded = format!(
+        " {} ",
+        lower
+            .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    if ACTIONS
+        .iter()
+        .any(|action| padded.contains(&format!(" {action} ")))
+    {
+        return Some("subject");
+    }
+    let forbids = NEGATIONS.iter().any(|negation| lower.contains(negation));
+    let conflicts = CONFLICTS
+        .iter()
+        .any(|(_, words)| words.iter().any(|word| lower.contains(word)));
+    (conflicts && !forbids).then_some("fixed rule")
 }
 
 /// The five gates, in the order of the design. The first that fails refuses the line, and the
@@ -182,50 +215,16 @@ fn gate(reply: Reply, pending: &Pending, live: &[Rule], never: &NeverMention) ->
         "add" | "update" => {}
         _ => return refuse("shape"),
     }
-    // 1. Shape.
-    let lower = text.to_lowercase();
-    if text.is_empty()
-        || text.chars().count() > MAX_RULE_CHARS
-        || text.contains('\n')
-        || lower.contains("http")
-        || lower.contains("www.")
-        || text.contains('@')
-        || privacy::violation(&text, never).is_some()
-    {
-        return refuse("shape");
+    // 1 to 3: shape, subject and no conflict with a fixed rule.
+    if let Some(gate) = line_refusal(&text, never) {
+        return refuse(gate);
     }
-    // 2. Subject.
     if !ABOUT.contains(&reply.about.as_str()) {
-        return refuse("subject");
-    }
-    let padded = format!(
-        " {} ",
-        lower
-            .split(|c: char| !(c.is_alphanumeric() || c == '\''))
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    if ACTIONS
-        .iter()
-        .any(|action| padded.contains(&format!(" {action} ")))
-    {
         return refuse("subject");
     }
     // The line is about wording, so a decision about the topic writes no style rule.
     if reply.about == "topic" {
-        return Verdict::Noop(
-            "a topic is not a wording rule; it moves the topic's weight".to_owned(),
-        );
-    }
-    // 3. No conflict with a fixed rule.
-    let forbids = NEGATIONS.iter().any(|negation| lower.contains(negation));
-    if !forbids
-        && CONFLICTS
-            .iter()
-            .any(|(_, words)| words.iter().any(|word| lower.contains(word)))
-    {
-        return refuse("fixed rule");
+        return Verdict::Noop("a topic is not a wording rule".to_owned());
     }
     // 4. Provenance: the only evidence is the decision this call was shown, and a rule to change
     // must be one it was shown.

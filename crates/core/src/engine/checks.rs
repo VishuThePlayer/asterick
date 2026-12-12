@@ -44,8 +44,8 @@ pub struct Style {
 }
 
 impl Style {
-    /// What the house rules were before they came from his data: no emoji at all.
-    pub const LEGACY: Self = Self {
+    /// The defaults until his own posts say otherwise: no emoji at all.
+    pub const STRICT: Self = Self {
         emoji: Mode::Block,
         capital: None,
     };
@@ -449,6 +449,41 @@ fn has_hashtag(text: &str) -> bool {
     })
 }
 
+/// Long dashes, which read as machine-written: em, en, the horizontal bar and the figure dash.
+const LONG_DASHES: [char; 4] = ['\u{2014}', '\u{2013}', '\u{2015}', '\u{2012}'];
+
+/// A reply as he would type it: narrow and no-break spaces become spaces, the no-break hyphen a
+/// hyphen, curly quotes straight, and the first letter a capital, as most of his replies start.
+/// A long dash is refused rather than guessed at.
+///
+/// # Errors
+/// The text has a long dash.
+pub fn plain_typography(text: &str) -> Result<String, String> {
+    if text.contains(LONG_DASHES) {
+        return Err("it has a long dash".to_owned());
+    }
+    let plain: String = text
+        .chars()
+        .map(|c| match c {
+            '\u{202F}' | '\u{00A0}' | '\u{2009}' | '\u{2007}' => ' ',
+            '\u{2011}' | '\u{2010}' => '-',
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201C}' | '\u{201D}' => '"',
+            other => other,
+        })
+        .collect();
+    let plain = plain.trim();
+    // "iPhone" and "macOS" keep their shape; a plain lowercase opening word gets its capital.
+    let first_word = plain.split_whitespace().next().unwrap_or_default();
+    if first_word.chars().any(char::is_uppercase) {
+        return Ok(plain.to_owned());
+    }
+    let mut chars = plain.chars();
+    Ok(chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    }))
+}
+
 #[must_use]
 pub fn is_emoji(c: char) -> bool {
     matches!(u32::from(c), 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0x1F000..=0x1F2FF)
@@ -501,7 +536,7 @@ mod tests {
         let slop = "Everyone thinks they need a \"personal brand.\" Here's the truth: nobody cares about \
                     your personal brand. Stop focusing on \"building a brand\" and start focusing on \
                     \"building a community.\" The brand comes from the community. 🚀";
-        assert!(check(slop, &[], SOURCE, "", &Style::LEGACY).is_err());
+        assert!(check(slop, &[], SOURCE, "", &Style::STRICT).is_err());
     }
 
     #[test]
@@ -513,12 +548,12 @@ mod tests {
             "RT if your mac died after 49.7 days",
         ] {
             assert!(
-                matches!(check_style(post, &Style::LEGACY), Err(Rejection::Bait(_))),
+                matches!(check_style(post, &Style::STRICT), Err(Rejection::Bait(_))),
                 "{post}"
             );
         }
         assert_eq!(
-            check_style("the tcp bug needs 49.7 days to show up", &Style::LEGACY),
+            check_style("the tcp bug needs 49.7 days to show up", &Style::STRICT),
             Ok(())
         );
     }
@@ -533,7 +568,7 @@ mod tests {
                 &specifics(&["49.7 days of uptime"]),
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Ok(())
         );
@@ -548,7 +583,7 @@ mod tests {
                 &specifics(&["macos 26.2"]),
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Err(Rejection::UnsourcedSpeaker("sam altman".into()))
         );
@@ -559,7 +594,7 @@ mod tests {
                 &specifics(&["macos 26.2"]),
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Ok(())
         );
@@ -570,7 +605,7 @@ mod tests {
                 &specifics(&["macos 26.2"]),
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Ok(())
         );
@@ -585,7 +620,7 @@ mod tests {
                 &specifics(&["macos 26.2"]),
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Err(Rejection::UnsourcedSuperlative("biggest"))
         );
@@ -596,7 +631,7 @@ mod tests {
                 &specifics(&["macos 26.2"]),
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Err(Rejection::RestatedPunchline)
         );
@@ -613,13 +648,13 @@ mod tests {
                 &specifics(&["macos 26.2"]),
                 SOURCE,
                 profile,
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Ok(())
         );
         let post = "my gpu sits at 90c running a local model";
         assert_eq!(
-            check(post, &[], SOURCE, profile, &Style::LEGACY),
+            check(post, &[], SOURCE, profile, &Style::STRICT),
             Err(Rejection::NoSpecifics)
         );
     }
@@ -634,7 +669,7 @@ mod tests {
                 &[],
                 source,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Ok(())
         );
@@ -644,7 +679,7 @@ mod tests {
                 &[],
                 source,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Err(Rejection::NoSpecifics)
         );
@@ -659,7 +694,7 @@ mod tests {
                 &specifics(&["macos 26.2"]),
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Ok(())
         );
@@ -674,7 +709,7 @@ mod tests {
                 &specifics(&["49.7-day bug"]),
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Ok(())
         );
@@ -684,7 +719,7 @@ mod tests {
     fn invented_numbers_and_missing_specifics_are_caught() {
         let post = "apple bug kills macs after 30 days lmao";
         assert_eq!(
-            check(post, &specifics(&["TCP bug"]), SOURCE, "", &Style::LEGACY),
+            check(post, &specifics(&["TCP bug"]), SOURCE, "", &Style::STRICT),
             Err(Rejection::NoSpecifics)
         );
         let post = "macos 26.2 fixes the TCP bug for 90% of macs";
@@ -694,7 +729,7 @@ mod tests {
                 &specifics(&["macos 26.2"]),
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Err(Rejection::UnsupportedNumber("90".into()))
         );
@@ -704,7 +739,7 @@ mod tests {
     fn his_posts_pass_the_style_his_data_sets() {
         // His best original: a capital, and an emoji that the old rules banned.
         let post = "Google dropped a banger \u{1F525} and then just forgot about it.";
-        assert_eq!(check_style(post, &Style::LEGACY), Err(Rejection::Emoji));
+        assert_eq!(check_style(post, &Style::STRICT), Err(Rejection::Emoji));
         let his = Style {
             emoji: Mode::Off,
             capital: Some((Mode::Warn, true)),
@@ -735,11 +770,11 @@ mod tests {
     fn house_rules() {
         let ok = specifics(&["macos 26.2"]);
         assert_eq!(
-            check("macos 26.2 is out #apple", &ok, SOURCE, "", &Style::LEGACY),
+            check("macos 26.2 is out #apple", &ok, SOURCE, "", &Style::STRICT),
             Err(Rejection::Hashtag)
         );
         assert_eq!(
-            check("macos 26.2 is out 🔥", &ok, SOURCE, "", &Style::LEGACY),
+            check("macos 26.2 is out 🔥", &ok, SOURCE, "", &Style::STRICT),
             Err(Rejection::Emoji)
         );
         assert_eq!(
@@ -748,7 +783,7 @@ mod tests {
                 &ok,
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Err(Rejection::Link)
         );
@@ -758,12 +793,12 @@ mod tests {
                 &ok,
                 SOURCE,
                 "",
-                &Style::LEGACY
+                &Style::STRICT
             ),
             Err(Rejection::Advice)
         );
         assert_eq!(
-            check(&"a".repeat(281), &ok, SOURCE, "", &Style::LEGACY),
+            check(&"a".repeat(281), &ok, SOURCE, "", &Style::STRICT),
             Err(Rejection::TooLong(281))
         );
     }

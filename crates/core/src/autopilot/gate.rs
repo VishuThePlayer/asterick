@@ -1,34 +1,11 @@
-//! Which gate the posts channel is under. Until the reviewer is calibrated (learner-v3), its numbers
-//! decide nothing: the interim gate is pass/fail checks and the second reader only, at a lower
-//! pace (`docs/design/x-pages.md` section 6).
+//! Which gate the posts channel is under. Until the reviewer is measured and trusted
+//! (`Store::reviewer_calibration`, `docs/design/learner-v3.md` section 5), it decides nothing: the
+//! interim gate is pass/fail checks and the second reader only, at a lower pace.
 
 use serde::Serialize;
 
 use super::PostSettings;
-use crate::store::{Store, StoreError};
-
-/// Whether the reviewer's numbers can be trusted to pick a post, and why, in plain words.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Calibration {
-    pub ready: bool,
-    pub detail: String,
-}
-
-/// The reviewer's calibration. learner-v3 replaces this stub with its own
-/// `Store::reviewer_calibration`; until then the interim gate is in force.
-///
-/// # Errors
-/// The database failed.
-#[allow(
-    clippy::unused_async,
-    reason = "the seam learner-v3 fills reads the database"
-)]
-pub async fn reviewer_calibration(_store: &Store) -> Result<Calibration, StoreError> {
-    Ok(Calibration {
-        ready: false,
-        detail: "the reviewer is being rebuilt".to_owned(),
-    })
-}
+use crate::store::{Calibration, Store, StoreError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,23 +29,14 @@ impl Gate {
         if calibration.ready {
             return Self {
                 mode: Mode::Full,
-                detail: format!(
-                    "the reviewer picks, up to {} a day: {}",
-                    settings.per_day, calibration.detail
-                ),
+                detail: format!("{} At most {} a day.", calibration.detail, settings.per_day),
             };
         }
-        let pace = if settings.interim_per_day == 1 {
-            "1 a day".to_owned()
-        } else {
-            format!("{} a day", settings.interim_per_day)
-        };
         Self {
             mode: Mode::Interim,
             detail: format!(
-                "interim gate: {pace}, pass/fail checks and a second reader only; the reviewer's \
-                 numbers are not used while {}",
-                calibration.detail
+                "{} Pass/fail checks and the second reader decide; at most {} a day.",
+                calibration.detail, settings.interim_per_day
             ),
         }
     }
@@ -88,5 +56,5 @@ impl Gate {
 /// # Errors
 /// The database failed.
 pub async fn current(store: &Store, settings: &PostSettings) -> Result<Gate, StoreError> {
-    Ok(Gate::of(&reviewer_calibration(store).await?, settings))
+    Ok(Gate::of(&store.reviewer_calibration().await?, settings))
 }

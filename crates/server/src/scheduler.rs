@@ -102,8 +102,9 @@ async fn ingest(
     Ok(store.record_news(fetched.items).await?)
 }
 
-/// Queues one story per interval. One at a time on purpose: back-to-back local generation
-/// overheats the laptop's GPU, and a draft an hour is more than the user can review anyway.
+/// Queues one drafting run per interval. A run writes one story when the local model writes,
+/// since back-to-back local generation overheats the laptop's GPU, and a few at once when the post
+/// route starts in the cloud (`[providers] parallel`).
 pub async fn engine_loop(store: Store, every: Duration) {
     let mut ticker = tokio::time::interval(every);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);

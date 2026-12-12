@@ -3,8 +3,9 @@
 //! the never-mention list stay on the local model.
 //!
 //! Two layers protect that. A [`Purpose`] is public or it is not, and a private task is never sent.
-//! Inside a public task, prompt text that is private (the profile, what the user taught the
-//! writer) is wrapped with [`private`]: the local model reads it, a cloud provider never sees it.
+//! Inside a public task, prompt text that is private (the profile) is wrapped with [`private`]:
+//! the local model reads it, a cloud provider never sees it. What he taught the writer is wrapped
+//! with [`learned`] and leaves only while `learning_to_cloud` is on.
 //! Last, text a cloud provider would receive is checked for secrets and never-mention terms.
 
 use super::PrivacyConfig;
@@ -13,6 +14,8 @@ use crate::privacy::{self, NeverMention};
 
 const OPEN: &str = "<<private>>";
 const CLOSE: &str = "<</private>>";
+const LEARNED_OPEN: &str = "<<learned>>";
+const LEARNED_CLOSE: &str = "<</learned>>";
 
 /// Marks `text` as readable by the local model only.
 #[must_use]
@@ -20,26 +23,54 @@ pub fn private(text: &str) -> String {
     [OPEN, text, CLOSE].concat()
 }
 
-/// `text` without the marked parts, as a cloud provider sees it. A part that is never closed
-/// runs to the end, so a stray marker hides more rather than less.
+/// Marks `text` as what he taught the writer: his decisions on drafts, turned into rules and
+/// examples. A cloud provider reads it only while `learning_to_cloud` is on, the same switch that
+/// lets the learning itself run there; otherwise it stays with the local model like the profile.
 #[must_use]
-pub fn without_private(text: &str) -> String {
+pub fn learned(text: &str) -> String {
+    [LEARNED_OPEN, text, LEARNED_CLOSE].concat()
+}
+
+/// `text` without the parts between `open` and `close`. A part that is never closed runs to the
+/// end, so a stray marker hides more rather than less.
+fn without(text: &str, open: &str, close: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find(OPEN) {
+    while let Some(start) = rest.find(open) {
         kept.push_str(&rest[..start]);
-        rest = rest[start + OPEN.len()..]
-            .split_once(CLOSE)
+        rest = rest[start + open.len()..]
+            .split_once(close)
             .map_or("", |(_, after)| after);
     }
     kept.push_str(rest);
     kept
 }
 
+/// `text` without anything marked, private or learned: what a cloud provider sees when nothing
+/// he taught may leave the machine.
+#[must_use]
+pub fn without_private(text: &str) -> String {
+    without(&without(text, OPEN, CLOSE), LEARNED_OPEN, LEARNED_CLOSE)
+}
+
 /// `text` with only the markers removed, as the local model sees it.
 #[must_use]
 pub fn unmarked(text: &str) -> String {
-    text.replace(OPEN, "").replace(CLOSE, "")
+    [OPEN, CLOSE, LEARNED_OPEN, LEARNED_CLOSE]
+        .iter()
+        .fold(text.to_owned(), |text, marker| text.replace(marker, ""))
+}
+
+/// `text` as a cloud provider may see it: the private parts gone, and what he taught the writer
+/// kept only when learning may leave the machine.
+fn cloud_text(text: &str, privacy: PrivacyConfig) -> String {
+    if privacy.learning_to_cloud {
+        without(text, OPEN, CLOSE)
+            .replace(LEARNED_OPEN, "")
+            .replace(LEARNED_CLOSE, "")
+    } else {
+        without_private(text)
+    }
 }
 
 fn map_text(messages: &[Message], change: impl Fn(&str) -> String) -> Vec<Message> {
@@ -109,7 +140,7 @@ pub fn for_cloud_with(
     if !task.may_leave(privacy) {
         return Err(Refusal::PrivateTask(task));
     }
-    let visible = map_text(messages, without_private);
+    let visible = map_text(messages, |text| cloud_text(text, privacy));
     for message in &visible {
         let text = message.text();
         if let Some(term) = never.find(text) {
@@ -158,6 +189,29 @@ mod tests {
     }
 
     #[test]
+    fn what_he_taught_the_writer_leaves_only_when_learning_may() {
+        let never = NeverMention::default();
+        let prompt = format!(
+            "Write.{}{}",
+            private("He lives in Pune."),
+            learned("He rejects contrast drafts.")
+        );
+        let home = for_cloud(Purpose::Reply, &[system(&prompt)], &never).unwrap();
+        assert_eq!(home[0].text(), "Write.");
+        let open = PrivacyConfig {
+            posts_to_cloud: false,
+            learning_to_cloud: true,
+        };
+        let cloud = for_cloud_with(Purpose::Reply, &[system(&prompt)], &never, open).unwrap();
+        // The rules go; the profile never does.
+        assert_eq!(cloud[0].text(), "Write.He rejects contrast drafts.");
+        assert_eq!(
+            for_local(&[system(&prompt)])[0].text(),
+            "Write.He lives in Pune.He rejects contrast drafts."
+        );
+    }
+
+    #[test]
     fn a_marker_that_is_never_closed_hides_everything_after_it() {
         assert_eq!(without_private("a <<private>>b c"), "a ");
         assert_eq!(without_private("a <<private>>b<</private>> c"), "a  c");
@@ -180,6 +234,7 @@ mod tests {
             Purpose::Quote,
             Purpose::Vision,
             Purpose::Check,
+            Purpose::Judge,
         ] {
             assert!(for_cloud(task, &[system("a public post")], &never).is_ok());
         }

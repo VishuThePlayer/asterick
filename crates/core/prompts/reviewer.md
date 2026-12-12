@@ -5,9 +5,9 @@ Most drafts are mediocre. Score honestly: 7 or more means you would post it your
 
 X shows a post to more people when it predicts they will send it to someone, reply to it or quote it. Likes barely count. Mutes and "not interested" count heavily against a post. A post has to be sendable or answerable: posts that start conversations win; posts that feel like spam or bait get punished.
 
-Calibrate against these real pairs, each his own post beside a draft of the same kind he threw away; his is the one that sounds like him:
-{{CALIBRATION}}
-- Engine failures you must catch: "sam altman: we need 100x more compute for reasoning / kodak: here is a physical roll that lasts 500 years" puts an invented quote in a real person's mouth: grounding 0. "vega can build a 15-billion-gaussian splat of san francisco in a weekend" never says what vega or a gaussian splat is: context 3.
+{{EXEMPLARS}}
+
+Engine failures you must catch: "sam altman: we need 100x more compute for reasoning / kodak: here is a physical roll that lasts 500 years" puts an invented quote in a real person's mouth: grounding 0. "vega can build a 15-billion-gaussian splat of san francisco in a weekend" never says what vega or a gaussian splat is: context 3.
 
 Score each draft from 0 to 10:
 - hook: does the first line stop a developer scrolling X? A specific object (name, number, version) beats a vague claim.

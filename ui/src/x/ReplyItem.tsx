@@ -18,9 +18,12 @@ import { StepTimeline } from "./StepTimeline";
 import { Avatar, XPostCard } from "./XPostCard";
 
 const KIND_LABEL: Record<string, string> = {
+  reaction: "Reaction",
+  take: "Take",
   add: "Adds a detail",
-  experience: "From experience",
   question: "Question",
+  // Options written before reply pipeline v2.
+  experience: "From experience",
 };
 
 const MAX_CHARS = 280;

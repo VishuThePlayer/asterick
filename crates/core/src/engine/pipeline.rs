@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::checks::{self, Style};
 use super::dedupe::Corpus;
-use super::guidance::{Guidance, Which};
+use super::guidance::Guidance;
 use super::material;
 use super::media;
 use super::news;
@@ -17,13 +17,14 @@ use super::seen;
 use super::verify;
 use super::voice;
 use super::write::{self, Media, MediaKind, Version, WriteError, Written};
-use crate::model::{CompleteError, ModelClient};
+use crate::model::{CompleteError, ModelClient, Purpose};
 use crate::privacy::{self, NeverMention};
 use crate::skills::SkillLibrary;
 use crate::store::{CandidateState, DraftContext, DraftId, EngineDraft, Store, StoreError};
 use crate::trace::{self, Kind, Line, State};
 use crate::xlab::verify::tokens;
 use chrono::{TimeDelta, Utc};
+use futures_util::{StreamExt, stream};
 
 /// Drafts kept per story: the best (revised) version and the runner-up.
 const KEPT: usize = 2;
@@ -82,20 +83,51 @@ pub enum PipelineError {
     NotAnXPost(i64),
 }
 
-/// Drafts the highest-ranked story the engine has not handled yet.
+/// Drafts the highest-ranked stories the engine has not handled yet: one when the post route
+/// starts with the local model, which writes one story at a time, and several at once when it
+/// starts in the cloud. A story that fails does not stop the others; when every one fails, the
+/// first error is returned.
 pub async fn draft_next(
     model: &dyn ModelClient,
     http: &reqwest::Client,
     store: &Store,
     skills: &SkillLibrary,
-) -> Result<Report, PipelineError> {
-    let stories = store.recent_stories(STORY_CANDIDATES).await?;
-    let best = stories
-        .iter()
+) -> Result<Vec<Report>, PipelineError> {
+    let mut stories: Vec<_> = store
+        .recent_stories(STORY_CANDIDATES)
+        .await?
+        .into_iter()
         .filter(|story| story.processed_at.is_none() && rank::worth_attempting(story))
-        .max_by(|left, right| rank::score(left).total_cmp(&rank::score(right)))
-        .ok_or(PipelineError::NothingToDo)?;
-    draft_story(model, http, store, skills, best.id).await
+        .collect();
+    if stories.is_empty() {
+        return Err(PipelineError::NothingToDo);
+    }
+    stories.sort_by(|left, right| rank::score(right).total_cmp(&rank::score(left)));
+    let at_once = model.parallel(Purpose::Post);
+    let drafting: Vec<_> = stories
+        .iter()
+        .take(at_once)
+        .map(|story| draft_story(model, http, store, skills, story.id))
+        .collect();
+    let results: Vec<Result<Report, PipelineError>> = stream::iter(drafting)
+        .buffer_unordered(at_once)
+        .collect()
+        .await;
+    let mut reports = Vec::new();
+    let mut first_error = None;
+    for result in results {
+        match result {
+            Ok(report) => reports.push(report),
+            Err(error) => {
+                tracing::warn!(%error, "a story could not be drafted");
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    match first_error {
+        Some(error) if reports.is_empty() => Err(error),
+        _ => Ok(reports),
+    }
 }
 
 /// Drafts posts that quote a story's X post. The same pipeline as any story from an X source,
@@ -245,7 +277,7 @@ async fn write_story(
     let kind = if material.from_x { "quote" } else { "original" };
     let topic = voice::topic_of(&source);
     let learned = store.learned_prompt(kind, topic).await?;
-    let guidance = Guidance::load(store, Which::Live, kind, topic, &[]).await?;
+    let guidance = Guidance::load(store, kind, topic, &[]).await?;
     let never = store.never_mention().await?;
     let context = guidance.context(learned.rule_ids.clone(), &write::writer_prompt(&guidance));
     let writing = Writing {
@@ -323,7 +355,7 @@ struct Writing<'a> {
     /// The story is not an X post, so the reviewer judges it without a post to react to.
     standalone: bool,
     never: &'a NeverMention,
-    /// His voice and his best posts, or the baseline prompts until they have won the test.
+    /// His voice and his best posts.
     guidance: &'a Guidance,
     /// What the drafts were shown, stored beside each one.
     context: &'a DraftContext,
@@ -387,12 +419,13 @@ async fn attempt(
         lines,
     )
     .await;
-    // learner-v3's reviewer opens its own step; this one stands in until it does.
-    let step = trace::begin(Kind::Review).await;
+    // The editor's marks order a story's versions and drop the weakest. They are a check here;
+    // the Review step is the reviewer's, at the posts gate (`autopilot::posts`).
+    let step = trace::begin(Kind::Checks).await;
     let reviews = match review::review(model, source, &passing, guidance).await {
         Ok(reviews) => reviews,
         Err(error) => {
-            step.end(State::Failed, "The reviewer could not run", None, vec![])
+            step.end(State::Failed, "The editor could not run", None, vec![])
                 .await;
             return Err(error.into());
         }
@@ -415,7 +448,7 @@ async fn attempt(
         }
     }
     ranked.sort_by(|left, right| right.2.total_cmp(&left.2));
-    end_review(step, &ranked).await;
+    end_editor(step, &ranked).await;
     Ok(Attempt::Ranked(ranked))
 }
 
@@ -472,7 +505,7 @@ async fn write_step(
 }
 
 /// Ends the reviewer's step: each version's total, and whether any reached the bar.
-async fn end_review(step: trace::Step, ranked: &[(Version, Review, f64)]) {
+async fn end_editor(step: trace::Step, ranked: &[(Version, Review, f64)]) {
     let lines = ranked
         .iter()
         .map(|(version, _, total)| {
@@ -487,7 +520,7 @@ async fn end_review(step: trace::Step, ranked: &[(Version, Review, f64)]) {
         Some((_, _, best)) if *best >= MIN_SCORE => {
             step.end(
                 State::Ok,
-                format!("Best version scored {best:.1}"),
+                format!("The editor marked the best version {best:.1} of 10"),
                 None,
                 lines,
             )
@@ -496,7 +529,7 @@ async fn end_review(step: trace::Step, ranked: &[(Version, Review, f64)]) {
         _ => {
             step.end(
                 State::Failed,
-                format!("No version scored {MIN_SCORE} or more"),
+                format!("The editor marked no version {MIN_SCORE} or more"),
                 Some("score"),
                 lines,
             )
@@ -814,6 +847,71 @@ mod tests {
             ];
             Ok(Box::pin(stream::iter(events)))
         }
+    }
+
+    /// The script, run as if its route started in the cloud: `at_once` requests at a time, with
+    /// the most that were ever in flight counted.
+    struct Cloud {
+        script: Script,
+        at_once: usize,
+        now: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ModelClient for Cloud {
+        async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            use std::sync::atomic::Ordering;
+            let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let answer = self.script.chat(request).await;
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            answer
+        }
+
+        fn parallel(&self, _task: Purpose) -> usize {
+            self.at_once
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cloud_route_drafts_several_stories_at_once_and_the_local_model_one() {
+        let store = Store::open_in_memory().unwrap();
+        for (n, name) in [(1, "Claude 6"), (2, "Gemini 4"), (3, "Llama 5")] {
+            let item = NewsItem {
+                source: "x".into(),
+                url: format!("https://x.com/lab{n}/status/{n}"),
+                title: format!("@Lab{n}: {name}"),
+                summary: POST.into(),
+                points: None,
+                published_at: None,
+                fetched_at: Utc::now(),
+            };
+            store.record_news(vec![item]).await.unwrap();
+        }
+        let cloud = Cloud {
+            script: Script::quoting(
+                "claude 6 has 1M token context window now and i still can't finish a login page",
+            ),
+            at_once: 2,
+            now: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let (http, skills) = (reqwest::Client::new(), SkillLibrary::empty());
+        let reports = draft_next(&cloud, &http, &store, &skills).await.unwrap();
+        assert_eq!(reports.len(), 2);
+        assert_eq!(cloud.peak.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // The plain script is local: one story, the one left.
+        let local = Script::quoting(
+            "claude 6 has 1M token context window now and i still can't finish a login page",
+        );
+        let reports = draft_next(&local, &http, &store, &skills).await.unwrap();
+        assert_eq!(reports.len(), 1);
+        assert!(matches!(
+            draft_next(&local, &http, &store, &skills).await,
+            Err(PipelineError::NothingToDo)
+        ));
     }
 
     async fn story_for(store: &Store, url: &str) -> i64 {

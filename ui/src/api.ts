@@ -63,10 +63,23 @@ export type Draft = {
   media_query?: string | null;
   story_title?: string | null;
   story_url?: string | null;
+  /** How the draft stood against known posts when the reviewer compared them; null until it has. */
+  reviewer?: Standing | null;
   /** The post a quote answers, as its card. */
   target?: XPost | null;
   /** What the autopilot will do with it; absent for drafts that are not waiting. */
   auto?: DraftAuto | null;
+};
+
+/** The reviewer's comparison of one draft with posts whose outcome is known. */
+export type Standing = {
+  /** The share of the known posts it beat, 0 to 1. */
+  score: number;
+  beat: number;
+  of: number;
+  /** The same per kind of post, in words: "beat 3 of 3 drafts you turned down". */
+  lines: string[];
+  judged_at: string;
 };
 
 export type XMedia = { kind: "image" | "video" | "gif"; /** The picture, or a video's first frame. */ url: string };
@@ -166,9 +179,8 @@ export type Post = {
   parent_views: number | null;
   /** The post as the card draws it. */
   card: XPost | null;
-  /** Views by 2 h and by 24 h after it went out. */
-  views_at_2h: number | null;
-  views_at_24h: number | null;
+  /** What the learner measured: who wrote it, its views by 2 h and 24 h, how it stands among his own posts. */
+  outcome: Outcome | null;
 };
 
 export type ImpressionKind = "original" | "reply_autopilot" | "reply_manual" | "quote";
@@ -199,7 +211,7 @@ export type EngineReport = {
   angle: string | null;
   skipped: string | null;
   drafts: number[];
-  rejected: { text: string; reason: string }[];
+  rejected: { text: string; reason: string; /** Which check dropped it: "copied", "house rules" or "fact check". */ check?: string }[];
 };
 
 export type TaskState = "queued" | "running" | "done" | "failed" | "cancelled";
@@ -233,14 +245,18 @@ export type TaskNotice = Pick<Task, "id" | "kind" | "title" | "owner" | "state" 
 /** What a route that starts a task answers; `deduped` means the same work was already open. */
 export type Queued<Result = unknown> = { task: Task<Result>; deduped: boolean };
 
-type ReplySuggestion = { kind: string; text: string; intent_url: string };
+/** What the judge said of an option: a claim the source does not back, whether it fits the post, whether it is noise. */
+type ReplyVerdict = { unsupported: string | null; fits: boolean | null; noise: boolean | null; why: string };
+type ReplySuggestion = { kind: "reaction" | "take" | "add" | "question" | string; text: string; intent_url: string; verdict?: ReplyVerdict };
 
 export type ReplySuggestions = {
   post: { id: string; handle: string; text: string; views: number | null; replies: number | null };
   replies: ReplySuggestion[];
-  rejected: { text: string; reason: string }[];
+  rejected: { text: string; reason: string; /** Which check dropped it: "copied", "house rules", "fact check" or "numbers". */ check?: string }[];
   /** What the writer could not see ("has an image I can't see"); the options are then reactions or questions only. */
   notes: string[];
+  /** The judge called the post one to stay away from; null when it did not say. */
+  post_sensitive?: boolean | null;
 };
 
 /** A post by a watched account that is still young enough for a reply to be seen. */
@@ -406,7 +422,6 @@ export type Autopilot = {
       press: "post" | "schedule";
       hold_minutes: number;
       interim_per_day: number;
-      min_score: number;
       per_day: number;
       min_gap_hours: number;
       window_start: string;
@@ -415,10 +430,11 @@ export type Autopilot = {
     };
     replies: { per_hour: number; min_gap_minutes: number; window_start: string; window_end: string; max_age_minutes: number };
   };
+  /** `interim`: pass/fail checks decide alone. `full`: the measured reviewer chooses the draft. */
+  posts_gate: { mode: "interim" | "full"; detail: string };
   scheduled: AutopilotRow[];
   /** When the next automatic post can go out. */
   posts_next_slot: string | null;
-  posts_gate: { mode: "interim" | "full"; detail: string };
   x_scheduled_url: string;
 };
 
@@ -445,7 +461,7 @@ export type Rule = {
   because: { kind: string; draft: string; final: string | null; reason: string | null } | null;
 };
 
-/** One change to the rules, or one refused with its reason. `actor` is user, review, reflect, derive or eval. */
+/** One change to what the writer is taught, or one refused with its reason. `actor` is user, reflect, study, outcomes, derive, curator or reviewer. */
 export type LedgerRow = {
   id: number;
   at: string;
@@ -456,7 +472,62 @@ export type LedgerRow = {
   rule_id: number | null;
   before: string | null;
   after: string | null;
+  /** The change in one plain sentence, written by the server. */
+  summary: string;
 };
+
+/** One post on his account and what it earned. */
+export type Outcome = {
+  post_id: string;
+  writer: "him" | "edited" | "asterick";
+  /** It went out with no click of his. */
+  autopilot: boolean;
+  kind: "original" | "quote" | "reply";
+  topic: string;
+  text: string;
+  posted_at: string | null;
+  views_2h: number | null;
+  views_24h: number | null;
+  /** The highest reading so far. */
+  views: number | null;
+  parent_handle: string | null;
+  parent_text: string | null;
+  parent_views: number | null;
+  /** Its views for every 1,000 views of the post it answered. */
+  reach: number | null;
+  /** Where its views stand among his own posts of the kind, 0 to 100; null before it is a day old. */
+  pct: number | null;
+  reach_pct: number | null;
+  /** The two together: how well it did by his own standards. */
+  standing: number | null;
+};
+export type GroupMedian = { who: "him" | "asterick" | "autopilot"; kind: string; posts: number; median_views: number | null; median_standing: number | null };
+export type Outcomes = { medians: GroupMedian[]; posts: Outcome[] };
+
+/** One measurement of the reviewer on comparisons whose answer it was not shown. */
+export type ReviewerRun = {
+  id: number;
+  at: string;
+  judge: string;
+  pairs: number;
+  correct: number;
+  accuracy: number | null;
+  bar: number;
+  trusted: boolean;
+  /** The numbers per kind of comparison. */
+  detail: { sets?: { name: string; pairs: number; correct: number; /** Pairs where its answer changed when the two texts were swapped. */ unsure?: number }[] };
+};
+export type Reviewer = {
+  /** Whether it may choose which draft goes out. */
+  ready: boolean;
+  /** Why, in plain words. */
+  detail: string;
+  bar: number;
+  min_pairs: number;
+  runs: ReviewerRun[];
+};
+export type VoiceProfile = { id: number; text: string; built_from: number; built_at: string };
+export type LearningOverview = { voice: VoiceProfile | null; medians: GroupMedian[]; sync: SyncStatus; reviewer: Reviewer };
 
 export type ServiceStatus = { model: boolean; bridge: boolean };
 
@@ -470,31 +541,32 @@ export type GateEntry = { id: number; label: string; lane: "background" | "user"
 /** Who holds the model, who waits and when the GPU's pause ends. */
 export type Gate = { running: GateEntry | null; cooling_until: string | null; waiting: GateEntry[] };
 
-type SyncState = "idle" | "stats" | "queued" | "cooling" | "reviewing";
+type SyncState = "idle" | "running";
 type SyncOutcome = "learned" | "no_changes" | "waiting" | "failed";
 
 export type SyncRun = {
   trigger: "auto" | "manual";
   started_at: string;
   finished_at: string;
+  /** `waiting` only in runs from before learner v3. */
   outcome: SyncOutcome;
+  /** Pairs of posts the study step compared. */
   reviewed: number;
-  pending: number;
   rules_added: number;
   rules_promoted: number;
   rules_retired: number;
-  stats_active: number;
+  /** What the run did, in a sentence or two; null for runs from before learner v3. */
+  summary: string | null;
   error: string | null;
 };
 
 export type SyncStatus = {
   auto: boolean;
   every_minutes: number;
-  min_events: number;
+  /** Outcomes and decisions that are new since posts were last compared. */
   pending: number;
   state: SyncState;
-  behind: string | null;
-  run: { trigger: "auto" | "manual"; started_at: string; reviewing: number | null } | null;
+  run: { trigger: "auto" | "manual"; started_at: string; step: string } | null;
   last: SyncRun | null;
   last_learned_at: string | null;
   next_run_at: string | null;
@@ -729,6 +801,11 @@ export const api = {
   /** "I deleted it on X": noted at once as a cancellation, which the learner reads as a strong no. */
   autopilotCancelled: (id: number) => post<null>(`/api/autopilot/log/${id}/cancelled`),
   learningSync: () => request<SyncStatus>("/api/learning/sync"),
+  learningOverview: () => request<LearningOverview>("/api/learning/overview"),
+  outcomes: () => request<Outcomes>("/api/learning/outcomes"),
+  reviewer: () => request<Reviewer>("/api/learning/reviewer"),
+  /** Queues a measurement of the reviewer; the result arrives as a ledger row. */
+  measureReviewer: () => post<null>("/api/learning/reviewer/measure"),
   learnNow: () => post<SyncStatus>("/api/learning/sync"),
   setLearningSchedule: (schedule: { auto: boolean; every_minutes: number }) =>
     request<SyncStatus>("/api/learning/sync/settings", { method: "PUT", body: JSON.stringify(schedule) }),
