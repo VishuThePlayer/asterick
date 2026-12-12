@@ -11,6 +11,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::gate::{self, Mode};
+use super::safety::{self, ChannelMode, MAX_WAITING};
 use super::{
     Channel, Check, Composed, Hands, HandsError, PostInput, Press, SLOT, Settings, SourceKind,
     first_failed, may_post_now, plan_slot, post_checks, post_request, reader, schedule_request,
@@ -58,6 +59,14 @@ pub enum Tick {
     },
     /// Comma pressed Post; the post is looked for on his profile.
     Posted {
+        draft: i64,
+    },
+    /// The draft cleared every check and waits for his approval.
+    Drafted {
+        draft: i64,
+    },
+    /// A dry run: the press would have happened, and nothing was pressed.
+    DryRun {
         draft: i64,
     },
     /// The press failed and the channel paused itself.
@@ -300,6 +309,15 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     if let Some(why) = blocked(ctx.store, ctx.settings, Channel::Posts).await? {
         return Ok(Tick::Off(why));
     }
+    let mode = safety::mode_of(ctx.store, ctx.settings, Channel::Posts).await?;
+    if mode == ChannelMode::Off {
+        return Ok(Tick::Off("switched off".to_owned()));
+    }
+    if mode == ChannelMode::Draft
+        && ctx.store.autopilot_waiting(Channel::Posts, now).await? >= MAX_WAITING
+    {
+        return Ok(Tick::Idle("five drafts are waiting for you"));
+    }
     let gate = gate::current(ctx.store, settings).await?;
     let per_day = gate.per_day(settings);
     let (slot, project_slot) = class_slots(ctx, now, per_day).await?;
@@ -370,7 +388,7 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         let done = trace::scope(
             ctx.store,
             trace_id,
-            consider(ctx, &candidate, kind, slot, found),
+            consider(ctx, &candidate, (kind, mode), slot, found),
         )
         .await?;
         if let Some(tick) = done {
@@ -495,7 +513,7 @@ pub(super) async fn checks_step(found: &[Check]) {
 async fn consider(
     ctx: &Ctx<'_>,
     candidate: &PostCandidate,
-    kind: SourceKind,
+    (kind, how): (SourceKind, ChannelMode),
     slot: DateTime<Utc>,
     mut found: Vec<Check>,
 ) -> Result<Option<Tick>, StoreError> {
@@ -531,7 +549,78 @@ async fn consider(
         trace::event(Kind::Action, State::Skipped, format!("Skipped: {plain}")).await;
         return Ok(None);
     }
+    if let Some(why) = why_not_auto(ctx.settings, how, kind, candidate.total) {
+        return draft_it(ctx, candidate, found, &why).await.map(Some);
+    }
     go_out(ctx, candidate, kind, slot, found).await.map(Some)
+}
+
+/// Why a post cannot go out on its own, or `None` when it can: only a post about his own projects
+/// that clears the bar, on a channel set to Auto. Anything else waits for his approval.
+fn why_not_auto(
+    settings: &Settings,
+    mode: ChannelMode,
+    kind: SourceKind,
+    total: Option<f64>,
+) -> Option<String> {
+    if mode != ChannelMode::Auto {
+        return Some("the channel is on Draft".to_owned());
+    }
+    if kind != SourceKind::Episode {
+        return Some("only posts about your own projects go out on their own".to_owned());
+    }
+    let bar = settings.posts.auto_min_score;
+    match total {
+        Some(total) if total >= bar => None,
+        Some(total) => Some(format!("its mark {total:.1} is under the {bar:.1} bar")),
+        None => Some("it has no mark out of ten".to_owned()),
+    }
+}
+
+/// Leaves the draft for him: logged as `skipped` with an `approval` check, so Today shows it with
+/// Send, which has Comma schedule it at least an hour ahead. The draft itself is unchanged.
+async fn draft_it(
+    ctx: &Ctx<'_>,
+    candidate: &PostCandidate,
+    mut found: Vec<Check>,
+    why: &str,
+) -> Result<Tick, StoreError> {
+    if ctx
+        .store
+        .autopilot_waiting(Channel::Posts, Utc::now())
+        .await?
+        >= MAX_WAITING
+    {
+        return Ok(Tick::Idle("five drafts are waiting for you"));
+    }
+    found.push(Check::new(
+        "approval",
+        true,
+        format!("waits for your approval: {why}"),
+    ));
+    ctx.store
+        .autopilot_skipped(NewEntryOwned {
+            channel: Channel::Posts,
+            draft_id: Some(candidate.id),
+            story_id: candidate.story_id,
+            parent_id: None,
+            parent_handle: None,
+            text: candidate.text.clone(),
+            mode: PublishMode::Post,
+            score: candidate.total,
+            checks: found,
+            detail: Some(format!("waiting for your approval ({why})")),
+        })
+        .await?;
+    trace::event(
+        Kind::Action,
+        State::Skipped,
+        format!("Drafted for your approval: {why}"),
+    )
+    .await;
+    Ok(Tick::Drafted {
+        draft: candidate.id.0,
+    })
 }
 
 /// A post on X that the draft reacts to must be fully read: no picture the writer could not see,
@@ -730,6 +819,8 @@ enum Pressed {
         why: String,
         wall: bool,
     },
+    /// A dry run: nothing was pressed.
+    Dry,
 }
 
 async fn press_with(hands: &dyn Hands, press: Press, request: Value) -> Pressed {
@@ -754,6 +845,7 @@ async fn press_with(hands: &dyn Hands, press: Press, request: Value) -> Pressed 
             why: composed.note,
             wall: false,
         },
+        (_, Err(HandsError::DryRun)) => Pressed::Dry,
         (_, Err(HandsError::Wall)) => Pressed::Failed {
             why: "X is showing its login page".to_owned(),
             wall: true,
@@ -820,8 +912,45 @@ async fn go_out(
                 draft: candidate.id.0,
             })
         }
+        Pressed::Dry => {
+            dry_run(
+                ctx.store,
+                log,
+                press,
+                slot,
+                ctx.settings.posts.utc_offset_minutes,
+            )
+            .await?;
+            Ok(Tick::DryRun {
+                draft: candidate.id.0,
+            })
+        }
         Pressed::Failed { why, .. } => fail(ctx, log, press, why).await,
     }
+}
+
+/// A dry run reached the press: the row says what would have happened, and nothing else changes.
+async fn dry_run(
+    store: &Store,
+    log: i64,
+    press: Press,
+    slot: DateTime<Utc>,
+    offset_minutes: i32,
+) -> Result<(), StoreError> {
+    let would = match press {
+        Press::Schedule => {
+            let clock = (slot + TimeDelta::minutes(i64::from(offset_minutes)))
+                .format("%H:%M")
+                .to_string();
+            format!("would have scheduled for {clock}")
+        }
+        Press::Post => "would have posted it now".to_owned(),
+    };
+    store
+        .autopilot_dry(log, Check::new("dry_run", true, would.clone()))
+        .await?;
+    trace::event(Kind::Action, State::Skipped, format!("Dry run: {would}")).await;
+    Ok(())
 }
 
 async fn fail(ctx: &Ctx<'_>, log: i64, press: Press, why: String) -> Result<Tick, StoreError> {
@@ -928,6 +1057,12 @@ pub async fn press_for_you(
                 ctx.store.autopilot_posted_now(log, draft, mode).await?;
                 trace::event(Kind::Action, State::Ok, "You posted it on X").await;
             }
+            Pressed::Dry => {
+                dry_run(ctx.store, log, press, slot, settings.utc_offset_minutes).await?;
+                return Err(ActError::Refused(
+                    "Dry run: nothing was pressed on X".to_owned(),
+                ));
+            }
             Pressed::Failed { why, wall } => {
                 ctx.store.autopilot_failed(log, why.clone()).await?;
                 trace::event(
@@ -988,6 +1123,7 @@ mod pass_tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::autopilot::DryHands;
     use crate::model::{ChatEvent, ChatRequest, ChatStream, FinishReason, ModelError};
     use crate::store::{DraftId, DraftStatus};
 
@@ -1099,6 +1235,11 @@ mod pass_tests {
         async fn new(text: &str) -> Self {
             let store = Store::open_in_memory().unwrap();
             episode_draft(&store, text).await;
+            // These tests are about what Auto does; Draft has its own below.
+            store
+                .set_autopilot_mode(Channel::Posts, ChannelMode::Auto)
+                .await
+                .unwrap();
             Self {
                 store,
                 fake: Fake::scheduling(),
@@ -1204,7 +1345,7 @@ mod pass_tests {
         setup
             .store
             .call(|conn| {
-                conn.execute("UPDATE drafts SET score = 2.0, scores = NULL", [])?;
+                conn.execute("UPDATE drafts SET score = 8.6, scores = NULL", [])?;
                 Ok(())
             })
             .await
@@ -1487,5 +1628,176 @@ mod pass_tests {
                 .paused
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn draft_mode_leaves_the_post_for_his_approval_once() {
+        let setup = Setup::new(TEXT).await;
+        setup
+            .store
+            .set_autopilot_mode(Channel::Posts, ChannelMode::Draft)
+            .await
+            .unwrap();
+        assert!(matches!(setup.tick().await, Tick::Drafted { draft: 1 }));
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        let log = setup.store.autopilot_log(5).await.unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].status, "skipped");
+        assert_eq!(log[0].draft_id, Some(1));
+        assert!(log[0].checks.iter().any(|check| check.name == "approval"));
+        // The draft is untouched, and the next pass does not write a second row for it.
+        assert_eq!(
+            setup
+                .store
+                .autopilot_candidate(DraftId(1))
+                .await
+                .unwrap()
+                .text,
+            TEXT
+        );
+        assert!(matches!(setup.tick().await, Tick::Idle(_)));
+        assert_eq!(setup.store.autopilot_log(5).await.unwrap().len(), 1);
+        assert_eq!(
+            setup
+                .store
+                .autopilot_waiting(Channel::Posts, ist_morning())
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn draft_mode_stops_writing_while_five_wait() {
+        let setup = Setup::new(TEXT).await;
+        setup
+            .store
+            .set_autopilot_mode(Channel::Posts, ChannelMode::Draft)
+            .await
+            .unwrap();
+        for number in 0..5 {
+            let id = setup
+                .store
+                .call(move |conn| {
+                    conn.execute(
+                        "INSERT INTO drafts (text, status, created_at, story_id)
+                         VALUES (?1, 'proposed', ?2, 1)",
+                        rusqlite::params![format!("waiting {number}"), Utc::now()],
+                    )?;
+                    Ok(conn.last_insert_rowid())
+                })
+                .await
+                .unwrap();
+            setup
+                .store
+                .autopilot_skipped(NewEntryOwned {
+                    channel: Channel::Posts,
+                    draft_id: Some(DraftId(id)),
+                    story_id: Some(1),
+                    parent_id: None,
+                    parent_handle: None,
+                    text: format!("waiting {number}"),
+                    mode: PublishMode::Post,
+                    score: None,
+                    checks: vec![Check::new("approval", true, "waits")],
+                    detail: None,
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            setup.tick().await,
+            Tick::Idle("five drafts are waiting for you")
+        );
+        assert!(setup.model.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn auto_sends_only_a_project_post_that_clears_the_bar() {
+        let setup = Setup::new(TEXT).await;
+        setup
+            .store
+            .call(|conn| {
+                conn.execute("UPDATE drafts SET score = 8.4", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(matches!(setup.tick().await, Tick::Drafted { .. }));
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        let detail = setup.store.autopilot_log(1).await.unwrap().remove(0).detail;
+        assert!(detail.unwrap().contains("under the 8.5 bar"));
+        let settings = Settings::default();
+        assert!(
+            why_not_auto(&settings, ChannelMode::Auto, SourceKind::News, Some(9.5))
+                .unwrap()
+                .contains("your own projects")
+        );
+        assert!(
+            why_not_auto(&settings, ChannelMode::Auto, SourceKind::Episode, Some(8.5)).is_none()
+        );
+        assert!(
+            why_not_auto(
+                &settings,
+                ChannelMode::Draft,
+                SourceKind::Episode,
+                Some(9.9)
+            )
+            .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_writes_what_it_would_have_scheduled_and_changes_nothing() {
+        let setup = Setup::new(TEXT).await;
+        let ctx = Ctx {
+            model: &setup.model,
+            store: &setup.store,
+            hands: &DryHands,
+            http: &setup.http,
+            handle: &setup.handle,
+            settings: &setup.settings,
+        };
+        assert!(matches!(
+            tick(&ctx, ist_morning()).await.unwrap(),
+            Tick::DryRun { draft: 1 }
+        ));
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        let log = setup.store.autopilot_log(5).await.unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].status, "skipped");
+        let dry = log[0]
+            .checks
+            .iter()
+            .find(|check| check.name == "dry_run")
+            .unwrap();
+        // 10:00 IST plus the hour's lead.
+        assert_eq!(dry.detail, "would have scheduled for 11:00");
+        // The draft is still a suggestion, the channel runs, and nothing is asked again.
+        let draft = setup.store.autopilot_candidate(DraftId(1)).await.unwrap();
+        assert_eq!(draft.text, TEXT);
+        let state = setup.store.autopilot_state(Channel::Posts).await.unwrap();
+        assert!(state.paused.is_none());
+        assert!(matches!(
+            tick(&ctx, ist_morning()).await.unwrap(),
+            Tick::Idle(_)
+        ));
+        assert_eq!(setup.store.autopilot_log(5).await.unwrap().len(), 1);
+        // His own Schedule now is dry too, and leaves the draft as it was.
+        let refused = press_for_you(&ctx, DraftId(1), None, Press::Schedule, ist_morning()).await;
+        assert!(matches!(refused, Err(ActError::Refused(why)) if why.starts_with("Dry run")));
+        let draft = setup.store.autopilot_candidate(DraftId(1)).await.unwrap();
+        let status = setup
+            .store
+            .call(|conn| {
+                Ok(
+                    conn.query_row("SELECT status FROM drafts WHERE id = 1", [], |row| {
+                        row.get::<_, String>(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(status, "proposed", "{draft:?}");
     }
 }

@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use asterick_core::autopilot::DryHands;
 use asterick_core::bridge::BridgeClient;
 use asterick_core::engine::authors;
 use asterick_core::engine::search;
@@ -70,7 +71,13 @@ async fn main() -> anyhow::Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let store = Store::open(&config.database)
+    // A database that has migrations to apply is copied first, and the copy checked; if that fails,
+    // nothing is migrated.
+    let backups = config
+        .database
+        .parent()
+        .map_or_else(|| PathBuf::from("backups"), |parent| parent.join("backups"));
+    let store = Store::open_with_backup(&config.database, &backups)
         .with_context(|| format!("opening {}", config.database.display()))?;
 
     // The X Manager conversation always exists; the UI pins it.
@@ -139,11 +146,17 @@ async fn main() -> anyhow::Result<()> {
         model_origin(&config.model.base_url).to_owned(),
     );
 
+    // A dry run runs everything but the press: Comma is never called for a reply or a post.
+    let dry = config.autopilot.dry_run.then_some(DryHands);
+    if dry.is_some() {
+        tracing::warn!("[autopilot] dry_run is on: nothing will be pressed or opened on X");
+    }
     let services = Services {
         model: model.clone(),
         store: store.clone(),
         bridge: bridge.clone(),
         http: http.clone(),
+        dry,
     };
     let Mounted {
         abilities,

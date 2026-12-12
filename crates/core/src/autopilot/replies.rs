@@ -11,9 +11,10 @@ use futures_util::{StreamExt, stream};
 use super::posts::{blocked, checks_step};
 use serde_json::{Value, json};
 
+use super::safety::{self, ChannelMode, MAX_WAITING};
 use super::{
-    Channel, Check, Composed, Hands, HandsError, ReplyInput, ReplySettings, Settings, first_failed,
-    reply_checks, reply_pacing, reply_request, target_score,
+    Channel, Check, Composed, Hands, HandsError, ReplyInput, ReplySettings, Settings,
+    author_pacing, first_failed, reply_checks, reply_pacing, reply_request, target_score,
 };
 use crate::bridge::{BridgeClient, BridgeError};
 use crate::engine::checks;
@@ -55,6 +56,8 @@ struct Passed {
     text: String,
     found: Vec<Check>,
     made: Made,
+    /// What the pass meant to do with it; `send` decides again right before the press.
+    route: Route,
 }
 
 /// How a reply was made: its kind, the rounds it took and the writer and judge steps of each.
@@ -103,14 +106,88 @@ pub enum Tick {
     Sent {
         post_id: String,
     },
+    /// The reply cleared every check and waits for his Send.
+    Drafted {
+        post_id: String,
+    },
+    /// A dry run: the reply would have gone out, and nothing was pressed.
+    DryRun {
+        post_id: String,
+    },
     /// The press failed and the channel paused itself.
     Failed(String),
 }
 
+/// How a reply that cleared every check leaves: pressed by the autopilot, or left for his Send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Auto,
+    Draft,
+}
+
+/// What a pass may do: the mode, how many more drafts may wait, and the replies sent in the last
+/// day or so (when and to whom), which the limits count.
+#[derive(Clone, Copy)]
+struct Pass<'a> {
+    mode: ChannelMode,
+    room: usize,
+    sent: &'a [(DateTime<Utc>, String)],
+}
+
+impl Pass<'_> {
+    /// Why a reply under this post cannot go out on its own, or `None` when it can. `flagged` is
+    /// whether the post's account or search has the auto-reply flag.
+    fn why_not_auto(
+        &self,
+        settings: &ReplySettings,
+        (handle, flagged): (&str, bool),
+        now: DateTime<Utc>,
+    ) -> Option<String> {
+        if self.mode != ChannelMode::Auto {
+            return Some("the channel is on Draft".to_owned());
+        }
+        if !flagged {
+            return Some("its account or search is not on the auto-reply list".to_owned());
+        }
+        author_pacing(now, self.sent, handle, settings).map(str::to_owned)
+    }
+
+    /// The route for a post: Auto only where the mode, the flag and the author's limit all allow.
+    fn route(&self, settings: &ReplySettings, target: (&str, bool), now: DateTime<Utc>) -> Route {
+        if self.why_not_auto(settings, target, now).is_none() {
+            Route::Auto
+        } else {
+            Route::Draft
+        }
+    }
+}
+
+/// The settings a reply is checked against: the post may be as old as a draft allows when the
+/// reply is only a draft.
+fn settings_for(settings: &ReplySettings, route: Route) -> ReplySettings {
+    let mut settings = settings.clone();
+    if route == Route::Draft {
+        settings.max_age_minutes = settings.max_age_minutes.max(settings.draft_max_age_minutes);
+    }
+    settings
+}
+
 /// Whether the autopilot may look at a fresh post now: not being worked on by the user, not
-/// looked at before, young enough.
-async fn eligible(ctx: &Ctx<'_>, post: &FreshPost, now: DateTime<Utc>) -> Result<bool, StoreError> {
-    let max_age = TimeDelta::minutes(ctx.settings.replies.max_age_minutes);
+/// looked at before, young enough for what it may become. A reply goes out on its own only under
+/// a post whose account or search has the auto-reply flag, within 30 minutes of the post;
+/// any other post can only become a draft, within two hours, while fewer than five wait.
+async fn eligible(
+    ctx: &Ctx<'_>,
+    post: &FreshPost,
+    now: DateTime<Utc>,
+    pass: Pass<'_>,
+) -> Result<bool, StoreError> {
+    let settings = &ctx.settings.replies;
+    let route = pass.route(settings, (&post.handle, post.auto_ok), now);
+    if route == Route::Draft && pass.room == 0 {
+        return Ok(false);
+    }
+    let max_age = TimeDelta::minutes(settings_for(settings, route).max_age_minutes);
     let age = now - post.posted_at;
     if post.suggest.is_some()
         || post.quote.is_some()
@@ -118,6 +195,14 @@ async fn eligible(ctx: &Ctx<'_>, post: &FreshPost, now: DateTime<Utc>) -> Result
         || age > max_age
         || age < TimeDelta::zero()
         || !reaches_enough(post, &ctx.settings.replies)
+    {
+        return Ok(false);
+    }
+    if ctx.store.author_skipped(post.handle.clone()).await?
+        || settings
+            .skip_authors
+            .iter()
+            .any(|skip| skip.eq_ignore_ascii_case(&post.handle))
     {
         return Ok(false);
     }
@@ -136,17 +221,24 @@ fn reaches_enough(post: &FreshPost, settings: &ReplySettings) -> bool {
 async fn pick(
     ctx: &Ctx<'_>,
     fresh: &[FreshPost],
-    (now, sent): (DateTime<Utc>, &[String]),
+    now: DateTime<Utc>,
+    pass: Pass<'_>,
     limit: usize,
     skip: &[String],
 ) -> Result<Vec<FreshPost>, StoreError> {
     let mut picked = Vec::new();
     for post in fresh {
-        if !skip.contains(&post.id) && eligible(ctx, post, now).await? {
+        if !skip.contains(&post.id) && eligible(ctx, post, now, pass).await? {
             picked.push(post.clone());
         }
     }
-    Ok(best_targets(picked, now, sent, limit))
+    let hour: Vec<String> = pass
+        .sent
+        .iter()
+        .filter(|(at, _)| now - *at < TimeDelta::hours(1))
+        .map(|(_, handle)| handle.clone())
+        .collect();
+    Ok(best_targets(picked, now, &hour, limit))
 }
 
 /// The posts by [`target_score`], best first.
@@ -195,7 +287,11 @@ const UNFIXABLE: [&str; 6] = [
     "target",
 ];
 
-/// One pass: sends at most one reply.
+/// How far back the replies already sent are counted: more than his day, whatever his zone.
+const SENT_LOOKBACK: TimeDelta = TimeDelta::hours(30);
+
+/// One pass: sends at most one reply on its own, and leaves drafts for him up to the five that
+/// may wait.
 ///
 /// # Errors
 /// The database failed.
@@ -204,21 +300,35 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     if let Some(why) = blocked(ctx.store, ctx.settings, Channel::Replies).await? {
         return Ok(Tick::Off(why));
     }
-    let (recent, sent): (Vec<DateTime<Utc>>, Vec<String>) = ctx
+    let mode = safety::mode_of(ctx.store, ctx.settings, Channel::Replies).await?;
+    if mode == ChannelMode::Off {
+        return Ok(Tick::Off("switched off".to_owned()));
+    }
+    let sent = ctx
         .store
-        .autopilot_replies_since(now - TimeDelta::hours(1))
-        .await?
-        .into_iter()
-        .unzip();
-    if let Some(why) = reply_pacing(now, &recent, settings) {
-        return Ok(Tick::Idle(why));
+        .autopilot_replies_since(now - SENT_LOOKBACK)
+        .await?;
+    if mode == ChannelMode::Auto {
+        let times: Vec<DateTime<Utc>> = sent.iter().map(|(at, _)| *at).collect();
+        if let Some(why) = reply_pacing(now, &times, settings) {
+            return Ok(Tick::Idle(why));
+        }
+    }
+    let waiting = ctx.store.autopilot_waiting(Channel::Replies, now).await?;
+    let pass = Pass {
+        mode,
+        room: MAX_WAITING.saturating_sub(waiting),
+        sent: &sent,
+    };
+    if mode == ChannelMode::Draft && pass.room == 0 {
+        return Ok(Tick::Idle("five drafts are waiting for you"));
     }
     let fresh = ctx.store.fresh_posts(ctx.handle.clone()).await?;
     // A reply that passed in an earlier pass goes first, while its post is still open to it.
     let mut waiting = Vec::new();
     for passed in ctx.ready.take() {
         if let Some(post) = fresh.iter().find(|post| post.id == passed.post.id)
-            && eligible(ctx, post, now).await?
+            && eligible(ctx, post, now, pass).await?
             && !ctx
                 .store
                 .replied_under(ctx.handle.clone(), post.id.clone())
@@ -228,16 +338,22 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         }
     }
     if !waiting.is_empty() {
-        return send_best(ctx, waiting).await;
+        return dispatch(ctx, waiting, pass.room).await;
     }
     let at_once = ctx.model.parallel(Purpose::Reply);
-    let posts = pick(ctx, &fresh, (now, &sent), at_once, &ctx.ready.ids()).await?;
+    let posts = pick(ctx, &fresh, now, pass, at_once, &ctx.ready.ids()).await?;
     if posts.is_empty() {
         return Ok(Tick::Idle("no fresh post to look at"));
     }
     let working: Vec<_> = posts
         .iter()
-        .map(|post| trace::scope(ctx.store, format!("reply:{}", post.id), work_on(ctx, post)))
+        .map(|post| {
+            trace::scope(
+                ctx.store,
+                format!("reply:{}", post.id),
+                work_on(ctx, post, pass, now),
+            )
+        })
         .collect();
     let worked: Vec<Result<Worked, StoreError>> = stream::iter(working)
         .buffer_unordered(at_once)
@@ -268,7 +384,26 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         ctx.ready.keep(passed);
         return Ok(ticks.into_iter().next().unwrap_or(Tick::Off(why)));
     }
-    send_best(ctx, passed).await
+    dispatch(ctx, passed, pass.room).await
+}
+
+/// Sends the best of the replies meant to go out on its own, and leaves the others for him as
+/// drafts, as many as may wait.
+async fn dispatch(ctx: &Ctx<'_>, passed: Vec<Passed>, room: usize) -> Result<Tick, StoreError> {
+    let (autos, drafts): (Vec<Passed>, Vec<Passed>) =
+        passed.into_iter().partition(|one| one.route == Route::Auto);
+    let mut drafted = None;
+    for one in drafts.into_iter().take(room) {
+        let post_id = one.post.id.clone();
+        let tick = send_best(ctx, vec![one]).await?;
+        if matches!(tick, Tick::Drafted { .. }) {
+            drafted = Some(Tick::Drafted { post_id });
+        }
+    }
+    if autos.is_empty() {
+        return Ok(drafted.unwrap_or(Tick::Idle("no reply is waiting")));
+    }
+    send_best(ctx, autos).await
 }
 
 /// Sends the reply under the freshest post and keeps the rest for later passes, while their
@@ -302,7 +437,13 @@ enum Worked {
     clippy::too_many_lines,
     reason = "one post's whole pass: worth, gather, the rounds, the verdict"
 )]
-async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Worked, StoreError> {
+async fn work_on(
+    ctx: &Ctx<'_>,
+    post: &FreshPost,
+    pass: Pass<'_>,
+    now: DateTime<Utc>,
+) -> Result<Worked, StoreError> {
+    let route = pass.route(&ctx.settings.replies, (&post.handle, post.auto_ok), now);
     let candidate = ctx.store.candidate_post(post.id.clone()).await?;
     if candidate.as_ref().is_none_or(|stored| stored.is_reply) {
         return skipped(
@@ -391,6 +532,7 @@ async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Worked, StoreError> 
             gathered: &gathered,
             thread_replied,
             last: round == ROUNDS,
+            route,
         };
         match judge(ctx, &judging, &suggestions).await? {
             Judged::Again(why) => feedback = why,
@@ -402,6 +544,7 @@ async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Worked, StoreError> 
                     text,
                     found,
                     made,
+                    route,
                 })));
             }
         }
@@ -500,6 +643,7 @@ struct Judging<'a> {
     gathered: &'a reply::Gathered,
     thread_replied: bool,
     last: bool,
+    route: Route,
 }
 
 /// Which kind of option goes first: a short reaction is what does well under a fresh post.
@@ -509,6 +653,14 @@ fn kind_order(kind: &str) -> u8 {
         "take" | "add" => 1,
         _ => 2,
     }
+}
+
+/// The order options are tried in. A reply meant to go out on its own tries the kinds that may
+/// first, so a reaction (draft only) is used only when nothing else passes.
+fn option_order(kind: &str, route: Route, settings: &ReplySettings) -> (bool, u8) {
+    let blocked =
+        route == Route::Auto && !settings.auto_kinds.iter().any(|allowed| allowed == kind);
+    (blocked, kind_order(kind))
 }
 
 async fn judge(
@@ -523,7 +675,7 @@ async fn judge(
     let source = judging.gathered.source();
     let first_frame_only = judging.gathered.seen.text.contains("first frame only");
     let mut options: Vec<&reply::Suggestion> = suggestions.replies.iter().collect();
-    options.sort_by_key(|option| kind_order(&option.kind));
+    options.sort_by_key(|option| option_order(&option.kind, judging.route, &ctx.settings.replies));
     let his = his_voice::pick_lines(ctx.store.his_replies().await?, his_voice::SHOWN);
     let ledger_model = |step: Option<i64>| async move {
         match step {
@@ -540,6 +692,7 @@ async fn judge(
         checks_step(&found).await;
         return skipped(ctx, post, "", found).await.map(Judged::Done);
     }
+    let checked_with = settings_for(&ctx.settings.replies, judging.route);
     let check = |text: &str, option: &reply::Suggestion| {
         let house_rules = checks::check_fixed(text)
             .and_then(|()| checks::check_names(text, &source))
@@ -562,7 +715,7 @@ async fn judge(
                 house_rules,
                 recent_replies: &recent,
             },
-            &ctx.settings.replies,
+            &checked_with,
         )
     };
     let mut first_try: Option<Vec<Check>> = None;
@@ -716,6 +869,86 @@ async fn run_failed(ctx: &Ctx<'_>, post: &FreshPost, reason: &str) -> Result<Tic
     })
 }
 
+/// Whether the reply to this post would be one the autopilot never sends: the author is on the
+/// never-reply list, in the file or in Setup. Asked again right before the press.
+async fn never_reply(ctx: &Ctx<'_>, post: &FreshPost) -> Result<bool, StoreError> {
+    Ok(ctx.store.author_skipped(post.handle.clone()).await?
+        || ctx
+            .settings
+            .replies
+            .skip_authors
+            .iter()
+            .any(|skip| skip.eq_ignore_ascii_case(&post.handle)))
+}
+
+/// Leaves the reply for him: logged as `skipped` with an `approval` check, so Today shows it with
+/// Send. `why` says why it was not sent on its own.
+async fn draft_it(
+    ctx: &Ctx<'_>,
+    post: &FreshPost,
+    text: String,
+    mut found: Vec<Check>,
+    (made, why): (&Made, &str),
+    now: DateTime<Utc>,
+) -> Result<Tick, StoreError> {
+    let waiting = ctx.store.autopilot_waiting(Channel::Replies, now).await?;
+    if waiting >= MAX_WAITING {
+        return Ok(Tick::Idle("five drafts are waiting for you"));
+    }
+    found.push(Check::new(
+        "approval",
+        true,
+        format!("waits for your Send: {why}"),
+    ));
+    let log = ctx
+        .store
+        .autopilot_skipped(NewEntryOwned {
+            channel: Channel::Replies,
+            draft_id: None,
+            story_id: None,
+            parent_id: Some(post.id.clone()),
+            parent_handle: Some(post.handle.clone()),
+            text,
+            mode: PublishMode::Reply,
+            score: None,
+            checks: found,
+            detail: Some(format!("waiting for your approval ({why})")),
+        })
+        .await?;
+    let meta = meta_of(ctx.store, post, made, now).await?;
+    ctx.store.autopilot_set_meta(log, meta).await?;
+    trace::event(
+        Kind::Action,
+        State::Skipped,
+        format!("Drafted for your approval: {why}"),
+    )
+    .await;
+    Ok(Tick::Drafted {
+        post_id: post.id.clone(),
+    })
+}
+
+/// A dry run reached the press: the row becomes a `skipped` one that says what would have gone out.
+async fn dry_run(
+    ctx: &Ctx<'_>,
+    log: i64,
+    post: &FreshPost,
+    text: &str,
+) -> Result<Tick, StoreError> {
+    let would = format!("would have replied under @{}: {text}", post.handle);
+    ctx.store
+        .autopilot_dry(log, Check::new("dry_run", true, would.clone()))
+        .await?;
+    trace::event(Kind::Action, State::Skipped, format!("Dry run: {would}")).await;
+    Ok(Tick::DryRun {
+        post_id: post.id.clone(),
+    })
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the last checks, the log row and what the press answered, in the order they happen"
+)]
 async fn send(
     ctx: &Ctx<'_>,
     post: &FreshPost,
@@ -729,22 +962,53 @@ async fn send(
             return skipped(ctx, post, &text, vec![Check::new("clean", false, why)]).await;
         }
     };
-    // The wait for the models took time: the post must still be fresh, and pacing must still allow it.
+    // The second never-reply check, right before anything is pressed or drafted.
+    if never_reply(ctx, post).await? {
+        return skipped(
+            ctx,
+            post,
+            &text,
+            vec![Check::new(
+                "never_reply",
+                false,
+                format!("@{} is on the never-reply list", post.handle),
+            )],
+        )
+        .await;
+    }
+    // The wait for the models took time: the mode, the flag and the pacing are read again.
     let now = Utc::now();
-    let max_age = TimeDelta::minutes(ctx.settings.replies.max_age_minutes);
-    if now - post.posted_at > max_age {
+    let autonomy = safety::mode_of(ctx.store, ctx.settings, Channel::Replies).await?;
+    if autonomy == ChannelMode::Off {
+        return Ok(Tick::Off(
+            "switched off while the reply was checked".to_owned(),
+        ));
+    }
+    let settings = &ctx.settings.replies;
+    let sent = ctx
+        .store
+        .autopilot_replies_since(now - SENT_LOOKBACK)
+        .await?;
+    let pass = Pass {
+        mode: autonomy,
+        room: MAX_WAITING,
+        sent: &sent,
+    };
+    let flagged = ctx.store.auto_reply_allowed(post.id.clone()).await?;
+    let mut why_draft = pass.why_not_auto(settings, (&post.handle, flagged), now);
+    if why_draft.is_none() && !settings.auto_kinds.contains(&made.kind) {
+        why_draft = Some(format!("a {} is never sent on its own", made.kind));
+    }
+    if let Some(why) = why_draft {
+        return draft_it(ctx, post, text, found, (made, &why), now).await;
+    }
+    if now - post.posted_at > TimeDelta::minutes(settings.max_age_minutes) {
         return Ok(Tick::Idle(
             "the post got too old while the reply was checked",
         ));
     }
-    let recent: Vec<DateTime<Utc>> = ctx
-        .store
-        .autopilot_replies_since(now - TimeDelta::hours(1))
-        .await?
-        .into_iter()
-        .map(|(at, _)| at)
-        .collect();
-    if let Some(why) = reply_pacing(now, &recent, &ctx.settings.replies) {
+    let times: Vec<DateTime<Utc>> = sent.iter().map(|(at, _)| *at).collect();
+    if let Some(why) = reply_pacing(now, &times, settings) {
         return Ok(Tick::Idle(why));
     }
     let log = ctx
@@ -792,6 +1056,7 @@ async fn send(
             Ok(Tick::Failed(why))
         }
         Ok(composed) => fail(ctx, log, composed.note).await,
+        Err(HandsError::DryRun) => dry_run(ctx, log, post, &text).await,
         Err(HandsError::Wall) => fail(ctx, log, "X is showing its login page".to_owned()).await,
         Err(HandsError::Other(error)) => fail(ctx, log, error).await,
     }
@@ -871,6 +1136,10 @@ pub struct SendCtx<'a> {
 ///
 /// # Errors
 /// A check refused it, Comma could not press, or the database failed.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the checks, the log row and the press, in the order they happen"
+)]
 pub async fn send_for_you(
     ctx: &SendCtx<'_>,
     post_id: &str,
@@ -882,6 +1151,13 @@ pub async fn send_for_you(
             "that post is no longer in the list".to_owned(),
         ));
     };
+    // The second never-reply check, right before the press.
+    if ctx.store.author_skipped(post.handle.clone()).await? {
+        return Err(SendError::Refused(format!(
+            "Not sent: @{} is on the never-reply list",
+            post.handle
+        )));
+    }
     let never = ctx.store.never_mention().await?;
     let house_rules = checks::check_fixed(text)
         .and_then(|()| checks::check_names(text, &post.text))
@@ -935,6 +1211,16 @@ pub async fn send_for_you(
             .await?;
         ctx.store.autopilot_by_you(log).await?;
         let (why, wall) = match ctx.hands.compose(reply_request(post_id, text)).await {
+            Err(HandsError::DryRun) => {
+                let would = format!("would have replied under @{}: {text}", post.handle);
+                ctx.store
+                    .autopilot_dry(log, Check::new("dry_run", true, would.clone()))
+                    .await?;
+                trace::event(Kind::Action, State::Skipped, format!("Dry run: {would}")).await;
+                return Err(SendError::Refused(format!(
+                    "Dry run: nothing was sent; {would}"
+                )));
+            }
             Ok(Composed { sent: true, .. }) => {
                 ctx.store
                     .autopilot_reply_sent(log, post_id.to_owned(), text.to_owned(), suggestion_id)
@@ -978,12 +1264,13 @@ mod tests {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
-    use chrono::Utc;
+    use chrono::{Timelike, Utc};
     use futures_util::stream;
     use serde_json::{Value, json};
 
     use super::*;
     use crate::autopilot::ReplySettings;
+    use crate::autopilot::safety::ChannelMode;
     use crate::engine::reply::{PostPreview, Suggestion};
     use crate::model::{ChatEvent, ChatRequest, ChatStream, FinishReason, ModelError};
 
@@ -1057,6 +1344,7 @@ mod tests {
             held: None,
             pictures: Vec::new(),
             describe: None,
+            auto_ok: true,
         }
     }
 
@@ -1171,10 +1459,14 @@ mod tests {
         }
 
         fn ctx(&self) -> Ctx<'_> {
+            self.ctx_with(&self.fake)
+        }
+
+        fn ctx_with<'a>(&'a self, hands: &'a dyn Hands) -> Ctx<'a> {
             Ctx {
                 model: &self.model,
                 store: &self.store,
-                hands: &self.fake,
+                hands,
                 bridge: &self.bridge,
                 http: &self.http,
                 skills: &self.skills,
@@ -1184,22 +1476,71 @@ mod tests {
             }
         }
 
-        /// Judges one round as the last, and sends what passes.
+        /// Puts the channel on Auto and flags the account of each post (`xenovacom`), as the
+        /// stored candidates the autopilot reads.
+        async fn arm(&self, ids: &[&str]) {
+            self.store
+                .set_autopilot_mode(Channel::Replies, ChannelMode::Auto)
+                .await
+                .unwrap();
+            for id in ids {
+                crate::engine::reply::tests::candidate(&self.store, id, 2).await;
+            }
+            self.flag("xenovacom", true).await;
+        }
+
+        async fn flag(&self, handle: &'static str, on: bool) {
+            self.store
+                .call(move |conn| {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO niche_authors (handle, status, added_at)
+                         VALUES (?1, 'active', '2026-12-01T00:00:00Z')",
+                        [handle],
+                    )?;
+                    conn.execute(
+                        "UPDATE niche_authors SET auto_reply = ?2 WHERE handle = ?1",
+                        rusqlite::params![handle, on],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+
+        /// Judges one round as the last, and sends what passes, on Auto.
         async fn judge(&self, post: &FreshPost, suggestions: &Suggestions) -> Tick {
-            let ctx = self.ctx();
+            self.arm(&[&post.id]).await;
+            self.judge_as(post, suggestions).await
+        }
+
+        /// The same in whatever mode the channel is in.
+        async fn judge_as(&self, post: &FreshPost, suggestions: &Suggestions) -> Tick {
+            self.judge_with(&self.fake, post, suggestions).await
+        }
+
+        async fn judge_with(
+            &self,
+            hands: &dyn Hands,
+            post: &FreshPost,
+            suggestions: &Suggestions,
+        ) -> Tick {
+            let ctx = self.ctx_with(hands);
             let gathered = gathered(post);
             let judging = Judging {
                 post,
                 gathered: &gathered,
                 thread_replied: false,
                 last: true,
+                route: Route::Auto,
             };
             match judge(&ctx, &judging, suggestions).await.unwrap() {
                 Judged::Done(tick) => tick,
-                Judged::Passed { text, found, .. } => {
-                    send(&ctx, post, text, found, &Made::default())
-                        .await
-                        .unwrap()
+                Judged::Passed { text, kind, found } => {
+                    let made = Made {
+                        kind,
+                        ..Made::default()
+                    };
+                    send(&ctx, post, text, found, &made).await.unwrap()
                 }
                 Judged::Again(_) => panic!("the last round asked for another"),
             }
@@ -1432,9 +1773,14 @@ mod tests {
                 post,
                 text: GOOD.to_owned(),
                 found: Vec::new(),
-                made: Made::default(),
+                made: Made {
+                    kind: "take".to_owned(),
+                    ..Made::default()
+                },
+                route: Route::Auto,
             }
         };
+        setup.arm(&["1", "2"]).await;
         let mut fresher = passed("2", 100);
         fresher.post.posted_at = Utc::now() - TimeDelta::minutes(3);
         let sent = send_best(&setup.ctx(), vec![passed("1", 9_000), fresher])
@@ -1750,5 +2096,376 @@ mod tests {
             Tick::Off(_)
         ));
         assert!(setup.fake.requests.lock().unwrap().is_empty());
+    }
+
+    /// The checks of the newest log row, by name.
+    async fn newest_checks(setup: &Setup) -> Vec<Check> {
+        setup.store.autopilot_log(1).await.unwrap().remove(0).checks
+    }
+
+    /// A different post by the same flagged account.
+    fn post_numbered(id: &str) -> FreshPost {
+        let mut post = fresh("Qwen released a new 7B model today");
+        post.id = id.to_owned();
+        post
+    }
+
+    async fn waiting(setup: &Setup) -> usize {
+        setup
+            .store
+            .autopilot_waiting(Channel::Replies, Utc::now())
+            .await
+            .unwrap()
+    }
+
+    const OTHER: &str = "Running it quantized is what makes it fit a laptop GPU";
+
+    #[tokio::test]
+    async fn the_gap_stops_a_second_send_right_behind_the_first() {
+        let mut setup = Setup::new(answers(false, false));
+        // Several to one author a day, so only the pace is in the way.
+        setup.settings.replies.per_author_per_day = 5;
+        let first = post_numbered("500");
+        let second = post_numbered("501");
+        setup.arm(&["500", "501"]).await;
+        assert!(matches!(
+            setup
+                .judge_as(&first, &suggestions(&first, "add", GOOD, &[]))
+                .await,
+            Tick::Sent { .. }
+        ));
+        let again = suggestions(&second, "take", OTHER, &[]);
+        assert_eq!(
+            setup.judge_as(&second, &again).await,
+            Tick::Idle("too soon after the last reply")
+        );
+        assert_eq!(setup.fake.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn quiet_hours_stop_a_send() {
+        let mut setup = Setup::new(answers(false, false));
+        // A window that does not hold this minute.
+        let minute = (Utc::now() + TimeDelta::minutes(330)).hour() * 60;
+        let (from, until) = if minute < 720 {
+            ("13:00", "14:00")
+        } else {
+            ("02:00", "03:00")
+        };
+        setup.settings.replies.window_start = from.to_owned();
+        setup.settings.replies.window_end = until.to_owned();
+        let post = post_numbered("500");
+        let tick = setup
+            .judge(&post, &suggestions(&post, "add", GOOD, &[]))
+            .await;
+        assert_eq!(tick, Tick::Idle("outside the sending hours"));
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        // In Draft, the same reply is written for him: the hours limit sends, not drafts.
+        setup
+            .store
+            .set_autopilot_mode(Channel::Replies, ChannelMode::Draft)
+            .await
+            .unwrap();
+        let tick = setup
+            .judge_as(&post, &suggestions(&post, "add", GOOD, &[]))
+            .await;
+        assert!(matches!(tick, Tick::Drafted { .. }), "{tick:?}");
+    }
+
+    #[tokio::test]
+    async fn the_daily_cap_stops_a_send() {
+        let mut setup = Setup::new(answers(false, false));
+        setup.settings.replies.per_day = 1;
+        setup.settings.replies.per_hour = 1;
+        let first = post_numbered("500");
+        setup.arm(&["500"]).await;
+        assert!(matches!(
+            setup
+                .judge_as(&first, &suggestions(&first, "add", GOOD, &[]))
+                .await,
+            Tick::Sent { .. }
+        ));
+        // A whole pass stops before it reads a post.
+        assert!(matches!(
+            tick(&setup.ctx(), Utc::now()).await.unwrap(),
+            Tick::Idle("the hour's replies are used")
+        ));
+        setup.settings.replies.per_hour = 5;
+        setup.settings.replies.min_gap_minutes = 0;
+        setup.settings.replies.max_gap_minutes = 0;
+        assert!(matches!(
+            tick(&setup.ctx(), Utc::now()).await.unwrap(),
+            Tick::Idle("the day's replies are used")
+        ));
+        assert_eq!(setup.fake.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn one_reply_to_an_author_a_day_and_the_second_is_a_draft() {
+        let setup = Setup::new(answers(false, false));
+        setup.arm(&["500", "501"]).await;
+        let first = post_numbered("500");
+        let second = post_numbered("501");
+        setup
+            .judge_as(&first, &suggestions(&first, "add", GOOD, &[]))
+            .await;
+        let tick = setup
+            .judge_as(&second, &suggestions(&second, "take", OTHER, &[]))
+            .await;
+        assert!(matches!(tick, Tick::Drafted { .. }), "{tick:?}");
+        assert_eq!(setup.fake.requests.lock().unwrap().len(), 1);
+        let detail = setup.store.autopilot_log(1).await.unwrap().remove(0).detail;
+        assert!(
+            detail
+                .unwrap()
+                .contains("already replied to this author today")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_account_without_the_auto_flag_only_gets_a_draft() {
+        let setup = Setup::new(answers(false, false));
+        let post = post_numbered("500");
+        setup.arm(&["500"]).await;
+        setup.flag("xenovacom", false).await;
+        let tick = setup
+            .judge_as(&post, &suggestions(&post, "add", GOOD, &[]))
+            .await;
+        assert!(matches!(tick, Tick::Drafted { .. }), "{tick:?}");
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        let log = setup.store.autopilot_log(1).await.unwrap().remove(0);
+        assert_eq!(log.status, "skipped");
+        assert_eq!(log.text, GOOD);
+        assert!(
+            newest_checks(&setup)
+                .await
+                .iter()
+                .any(|check| check.name == "approval")
+        );
+        // With no room for drafts, the post is not even looked at.
+        let mut unflagged = post.clone();
+        unflagged.auto_ok = false;
+        let none = Vec::new();
+        let pass = Pass {
+            mode: ChannelMode::Auto,
+            room: 0,
+            sent: &none,
+        };
+        assert!(
+            !eligible(&setup.ctx(), &unflagged, Utc::now(), pass)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_search_flag_allows_the_posts_it_found() {
+        let setup = Setup::new(answers(false, false));
+        let post = post_numbered("500");
+        setup.arm(&["500"]).await;
+        setup.flag("xenovacom", false).await;
+        let id = setup
+            .store
+            .call(|conn| {
+                conn.execute(
+                    "INSERT INTO x_searches (query, added_at, auto_reply) VALUES ('rust', '2026-12-01T00:00:00Z', 1)",
+                    [],
+                )?;
+                let id = conn.last_insert_rowid();
+                conn.execute("UPDATE reply_candidates SET via_search = ?1", [id])?;
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        let tick = setup
+            .judge_as(&post, &suggestions(&post, "add", GOOD, &[]))
+            .await;
+        assert!(matches!(tick, Tick::Sent { .. }), "{tick:?}");
+        // Switch the search's flag off and the same post is only a draft.
+        setup.store.set_search_auto(id, false).await.unwrap();
+        assert!(!setup.store.auto_reply_allowed("500".into()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_reaction_is_a_draft_in_auto_and_other_kinds_are_sent() {
+        let setup = Setup::new(answers(false, false));
+        let post = post_numbered("500");
+        let tick = setup
+            .judge(&post, &suggestions(&post, "reaction", GOOD, &[]))
+            .await;
+        assert!(matches!(tick, Tick::Drafted { .. }), "{tick:?}");
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        for (id, kind) in [("501", "take"), ("502", "question")] {
+            let setup = Setup::new(answers(false, false));
+            let post = post_numbered(id);
+            let text = if kind == "question" {
+                "Does the 7B size fit a laptop GPU when quantized?"
+            } else {
+                GOOD
+            };
+            let tick = setup
+                .judge(&post, &suggestions(&post, kind, text, &[]))
+                .await;
+            assert!(matches!(tick, Tick::Sent { .. }), "{kind}: {tick:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_post_by_ramxcodes_never_reaches_compose() {
+        let setup = Setup::new(answers(false, false));
+        setup
+            .store
+            .skip_author("ramxcodes".into(), true)
+            .await
+            .unwrap();
+        let mut post = post_numbered("500");
+        post.handle = "ramxcodes".to_owned();
+        setup.arm(&["500"]).await;
+        let none = Vec::new();
+        let pass = Pass {
+            mode: ChannelMode::Auto,
+            room: 5,
+            sent: &none,
+        };
+        assert!(
+            !eligible(&setup.ctx(), &post, Utc::now(), pass)
+                .await
+                .unwrap()
+        );
+        // Even if something hands it to the press, the second check stops it.
+        let tick = setup
+            .judge_as(&post, &suggestions(&post, "add", GOOD, &[]))
+            .await;
+        assert!(
+            matches!(&tick, Tick::Skipped { why, .. } if why.starts_with("never_reply")),
+            "{tick:?}"
+        );
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        // And Send now, which has no pacing of its own, refuses the same way.
+        crate::engine::reply::tests::candidate(&setup.store, "77", 2).await;
+        setup
+            .store
+            .call(|conn| {
+                conn.execute(
+                    "INSERT INTO skipped_authors (handle, added_at) VALUES ('xenovacom', '2026-12-01T00:00:00Z')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let send = SendCtx {
+            store: &setup.store,
+            hands: &setup.fake,
+            handle: &setup.handle,
+        };
+        assert!(send_for_you(&send, "77", GOOD, None).await.is_err());
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn draft_mode_logs_approval_rows_and_stops_at_five_waiting() {
+        let setup = Setup::new(answers(false, false));
+        // Draft is the default mode.
+        for number in 0..5 {
+            let post = post_numbered(&format!("60{number}"));
+            let tick = setup
+                .judge_as(&post, &suggestions(&post, "add", GOOD, &[]))
+                .await;
+            assert!(matches!(tick, Tick::Drafted { .. }), "{number}: {tick:?}");
+        }
+        let log = setup.store.autopilot_log(10).await.unwrap();
+        assert_eq!(log.len(), 5);
+        for row in &log {
+            assert_eq!(row.status, "skipped");
+            assert!(row.checks.iter().any(|check| check.name == "approval"));
+            assert_eq!(row.text, GOOD);
+        }
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        assert_eq!(waiting(&setup).await, 5);
+        // The sixth is not written, and a whole pass stops before it reads anything.
+        let sixth = post_numbered("605");
+        assert_eq!(
+            setup
+                .judge_as(&sixth, &suggestions(&sixth, "add", GOOD, &[]))
+                .await,
+            Tick::Idle("five drafts are waiting for you")
+        );
+        assert_eq!(
+            tick(&setup.ctx(), Utc::now()).await.unwrap(),
+            Tick::Idle("five drafts are waiting for you")
+        );
+        // Sending one of them (his Send) makes room again.
+        crate::engine::reply::tests::candidate(&setup.store, "600", 2).await;
+        let send = SendCtx {
+            store: &setup.store,
+            hands: &setup.fake,
+            handle: &setup.handle,
+        };
+        send_for_you(&send, "600", GOOD, None).await.unwrap();
+        assert_eq!(waiting(&setup).await, 4);
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_writes_the_dry_run_row_and_calls_nothing() {
+        let setup = Setup::new(answers(false, false));
+        let post = post_numbered("500");
+        setup.arm(&["500"]).await;
+        let tick = setup
+            .judge_with(
+                &crate::autopilot::DryHands,
+                &post,
+                &suggestions(&post, "add", GOOD, &[]),
+            )
+            .await;
+        assert_eq!(
+            tick,
+            Tick::DryRun {
+                post_id: "500".into()
+            }
+        );
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        let log = setup.store.autopilot_log(5).await.unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].status, "skipped");
+        let dry = log[0]
+            .checks
+            .iter()
+            .find(|check| check.name == "dry_run")
+            .unwrap();
+        assert!(
+            dry.detail
+                .starts_with("would have replied under @xenovacom")
+        );
+        // No pause, and the post is not looked at again.
+        let state = setup.store.autopilot_state(Channel::Replies).await.unwrap();
+        assert!(state.paused.is_none());
+        assert!(
+            setup
+                .store
+                .autopilot_seen_parent("500".into())
+                .await
+                .unwrap()
+        );
+        // Send now is dry too.
+        crate::engine::reply::tests::candidate(&setup.store, "77", 2).await;
+        let send = SendCtx {
+            store: &setup.store,
+            hands: &crate::autopilot::DryHands,
+            handle: &setup.handle,
+        };
+        assert!(matches!(
+            send_for_you(&send, "77", GOOD, None).await,
+            Err(SendError::Refused(why)) if why.starts_with("Dry run")
+        ));
+        assert!(
+            setup
+                .store
+                .autopilot_state(Channel::Replies)
+                .await
+                .unwrap()
+                .paused
+                .is_none()
+        );
     }
 }

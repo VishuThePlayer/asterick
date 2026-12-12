@@ -40,7 +40,55 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0035_build_in_public.sql"),
     include_str!("../../migrations/0036_story_versions.sql"),
     include_str!("../../migrations/0037_story_retries.sql"),
+    include_str!("../../migrations/0038_autopilot_safety.sql"),
 ];
+
+/// What had to be copied before migrating: nothing, or where the copy went.
+pub(super) fn backup_if_pending(
+    conn: &Connection,
+    backups: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, super::StoreError> {
+    let applied: usize = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    // A new database has nothing to lose; one that is up to date has nothing pending.
+    if applied == 0 || applied >= MIGRATIONS.len() {
+        return Ok(None);
+    }
+    let invalid =
+        |why: String| super::StoreError::Invalid(format!("no backup, so no migration: {why}"));
+    std::fs::create_dir_all(backups)
+        .map_err(|error| invalid(format!("{}: {error}", backups.display())))?;
+    let name = format!(
+        "asterick-pre-{:04}-{}.sqlite",
+        MIGRATIONS.len(),
+        chrono::Utc::now().format("%Y%m%d-%H%M%S")
+    );
+    let target = backups.join(name);
+    let text = target
+        .to_str()
+        .ok_or_else(|| invalid("the backup path is not text".to_owned()))?;
+    conn.execute("VACUUM INTO ?1", [text])
+        .map_err(|error| invalid(error.to_string()))?;
+    let checked = (|| -> rusqlite::Result<(String, usize)> {
+        let copy =
+            Connection::open_with_flags(&target, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let verdict: String = copy.pragma_query_value(None, "integrity_check", |row| row.get(0))?;
+        let version: usize = copy.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        Ok((verdict, version))
+    })();
+    match checked {
+        Ok((verdict, version)) if verdict == "ok" && version == applied => Ok(Some(target)),
+        Ok((verdict, version)) => {
+            let _ = std::fs::remove_file(&target);
+            Err(invalid(format!(
+                "the copy failed its check (integrity {verdict}, version {version} of {applied})"
+            )))
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&target);
+            Err(invalid(format!("the copy could not be read: {error}")))
+        }
+    }
+}
 
 pub(super) fn apply(conn: &mut Connection) -> rusqlite::Result<()> {
     let applied: usize = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -428,5 +476,166 @@ mod tests {
         ] {
             assert!(columns(&conn, gone).is_empty(), "{gone}");
         }
+    }
+
+    #[test]
+    fn the_safety_migration_flags_the_niche_and_leaves_the_rest_off() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        // The database as the previous binary left it, at version 37, with the live lists.
+        for (index, sql) in MIGRATIONS[..37].iter().enumerate() {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", index + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        for handle in [
+            "xenovacom",
+            "TheZachMueller",
+            "UberEng",
+            "sama",
+            "Kalshi",
+            "xQc_dailyy",
+            "NakavtKO",
+            "someone_new",
+        ] {
+            conn.execute(
+                "INSERT INTO niche_authors (handle, status, added_at)
+                 VALUES (?1, 'active', '2026-12-01T00:00:00Z')",
+                [handle],
+            )
+            .unwrap();
+        }
+        for query in [
+            "local llm min_faves:20 lang:en",
+            "rust lang:en min_faves:20",
+            "crypto min_faves:100 lang:en",
+        ] {
+            conn.execute(
+                "INSERT INTO x_searches (query, added_at) VALUES (?1, '2026-12-01T00:00:00Z')",
+                [query],
+            )
+            .unwrap();
+        }
+        apply(&mut conn).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len());
+        let on = |sql: &str| -> Vec<String> {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(
+            on("SELECT handle FROM niche_authors WHERE auto_reply = 1 ORDER BY handle"),
+            ["TheZachMueller", "UberEng", "xenovacom"]
+        );
+        assert_eq!(
+            on("SELECT query FROM x_searches WHERE auto_reply = 1 ORDER BY id"),
+            [
+                "local llm min_faves:20 lang:en",
+                "rust lang:en min_faves:20"
+            ]
+        );
+        // Nothing found later is on until he says so, and the candidates carry no search yet.
+        conn.execute(
+            "INSERT INTO niche_authors (handle, status, added_at)
+             VALUES ('later', 'suggested', '2026-12-13T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            on("SELECT handle FROM niche_authors WHERE auto_reply = 1 AND handle = 'later'"),
+            Vec::<String>::new()
+        );
+        assert!(columns(&conn, "reply_candidates").contains(&"via_search".to_owned()));
+        // The old binary's queries still work: nothing was dropped or renamed.
+        assert_eq!(
+            on("SELECT handle FROM niche_authors WHERE status = 'suggested'"),
+            ["later"]
+        );
+    }
+
+    /// A database file at version 37 holding one account.
+    fn old_file(dir: &std::path::Path) -> std::path::PathBuf {
+        let path = dir.join("asterick.sqlite");
+        let mut conn = Connection::open(&path).unwrap();
+        for (index, sql) in MIGRATIONS[..37].iter().enumerate() {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", index + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute(
+            "INSERT INTO niche_authors (handle, status, added_at)
+             VALUES ('xenovacom', 'active', '2026-12-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn pending_migrations_are_backed_up_first_and_a_current_database_is_not() {
+        let dir = std::env::temp_dir().join(format!("asterick-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = old_file(&dir);
+        let backups = dir.join("backups");
+        let store = crate::store::Store::open_with_backup(&path, &backups).unwrap();
+        drop(store);
+        let copies: Vec<_> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert!(
+            copies[0]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("asterick-pre-0038-")
+        );
+        // The copy is the database as it was: version 37, its row, none of the new columns.
+        let copy = Connection::open(&copies[0]).unwrap();
+        let version: usize = copy
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 37);
+        assert!(!columns(&copy, "niche_authors").contains(&"auto_reply".to_owned()));
+        let rows: i64 = copy
+            .query_row("SELECT COUNT(*) FROM niche_authors", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        // The next start has nothing pending, so no second copy.
+        drop(copy);
+        drop(crate::store::Store::open_with_backup(&path, &backups).unwrap());
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_backup_means_no_migration() {
+        let dir = std::env::temp_dir().join(format!("asterick-nobackup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = old_file(&dir);
+        // The place for backups is a file, so none can be made.
+        let blocked = dir.join("backups");
+        std::fs::write(&blocked, "not a folder").unwrap();
+        let error = crate::store::Store::open_with_backup(&path, &blocked)
+            .err()
+            .expect("it must refuse");
+        assert!(error.to_string().contains("no backup, so no migration"));
+        let conn = Connection::open(&path).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 37, "nothing was migrated");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

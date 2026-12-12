@@ -24,6 +24,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/authors", get(authors_panel).post(add_author))
         .route("/api/authors/{handle}", delete(remove_author))
         .route("/api/authors/{handle}/pin", put(pin_author))
+        .route("/api/authors/{handle}/auto", put(auto_author))
         .route("/api/skipped-authors", get(skipped).post(skip))
         .route("/api/skipped-authors/{handle}", delete(unskip))
         .route("/api/replies/loop", put(switch_loop))
@@ -168,6 +169,22 @@ async fn pin_author(
         .store
         .set_author_pinned(handle, body.pinned, state.handle.clone())
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Auto {
+    on: bool,
+}
+
+/// `PUT /api/authors/{handle}/auto {"on": bool}`: the autopilot may send replies under this
+/// account's posts on its own (on), or only draft them (off).
+async fn auto_author(
+    State(state): State<AppState>,
+    Path(handle): Path<String>,
+    Json(body): Json<Auto>,
+) -> Result<StatusCode, ApiError> {
+    state.agent.store.set_author_auto(handle, body.on).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
