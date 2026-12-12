@@ -205,12 +205,7 @@ a.stat-item:hover { color: var(--text); }
   .context-panel, .context-panel[data-open="true"] { width: 100vw; }
 }
 
-/* secure and code inputs */
-.secure-input { position: relative; display: block; }
-.secure-input .field { padding-right: 40px; }
-.secure-input .icon-btn { position: absolute; top: 2px; right: 2px; }
-.code-input { display: flex; gap: var(--s-2); }
-.code-box { width: 100%; max-width: 44px; height: 48px; padding: 0; text-align: center; font: var(--t-stat); }
+/* The secure and code inputs are kit/arc/PasswordField and kit/arc/OtpInput (Arc, MIT). */
 
 /* swipe card */
 .swipe-wrap { position: relative; width: 100%; }
