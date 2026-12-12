@@ -63,7 +63,11 @@ impl IntoResponse for ApiError {
             | Self::Engine(
                 PipelineError::NotAnXPost(_) | PipelineError::Store(StoreError::Invalid(_)),
             )
-            | Self::Project(ProjectError::NotARepo(_) | ProjectError::NoRepo)
+            | Self::Project(
+                ProjectError::NotARepo(_)
+                | ProjectError::NoRepo
+                | ProjectError::Store(StoreError::Invalid(_)),
+            )
             | Self::Reply(ReplyError::NotAPost(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Bridge(BridgeError::OverBudget(_))
             | Self::Reply(ReplyError::Bridge(BridgeError::OverBudget(_))) => {
