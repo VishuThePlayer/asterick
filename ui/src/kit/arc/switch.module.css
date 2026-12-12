@@ -1,0 +1,21 @@
+/* Arc's Switch (MIT). The button is the hit area; the track is a fixed box and the thumb moves inside it with
+   transforms, so nothing around the switch shifts. */
+.switch { display: inline-flex; flex: none; min-height: 24px; align-items: center; gap: var(--s-3); padding: 0; border: 0; border-radius: 999px; color: var(--text); background: transparent; font: var(--t-ui); text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.switch:disabled { cursor: not-allowed; opacity: 0.5; }
+.switch[aria-busy="true"] { cursor: progress; }
+/* Off: an outlined track and a grey thumb (a ring, the shape of "off"). On: the track fills with green, the one
+   place green is filled, and the thumb takes the page colour. The two fills crossfade. */
+.track { position: relative; box-sizing: border-box; display: flex; flex: 0 0 auto; width: 32px; height: 18px; align-items: center; padding: 3px; border-radius: 999px; box-shadow: inset 0 0 0 1.5px var(--text-3); isolation: isolate; transition: box-shadow var(--dur-enter) var(--ease-out); }
+.track::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--accent); opacity: 0; transition: opacity var(--dur-enter) var(--ease-out); }
+.switch[data-state="checked"] .track { box-shadow: inset 0 0 0 1.5px transparent; }
+.switch[data-state="checked"] .track::before { opacity: 1; }
+.thumb { flex: 0 0 auto; width: 12px; height: 12px; border-radius: 999px; background: var(--text-3); will-change: transform; transition: background-color var(--dur-enter) var(--ease-out); }
+.switch[data-state="checked"] .thumb { background: var(--bg); }
+@media (hover: hover) and (pointer: fine) {
+  .switch[data-state="unchecked"]:hover:not(:disabled) .track { box-shadow: inset 0 0 0 1.5px var(--text-2); }
+  .switch[data-state="unchecked"]:hover:not(:disabled) .thumb { background: var(--text-2); }
+}
+.switch:focus-visible { outline: none; }
+.switch:focus-visible .track { outline: 2px solid var(--focus); outline-offset: 2px; }
+.label { line-height: 20px; }
+@media (prefers-reduced-motion: reduce) { .track, .track::before, .thumb { transition: none; } }

@@ -74,21 +74,7 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 .fresh-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
 .author-row { display: flex; align-items: center; gap: var(--s-4); min-height: 40px; border-top: 1px solid var(--line); }
 .author-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-3); padding: 6px 0; }
-.author-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font: var(--t-ui); }
-.author-name .link { text-decoration: none; }
-.author-name .link:hover { text-decoration: underline; text-underline-offset: 3px; }
-.author-pin { width: 12px; height: 12px; color: var(--text-3); }
-.author-facts { color: var(--text-3); font: var(--t-caption); font-variant-numeric: tabular-nums; }
-/* "Auto" stands once, above the column of switches. */
-.author-head { display: flex; justify-content: space-between; padding-bottom: var(--s-1); color: var(--text-3); font: var(--t-meta); }
-/* Pin, pause and remove wait for the pointer or the keyboard; the Auto switch is always there. */
-.author-actions .icon-btn { opacity: 0; }
-.author-row:hover .author-actions .icon-btn, .author-row:focus-within .author-actions .icon-btn { opacity: 1; }
-@media (hover: none) { .author-actions .icon-btn { opacity: 1; } }
-.author-actions { display: flex; align-items: center; gap: 2px; }
-.loop-status { display: grid; gap: var(--s-2); }
 .loop-line { display: flex; align-items: center; gap: var(--s-3); font: var(--t-ui); }
-.loop-paused { display: flex; align-items: center; gap: var(--s-3); color: var(--attention); font: var(--t-ui); }
 
 /* activity */
 
@@ -207,13 +193,6 @@ a.xp-time:hover { text-decoration: underline; }
 }
 
 /* A line of facts (Setup, Accounts): plain words with a middot between them; attention turns one amber. */
-.ap-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); color: var(--text-3); font: var(--t-caption); }
-.ap-chip { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); white-space: nowrap; text-decoration: none; border-radius: var(--r-xs); }
-.ap-bar > * + * .ap-chip::before, .ap-bar > * + .ap-chip::before { content: "·"; }
-.ap-chip strong { color: var(--text-2); font-weight: 500; font-variant-numeric: tabular-nums; }
-.ap-chip[data-tone="attention"], .ap-chip[data-tone="attention"] strong { color: var(--attention); }
-.ap-chip svg { width: 12px; height: 12px; }
-a.ap-chip:hover { color: var(--text); }
 
 /* Numbers: four figures in a row with no boxes, the chart, and the breakdown behind a fold. */
 .an { display: grid; gap: var(--s-5); }
@@ -373,7 +352,6 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .setup-rail button[aria-selected="true"] { background: var(--hover); color: var(--text); }
 .setup-panel { gap: var(--s-5); max-width: 46rem; }
 .setup-head { align-items: center; }
-.auto-flag { display: inline-flex; align-items: center; margin-left: var(--s-3); }
 .author-list { gap: 0; }
 .voice-source-title { margin: 0; font: var(--t-ui); font-weight: 600; }
 .in-use { color: var(--text); font-weight: 500; }

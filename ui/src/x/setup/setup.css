@@ -48,3 +48,62 @@
   .limit-row .ui-fld__message { text-align: left; }
   .limit-row-kinds .ui-fld__control { grid-column: 1 / -1; justify-content: flex-start; }
 }
+
+/* Parts of a section: a 14 px title with its count, one quiet sentence, then the thing. */
+.setup-part { display: grid; gap: var(--s-3); min-width: 0; }
+.setup-part-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); min-height: 32px; }
+.setup-about { max-width: 40rem; color: var(--text-2); font: var(--t-caption); }
+.setup-add { display: flex; gap: var(--s-2); flex: 0 1 22rem; min-width: 0; }
+.setup-add .field { flex: 1; min-width: 0; }
+.setup-fold > summary { padding: var(--s-1) 0; }
+.setup-fold[open] > summary { margin-bottom: var(--s-1); }
+
+/* Accounts: whether X is read at all, and what the reading brings in. Facts stand under their names, with no box. */
+.setup-reading { display: grid; gap: var(--s-4); min-width: 0; }
+.setup-reading-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-4); min-height: 32px; }
+.setup-reading-how { color: var(--text-2); font: var(--t-caption); font-variant-numeric: tabular-nums; }
+.setup-out { display: inline-flex; align-items: center; gap: var(--s-1); margin-left: auto; color: var(--text-2); font: var(--t-caption); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.setup-out:hover { color: var(--text); text-decoration-color: currentColor; }
+.setup-out svg { width: 12px; height: 12px; }
+.setup-facts { display: flex; flex-wrap: wrap; gap: var(--s-3) var(--s-5); }
+.setup-fact { display: grid; gap: 2px; border-radius: var(--r-xs); cursor: default; }
+.setup-fact-name { color: var(--text-3); font: var(--t-meta); }
+.setup-fact-value { color: var(--text-2); font: var(--t-ui); font-variant-numeric: tabular-nums; }
+.setup-fact-value b { color: var(--text); font-weight: 500; }
+.setup-fact[data-tone="attention"] .setup-fact-value, .setup-fact[data-tone="attention"] .setup-fact-value b { color: var(--attention); }
+.setup-fact-more { display: block; color: var(--attention); font: var(--t-meta); }
+
+/* A table as DataTable draws one: a 32 px heading row in metadata type, 40 px ruled rows, numbers right-aligned and
+   tabular. The switch has its own column under one heading; pin, pause and remove wait for the pointer or the keyboard. */
+.setup-table-wrap { overflow-x: auto; }
+.setup-table { width: 100%; border-collapse: collapse; font: var(--t-ui); }
+.setup-table th { height: 32px; padding: 0 var(--s-4) 0 0; border-bottom: 1px solid var(--line); text-align: left; font: var(--t-meta); font-weight: 400; color: var(--text-3); white-space: nowrap; }
+.setup-table td { height: 40px; padding: 0 var(--s-4) 0 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.setup-table .num { width: 1%; padding-left: var(--s-4); text-align: right; font-variant-numeric: tabular-nums; }
+.setup-table td.num { color: var(--text-2); font: var(--t-caption); font-variant-numeric: tabular-nums; }
+.setup-table .ctl { width: 1%; padding: 0 var(--s-2) 0 var(--s-4); text-align: right; }
+.setup-table td.ctl { line-height: 0; }
+.setup-table .act { width: 1%; padding: 0 0 0 var(--s-4); text-align: right; }
+.setup-table .act:last-child { padding-right: var(--s-1); }
+.setup-table td.grow { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); font: var(--t-caption); }
+.setup-table tbody tr { transition: background-color var(--dur-fast); }
+.setup-table tbody tr:not(.setup-group):hover { background: var(--hover); }
+.setup-table tbody tr > :first-child { padding-left: var(--s-2); }
+.setup-table thead th:first-child { padding-left: var(--s-2); }
+.setup-table .setup-group th { height: 28px; padding-top: var(--s-2); border-bottom: 1px solid var(--line); color: var(--text-3); }
+.setup-table tbody + tbody .setup-group th { height: 44px; padding-top: var(--s-5); }
+.setup-handle { color: var(--text); border-radius: var(--r-xs); }
+.setup-handle:hover { text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 3px; }
+.setup-pin { width: 12px; height: 12px; margin-left: var(--s-2); vertical-align: -1px; color: var(--text-3); }
+.setup-cell-note { margin-left: var(--s-3); color: var(--text-3); font: var(--t-caption); }
+.setup-table [data-tone="attention"] { color: var(--attention); }
+.setup-table [data-tone="danger"] { color: var(--danger); }
+.setup-row-actions { display: inline-flex; align-items: center; gap: 2px; opacity: 0; transition: opacity var(--dur-fast); }
+.setup-table tr:hover .setup-row-actions, .setup-table tr:focus-within .setup-row-actions { opacity: 1; }
+@media (hover: none) { .setup-row-actions { opacity: 1; } }
+.setup-query { color: var(--text); }
+.setup-table tr[data-paused] .setup-query { color: var(--text-3); }
+.setup-state-word { display: inline-flex; align-items: center; gap: 6px; margin-left: var(--s-3); color: var(--text-2); font: var(--t-caption); }
+/* A diamond: the shape of "paused". */
+.setup-diamond { width: 7px; height: 7px; rotate: 45deg; border-radius: 1px; background: var(--text-3); }
+.setup-more { justify-self: start; margin-left: calc(-1 * var(--s-1)); }
