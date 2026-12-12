@@ -244,13 +244,13 @@ encore = false
 # as skipped with a dry_run check. Set true on a copy to test.
 dry_run = false
 
-# Autopilot, decided by the user on 2026-12-12: it starts on, without waiting for a track record,
-# and learns from its mistakes. Each channel has its own switch in X Manager (the "Autopilot" tab)
-# and pauses itself on an X wall, a failed press, two items in a row that never turned up on X, or
-# a post you deleted from X's scheduled list. enabled = false here removes a channel altogether.
+# Autopilot: this file switches nothing on. Each channel has its own mode in X Manager (the "Autopilot"
+# tab): Off, Draft (the default to start with: it only writes drafts and sends nothing) or Auto (sends
+# on its own within the caps below, and asks first). A channel in Auto pauses itself on an X wall, a failed press, two items in a row that
+# never turned up on X, or a post you deleted from X's scheduled list. enabled = false here removes a channel altogether.
 #
-# Originals and quotes go out on their own (the user's rule, 2026-12-12: "I don't want to click to
-# post anymore"). A draft first rests hold_minutes in Suggestions, where Hold is one tap; then, if
+# In Auto, originals and quotes go out on their own (the user's rule, 2026-12-12: "I don't want to
+# click to post anymore"). A draft first rests hold_minutes in Suggestions, where Hold is one tap; then, if
 # it clears the gate, Comma presses Post at once (press = "post", chosen by the user on 2026-12-12)
 # or schedules it through X's own "Schedule post" at least an hour ahead (press = "schedule"). A
 # post that went out is looked for on the profile like a reply, and a failed press pauses the

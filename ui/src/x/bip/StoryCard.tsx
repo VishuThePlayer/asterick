@@ -247,6 +247,8 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
   const stand = standing(story, draft, auto, posting, now);
   const { latest, earlier } = rounds(story);
   const picture = pictureOf(story);
+  /** No version chosen and not rejected: the plan step is what he asked to see, so it starts open. */
+  const undecided = !latest.some((version) => version.chosen_by) && stand.label !== "Rejected by you";
   const locked = stand.label === "Posted" || stand.label === "Scheduled";
   const label = KIND[story.kind] ?? story.kind;
   const intro = modeChip(story);
@@ -469,7 +471,7 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
             </ul>
           )}
           {(story.plan || picture) && (
-            <details className="bip-thinking">
+            <details open={undecided || undefined} className="bip-thinking">
               <summary>The plan: what changed, why a stranger cares, the one number{picture ? ", the picture" : ""}</summary>
             <section className="bip-plan" aria-label="The thinking before writing">
               {story.plan && (
