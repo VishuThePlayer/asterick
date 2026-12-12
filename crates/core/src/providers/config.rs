@@ -222,7 +222,7 @@ impl Default for ProvidersConfig {
     fn default() -> Self {
         Self {
             gemini: CloudConfig {
-                key_envs: envs(&["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]),
+                key_envs: envs(&["GEMINI_API_KEY"]),
                 key_env: String::new(),
                 base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
                 timeout_seconds: 60,
@@ -417,10 +417,7 @@ mod tests {
         assert_eq!(old.envs(), ["OLD_KEY"]);
         let list: CloudConfig = serde_json::from_value(json!({ "key_envs": ["A", "B"] })).unwrap();
         assert_eq!(list.envs(), ["A", "B"]);
-        assert_eq!(
-            ProvidersConfig::default().gemini.envs(),
-            ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]
-        );
+        assert_eq!(ProvidersConfig::default().gemini.envs(), ["GEMINI_API_KEY"]);
     }
 
     fn routing(toml_like: &[(Purpose, &[&str])]) -> RoutingConfig {

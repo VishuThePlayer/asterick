@@ -33,7 +33,7 @@ thinking = false
 parallel = 3
 
 [providers.gemini]
-key_envs = ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]
+key_envs = ["GEMINI_API_KEY"]
 base_url = "https://generativelanguage.googleapis.com/v1beta"
 timeout_seconds = 60
 # What Asterick holds itself to per model: requests a minute, tokens a minute, requests a day
