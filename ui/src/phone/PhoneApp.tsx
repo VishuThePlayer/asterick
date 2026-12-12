@@ -10,25 +10,40 @@ import "../jobs/jobs.css";
 import { QueuePage } from "../jobs/QueuePage";
 import { RunsPage } from "../jobs/RunsPage";
 import { useReviewCount } from "../x/hooks";
-import { Suggestions } from "../x/Suggestions";
+import { PilotHeader } from "../x/PilotHeader";
+import { useSeenInXManager } from "../x/pilot";
+import { Today } from "../x/Today";
 import { useCheckOnFocus } from "../x/useCheckOnFocus";
 import { usePostedToast } from "../x/usePostedToast";
 import { useReplyPostedToast } from "../x/useReplyPostedToast";
 import "../x/x.css";
 import "./phone.css";
 
-/** What a paired phone gets: X Suggestions, job approvals and the runs, on the pages the laptop has. */
+/** What a paired phone gets: X Manager's Today, job approvals and the runs, on the pages the laptop has. */
 export function PhoneApp() {
   return (
     <Routes>
       <Route element={<PhoneShell />}>
-        <Route index element={<Suggestions />} />
+        <Route index element={<PhoneToday />} />
         <Route path="fresh" element={<Navigate to="/" replace />} />
         <Route path="approvals" element={<QueuePage />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
+  );
+}
+
+/** Today with the state pill and Stop everything above it, since the phone has no workspace header. */
+function PhoneToday() {
+  useSeenInXManager();
+  return (
+    <>
+      <div className="phone-pilot">
+        <PilotHeader />
+      </div>
+      <Today />
+    </>
   );
 }
 
@@ -42,7 +57,7 @@ function PhoneShell() {
   const live = (useRuns().data ?? []).filter(isLive).length;
 
   const tabs = [
-    { to: "/", label: "Suggestions", icon: Inbox, count: waiting, end: true },
+    { to: "/", label: "Today", icon: Inbox, count: waiting, end: true },
     { to: "/approvals", label: "Approvals", icon: CheckCheck, count: approvals, end: false },
     { to: "/runs", label: "Runs", icon: Play, count: live, end: false },
   ];
