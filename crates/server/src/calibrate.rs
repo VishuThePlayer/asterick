@@ -91,15 +91,22 @@ struct Options {
     judge: Option<String>,
     /// Run one learning pass first and print what it did.
     learn: bool,
+    /// Afterwards, have the reviewer choose among the drafts that wait, and print each one's
+    /// standing. Nothing is scheduled.
+    pick: bool,
 }
 
 fn options(args: &[OsString]) -> anyhow::Result<Options> {
-    let (mut config, mut db, mut judge, mut learn) =
-        (PathBuf::from("asterick.toml"), None, None, false);
+    let (mut config, mut db, mut judge) = (PathBuf::from("asterick.toml"), None, None);
+    let (mut learn, mut pick) = (false, false);
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         if flag == "--learn" {
             learn = true;
+            continue;
+        }
+        if flag == "--pick" {
+            pick = true;
             continue;
         }
         let value = args.next().context("each option needs a value")?;
@@ -118,6 +125,7 @@ fn options(args: &[OsString]) -> anyhow::Result<Options> {
         db,
         judge,
         learn,
+        pick,
     })
 }
 
@@ -155,9 +163,10 @@ fn connect(config: &Config, db: &Path) -> anyhow::Result<(Store, Arc<Router>)> {
     Ok((store, router))
 }
 
-/// `asterick calibrate --db <copy of the database> [--judge <route step>] [--learn]`: measures
-/// his posts, optionally runs one learning pass, then measures the reviewer once and prints the
-/// numbers. Like the benchmark, it never touches the live database.
+/// `asterick calibrate --db <copy of the database> [--judge <route step>] [--learn] [--pick]`:
+/// measures his posts, optionally runs one learning pass, then measures the reviewer once and
+/// prints the numbers; with `--pick` it also has the reviewer choose among the waiting drafts.
+/// Like the benchmark, it never touches the live database.
 pub async fn cli(args: &[OsString]) -> anyhow::Result<()> {
     let options = options(args)?;
     let config = Config::load(&options.config)?;
@@ -194,5 +203,25 @@ pub async fn cli(args: &[OsString]) -> anyhow::Result<()> {
     };
     println!("\n{}", run.summary);
     println!("{}", serde_json::to_string_pretty(&run.detail)?);
+
+    if options.pick {
+        let waiting = store.autopilot_post_candidates().await?;
+        let chosen = reviewer::pick(&*router, &store, &waiting).await?;
+        println!("\n{} drafts wait", waiting.len());
+        for draft in store.autopilot_post_candidates().await? {
+            if let Some(standing) = &draft.reviewer {
+                println!(
+                    "- {:.2} {}",
+                    standing.score,
+                    draft.text.replace('\n', " / ")
+                );
+                println!("  {}", standing.lines.join(", "));
+            }
+        }
+        match chosen {
+            Some((draft, why)) => println!("the reviewer would send draft {draft}: {why}"),
+            None => println!("the reviewer would send none of them"),
+        }
+    }
     Ok(())
 }

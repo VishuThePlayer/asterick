@@ -1,5 +1,7 @@
 # Learner v2: learn from his own posts, and earn autopilot
 
+**Replaced in part by `learner-v3.md` (2026-12-12):** the voice A/B and the frozen eval set (section 4), the batch review (2.4), the candidate state of profiles and house rules, the reviewer check and the autopilot gate (5.1, 5.3) are gone or rebuilt there. Sections 3 and 2.6 are still open.
+
 Design only, written 2026-12-12. Nothing in the source was changed. It builds on `archive/finding-own-posts-win.md` (the data), `archive/todo-autopilot.md` (scheduling and reply guardrails), `archive/todo-providers.md` and `platform.md` section 2.2 (the router and `Purpose`), `trend-engine.md` (reply-first, the read budget) and `harness-core.md` section 5 (skill drafts and approval).
 
 ## Contents

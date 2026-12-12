@@ -41,13 +41,15 @@ pub const BAR: f64 = 0.70;
 /// Fewer comparisons than this prove nothing either way.
 pub const MIN_PAIRS: usize = 24;
 /// Known texts of each tier used in a measurement, the newest first.
-const MEASURED_PER_TIER: usize = 10;
+const MEASURED_PER_TIER: usize = 12;
 /// Known texts each measured text is compared with.
-const OPPONENTS: usize = 4;
+const OPPONENTS: usize = 6;
 /// Known drafts a new draft is compared with: this many he took and as many he turned down.
-const FACED_PER_TIER: usize = 2;
-/// The share of them a draft must beat to go out: both he turned down and one he took.
+const FACED_PER_TIER: usize = 3;
+/// The share of them a draft must beat to go out,
 pub const PASS: f64 = 0.75;
+/// over at least this many steady answers: two wins out of two prove little.
+const MIN_DUELS: usize = 4;
 /// Pairs of known texts mixed into each call that judges drafts. When the reviewer gets fewer
 /// than [`CHECKS_RIGHT`] of them right, that call's answers are not counted.
 const CHECKS: usize = 3;
@@ -621,7 +623,7 @@ fn standing(duels: &[(&Known, bool)]) -> Standing {
 }
 
 /// Which of `drafts` he would post, with the reason in one line; `None` when none of them beats
-/// enough of the known drafts ([`PASS`]). Each draft keeps the standing it is given, so a draft
+/// enough of the known drafts ([`PASS`], over [`MIN_DUELS`] steady answers or more). Each draft keeps the standing it is given, so a draft
 /// is judged once. The model is called inline, under the `judge` route.
 pub async fn pick(
     model: &dyn ModelClient,
@@ -640,7 +642,7 @@ pub async fn pick(
         })
         .max_by(|left, right| left.1.score.total_cmp(&right.1.score));
     Ok(best
-        .filter(|(_, standing)| standing.score >= PASS)
+        .filter(|(_, standing)| standing.score >= PASS && standing.of >= MIN_DUELS)
         .map(|(id, standing)| (id, why(&standing))))
 }
 
@@ -727,8 +729,8 @@ mod tests {
     fn no_text_is_twice_in_a_call_or_shown_with_its_outcome_in_its_own_call() {
         let texts = texts();
         let pairs = known_pairs(&texts);
-        // Six drafts he took, each beside four he turned down.
-        assert_eq!(pairs.len(), 24);
+        // Six drafts he took, each beside all six he turned down.
+        assert_eq!(pairs.len(), 36);
         assert!(
             pairs
                 .iter()
@@ -753,7 +755,7 @@ mod tests {
                 .collect();
             assert!(ids.iter().all(|id| !shown.contains(id)));
         }
-        assert_eq!(calls.iter().map(Vec::len).sum::<usize>(), 24);
+        assert_eq!(calls.iter().map(Vec::len).sum::<usize>(), 36);
     }
 
     #[tokio::test]

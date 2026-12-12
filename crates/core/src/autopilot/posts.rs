@@ -616,8 +616,8 @@ mod pass_tests {
                 DraftId(1),
                 crate::store::Standing {
                     score: standing,
-                    beat: 0,
-                    of: 12,
+                    beat: 3,
+                    of: 4,
                     lines: vec!["beat 3 of 3 drafts you turned down".into()],
                     judged_at: Utc::now(),
                 },

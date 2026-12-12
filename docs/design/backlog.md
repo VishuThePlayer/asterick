@@ -11,7 +11,9 @@ The open to-dos in one place. Built and obsolete designs are in `archive/`. Item
 - **Many keys per provider:** each cloud provider takes `key_envs` (a list). The least recently used key goes first; limits and the usage ledger are per key (`provider_calls.key_env`), so quotas add up. Keys live only in user environment variables, never in files.
 - **Job data to cloud:** `job_data_to_cloud = true` (chosen 2026-12-12). It matters only if the job engine ever sends traffic through Asterick, which it does not today.
 - **Knowledge base: parked** at the user's request (below).
-- **Autopilot starts on** with no track record; guardrails and auto-pause stay (`archive/todo-autopilot.md`, `learner-v2.md` section 5).
+- **Autopilot starts on** with no track record; guardrails and auto-pause stay (`archive/todo-autopilot.md`).
+- **Posts need no click.** The posts gate is pass/fail checks plus the second reader, one post a day, until the reviewer clears its bar (70% on pairs it was not shown the answer to); then the reviewer chooses and two a day go out (`learner-v3.md` section 6).
+- **What he taught the writer goes to the cloud** with `learning_to_cloud`: the rules, lessons and example drafts, never the profile. Before this the cloud writers saw none of it.
 
 ## Still open, by theme
 
@@ -41,7 +43,7 @@ Fable dropped the scanner's 1,000-view floor and the X API search for reply targ
 ### The viral playbook and Fable's X Manager advice
 Kept as their own files because they hold the reasoning and numbers:
 - `todo-viral-playbook.md`: ranking weights, nine changes in order of value, and the tension that AI-written posts sound alike (his median 68 views against Asterick's 4).
-- `x-manager-advice-fable.md`: what X's code actually says, ranked changes (reply targets by velocity and earliness, faster reads, originals as "research plus a draft he rewrites", a "what is happening now" card, building mutuals, first-hour follow-up, format library last), reply tiers, and the learner changes (stop the voice A/B, replace the reviewer rubric with a pairwise check).
+- `x-manager-advice-fable.md`: what X's code actually says, ranked changes (reply targets by velocity and earliness, faster reads, originals as "research plus a draft he rewrites", a "what is happening now" card, building mutuals, first-hour follow-up, format library last) and reply tiers. Its learner changes (stop the voice A/B, a pairwise reviewer) are built: `learner-v3.md`.
 
 ### Knowledge base (parked)
 Idea (2026-12-12), parked for later at the user's request. Not started.
