@@ -178,24 +178,20 @@ export function useStopEverything() {
 const SEEN_EVERY = 10 * 60_000;
 
 /**
- * Tells the server he is here: when X Manager opens, then about every ten minutes while it is open and on screen,
- * and again when he comes back to it. Eighteen hours without it drop Auto to Draft, so a tab left hidden must not
- * count as him. An older server has no such route; that is fine.
+ * Tells the server he is here, on real input only (a pointer press, a key or a scroll) while X Manager is open,
+ * and at most once every ten minutes. A tab left on screen while he is away sends nothing. Eighteen hours without
+ * it drop Auto to Draft. An older server has no such route; that is fine.
  */
 export function useSeenInXManager() {
   useEffect(() => {
     let last = 0;
     const tell = () => {
-      if (document.visibilityState !== "visible" || Date.now() - last < SEEN_EVERY - 5_000) return;
+      if (document.visibilityState !== "visible" || Date.now() - last < SEEN_EVERY) return;
       last = Date.now();
       void api.autopilotSeen().catch(() => undefined);
     };
-    tell();
-    const timer = window.setInterval(tell, SEEN_EVERY);
-    document.addEventListener("visibilitychange", tell);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tell);
-    };
+    const events = ["pointerdown", "keydown", "scroll"] as const;
+    events.forEach((name) => window.addEventListener(name, tell, { passive: true, capture: true }));
+    return () => events.forEach((name) => window.removeEventListener(name, tell, { capture: true }));
   }, []);
 }
