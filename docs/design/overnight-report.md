@@ -22,3 +22,9 @@ Work in progress. This file is the log of decisions as they are made.
 - Ideas only: libraries.dev, bencho.dev, boardui.com, beui.dev, uiarc.dev and evilcharts.com, because they need Tailwind or shadcn, or their license is unclear.
 - Skip: horizonx.so (paid only) and kobra.systems (free tier is for personal use and it needs Tailwind).
 - Accounts created: none. No site needed one.
+
+## One Gemini key (owner's request during the run)
+- Asterick: `[providers.gemini] key_envs = ["GEMINI_API_KEY"]` and the matching code default (commit 932fe57, on the feature branch).
+- Relay: the fallback reads only `GEMINI_API_KEY` (relay commit b2d9b02, on Relay's master: Relay has no remote and no branch flow, and this is outside the review).
+- Deleted `GEMINI_API_KEY_2` and `GEMINI_API_KEY_3` from the Windows user environment. `GEMINI_API_KEY` stays.
+- Effect: the Gemini free-tier daily budget is now one key's worth, so expect more falls to the next model in each route. Already-running processes keep the old variables until they restart.
