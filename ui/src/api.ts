@@ -396,13 +396,8 @@ export type ReviewerRun = {
   accuracy: number | null;
   bar: number;
   trusted: boolean;
-  /** The score a draft needs to go out. */
-  pass_score: number;
-  detail: {
-    sets?: { name: string; pairs: number; correct: number }[];
-    pass?: { score: number; took_passing: number; took: number; refused_passing: number; refused: number };
-    items?: { id: string; tier: "took" | "refused" | "top" | "low"; score: number }[];
-  };
+  /** The numbers per kind of comparison. */
+  detail: { sets?: { name: string; pairs: number; correct: number }[] };
 };
 export type Reviewer = {
   /** Whether it may choose which draft goes out. */

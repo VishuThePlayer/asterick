@@ -30,6 +30,8 @@ const FLOP_EXEMPLARS: usize = 2;
 const ANSWERED_CHARS: usize = 200;
 /// Under a post smaller than this, a share of its views says nothing.
 const MIN_PARENT_VIEWS: i64 = 1_000;
+/// A percentile over fewer of his posts than this would rank by accident.
+const MIN_POPULATION: usize = 5;
 /// A post Asterick wrote that stands this low among his own is one to avoid repeating.
 pub const FLOP_PCT: f64 = 25.0;
 
@@ -152,7 +154,8 @@ pub struct PostOutcome {
     pub parent_views: Option<i64>,
     /// Its views for every 1,000 views of the post it answered.
     pub reach: Option<f64>,
-    /// Where its views stand among his own posts of the kind, 0 to 100; none before it is a day old.
+    /// Where its views stand among his own (replies among his replies, posts and quotes among his
+    /// posts and quotes), 0 to 100; none before it is a day old.
     pub pct: Option<f64>,
     /// The same for reach.
     pub reach_pct: Option<f64>,
@@ -521,6 +524,14 @@ fn own_rows(conn: &Connection, handle: &OwnHandle) -> rusqlite::Result<Vec<Row>>
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A draft or suggestion he pasted into X himself left no link behind, but its words did.
+    let written = asterick_texts(conn)?;
+    for row in rows.iter_mut().filter(|row| row.writer == "him") {
+        let mine = tokens(&row.text);
+        if written.iter().any(|theirs| same_words(&mine, theirs)) {
+            row.writer = "asterick";
+        }
+    }
     let mut parent_views =
         conn.prepare_cached("SELECT MAX(views) FROM metric_snapshots WHERE post_id = ?1")?;
     for row in &mut rows {
@@ -529,6 +540,25 @@ fn own_rows(conn: &Connection, handle: &OwnHandle) -> rusqlite::Result<Vec<Row>>
         }
     }
     Ok(rows)
+}
+
+/// The words of everything Asterick wrote for him: drafts, reply options and what it sent.
+fn asterick_texts(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT text FROM drafts UNION SELECT text FROM reply_suggestions
+         UNION SELECT text FROM post_attempts UNION SELECT text FROM autopilot_log",
+    )?;
+    let texts = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(texts.iter().map(|text| tokens(text)).collect())
+}
+
+/// Whether two texts are the same but for a word or two: nearly every word shared, and nearly
+/// the same length. A two-word post is never matched this way.
+fn same_words(left: &[String], right: &[String]) -> bool {
+    let (short, long) = (left.len().min(right.len()), left.len().max(right.len()));
+    short >= 4 && short * 5 >= long * 4 && voice::overlap(left, right) >= 0.9
 }
 
 /// The highest reading of `post` taken by `age` after it went out.
@@ -564,9 +594,12 @@ fn write_outcomes(
         |row| row.get(0),
     )?;
     for row in rows {
+        // A reply is read under someone else's post; a post or a quote on his own timeline. With
+        // four quotes to his name, quotes are ranked together with his posts.
         let peers = || {
-            rows.iter()
-                .filter(|other| other.kind == row.kind && other.in_population(now))
+            rows.iter().filter(|other| {
+                (other.kind == "reply") == (row.kind == "reply") && other.in_population(now)
+            })
         };
         let views: Vec<i64> = peers()
             .filter_map(|other| other.settled_views(now))
@@ -592,7 +625,9 @@ fn write_outcomes(
                 row.id,
                 row.kind,
                 settled_views,
-                settled_views.map(|mine| voice::percentile(mine, &views)),
+                settled_views
+                    .filter(|_| views.len() >= MIN_POPULATION)
+                    .map(|mine| voice::percentile(mine, &views)),
                 serde_json::to_string(&features).unwrap_or_else(|_| "{}".to_owned()),
                 voice::topic_of(&row.text),
                 now,
@@ -602,7 +637,9 @@ fn write_outcomes(
                 aged(DAY_AGE)?,
                 row.parent_views,
                 reach,
-                reach.map(|mine| voice::percentile(mine, &reaches)),
+                reach
+                    .filter(|_| reaches.len() >= MIN_POPULATION)
+                    .map(|mine| voice::percentile(mine, &reaches)),
             ],
         )?;
     }

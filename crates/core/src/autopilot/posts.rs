@@ -606,7 +606,6 @@ mod pass_tests {
                 correct: 31,
                 bar: 0.7,
                 trusted: true,
-                pass_score: 0.6,
                 detail: json!({}),
                 summary: "Reviewer right on 31 of 40".into(),
             })

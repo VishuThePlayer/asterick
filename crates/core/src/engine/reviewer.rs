@@ -1,13 +1,16 @@
 //! The reviewer: decides which draft is good enough to go out with nobody looking. It never gives
-//! a draft a mark of its own. One call compares the draft, pair by pair, with texts whose outcome
-//! is known (drafts he took, drafts he turned down, posts that stand high or low among his own),
-//! and the draft's score is the share of them it beat.
+//! a draft a mark of its own. It is asked one kind of question only: of these two texts, which is
+//! the better post for this account. The texts it learns his taste from, and the ones a draft is
+//! compared with, are texts whose outcome is known: drafts he took, drafts he turned down, and
+//! posts that stand high or low among his own.
 //!
-//! It is measured before it is trusted: every known text is held out in turn and compared the
-//! same way, and the reviewer is right when it prefers the text known to be better. Only a recent
-//! measurement above [`BAR`] lets [`pick`] choose what goes out.
+//! It is measured before it is trusted. Pairs of known texts, one known to be better, are judged
+//! in the same batches a draft is judged in, with the outcome of both hidden; the reviewer is
+//! right when it prefers the better one. Only a recent measurement above [`BAR`] lets [`pick`]
+//! choose what goes out.
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use chrono::Utc;
 use serde::Deserialize;
@@ -15,32 +18,42 @@ use serde_json::json;
 
 use super::guidance::Guidance;
 use super::write::{WriteError, complete_json};
-use crate::model::{CompleteError, Labelled, Lane, Message, ModelClient, Purpose};
+use crate::model::{CompleteError, Labelled, Lane, Message, ModelClient, ModelError, Purpose};
 use crate::store::{
-    DraftId, Known, NewReviewerRun, PostCandidate, Standing, Store, StoreError, Tier,
+    DraftId, Known, NewReviewerRun, PostCandidate, Standing, Store, StoreError, Tier, about_draft,
 };
 
 const PROMPT: &str = include_str!("../../prompts/reviewer_pairs.md");
-const TOKENS: u32 = 500;
+const TOKENS: u32 = 900;
 /// Known texts of each tier the reviewer reads with their outcome, to learn his taste.
-const EXAMPLES_PER_TIER: usize = 2;
-/// Known texts of each tier the draft is compared with, their outcome hidden.
-const OPPONENTS_PER_TIER: usize = 3;
-/// A known text or a post answered is cut to this many characters.
+const EXAMPLES_PER_TIER: usize = 5;
+/// Pairs in one call. No text is in two pairs of a call: a text that keeps coming back is
+/// judged as "the one under test" and loses for it.
+const BATCH: usize = 6;
+/// A text is cut to this many characters, and what it reacts to to this many.
 const TEXT_CHARS: usize = 300;
 const UNDER_CHARS: usize = 160;
 /// The reviewer must prefer the text known to be better this often to be trusted.
 pub const BAR: f64 = 0.70;
 /// Fewer comparisons than this prove nothing either way.
 pub const MIN_PAIRS: usize = 24;
-/// Known texts of each tier held out in a measurement, the newest first: each costs a call.
-const MEASURED_PER_TIER: usize = 8;
-/// The score a draft needs while too few drafts are decided to set it from his decisions.
-const DEFAULT_PASS: f64 = 0.6;
-/// The pass mark is set from his decisions, but never outside these.
-const PASS_RANGE: (f64, f64) = (0.4, 0.8);
-/// Drafts given a standing in one pick: each costs a call.
+/// Known texts of each tier used in a measurement, the newest first.
+const MEASURED_PER_TIER: usize = 10;
+/// Known texts each measured text is compared with.
+const OPPONENTS: usize = 4;
+/// Known drafts a new draft is compared with: this many he took and as many he turned down.
+const FACED_PER_TIER: usize = 2;
+/// The share of them a draft must beat to go out: both he turned down and one he took.
+pub const PASS: f64 = 0.75;
+/// Pairs of known texts mixed into each call that judges drafts. When the reviewer gets fewer
+/// than [`CHECKS_RIGHT`] of them right, that call's answers are not counted.
+const CHECKS: usize = 3;
+const CHECKS_RIGHT: usize = 2;
+/// Drafts given a standing in one pick: each costs a share of four calls.
 const JUDGED_PER_PICK: usize = 3;
+/// A measurement waits this long, this many times, for a judge that is at its own limit.
+const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE_TRIES: u32 = 9;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReviewerError {
@@ -52,18 +65,23 @@ pub enum ReviewerError {
     NoPicks,
 }
 
-/// A text to be judged: a draft, or a known text held out for a measurement.
-struct Entrant<'a> {
-    /// Never used as an example or an opponent for itself.
+/// A text as the reviewer is shown it.
+#[derive(Debug, Clone, Copy)]
+struct Side<'a> {
     id: &'a str,
     text: &'a str,
+    /// What it is about or what it answers.
     under: Option<&'a str>,
 }
 
-/// One comparison's result: the opponent, and whether the entrant was preferred.
-struct Duel<'a> {
-    opponent: &'a Known,
-    won: bool,
+impl<'a> From<&'a Known> for Side<'a> {
+    fn from(known: &'a Known) -> Self {
+        Self {
+            id: &known.id,
+            text: &known.text,
+            under: known.under.as_deref(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -78,110 +96,218 @@ struct Pick {
     better: String,
 }
 
-/// The known texts split in two: the ones shown with their outcome, and the ones compared
-/// against. Both take the newest of each tier in turn, so each spans what is recent.
-fn bench<'a>(known: &'a [Known], held_out: &str) -> (Vec<&'a Known>, Vec<&'a Known>) {
-    let (mut examples, mut opponents) = (Vec::new(), Vec::new());
-    for tier in Tier::ALL {
-        let of_tier = known
-            .iter()
-            .filter(|text| text.tier == tier && text.id != held_out);
-        let (mut shown, mut faced) = (0, 0);
-        for (index, text) in of_tier.enumerate() {
-            if index % 2 == 0 && faced < OPPONENTS_PER_TIER {
-                opponents.push(text);
-                faced += 1;
-            } else if shown < EXAMPLES_PER_TIER {
-                examples.push(text);
-                shown += 1;
-            }
-        }
-    }
-    (examples, opponents)
-}
-
 fn clip(text: &str, chars: usize) -> String {
     text.replace('\n', " / ").chars().take(chars).collect()
 }
 
-fn shown(text: &str, under: Option<&str>) -> String {
-    let under = under
+fn shown(text: &Side<'_>) -> String {
+    let under = text
+        .under
         .map(|under| format!("[{}] ", clip(under, UNDER_CHARS)))
         .unwrap_or_default();
-    format!("{under}{}", clip(text, TEXT_CHARS))
+    format!("{under}{}", clip(text.text, TEXT_CHARS))
 }
 
-/// Whether the entrant is shown as A in its pair with `opponent`: fixed for the two texts, and
-/// A as often as B over many pairs, so a lean toward one position cancels out.
-fn entrant_first(entrant: &str, opponent: &str) -> bool {
-    let hash = super::voice::hash(&[entrant, "|", opponent].concat());
+/// Whether the first text of a pair is shown as A: fixed for the two texts, and A as often as B
+/// over many pairs, so a lean toward one position cancels out.
+fn first_is_a(first: &str, second: &str) -> bool {
+    let hash = super::voice::hash(&[first, "|", second].concat());
     hash.bytes().last().is_some_and(|byte| byte % 2 == 0)
 }
 
-fn render(examples: &[&Known], entrant: &Entrant<'_>, opponents: &[&Known]) -> String {
-    let mut input = String::from("WHAT IS KNOWN\n");
-    for known in examples {
+/// The known texts the reviewer reads with their outcome: the newest of each tier that are not
+/// in a pair of this call.
+fn examples<'a>(known: &'a [Known], pairs: &[(Side<'_>, Side<'_>)]) -> Vec<&'a Known> {
+    let in_a_pair = |id: &str| pairs.iter().any(|(a, b)| a.id == id || b.id == id);
+    Tier::ALL
+        .into_iter()
+        .flat_map(|tier| {
+            known
+                .iter()
+                .filter(move |text| text.tier == tier)
+                .filter(|text| !in_a_pair(&text.id))
+                .take(EXAMPLES_PER_TIER)
+        })
+        .collect()
+}
+
+/// His record with each draft format, counted over the known drafts that are not in a pair of
+/// this call: "contrast: he took 0 of 7".
+fn format_record(known: &[Known], pairs: &[(Side<'_>, Side<'_>)]) -> String {
+    let in_a_pair = |id: &str| pairs.iter().any(|(a, b)| a.id == id || b.id == id);
+    let decided: Vec<(&str, bool)> = known
+        .iter()
+        .filter(|text| !in_a_pair(&text.id))
+        .filter_map(|text| Some((text.format.as_deref()?, text.tier == Tier::Took)))
+        .collect();
+    let mut formats: Vec<&str> = decided.iter().map(|(format, _)| *format).collect();
+    formats.sort_unstable();
+    formats.dedup();
+    let mut record = String::new();
+    for format in formats {
+        let of_format = || decided.iter().filter(|(other, _)| *other == format);
         let _ = writeln!(
-            input,
-            "- ({}) {}",
-            known.note,
-            shown(&known.text, known.under.as_deref())
+            record,
+            "- {format}: he took {} of {}",
+            of_format().filter(|(_, took)| *took).count(),
+            of_format().count()
         );
     }
+    record
+}
+
+fn render(
+    known: &[Known],
+    examples: &[&Known],
+    pairs: &[(Side<'_>, Side<'_>)],
+    replies: bool,
+) -> String {
+    let mut input = String::from("WHAT IS KNOWN\n");
+    for tier in Tier::ALL {
+        let of_tier: Vec<&&Known> = examples.iter().filter(|text| text.tier == tier).collect();
+        if of_tier.is_empty() {
+            continue;
+        }
+        let _ = writeln!(input, "{}:", capitalised(tier.words(replies)));
+        for known in of_tier {
+            let _ = writeln!(input, "- ({}) {}", known.note, shown(&Side::from(*known)));
+        }
+    }
+    let record = format_record(known, pairs);
+    if !record.is_empty() {
+        let _ = write!(input, "His record with each draft format:\n{record}");
+    }
     input.push_str("\nPAIRS\n");
-    for (index, opponent) in opponents.iter().enumerate() {
-        let mine = shown(entrant.text, entrant.under);
-        let theirs = shown(&opponent.text, opponent.under.as_deref());
-        let (a, b) = if entrant_first(entrant.id, &opponent.id) {
-            (mine, theirs)
+    for (index, (first, second)) in pairs.iter().enumerate() {
+        let (a, b) = if first_is_a(first.id, second.id) {
+            (first, second)
         } else {
-            (theirs, mine)
+            (second, first)
         };
-        let _ = writeln!(input, "PAIR {}\nA: {a}\nB: {b}\n", index + 1);
+        let _ = writeln!(
+            input,
+            "PAIR {}\nA: {}\nB: {}\n",
+            index + 1,
+            shown(a),
+            shown(b)
+        );
     }
     input
 }
 
-/// Compares `entrant` with the known texts in one call. A pair the model did not answer is left
-/// out; no answer at all is an error.
-async fn compare<'a>(
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// Judges the pairs in one call. `Some(true)` where the first text of a pair was preferred; a
+/// pair the model did not answer is `None`. No answer at all is an error.
+async fn judge(
     model: &dyn ModelClient,
     voice: &str,
-    known: &'a [Known],
-    entrant: &Entrant<'_>,
-) -> Result<Vec<Duel<'a>>, ReviewerError> {
-    let (examples, opponents) = bench(known, entrant.id);
-    if opponents.is_empty() {
-        return Ok(Vec::new());
-    }
+    known: &[Known],
+    pairs: &[(Side<'_>, Side<'_>)],
+    replies: bool,
+) -> Result<Vec<Option<bool>>, ReviewerError> {
     let messages = [
         Message::System {
             content: PROMPT.replace("{{VOICE}}", voice),
         },
         Message::User {
-            content: render(&examples, entrant, &opponents),
+            content: render(known, &examples(known, pairs), pairs, replies),
         },
     ];
     let reply: Reply = complete_json(model, &messages, TOKENS).await?;
-    let mut duels = Vec::new();
-    for (index, opponent) in opponents.into_iter().enumerate() {
-        let Some(pick) = reply.picks.iter().find(|pick| pick.pair == index + 1) else {
-            continue;
-        };
-        let first = match pick.better.trim() {
-            "A" | "a" => true,
-            "B" | "b" => false,
-            _ => continue,
-        };
-        duels.push(Duel {
-            opponent,
-            won: first == entrant_first(entrant.id, &opponent.id),
-        });
-    }
-    if duels.is_empty() {
+    let answers: Vec<Option<bool>> = pairs
+        .iter()
+        .enumerate()
+        .map(|(index, (first, second))| {
+            let pick = reply.picks.iter().find(|pick| pick.pair == index + 1)?;
+            let chose_a = match pick.better.trim() {
+                "A" | "a" => true,
+                "B" | "b" => false,
+                _ => return None,
+            };
+            Some(chose_a == first_is_a(first.id, second.id))
+        })
+        .collect();
+    if answers.iter().all(Option::is_none) {
         return Err(ReviewerError::NoPicks);
     }
-    Ok(duels)
+    Ok(answers)
+}
+
+/// The same, waiting for a judge that is at its own limit. For a measurement, which is in no
+/// hurry; a draft about to go out does not wait.
+async fn judge_patiently(
+    model: &dyn ModelClient,
+    voice: &str,
+    known: &[Known],
+    pairs: &[(Side<'_>, Side<'_>)],
+    replies: bool,
+) -> Result<Vec<Option<bool>>, ReviewerError> {
+    let mut tries = 0;
+    loop {
+        match judge(model, voice, known, pairs, replies).await {
+            // The judge cannot take a request this minute: its own limit, or no key is ready.
+            Err(ReviewerError::Write(WriteError::Model(CompleteError::Model(
+                ModelError::Unavailable(_),
+            )))) if tries < PATIENCE_TRIES => {
+                tries += 1;
+                tokio::time::sleep(PATIENCE).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Pairs of known texts with the better one first: each of the newest texts of a good tier
+/// beside a few of the tier known to be worse.
+fn known_pairs(known: &[Known]) -> Vec<(&Known, &Known)> {
+    let mut pairs = Vec::new();
+    for tier in [Tier::Took, Tier::Top] {
+        let of = |tier: Tier| -> Vec<&Known> {
+            known
+                .iter()
+                .filter(|text| text.tier == tier)
+                .take(MEASURED_PER_TIER)
+                .collect()
+        };
+        let (good, bad) = (of(tier), of(tier.opposite()));
+        if bad.is_empty() {
+            continue;
+        }
+        // Spread over the worse texts, so no one of them decides the number.
+        let faced = OPPONENTS.min(bad.len());
+        let stride = bad.len() / faced;
+        for (index, better) in good.iter().enumerate() {
+            for step in 0..faced {
+                pairs.push((*better, bad[(index + step * stride) % bad.len()]));
+            }
+        }
+    }
+    pairs
+}
+
+/// Sorts pairs into calls of at most [`BATCH`] where no text appears twice.
+fn batches<'a>(pairs: Vec<(Side<'a>, Side<'a>)>) -> Vec<Vec<(Side<'a>, Side<'a>)>> {
+    let mut batches: Vec<Vec<(Side<'a>, Side<'a>)>> = Vec::new();
+    for pair in pairs {
+        let ids = [pair.0.id, pair.1.id];
+        let fits = |batch: &Vec<(Side<'a>, Side<'a>)>| {
+            batch.len() < BATCH
+                && !batch
+                    .iter()
+                    .any(|(a, b)| ids.contains(&a.id) || ids.contains(&b.id))
+        };
+        match batches.iter_mut().find(|batch| fits(batch)) {
+            Some(batch) => batch.push(pair),
+            None => batches.push(vec![pair]),
+        }
+    }
+    batches
 }
 
 fn share(part: usize, whole: usize) -> f64 {
@@ -191,35 +317,6 @@ fn share(part: usize, whole: usize) -> f64 {
     #[allow(clippy::cast_precision_loss, reason = "a few dozen comparisons")]
     {
         part as f64 / whole as f64
-    }
-}
-
-/// The duels as a standing: the share won, and the same per tier in words.
-fn standing(duels: &[Duel<'_>], replies: bool) -> Standing {
-    let beat = duels.iter().filter(|duel| duel.won).count();
-    let lines = Tier::ALL
-        .into_iter()
-        .filter_map(|tier| {
-            let faced: Vec<&Duel<'_>> = duels
-                .iter()
-                .filter(|duel| duel.opponent.tier == tier)
-                .collect();
-            (!faced.is_empty()).then(|| {
-                format!(
-                    "beat {} of {} {}",
-                    faced.iter().filter(|duel| duel.won).count(),
-                    faced.len(),
-                    tier.words(replies)
-                )
-            })
-        })
-        .collect();
-    Standing {
-        score: share(beat, duels.len()),
-        beat,
-        of: duels.len(),
-        lines,
-        judged_at: Utc::now(),
     }
 }
 
@@ -234,73 +331,6 @@ fn judge_model(model: &dyn ModelClient) -> Labelled<'_> {
     Labelled::new(model, Lane::Background, "Reviewer").task(Purpose::Judge)
 }
 
-/// Which of `drafts` he would post, with the reason in one line; `None` when none of them clears
-/// the pass mark. Each draft keeps the standing it is given, so a draft is judged once. The model
-/// is called inline, under the `judge` route.
-pub async fn pick(
-    model: &dyn ModelClient,
-    store: &Store,
-    drafts: &[PostCandidate],
-) -> Result<Option<(DraftId, String)>, ReviewerError> {
-    let pass = store
-        .reviewer_runs(1)
-        .await?
-        .first()
-        .map_or(DEFAULT_PASS, |run| run.pass_score);
-    let known = store.reviewer_known(false).await?;
-    let voice = voice_of(store).await?;
-    let judge = judge_model(model);
-    let mut judged = 0;
-    let mut best: Option<(DraftId, Standing)> = None;
-    for draft in drafts {
-        let standing = match &draft.reviewer {
-            Some(standing) => standing.clone(),
-            None if judged < JUDGED_PER_PICK => {
-                judged += 1;
-                let id = format!("draft:{}", draft.id);
-                let under = draft
-                    .story_title
-                    .as_deref()
-                    .map(|title| format!("story: {title}"));
-                let entrant = Entrant {
-                    id: &id,
-                    text: &draft.text,
-                    under: under.as_deref(),
-                };
-                let duels = compare(&judge, &voice, &known, &entrant).await?;
-                if duels.is_empty() {
-                    continue;
-                }
-                let standing = standing(&duels, false);
-                store.save_standing(draft.id, standing.clone()).await?;
-                standing
-            }
-            None => continue,
-        };
-        if best
-            .as_ref()
-            .is_none_or(|(_, top)| standing.score > top.score)
-        {
-            best = Some((draft.id, standing));
-        }
-    }
-    Ok(best
-        .filter(|(_, standing)| standing.score >= pass)
-        .map(|(id, standing)| (id, why(&standing, pass))))
-}
-
-/// A standing in one line: "The reviewer put it above 8 of 12 known posts (it needs 60%): ...".
-#[must_use]
-pub fn why(standing: &Standing, pass: f64) -> String {
-    format!(
-        "The reviewer put it above {} of {} known posts (it needs {:.0}%): {}",
-        standing.beat,
-        standing.of,
-        pass * 100.0,
-        standing.lines.join(", ")
-    )
-}
-
 /// One kind of comparison in a measurement, and how often the reviewer was right.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Tally {
@@ -308,142 +338,81 @@ struct Tally {
     correct: usize,
 }
 
-/// A known text's own score when it was held out.
-struct Scored {
-    id: String,
-    tier: Tier,
-    score: f64,
-}
-
-/// The score that best splits the drafts he took from the ones he turned down: the mark where
-/// the share of taken drafts at or above it, less the share of refused ones, is largest.
-fn pass_mark(scored: &[Scored]) -> f64 {
-    let of = |tier: Tier| -> Vec<f64> {
-        scored
-            .iter()
-            .filter(|item| item.tier == tier)
-            .map(|item| item.score)
-            .collect()
-    };
-    let (took, refused) = (of(Tier::Took), of(Tier::Refused));
-    if took.len() < 3 || refused.len() < 3 {
-        return DEFAULT_PASS;
-    }
-    let passing = |scores: &[f64], mark: f64| {
-        share(
-            scores.iter().filter(|score| **score >= mark).count(),
-            scores.len(),
-        )
-    };
-    let mut best = (DEFAULT_PASS, f64::MIN);
-    for mark in took.iter().copied() {
-        let gap = passing(&took, mark) - passing(&refused, mark);
-        if gap > best.1 {
-            best = (mark, gap);
-        }
-    }
-    best.0.clamp(PASS_RANGE.0, PASS_RANGE.1)
-}
-
-/// Measures the reviewer and stores the result. Every known text is held out in turn and compared
-/// with the rest; a comparison counts when the two texts are known to differ (a draft he took
-/// against one he turned down, a post that did well against one that did not). Whether it is
-/// trusted is decided on posts and drafts, the texts it chooses between; replies are measured
-/// and reported beside them. `judge` names the route or model for the record.
+/// Measures the reviewer and stores the result: pairs of known texts, the better one known,
+/// judged with both outcomes hidden. Whether it is trusted is decided on drafts and posts, the
+/// texts it chooses between; replies are measured and reported beside them. `judge_name` is the
+/// route or model, for the record.
 pub async fn calibrate(
     model: &dyn ModelClient,
     store: &Store,
-    judge: &str,
+    judge_name: &str,
     progress: &(dyn Fn(String) + Sync),
 ) -> Result<NewReviewerRun, ReviewerError> {
     let voice = voice_of(store).await?;
     let model = judge_model(model);
     let (mut drafts, mut posts, mut replies) =
         (Tally::default(), Tally::default(), Tally::default());
-    let mut scored = Vec::new();
     for of_replies in [false, true] {
         let known = store.reviewer_known(of_replies).await?;
-        let mut held: Vec<&Known> = Vec::new();
-        for tier in Tier::ALL {
-            held.extend(
-                known
-                    .iter()
-                    .filter(|text| text.tier == tier)
-                    .take(MEASURED_PER_TIER),
-            );
-        }
-        for (index, text) in held.iter().enumerate() {
+        let pairs = known_pairs(&known);
+        let tier_of = |id: &str| {
+            known
+                .iter()
+                .find(|text| text.id == id)
+                .map(|text| text.tier)
+        };
+        let calls = batches(
+            pairs
+                .iter()
+                .map(|(better, worse)| (Side::from(*better), Side::from(*worse)))
+                .collect(),
+        );
+        for (index, batch) in calls.iter().enumerate() {
             progress(format!(
                 "{} {} of {}",
-                if of_replies { "reply" } else { "post" },
+                if of_replies {
+                    "replies, call"
+                } else {
+                    "posts, call"
+                },
                 index + 1,
-                held.len()
+                calls.len()
             ));
-            let entrant = Entrant {
-                id: &text.id,
-                text: &text.text,
-                under: text.under.as_deref(),
-            };
-            let duels = match compare(&model, &voice, &known, &entrant).await {
-                Ok(duels) => duels,
+            let answers = match judge_patiently(&model, &voice, &known, batch, of_replies).await {
+                Ok(answers) => answers,
                 // The judge is unreachable: a half measurement is no measurement.
                 Err(error @ ReviewerError::Write(WriteError::Model(CompleteError::Model(_)))) => {
                     return Err(error);
                 }
                 Err(error) => {
-                    tracing::warn!(%error, text = text.id, "the reviewer's answer was unusable");
+                    tracing::warn!(%error, "the reviewer's answer was unusable");
                     continue;
                 }
             };
-            let tally = match (of_replies, text.tier) {
-                (true, _) => &mut replies,
-                (false, Tier::Took | Tier::Refused) => &mut drafts,
-                (false, Tier::Top | Tier::Low) => &mut posts,
-            };
-            for duel in duels
-                .iter()
-                .filter(|duel| duel.opponent.tier == text.tier.opposite())
-            {
+            for ((better, _), answer) in batch.iter().zip(answers) {
+                let Some(chose_better) = answer else { continue };
+                let tally = match (of_replies, tier_of(better.id)) {
+                    (true, _) => &mut replies,
+                    (false, Some(Tier::Took)) => &mut drafts,
+                    (false, _) => &mut posts,
+                };
                 tally.pairs += 1;
-                tally.correct += usize::from(duel.won == text.tier.good());
-            }
-            if !of_replies {
-                scored.push(Scored {
-                    id: text.id.clone(),
-                    tier: text.tier,
-                    score: standing(&duels, false).score,
-                });
+                tally.correct += usize::from(chose_better);
             }
         }
     }
-    let run = conclude(judge, drafts, posts, replies, &scored);
+    let run = conclude(judge_name, drafts, posts, replies);
     store.save_reviewer_run(run.clone()).await?;
     Ok(run)
 }
 
-/// The measurement as a row: the totals the trust is decided on, the pass mark and the sentence
-/// the ledger shows.
-fn conclude(
-    judge: &str,
-    drafts: Tally,
-    posts: Tally,
-    replies: Tally,
-    scored: &[Scored],
-) -> NewReviewerRun {
+/// The measurement as a row: the totals the trust is decided on and the sentence the ledger
+/// shows.
+fn conclude(judge_name: &str, drafts: Tally, posts: Tally, replies: Tally) -> NewReviewerRun {
     let pairs = drafts.pairs + posts.pairs;
     let correct = drafts.correct + posts.correct;
     let accuracy = share(correct, pairs);
     let trusted = pairs >= MIN_PAIRS && accuracy >= BAR;
-    let pass_score = pass_mark(scored);
-    let passing = |tier: Tier| {
-        let of_tier: Vec<&Scored> = scored.iter().filter(|item| item.tier == tier).collect();
-        let passed = of_tier
-            .iter()
-            .filter(|item| item.score >= pass_score)
-            .count();
-        (passed, of_tier.len())
-    };
-    let (took, refused) = (passing(Tier::Took), passing(Tier::Refused));
     let verdict = if pairs < MIN_PAIRS {
         format!("Too few to trust it: it needs {MIN_PAIRS} comparisons")
     } else if trusted {
@@ -458,7 +427,7 @@ fn conclude(
         )
     };
     let summary = format!(
-        "Measured the reviewer on {pairs} comparisons it was not shown the answer to: right on \
+        "Measured the reviewer on {pairs} pairs it was not shown the answer to: right on \
          {correct} ({:.0}%). Drafts you took against ones you turned down: {} of {}. Your best \
          posts against your weakest: {} of {}. Replies, measured beside them: {} of {}. {verdict}.",
         accuracy * 100.0,
@@ -471,29 +440,184 @@ fn conclude(
     );
     let set = |name: &str, tally: Tally| json!({ "name": name, "pairs": tally.pairs, "correct": tally.correct });
     NewReviewerRun {
-        judge: judge.to_owned(),
+        judge: judge_name.to_owned(),
         pairs,
         correct,
         bar: BAR,
         trusted,
-        pass_score,
         detail: json!({
             "sets": [
                 set("Drafts you took against drafts you turned down", drafts),
                 set("Your best posts against your weakest", posts),
                 set("Replies that did best against replies that did worst", replies),
             ],
-            "pass": {
-                "score": pass_score,
-                "took_passing": took.0, "took": took.1,
-                "refused_passing": refused.0, "refused": refused.1,
-            },
-            "items": scored.iter().map(|item| json!({
-                "id": item.id, "tier": item.tier, "score": item.score,
-            })).collect::<Vec<_>>(),
         }),
         summary,
     }
+}
+
+/// What a draft is known as while it is judged.
+fn draft_id(draft: &PostCandidate) -> String {
+    format!("draft:{}", draft.id)
+}
+
+/// Compares up to [`JUDGED_PER_PICK`] drafts that have no standing yet with known drafts, and
+/// keeps the standing each gets. Each draft meets every opponent once, one per call, and each
+/// call carries a few pairs of known texts whose answer is known: a call that gets those wrong
+/// is not counted.
+async fn give_standings(
+    model: &dyn ModelClient,
+    store: &Store,
+    drafts: &[PostCandidate],
+) -> Result<Vec<(DraftId, Standing)>, ReviewerError> {
+    let known = store.reviewer_known(false).await?;
+    let of = |tier: Tier| known.iter().filter(move |text| text.tier == tier);
+    let faced: Vec<&Known> = of(Tier::Took)
+        .take(FACED_PER_TIER)
+        .chain(of(Tier::Refused).take(FACED_PER_TIER))
+        .collect();
+    let new: Vec<&PostCandidate> = drafts
+        .iter()
+        .filter(|draft| draft.reviewer.is_none())
+        .take(JUDGED_PER_PICK)
+        .collect();
+    if faced.is_empty() || new.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Pairs with a known answer, from texts no draft faces.
+    let checks: Vec<(&Known, &Known)> = known_pairs(&known)
+        .into_iter()
+        .filter(|(better, worse)| {
+            better.tier == Tier::Took
+                && !faced
+                    .iter()
+                    .any(|text| text.id == better.id || text.id == worse.id)
+        })
+        .collect();
+    let voice = voice_of(store).await?;
+    let ids: Vec<String> = new.iter().map(|draft| draft_id(draft)).collect();
+    let abouts: Vec<Option<String>> = new
+        .iter()
+        .map(|draft| about_draft(draft.format.as_deref(), draft.story_title.as_deref()))
+        .collect();
+    let mut duels: Vec<Vec<(&Known, bool)>> = vec![Vec::new(); new.len()];
+    for round in 0..faced.len() {
+        // In each round every draft meets a different opponent, so no text is in two pairs.
+        let mut pairs: Vec<(Side<'_>, Side<'_>)> = Vec::new();
+        for (at, draft) in new.iter().enumerate() {
+            let entrant = Side {
+                id: &ids[at],
+                text: &draft.text,
+                under: abouts[at].as_deref(),
+            };
+            pairs.push((entrant, Side::from(faced[(round + at) % faced.len()])));
+        }
+        let asked: Vec<&(&Known, &Known)> = checks
+            .iter()
+            .cycle()
+            .skip(round * CHECKS)
+            .take(CHECKS.min(checks.len()))
+            .collect();
+        pairs.extend(
+            asked
+                .iter()
+                .map(|(better, worse)| (Side::from(*better), Side::from(*worse))),
+        );
+        let answers = judge(model, &voice, &known, &pairs, false).await?;
+        let right = answers[new.len()..]
+            .iter()
+            .filter(|answer| **answer == Some(true))
+            .count();
+        if !asked.is_empty() && right < CHECKS_RIGHT.min(asked.len()) {
+            tracing::info!(
+                round,
+                right,
+                "the reviewer missed its known pairs; the call is not counted"
+            );
+            continue;
+        }
+        for (at, answer) in answers[..new.len()].iter().enumerate() {
+            if let Some(won) = answer {
+                duels[at].push((faced[(round + at) % faced.len()], *won));
+            }
+        }
+    }
+    let mut standings = Vec::new();
+    for (draft, duels) in new.iter().zip(duels) {
+        if duels.is_empty() {
+            continue;
+        }
+        let standing = standing(&duels);
+        store.save_standing(draft.id, standing.clone()).await?;
+        standings.push((draft.id, standing));
+    }
+    Ok(standings)
+}
+
+/// The duels as a standing: the share won, and the same per tier in words.
+fn standing(duels: &[(&Known, bool)]) -> Standing {
+    let beat = duels.iter().filter(|(_, won)| *won).count();
+    let lines = [Tier::Refused, Tier::Took]
+        .into_iter()
+        .filter_map(|tier| {
+            let faced: Vec<bool> = duels
+                .iter()
+                .filter(|(opponent, _)| opponent.tier == tier)
+                .map(|(_, won)| *won)
+                .collect();
+            (!faced.is_empty()).then(|| {
+                format!(
+                    "beat {} of {} {}",
+                    faced.iter().filter(|won| **won).count(),
+                    faced.len(),
+                    tier.words(false)
+                )
+            })
+        })
+        .collect();
+    Standing {
+        score: share(beat, duels.len()),
+        beat,
+        of: duels.len(),
+        lines,
+        judged_at: Utc::now(),
+    }
+}
+
+/// Which of `drafts` he would post, with the reason in one line; `None` when none of them beats
+/// enough of the known drafts ([`PASS`]). Each draft keeps the standing it is given, so a draft
+/// is judged once. The model is called inline, under the `judge` route.
+pub async fn pick(
+    model: &dyn ModelClient,
+    store: &Store,
+    drafts: &[PostCandidate],
+) -> Result<Option<(DraftId, String)>, ReviewerError> {
+    let judged = give_standings(&judge_model(model), store, drafts).await?;
+    let best = drafts
+        .iter()
+        .filter_map(|draft| {
+            let fresh = judged.iter().find(|(id, _)| *id == draft.id);
+            let standing = fresh
+                .map(|(_, standing)| standing)
+                .or(draft.reviewer.as_ref())?;
+            Some((draft.id, standing.clone()))
+        })
+        .max_by(|left, right| left.1.score.total_cmp(&right.1.score));
+    Ok(best
+        .filter(|(_, standing)| standing.score >= PASS)
+        .map(|(id, standing)| (id, why(&standing))))
+}
+
+/// A standing in one line: "The reviewer put it above 3 of 4 known drafts (it needs 75%): ...".
+#[must_use]
+pub fn why(standing: &Standing) -> String {
+    format!(
+        "The reviewer put it above {} of {} known drafts (it needs {:.0}%): {}",
+        standing.beat,
+        standing.of,
+        PASS * 100.0,
+        standing.lines.join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -502,13 +626,14 @@ mod tests {
     use futures_util::stream;
 
     use super::*;
-    use crate::model::{ChatEvent, ChatRequest, ChatStream, FinishReason, ModelError};
+    use crate::model::{ChatEvent, ChatRequest, ChatStream, FinishReason};
 
     fn known(id: &str, tier: Tier, text: &str) -> Known {
         Known {
             id: id.to_owned(),
             text: text.to_owned(),
             under: None,
+            format: None,
             tier,
             note: "you took it".to_owned(),
         }
@@ -525,10 +650,13 @@ mod tests {
             let picks: Vec<serde_json::Value> = pairs
                 .enumerate()
                 .map(|(index, pair)| {
-                    let b = pair.lines().find(|line| line.starts_with("B: "));
-                    let a = pair.lines().find(|line| line.starts_with("A: "));
+                    let line = |side: &str| pair.lines().find(|line| line.starts_with(side));
                     let good = |line: Option<&str>| line.is_some_and(|line| line.contains("good"));
-                    let better = if good(b) && !good(a) { "B" } else { "A" };
+                    let better = if good(line("B: ")) && !good(line("A: ")) {
+                        "B"
+                    } else {
+                        "A"
+                    };
                     json!({"pair": index + 1, "better": better})
                 })
                 .collect();
@@ -560,90 +688,94 @@ mod tests {
     }
 
     #[test]
-    fn a_held_out_text_is_neither_an_example_nor_its_own_opponent() {
+    fn no_text_is_twice_in_a_call_or_shown_with_its_outcome_in_its_own_call() {
         let texts = texts();
-        let (examples, opponents) = bench(&texts, "draft:t0");
-        assert_eq!((examples.len(), opponents.len()), (4, 6));
-        let ids = |group: &[&Known]| -> Vec<String> {
-            group.iter().map(|text| text.id.clone()).collect()
-        };
-        assert!(!ids(&examples).contains(&"draft:t0".to_owned()));
-        assert!(!ids(&opponents).contains(&"draft:t0".to_owned()));
-        // No text is both shown with its outcome and compared against.
+        let pairs = known_pairs(&texts);
+        // Six drafts he took, each beside four he turned down.
+        assert_eq!(pairs.len(), 24);
         assert!(
-            ids(&examples)
+            pairs
                 .iter()
-                .all(|id| !ids(&opponents).contains(id))
+                .all(|(better, worse)| better.tier.good() && !worse.tier.good())
         );
+        let calls = batches(
+            pairs
+                .iter()
+                .map(|(better, worse)| (Side::from(*better), Side::from(*worse)))
+                .collect(),
+        );
+        for call in &calls {
+            let mut ids: Vec<&str> = call.iter().flat_map(|(a, b)| [a.id, b.id]).collect();
+            let all = ids.len();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), all);
+            assert!(call.len() <= BATCH);
+            let shown: Vec<&str> = examples(&texts, call)
+                .iter()
+                .map(|text| text.id.as_str())
+                .collect();
+            assert!(ids.iter().all(|id| !shown.contains(id)));
+        }
+        assert_eq!(calls.iter().map(Vec::len).sum::<usize>(), 24);
     }
 
     #[tokio::test]
-    async fn a_draft_is_scored_by_the_known_texts_it_beats() {
+    async fn a_judge_with_his_taste_is_right_on_every_known_pair() {
         let texts = texts();
-        let entrant = |text: &'static str| Entrant {
-            id: "draft:new",
-            text,
-            under: Some("story: a launch"),
-        };
-        let good = compare(&Taste, "plain", &texts, &entrant("a good new draft"))
-            .await
-            .unwrap();
-        let standing_good = standing(&good, false);
-        // It beats every dull draft, and the good ones only where it happens to be shown first.
-        assert!(standing_good.score >= 0.5);
-        assert!(
-            standing_good
-                .lines
-                .contains(&"beat 3 of 3 drafts you turned down".to_owned())
-        );
-        let dull = compare(&Taste, "plain", &texts, &entrant("a dull new draft"))
-            .await
-            .unwrap();
-        let standing_dull = standing(&dull, false);
-        assert!(standing_dull.score <= 0.5);
-        assert!(
-            standing_dull
-                .lines
-                .contains(&"beat 0 of 3 drafts you took".to_owned())
-        );
-        assert!(why(&standing_good, 0.6).starts_with("The reviewer put it above "));
+        let pairs: Vec<(Side<'_>, Side<'_>)> = known_pairs(&texts)
+            .iter()
+            .take(BATCH)
+            .map(|(better, worse)| (Side::from(*better), Side::from(*worse)))
+            .collect();
+        let call = batches(pairs).remove(0);
+        let answers = judge(&Taste, "plain", &texts, &call, false).await.unwrap();
+        assert!(answers.iter().all(|answer| *answer == Some(true)));
+        let input = render(&texts, &examples(&texts, &call), &call, false);
+        assert!(input.starts_with("WHAT IS KNOWN\nDrafts you took:\n- (you took it) good one"));
     }
 
     #[test]
-    fn the_pass_mark_sits_where_it_best_splits_what_he_took_from_what_he_refused() {
-        let scored = |tier: Tier, scores: &[f64]| -> Vec<Scored> {
-            scores
-                .iter()
-                .map(|score| Scored {
-                    id: String::new(),
-                    tier,
-                    score: *score,
-                })
-                .collect()
-        };
-        let mut items = scored(Tier::Took, &[0.75, 0.7, 0.9, 0.5]);
-        items.extend(scored(Tier::Refused, &[0.3, 0.6, 0.2, 0.4]));
-        assert!((pass_mark(&items) - 0.7).abs() < 1e-9);
-        // Too few decided drafts: the default.
-        assert!((pass_mark(&items[..2]) - DEFAULT_PASS).abs() < 1e-9);
+    fn a_standing_counts_the_known_drafts_beaten() {
+        let texts = texts();
+        let duels = [
+            (&texts[1], true),
+            (&texts[3], true),
+            (&texts[0], true),
+            (&texts[2], false),
+        ];
+        let standing = standing(&duels);
+        assert!((standing.score - 0.75).abs() < 1e-9);
+        assert_eq!(
+            standing.lines,
+            [
+                "beat 2 of 2 drafts you turned down",
+                "beat 1 of 2 drafts you took"
+            ]
+        );
+        assert_eq!(
+            why(&standing),
+            "The reviewer put it above 3 of 4 known drafts (it needs 75%): beat 2 of 2 drafts \
+             you turned down, beat 1 of 2 drafts you took"
+        );
     }
 
     #[test]
     fn a_measurement_is_trusted_only_above_the_bar_with_enough_comparisons() {
         let tally = |pairs, correct| Tally { pairs, correct };
-        let good = conclude("judge route", tally(20, 16), tally(10, 6), tally(8, 4), &[]);
+        let good = conclude("judge route", tally(20, 16), tally(10, 6), tally(8, 4));
         assert!(good.trusted);
         assert_eq!((good.pairs, good.correct), (30, 22));
         assert!(good.summary.starts_with(
-            "Measured the reviewer on 30 comparisons it was not shown the answer to: right on 22 (73%)."
+            "Measured the reviewer on 30 pairs it was not shown the answer to: right on 22 (73%)."
         ));
         assert!(
             good.summary
                 .ends_with("so it now chooses which draft goes out.")
         );
-        let weak = conclude("judge route", tally(20, 11), tally(10, 5), tally(0, 0), &[]);
+        let weak = conclude("judge route", tally(20, 11), tally(10, 5), tally(0, 0));
         assert!(!weak.trusted);
-        let few = conclude("judge route", tally(10, 10), tally(0, 0), tally(0, 0), &[]);
+        let few = conclude("judge route", tally(10, 10), tally(0, 0), tally(0, 0));
         assert!(!few.trusted);
         assert!(few.summary.contains("Too few to trust it"));
     }

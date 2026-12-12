@@ -13,8 +13,11 @@ use crate::engine::voice::TOP_PCT;
 
 /// Older posts are another voice and another account size.
 const WINDOW: TimeDelta = TimeDelta::days(90);
-/// Drafts he turned down that are kept as known texts, the newest first.
+/// Drafts he turned down that are kept as known texts, the newest first,
 const REFUSED: usize = 30;
+/// and at most this many from one story: five drafts of a story he did not care for are one
+/// opinion, not five.
+const REFUSED_PER_STORY: usize = 2;
 /// A measurement counts for this long. After it the reviewer is measured again before it decides.
 const FRESH_FOR: TimeDelta = TimeDelta::days(21);
 /// It is measured again after this long,
@@ -77,8 +80,10 @@ pub struct Known {
     /// `draft:<id>` or `post:<id>`.
     pub id: String,
     pub text: String,
-    /// What it is about or what it answered: "story: ...", "@handle: ...".
+    /// What it is about or what it answered: "a draft about: ...", "@handle: ...".
     pub under: Option<String>,
+    /// A draft's format: reaction, contrast, question and so on.
+    pub format: Option<String>,
     pub tier: Tier,
     /// What happened to it: "you turned it down: boring", "2,788 views".
     pub note: String,
@@ -110,10 +115,7 @@ pub struct ReviewerRun {
     /// The accuracy it needs to be trusted.
     pub bar: f64,
     pub trusted: bool,
-    /// The score a draft needs to go out, set where it best split the drafts he took from the
-    /// ones he turned down.
-    pub pass_score: f64,
-    /// The numbers per kind of comparison, and each known text's own score.
+    /// The numbers per kind of comparison.
     pub detail: serde_json::Value,
 }
 
@@ -125,7 +127,6 @@ pub struct NewReviewerRun {
     pub correct: usize,
     pub bar: f64,
     pub trusted: bool,
-    pub pass_score: f64,
     pub detail: serde_json::Value,
     /// The run in one plain sentence, for the ledger.
     pub summary: String,
@@ -140,7 +141,7 @@ pub struct Calibration {
 
 fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewerRun> {
     let (pairs, correct): (i64, i64) = (row.get(3)?, row.get(4)?);
-    let detail: String = row.get(8)?;
+    let detail: String = row.get(7)?;
     #[allow(
         clippy::cast_precision_loss,
         reason = "a few hundred comparisons at most"
@@ -155,13 +156,12 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewerRun> {
         accuracy,
         bar: row.get(5)?,
         trusted: row.get(6)?,
-        pass_score: row.get(7)?,
         detail: serde_json::from_str(&detail).unwrap_or_default(),
     })
 }
 
 const RUN_SELECT: &str =
-    "SELECT id, at, judge, pairs, correct, bar, trusted, pass_score, detail FROM reviewer_runs";
+    "SELECT id, at, judge, pairs, correct, bar, trusted, detail FROM reviewer_runs";
 
 impl Store {
     /// Every text with a known outcome that a draft can be compared with: for `replies`, the
@@ -201,9 +201,8 @@ impl Store {
             let tx = conn.transaction()?;
             let count = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
             tx.execute(
-                "INSERT INTO reviewer_runs (at, judge, pairs, correct, bar, trusted, pass_score,
-                                            detail)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO reviewer_runs (at, judge, pairs, correct, bar, trusted, detail)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     Utc::now(),
                     run.judge,
@@ -211,7 +210,6 @@ impl Store {
                     count(run.correct),
                     run.bar,
                     run.trusted,
-                    run.pass_score,
                     run.detail.to_string(),
                 ],
             )?;
@@ -314,6 +312,17 @@ impl Store {
     }
 }
 
+/// What a draft is, for the reviewer: its format and the story it is about.
+#[must_use]
+pub fn about_draft(format: Option<&str>, story: Option<&str>) -> Option<String> {
+    match (format, story) {
+        (Some(format), Some(story)) => Some(format!("a \"{format}\" draft about: {story}")),
+        (Some(format), None) => Some(format!("a \"{format}\" draft")),
+        (None, Some(story)) => Some(format!("a draft about: {story}")),
+        (None, None) => None,
+    }
+}
+
 /// A post that stands in the top or the bottom quarter, as a known text.
 fn measured(outcome: &PostOutcome) -> Option<Known> {
     let standing = outcome.standing?;
@@ -332,6 +341,7 @@ fn measured(outcome: &PostOutcome) -> Option<Known> {
             .as_deref()
             .zip(outcome.parent_text.as_deref())
             .map(|(handle, text)| format!("@{handle}: {text}")),
+        format: None,
         tier,
         note: format!(
             "{} views",
@@ -340,8 +350,8 @@ fn measured(outcome: &PostOutcome) -> Option<Known> {
     })
 }
 
-/// The drafts he took and the ones he turned down, each with the story it was about. A draft
-/// turned down as a duplicate says nothing about its wording.
+/// The drafts he took and the ones he turned down, each with its format and the story it was
+/// about. A draft turned down as a duplicate says nothing about its wording.
 fn decided_drafts(conn: &Connection) -> rusqlite::Result<Vec<Known>> {
     let mut statement = conn.prepare_cached(&format!(
         "SELECT d.id, d.text, s.title, {TOOK},
@@ -349,7 +359,8 @@ fn decided_drafts(conn: &Connection) -> rusqlite::Result<Vec<Known>> {
                  WHERE e.draft_id = d.id AND e.kind = 'rejected' ORDER BY e.id DESC LIMIT 1),
                 (SELECT COALESCE(e.final_text, e.original_text) FROM draft_events e
                  WHERE e.draft_id = d.id AND e.kind IN ('approved', 'edited', 'posted')
-                 ORDER BY e.id DESC LIMIT 1)
+                 ORDER BY e.id DESC LIMIT 1),
+                d.hook_type, d.story_id
          FROM drafts d LEFT JOIN stories s ON s.id = d.story_id
          WHERE {TOOK} OR EXISTS (SELECT 1 FROM draft_events e
                                  WHERE e.draft_id = d.id AND e.kind = 'rejected')
@@ -361,30 +372,36 @@ fn decided_drafts(conn: &Connection) -> rusqlite::Result<Vec<Known>> {
         let sent: Option<String> = row.get(5)?;
         let text: String = row.get(1)?;
         let title: Option<String> = row.get(2)?;
-        Ok(Known {
+        let format: Option<String> = row.get(6)?;
+        let about = about_draft(format.as_deref(), title.as_deref());
+        let known = Known {
             id: format!("draft:{}", row.get::<_, i64>(0)?),
             text: if took { sent.unwrap_or(text) } else { text },
-            under: title.map(|title| format!("story: {title}")),
+            under: about,
+            format,
             tier: if took { Tier::Took } else { Tier::Refused },
             note: match (took, reason) {
                 (true, _) => "you took it".to_owned(),
                 (false, Some(reason)) => format!("you turned it down: {reason}"),
                 (false, None) => "you turned it down".to_owned(),
             },
-        })
+        };
+        Ok((known, row.get::<_, Option<i64>>(7)?))
     })?;
-    let mut refused = 0;
+    let mut refused_stories: Vec<i64> = Vec::new();
     let mut known = Vec::new();
     for row in rows {
-        let draft = row?;
+        let (draft, story) = row?;
         if draft.note.starts_with("you turned it down: duplicate") {
             continue;
         }
         if draft.tier == Tier::Refused {
-            refused += 1;
-            if refused > REFUSED {
+            let of_story = |id: &i64| Some(*id) == story;
+            let from_story = refused_stories.iter().filter(|id| of_story(id)).count();
+            if refused_stories.len() >= REFUSED || from_story >= REFUSED_PER_STORY {
                 continue;
             }
+            refused_stories.push(story.unwrap_or_default());
         }
         known.push(draft);
     }
@@ -402,7 +419,6 @@ mod tests {
             correct,
             bar: 0.7,
             trusted,
-            pass_score: 0.6,
             detail: serde_json::json!({}),
             summary: format!("Reviewer right on {correct} of 40"),
         }

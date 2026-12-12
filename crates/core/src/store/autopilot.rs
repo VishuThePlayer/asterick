@@ -84,6 +84,8 @@ fn log_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogRow> {
 pub struct PostCandidate {
     pub id: DraftId,
     pub text: String,
+    /// The draft's format: reaction, contrast, question and so on.
+    pub format: Option<String>,
     pub total: Option<f64>,
     pub scores: Option<Scores>,
     pub story_id: Option<i64>,
@@ -190,7 +192,7 @@ impl Store {
                 "SELECT d.id, d.text, d.score, d.scores, d.story_id, s.title,
                         (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
                         s.first_seen_at,
-                        d.media_kind, d.media_query, d.reviewer
+                        d.media_kind, d.media_query, d.reviewer, d.hook_type
                  FROM drafts d LEFT JOIN stories s ON s.id = d.story_id
                  WHERE d.status = 'proposed' AND d.expired_at IS NULL AND d.story_id IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM autopilot_log l
@@ -201,6 +203,7 @@ impl Store {
                 Ok(PostCandidate {
                     id: DraftId(row.get(0)?),
                     text: row.get(1)?,
+                    format: row.get(11)?,
                     total: row.get(2)?,
                     scores: row
                         .get::<_, Option<String>>(3)?

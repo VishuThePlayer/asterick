@@ -193,7 +193,6 @@ pub async fn cli(args: &[OsString]) -> anyhow::Result<()> {
         None => reviewer::calibrate(&*router, &store, ROUTE, &progress).await?,
     };
     println!("\n{}", run.summary);
-    println!("pass mark: {:.2}", run.pass_score);
     println!("{}", serde_json::to_string_pretty(&run.detail)?);
     Ok(())
 }

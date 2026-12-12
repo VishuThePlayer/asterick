@@ -59,7 +59,7 @@ pub use providers::{KeyTotals, ModelTotals, NewCall, Outcome, TaskTotals, Window
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, Verdict};
 pub use report::{DraftOutcome, KindReport, Report};
-pub use reviewer::{Calibration, Known, NewReviewerRun, ReviewerRun, Standing, Tier};
+pub use reviewer::{Calibration, Known, NewReviewerRun, ReviewerRun, Standing, Tier, about_draft};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
 pub use study::{Pair, Side, Studied, StudyLesson};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};

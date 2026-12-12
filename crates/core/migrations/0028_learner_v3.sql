@@ -86,10 +86,7 @@ CREATE TABLE reviewer_runs (
     correct  INTEGER NOT NULL,
     bar      REAL    NOT NULL,
     trusted  INTEGER NOT NULL,
-    -- The score a draft needs to go out, set where it best split what he took from what he
-    -- turned down.
-    pass_score REAL  NOT NULL,
-    -- JSON: the numbers per kind of pair, and each known text's own score.
+    -- JSON: the numbers per kind of pair.
     detail   TEXT    NOT NULL
 );
 
