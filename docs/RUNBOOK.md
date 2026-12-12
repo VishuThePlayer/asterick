@@ -4,7 +4,7 @@
 
 | Program | Folder | Start | Check |
 |---|---|---|---|
-| Job engine (also starts GLM and talks to Comma) | `C:\coding\asterick\jobs` | `npx -y pnpm@11.25.0 --filter @applyer/api dev` | http://127.0.0.1:8787/health |
+| Job engine (also starts GLM and talks to Comma) | `C:\coding\asterick\jobs` | `npx -y pnpm@11.25.0 --filter @asterick/api dev` | http://127.0.0.1:8787/health |
 | Asterick | `C:\coding\asterick` | `.\target\release\asterick.exe` | http://127.0.0.1:8790 |
 | Relay (Claude) | `C:\coding\relay` | `.\target\release\relay.exe relay.toml` | http://127.0.0.1:8799/usage |
 | GLM (local model) | started by the job engine | Settings → System → Start, or `curl -X POST http://127.0.0.1:8787/v1/local/start -H "x-asterick: 1" -H "content-type: application/json" -d "{\"preset\":\"glm\"}"` | http://127.0.0.1:8080/health |
