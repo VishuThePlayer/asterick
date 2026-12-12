@@ -25,6 +25,11 @@ const DESCRIBE: &str = "This picture is attached to a post on X. Describe what i
 four plain sentences, and copy any text in it exactly. Do not guess who a person is, and do not \
 say what the post means.";
 
+const DESCRIBE_FRAME: &str = "This picture is the first frame of a video or GIF attached to a post on \
+X. Describe what it shows in two to four plain sentences, and copy any text in it exactly. Do not \
+guess who a person is, do not guess what happens later in the video, and do not say what the post \
+means.";
+
 /// What the writer is told beyond the post's text, and what the user is told it could not see.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Seen {
@@ -42,13 +47,21 @@ pub async fn look(
     post: &Post,
 ) -> Seen {
     let mut described = Descriptions::default();
+    // A video's pictures are its poster: the frame it opens on.
+    let prompt = if is_video(post) {
+        DESCRIBE_FRAME
+    } else {
+        DESCRIBE
+    };
     for url in post.images.iter().take(POST_IMAGES) {
-        described.post.push(describe(model, http, store, url).await);
+        described
+            .post
+            .push(describe(model, http, store, url, prompt).await);
     }
     for url in post.quoted_images.iter().take(QUOTE_IMAGES) {
         described
             .quote
-            .push(describe(model, http, store, url).await);
+            .push(describe(model, http, store, url, DESCRIBE).await);
     }
     render(post, &described)
 }
@@ -65,6 +78,11 @@ pub struct Descriptions {
 #[must_use]
 pub fn unseen(post: &Post) -> Seen {
     render(post, &Descriptions::default())
+}
+
+/// A post whose media is a video or GIF, so that its picture is only the first frame.
+fn is_video(post: &Post) -> bool {
+    matches!(post.media_type.as_str(), "video" | "gif")
 }
 
 impl Seen {
@@ -88,16 +106,25 @@ impl Seen {
 #[must_use]
 pub fn render(post: &Post, described: &Descriptions) -> Seen {
     let mut seen = Seen::default();
+    let video = is_video(post);
     for text in described.post.iter().flatten() {
-        seen.add(&format!("IMAGE in the post, described: {text}"));
+        if video {
+            seen.add(&format!(
+                "VIDEO in the post, first frame only, described: {text}\nNOTE: that is the first frame of the video and nothing more. Make no claim about what happens later in it."
+            ));
+        } else {
+            seen.add(&format!("IMAGE in the post, described: {text}"));
+        }
     }
     let blind_pictures = post
         .images
         .len()
         .saturating_sub(described.post.iter().flatten().count());
-    if blind_pictures > 0 {
+    if video && blind_pictures == post.images.len() {
+        seen.blind("the post has a video or GIF", "has a video I can't see");
+    } else if blind_pictures > 0 {
         seen.blind("the post has a picture", "has an image I can't see");
-    } else if post.images.is_empty() && matches!(post.media_type.as_str(), "video" | "gif") {
+    } else if video && post.images.is_empty() {
         seen.blind("the post has a video or GIF", "has a video I can't see");
     }
 
@@ -136,6 +163,7 @@ async fn describe(
     http: &reqwest::Client,
     store: &Store,
     url: &str,
+    prompt: &str,
 ) -> Option<String> {
     let key = note_key(url)?;
     match store.image_note(key.clone()).await {
@@ -150,7 +178,7 @@ async fn describe(
             return None;
         }
     };
-    match model.describe(&image, DESCRIBE).await {
+    match model.describe(&image, prompt).await {
         Ok(text) if !text.trim().is_empty() => {
             let text = text.trim().to_owned();
             if let Err(error) = store
@@ -301,6 +329,34 @@ mod tests {
     }
 
     #[test]
+    fn a_video_with_a_described_poster_is_seen_as_its_first_frame_only() {
+        let post = post(&json!({
+            "media_type": "video",
+            "images": ["https://pbs.twimg.com/amplify_video_thumb/1/img/a.jpg"]
+        }));
+        let described = Descriptions {
+            post: vec![Some("a man at a desk".to_owned())],
+            quote: Vec::new(),
+        };
+        let seen = render(&post, &described);
+        assert_eq!(seen.notes.len(), 0);
+        assert!(
+            seen.text
+                .contains("VIDEO in the post, first frame only, described: a man")
+        );
+        assert!(seen.text.contains("Make no claim about what happens later"));
+        // A poster nobody could read leaves the video unseen, as before.
+        let blind = render(
+            &post,
+            &Descriptions {
+                post: vec![None],
+                quote: Vec::new(),
+            },
+        );
+        assert_eq!(blind.notes, ["has a video I can't see"]);
+    }
+
+    #[test]
     fn only_xs_own_image_host_is_ever_fetched() {
         assert_eq!(
             note_key("https://pbs.twimg.com/media/A?format=jpg&name=large").as_deref(),
@@ -329,6 +385,42 @@ mod tests {
         async fn describe(&self, image: &Image, _prompt: &str) -> Result<String, ModelError> {
             Ok(format!("a cat ({} bytes)", image.bytes.len()))
         }
+    }
+
+    #[test]
+    fn a_video_poster_is_asked_about_as_a_first_frame_and_a_picture_is_not() {
+        assert!(DESCRIBE_FRAME.contains("first frame of a video"));
+        assert!(DESCRIBE_FRAME.contains("do not guess what happens later"));
+        assert!(!DESCRIBE.contains("first frame"));
+        assert!(is_video(&post(&json!({ "media_type": "gif" }))));
+        assert!(!is_video(&post(&json!({ "media_type": "image" }))));
+    }
+
+    #[tokio::test]
+    async fn a_video_whose_poster_has_a_note_is_seen_and_one_without_is_not() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .save_image_note(
+                "https://pbs.twimg.com/amplify_video_thumb/1/img/a.jpg".to_owned(),
+                "a man at a desk".to_owned(),
+                "vision".to_owned(),
+            )
+            .await
+            .unwrap();
+        let http = reqwest::Client::new();
+        let with = post(&json!({
+            "media_type": "video",
+            "images": ["https://pbs.twimg.com/amplify_video_thumb/1/img/a.jpg"]
+        }));
+        let seen = look(&Cats, &http, &store, &with).await;
+        assert_eq!(seen.notes.len(), 0);
+        assert!(
+            seen.text
+                .contains("VIDEO in the post, first frame only, described: a man")
+        );
+        let without = post(&json!({ "media_type": "video" }));
+        let seen = look(&Cats, &http, &store, &without).await;
+        assert_eq!(seen.notes, ["has a video I can't see"]);
     }
 
     #[tokio::test]

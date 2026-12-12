@@ -102,6 +102,13 @@ export function mediaImages(html: string): string[] {
   return [...new Set(urls)];
 }
 
+/** First-frame pictures of a post's video or GIF: a `poster` attribute or a thumbnail image on X's media host. */
+export function videoPosters(html: string): string[] {
+  const host = 'https:\\/\\/pbs\\.twimg\\.com\\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\\/[^"]+';
+  const urls = [...html.matchAll(new RegExp(`<(?:video|img)\\b[^>]*?\\b(?:poster|src)="(${host})"`, 'g'))].map(m => decodeEntities(m[1]!));
+  return [...new Set(urls)];
+}
+
 /** What an embedded quoted post shows: its author, text and pictures. */
 function quotedPost(frame: string | undefined): { handle: string | null; text: string | null; images: string[] } {
   if (!frame) return { handle: null, text: null, images: [] };
@@ -162,7 +169,7 @@ function parseArticle(raw: string): XPost | null {
     reposted_by: repostLine ? repostLine.replace(/\s*reposted$/i, '').trim() : null,
     is_reply: /Replying to/i.test(textOf(elementById(own, `${prefix}-reply`))),
     quoted_id: quotedId,
-    images: mediaImages(attachments),
+    images: [...new Set([...mediaImages(attachments), ...videoPosters(attachments)])],
     quoted_handle: quoted.handle, quoted_text: quoted.text, quoted_images: quoted.images,
     is_ad: textOf(elementById(own, `${prefix}-promoted`)) !== '',
   };
