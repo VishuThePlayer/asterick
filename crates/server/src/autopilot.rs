@@ -99,6 +99,8 @@ pub struct Autopilot {
     pub skills: Arc<SkillLibrary>,
     pub handle: OwnHandle,
     pub settings: Settings,
+    /// The reading window: Draft mode writes only inside it.
+    pub reading: asterick_core::engine::authors::Schedule,
 }
 
 /// Runs for the life of the server: settles what the checker found, schedules a post when one
@@ -117,6 +119,7 @@ pub async fn run(autopilot: Autopilot) {
         skills,
         handle,
         settings: file,
+        reading,
     } = autopilot;
     tracing::info!(
         posts = file.posts.enabled,
@@ -211,6 +214,7 @@ pub async fn run(autopilot: Autopilot) {
             handle: &handle,
             settings: &settings,
             ready: &ready,
+            reading: Some(reading),
         };
         match replies::tick(&ctx, Utc::now()).await {
             Ok(replies::Tick::Sent { post_id }) => tracing::info!(post_id, "autopilot replied"),

@@ -207,7 +207,8 @@ async fn main() -> anyhow::Result<()> {
                     config.x_search.clone(),
                     bridge.named("asterick-auto"),
                     xai.clone(),
-                );
+                )
+                .within(schedule);
                 tokio::spawn(scheduler::search_loop(
                     watch,
                     store.clone(),

@@ -40,6 +40,8 @@ pub struct Ctx<'a> {
     pub settings: &'a Settings,
     /// Replies that cleared every check and wait for the pace to allow them.
     pub ready: &'a Ready,
+    /// The reading window (`[reply_first]`): Draft mode writes only inside it. `None` is any hour.
+    pub reading: Option<crate::engine::authors::Schedule>,
 }
 
 /// Replies that cleared every check while another went out, kept for the next passes. A pass
@@ -320,6 +322,9 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         room: MAX_WAITING.saturating_sub(waiting),
         sent: &sent,
     };
+    if mode == ChannelMode::Draft && ctx.reading.is_some_and(|window| !window.is_open(now)) {
+        return Ok(Tick::Idle("outside the reading hours"));
+    }
     if mode == ChannelMode::Draft && pass.room == 0 {
         return Ok(Tick::Idle("five drafts are waiting for you"));
     }
@@ -1473,6 +1478,7 @@ mod tests {
                 handle: &self.handle,
                 settings: &self.settings,
                 ready: &self.ready,
+                reading: None,
             }
         }
 
@@ -2173,6 +2179,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn draft_mode_writes_only_inside_the_reading_hours() {
+        let setup = Setup::new(answers(false, false));
+        setup.arm(&["500"]).await;
+        setup
+            .store
+            .set_autopilot_mode(Channel::Replies, ChannelMode::Draft)
+            .await
+            .unwrap();
+        let noon = DateTime::parse_from_rfc3339("2026-12-13T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let window = |opens: &str, closes: &str| crate::engine::authors::Schedule {
+            cadence: TimeDelta::minutes(20),
+            opens: chrono::NaiveTime::parse_from_str(opens, "%H:%M").unwrap(),
+            closes: chrono::NaiveTime::parse_from_str(closes, "%H:%M").unwrap(),
+            zone: chrono::FixedOffset::east_opt(0).unwrap(),
+        };
+        let mut ctx = setup.ctx();
+        ctx.reading = Some(window("02:00", "03:00"));
+        assert_eq!(
+            tick(&ctx, noon).await.unwrap(),
+            Tick::Idle("outside the reading hours")
+        );
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
+        // Inside the window the same pass gets past the hours check.
+        ctx.reading = Some(window("11:00", "13:00"));
+        assert_ne!(
+            tick(&ctx, noon).await.unwrap(),
+            Tick::Idle("outside the reading hours")
+        );
+    }
+
+    #[tokio::test]
     async fn the_daily_cap_stops_a_send() {
         let mut setup = Setup::new(answers(false, false));
         setup.settings.replies.per_day = 1;
@@ -2259,14 +2298,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_search_flag_allows_the_posts_it_found() {
+    async fn a_search_flag_allows_an_untracked_author_only_while_it_is_on() {
         let setup = Setup::new(answers(false, false));
         let post = post_numbered("500");
         setup.arm(&["500"]).await;
-        setup.flag("xenovacom", false).await;
+        // The author is not watched at all: only the search can allow the post.
         let id = setup
             .store
             .call(|conn| {
+                conn.execute("DELETE FROM niche_authors WHERE handle = 'xenovacom'", [])?;
                 conn.execute(
                     "INSERT INTO x_searches (query, added_at, auto_reply) VALUES ('rust', '2026-12-01T00:00:00Z', 1)",
                     [],
@@ -2284,6 +2324,34 @@ mod tests {
         // Switch the search's flag off and the same post is only a draft.
         setup.store.set_search_auto(id, false).await.unwrap();
         assert!(!setup.store.auto_reply_allowed("500".into()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_search_flag_never_overrides_a_watched_account_switched_off() {
+        let setup = Setup::new(answers(false, false));
+        let post = post_numbered("500");
+        setup.arm(&["500"]).await;
+        // Like @sama: watched, switched off, and found by a search that is on.
+        setup.flag("xenovacom", false).await;
+        setup
+            .store
+            .call(|conn| {
+                conn.execute(
+                    "INSERT INTO x_searches (query, added_at, auto_reply) VALUES ('claude code', '2026-12-01T00:00:00Z', 1)",
+                    [],
+                )?;
+                let id = conn.last_insert_rowid();
+                conn.execute("UPDATE reply_candidates SET via_search = ?1", [id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(!setup.store.auto_reply_allowed("500".into()).await.unwrap());
+        let tick = setup
+            .judge_as(&post, &suggestions(&post, "add", GOOD, &[]))
+            .await;
+        assert!(!matches!(tick, Tick::Sent { .. }), "{tick:?}");
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

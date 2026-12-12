@@ -78,8 +78,8 @@ export function ChannelCard({ channel, sentFallback = null, capFallback = null, 
           onChange={choose}
           options={[
             { value: "off", label: "Off", disabled: removed ? "enabled = false in asterick.toml: only the file turns it back on" : undefined },
-            { value: "draft", label: "Draft", disabled: removed ? "Switched off in asterick.toml" : hasModes(data) ? undefined : "Draft mode comes with the new server build" },
-            { value: "auto", label: "Auto", tone: "accent", disabled: removed ? "Switched off in asterick.toml" : undefined },
+            { value: "draft", label: "Draft", disabled: removed ? "Switched off in asterick.toml" : hasModes(data) ? undefined : "Update the server to use modes" },
+            { value: "auto", label: "Auto", tone: "accent", disabled: removed ? "Switched off in asterick.toml" : hasModes(data) ? undefined : "Update the server to use modes" },
           ]}
         />
       }
