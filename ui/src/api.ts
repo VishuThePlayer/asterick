@@ -432,6 +432,33 @@ export type ReplyLoop = {
   scheduled_limit: number;
   /** Posts young enough to reply to that the reading found, per hour over the last six. */
   fresh_per_hour: number;
+  /** Fresh original posts per hour by where they were first seen, over the last six hours. */
+  fresh_by_source: { watched: number; search: number; feed: number };
+};
+
+/** One saved X search: its schedule, how its last runs went, and what it has led to. */
+export type SavedSearch = {
+  id: number;
+  query: string;
+  every_minutes: number;
+  paused: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  /** Minutes between runs now, after any back-off. */
+  gap_minutes: number;
+  last_error: string | null;
+  runs: number;
+  posts_found: number;
+  candidates_made: number;
+};
+
+/** An author Asterick never replies to or quotes; `from_config` ones can only be removed in asterick.toml. */
+export type SkippedAuthor = { handle: string; from_config: boolean };
+
+export type SearchOverview = {
+  searches: SavedSearch[];
+  watch: { backend: "web" | "xai"; every_minutes: number; off_reason: string | null };
+  xai: { key_env: string; key_set: boolean; model: string; posts_today: number; profiles_today: number; daily_post_cap: number };
 };
 
 export type Authors = { authors: Author[]; suggested: SuggestedAuthor[]; reply_loop: ReplyLoop };
@@ -885,6 +912,13 @@ export const api = {
   cancelTask: (id: number) => post<Task>(`/api/tasks/${id}/cancel`),
   authors: () => request<Authors>("/api/authors"),
   addAuthor: (handle: string) => post<string>("/api/authors", { handle }),
+  skippedAuthors: () => request<SkippedAuthor[]>("/api/skipped-authors"),
+  skipAuthor: (handle: string) => post<string>("/api/skipped-authors", { handle }),
+  unskipAuthor: (handle: string) => request<null>(`/api/skipped-authors/${encodeURIComponent(handle)}`, { method: "DELETE" }),
+  searches: () => request<SearchOverview>("/api/searches"),
+  addSearch: (query: string) => post<SavedSearch>("/api/searches", { query }),
+  removeSearch: (id: number) => request<null>(`/api/searches/${id}`, { method: "DELETE" }),
+  pauseSearch: (id: number, paused: boolean) => request<null>(`/api/searches/${id}/pause`, { method: "PUT", body: JSON.stringify({ paused }) }),
   removeAuthor: (handle: string) => request<null>(`/api/authors/${encodeURIComponent(handle)}`, { method: "DELETE" }),
   pinAuthor: (handle: string, pinned: boolean) =>
     request<null>(`/api/authors/${encodeURIComponent(handle)}/pin`, { method: "PUT", body: JSON.stringify({ pinned }) }),

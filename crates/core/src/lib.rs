@@ -20,4 +20,5 @@ pub mod store;
 pub mod tasks;
 pub mod tools;
 pub mod trace;
+pub mod xai;
 pub mod xlab;

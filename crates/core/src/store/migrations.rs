@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0030_voice_corpus.sql"),
     include_str!("../../migrations/0031_ship_log.sql"),
     include_str!("../../migrations/0032_view_windows.sql"),
+    include_str!("../../migrations/0034_x_search.sql"),
 ];
 
 pub(super) fn apply(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -275,7 +276,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!((images.as_str(), quoted), ("[]", None));
-        assert_eq!(columns(&conn, "provider_calls").len(), 7 + 5);
+        assert_eq!(columns(&conn, "provider_calls").len(), 7 + 5 + 2);
         assert_eq!(columns(&conn, "image_notes").len(), 4);
     }
 

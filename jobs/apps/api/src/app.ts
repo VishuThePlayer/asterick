@@ -231,6 +231,7 @@ export function createApp(services: Services) {
       "download",
       "wait",
       "x_read_timeline",
+      "x_search",
       "web_search",
     ];
     // click_sequence is gated like click: site allow-list, then one user approval for the whole batch.
@@ -246,7 +247,7 @@ export function createApp(services: Services) {
       body.tool as never,
       args,
       // An X read may wait for its turn (one every 30 s) before it scrolls.
-      body.tool === "x_read_timeline" || (body.tool === "read_article" && xStatus) ? 150_000
+      body.tool === "x_read_timeline" || body.tool === "x_search" || (body.tool === "read_article" && xStatus) ? 150_000
         : body.tool === "x_compose" ? 60_000
         : body.tool === "video_frames" ? 90_000
         : body.tool === "download" ? 60_000 : 45_000,

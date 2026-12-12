@@ -11,6 +11,10 @@ use crate::model::{Message, ModelClient};
 
 const VERIFY: &str = include_str!("../../prompts/verify.md");
 const VERIFY_REPLIES: &str = include_str!("../../prompts/verify_replies.md");
+const VOICE_PASS: &str = include_str!("../../prompts/voice_pass.md");
+const VOICE_PASS_TOKENS: u32 = 300;
+const WORTH: &str = include_str!("../../prompts/worth.md");
+const WORTH_TOKENS: u32 = 200;
 const VERIFY_TOKENS: u32 = 900;
 const VERIFY_REPLIES_TOKENS: u32 = 1_200;
 /// Shorter quotes ("the", "$1k") prove nothing about the claim they are attached to.
@@ -67,6 +71,9 @@ struct ReplyJudged {
     claims: Vec<Claim>,
     fits: Option<bool>,
     noise: Option<bool>,
+    /// A place, event, object or experience the reply brings in that SOURCE never mentions.
+    #[serde(default)]
+    invents: Option<String>,
     #[serde(default)]
     why: String,
 }
@@ -106,8 +113,15 @@ pub async fn judge_replies(
     model: &dyn ModelClient,
     source: &str,
     replies: &[&str],
+    his: &[String],
 ) -> Result<Judged, WriteError> {
     let mut prompt = format!("SOURCE\n{source}\n");
+    if !his.is_empty() {
+        prompt.push_str("\nHIS OWN REPLIES (judge \"fits\" against these too)\n");
+        for line in his {
+            let _ = writeln!(prompt, "- {}", line.replace('\n', " / "));
+        }
+    }
     for (index, reply) in replies.iter().enumerate() {
         let _ = write!(prompt, "\nREPLY {index}\n{reply}\n");
     }
@@ -131,8 +145,14 @@ pub async fn judge_replies(
                         && !asked(&claim.text, reply)
                 })
                 .collect();
+            let invented = found
+                .and_then(|judged| judged.invents.as_deref())
+                .map(str::trim)
+                .filter(|thing| !thing.is_empty() && !thing.eq_ignore_ascii_case("null"));
             Verdict {
-                unsupported: first_unsupported(&claims, source),
+                // Something the post never mentions counts as unsupported, even in a reaction.
+                unsupported: first_unsupported(&claims, source)
+                    .or_else(|| invented.map(|thing| format!("brings in {thing}"))),
                 fits: found.and_then(|judged| judged.fits),
                 noise: found.and_then(|judged| judged.noise),
                 why: found.map(|judged| judged.why.clone()).unwrap_or_default(),
@@ -143,6 +163,83 @@ pub async fn judge_replies(
         post_sensitive: judged.post_sensitive,
         replies,
     })
+}
+
+#[derive(Deserialize)]
+struct Voiced {
+    #[serde(default)]
+    text: String,
+}
+
+/// One rewrite of `reply` to sound like him, against his own lines: same meaning and facts, his
+/// words and rhythm. Returns the reply as the model gave it back; the caller checks it again.
+pub async fn in_his_voice(
+    model: &dyn ModelClient,
+    post: &str,
+    reply: &str,
+    his: &[String],
+) -> Result<String, WriteError> {
+    let mut prompt = String::from("HIS OWN REPLIES\n");
+    for line in his {
+        let _ = writeln!(prompt, "- {}", line.replace('\n', " / "));
+    }
+    let _ = write!(prompt, "\nPOST\n{post}\n\nREPLY\n{reply}\n");
+    let messages = [
+        Message::System {
+            content: VOICE_PASS.to_owned(),
+        },
+        Message::User { content: prompt },
+    ];
+    let voiced: Voiced = complete_json(model, &messages, VOICE_PASS_TOKENS).await?;
+    Ok(voiced.text.trim().to_owned())
+}
+
+/// Whether a post is worth a reply at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worth {
+    pub reply: bool,
+    /// Why not (or the angle, when it is worth it).
+    pub reason: String,
+}
+
+#[derive(Deserialize)]
+struct WorthAnswer {
+    #[serde(default)]
+    decision: String,
+    #[serde(default)]
+    angle: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// The cheap decision before anything is written: reply or skip, by a model that did not write
+/// anything. Skip is the default: only an explicit "reply" with an angle counts as one.
+pub async fn worth_replying(
+    model: &dyn ModelClient,
+    post: &str,
+    quoted: Option<&str>,
+) -> Result<Worth, WriteError> {
+    let mut prompt = format!("POST\n{post}\n");
+    if let Some(quoted) = quoted {
+        let _ = write!(prompt, "\nIT QUOTES\n{quoted}\n");
+    }
+    let messages = [
+        Message::System {
+            content: WORTH.to_owned(),
+        },
+        Message::User { content: prompt },
+    ];
+    let answer: WorthAnswer = complete_json(model, &messages, WORTH_TOKENS).await?;
+    let reply =
+        answer.decision.trim().eq_ignore_ascii_case("reply") && !answer.angle.trim().is_empty();
+    let reason = if reply {
+        answer.angle
+    } else if answer.reason.trim().is_empty() {
+        "no clear angle to reply from".to_owned()
+    } else {
+        answer.reason
+    };
+    Ok(Worth { reply, reason })
 }
 
 /// Words that start a question even when the writer left out the question mark.
@@ -317,7 +414,7 @@ mod tests {
             "would love this for side projects",
             "The ban part is doing a lot of work here",
         ];
-        let judged = judge_replies(&Suspicious { kind: "" }, source, &replies)
+        let judged = judge_replies(&Suspicious { kind: "" }, source, &replies, &[])
             .await
             .unwrap();
         assert!(
@@ -331,6 +428,7 @@ mod tests {
             &Suspicious { kind: "number" },
             source,
             &["anthropic banned 40% of those accounts last month"],
+            &[],
         )
         .await
         .unwrap();
@@ -344,6 +442,7 @@ mod tests {
             &Suspicious { kind: "event" },
             "POST by @a\nGPT 6 slips to 2027",
             &[reply],
+            &[],
         )
         .await
         .unwrap();
@@ -357,6 +456,7 @@ mod tests {
             &Suspicious { kind: "" },
             "POST by @a\nfor God's sake ship the fix",
             &["Ship it already"],
+            &[],
         )
         .await
         .unwrap();
@@ -365,6 +465,7 @@ mod tests {
             &Suspicious { kind: "" },
             "POST by @a\nJD Vance says UK's NHS is failing",
             &["Wild take"],
+            &[],
         )
         .await
         .unwrap();

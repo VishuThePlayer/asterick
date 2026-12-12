@@ -75,7 +75,9 @@ fn read_all(names: &[String], lookup: impl Fn(&str) -> Option<String>) -> Vec<Ke
         .collect()
 }
 
-fn read_key(name: &str) -> Option<String> {
+/// One variable, from this process's environment or the saved user environment.
+#[must_use]
+pub fn read_key(name: &str) -> Option<String> {
     std::env::var(name).ok().or_else(|| saved_user_env(name))
 }
 

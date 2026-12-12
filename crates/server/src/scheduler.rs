@@ -11,6 +11,7 @@ use asterick_core::engine::authors::{self, Idle, Schedule, Step};
 use asterick_core::engine::backlog::{self, Plan};
 use asterick_core::engine::news::FetchError;
 use asterick_core::engine::news::{self, Source, SourceKind};
+use asterick_core::engine::search;
 use asterick_core::model::Lane;
 use asterick_core::projects;
 use asterick_core::store::{DRAFT_SHELF_LIFE, OwnHandle, Store, StoreError};
@@ -257,6 +258,32 @@ pub async fn verify_loop(bridge: BridgeClient, store: Store, handle: OwnHandle, 
         }
         if let Err(error) = checker::check_due(&store, &bridge, &handle, Utc::now()).await {
             tracing::warn!(%error, "checking for sent posts failed");
+        }
+    }
+}
+
+/// Runs the saved searches one at a time, the one whose turn it is each minute, and feeds the
+/// fresh posts they find to the reply loop.
+pub async fn search_loop(mut watch: search::Watch, store: Store, own: OwnHandle) {
+    let mut ticker = tokio::time::interval(TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        match watch.run_next(&store, &own, Utc::now()).await {
+            Ok(search::Step::Ran {
+                query,
+                backend,
+                posts,
+                candidates,
+            }) => tracing::info!(query, ?backend, posts, candidates, "ran a search"),
+            Ok(search::Step::Failed { query, reason }) => {
+                tracing::warn!(query, reason, "a search failed; it backs off");
+            }
+            Ok(search::Step::Idle(search::Idle::NoKey)) => {
+                tracing::debug!("searches wait: the xAI key is not set");
+            }
+            Ok(search::Step::Idle(_)) => {}
+            Err(error) => tracing::warn!(%error, "the search watch failed"),
         }
     }
 }

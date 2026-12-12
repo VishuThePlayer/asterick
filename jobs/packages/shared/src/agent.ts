@@ -19,6 +19,8 @@ export const BrowserToolNameSchema = z.enum([
   'linkedin_search',
   /** Read X (Twitter) posts with exact metrics from a profile/search/timeline page (rate-limited, read-only). */
   'x_read_timeline',
+  /** Search X through the endpoint the x.com web app uses, in the user's own session, without a tab (rate-limited, read-only). */
+  'x_search',
   /** Open X's composer with a post written in it and a GIF attached, then stop: the user presses Post. */
   'x_compose',
   /** The readable text of an article (title, byline, body) without menus or ads, capped by max_chars. */

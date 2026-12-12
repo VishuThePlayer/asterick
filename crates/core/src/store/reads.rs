@@ -29,6 +29,8 @@ pub enum ReadPurpose {
     Chat,
     /// His home timeline, read for the format library.
     Home,
+    /// A saved search, read through X's own search.
+    Search,
 }
 
 impl ReadPurpose {
@@ -41,6 +43,7 @@ impl ReadPurpose {
             Self::ReplyTier => "reply_tier",
             Self::Chat => "chat",
             Self::Home => "home",
+            Self::Search => "search",
         }
     }
 }

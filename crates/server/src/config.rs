@@ -50,6 +50,9 @@ pub struct Config {
     /// Scheduling posts and replying on its own; both channels are on unless switched off.
     #[serde(default)]
     pub autopilot: asterick_core::autopilot::Settings,
+    /// Saved searches run on a schedule, their fresh posts fed to the reply loop.
+    #[serde(default)]
+    pub x_search: asterick_core::engine::search::Settings,
 }
 
 impl Config {

@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
 use crate::store::{OwnHandle, Store, StoreError};
 
+/// A search's `Timeline::page` starts with this, whichever backend ran it.
+pub const SEARCH_PAGE_PREFIX: &str = "search:";
+
 /// One read of an X page, as returned by the extension's `x_read_timeline` tool.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Timeline {
@@ -69,6 +72,10 @@ pub struct Post {
     /// The verified mark beside the name; `None` when the markup did not say.
     #[serde(default)]
     pub verified: Option<bool>,
+    /// The author's followers, when the read carried them (a search does; a profile page's count
+    /// is the page's `profile_followers`).
+    #[serde(default)]
+    pub author_followers: Option<u64>,
 }
 
 impl Timeline {

@@ -18,6 +18,17 @@ impl Store {
     }
 }
 
+/// Where a page's posts were first seen: a search, his home timeline, or an account's profile.
+fn seen_via(page: &str) -> &'static str {
+    if page.starts_with(crate::xlab::SEARCH_PAGE_PREFIX) {
+        "search"
+    } else if page.trim_end_matches('/').ends_with("x.com/home") {
+        "feed"
+    } else {
+        "profile"
+    }
+}
+
 pub(super) fn write_timeline(
     conn: &rusqlite::Connection,
     timeline: &Timeline,
@@ -27,8 +38,8 @@ pub(super) fn write_timeline(
         let mut insert_post = conn.prepare_cached(
             "INSERT INTO posts (id, handle, created_at, created_precision, text, media_type,
                                 has_link, is_reply, is_repost, quoted_id, first_seen_at,
-                                author_name, avatar_url, verified)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                                author_name, avatar_url, verified, seen_via)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT (id) DO NOTHING",
         )?;
         // A post stored before the card's details were read gains them; a read that did not
@@ -76,6 +87,7 @@ pub(super) fn write_timeline(
                 name,
                 avatar,
                 post.verified,
+                seen_via(&timeline.page),
             ])?;
             if let (0, Some(quoted)) = (inserted, quoted_id) {
                 fix_quote.execute(params![post.id, quoted])?;

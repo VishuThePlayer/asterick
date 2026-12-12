@@ -164,6 +164,10 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             router,
             ship_log: test_ship_log(&store),
             voice_dir: Arc::new(root.join("voice-imports")),
+            x_search: Arc::new(crate::searches::Info {
+                settings: asterick_core::engine::search::Settings::default(),
+                xai_key_set: false,
+            }),
         },
         &root.join("web/dist"),
     );

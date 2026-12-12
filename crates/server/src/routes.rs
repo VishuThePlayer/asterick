@@ -64,6 +64,8 @@ pub struct AppState {
     pub ship_log: Arc<crate::shiplog::ShipLog>,
     /// Where exports are dropped for the voice corpus.
     pub voice_dir: Arc<std::path::PathBuf>,
+    /// How the search watch is set up.
+    pub x_search: Arc<crate::searches::Info>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -91,6 +93,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/engine/stories/{id}/quote", post(engine_quote))
         .route("/api/x/report", get(x_report))
         .merge(crate::replies::routes())
+        .merge(crate::searches::routes())
         .merge(crate::autopilot::routes())
         .merge(crate::learning::routes())
         .merge(crate::xpages::routes())

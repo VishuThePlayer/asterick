@@ -14,6 +14,7 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   read_page: Eye, get_page_text: Eye, read_article: Eye, inspect_design: Eye,
   find: Search, web_search: Search, linkedin_search: Search,
   x_read_timeline: AtSign,
+  x_search: AtSign,
   screenshot: Camera,
   click: MousePointerClick,
   type: Pencil, form_input: Pencil, fill_form: Pencil,

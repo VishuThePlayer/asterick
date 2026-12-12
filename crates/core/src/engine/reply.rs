@@ -8,6 +8,7 @@ use serde_json::json;
 use super::checks::{self, Style};
 use super::dedupe::Corpus;
 use super::guidance::Guidance;
+use super::his_voice;
 use super::seen;
 use super::verify::{self, Verdict};
 use super::voice;
@@ -370,6 +371,8 @@ pub async fn write_options(
     let guidance = Guidance::load(store, "reply", topic, &[])
         .await?
         .with_voice_lines(store, &post.text)
+        .await?
+        .with_his_replies(store)
         .await?;
     let learned = learned_block(store, topic).await?;
     let openers = if openers.is_empty() {
@@ -482,8 +485,9 @@ async fn judge_options(
         Some(avoiding) => avoiding,
         None => &checker,
     };
+    let his = his_voice::pick_lines(store.his_replies().await?, his_voice::SHOWN);
     let texts: Vec<&str> = passing.iter().map(|reply| reply.text.as_str()).collect();
-    let judged = match verify::judge_replies(judge, &source, &texts).await {
+    let judged = match verify::judge_replies(judge, &source, &texts, &his).await {
         Ok(judged) => judged,
         Err(error) => {
             step_failed(step, format!("The judge could not run: {error}")).await;

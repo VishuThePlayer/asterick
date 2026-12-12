@@ -4,7 +4,9 @@
 use asterick_core::bridge::{READS_PER_DAY, SCHEDULED_READS_PER_DAY};
 use asterick_core::engine::authors::{self, Pause};
 use asterick_core::engine::reply::ReplyError;
-use asterick_core::store::{AuthorsPanel, FreshPost, ReadMeter, ReplyAttempt, StoreError};
+use asterick_core::store::{
+    AuthorsPanel, FreshBySource, FreshPost, ReadMeter, ReplyAttempt, SkippedAuthor, StoreError,
+};
 use asterick_core::tasks::handlers;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -22,6 +24,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/authors", get(authors_panel).post(add_author))
         .route("/api/authors/{handle}", delete(remove_author))
         .route("/api/authors/{handle}/pin", put(pin_author))
+        .route("/api/skipped-authors", get(skipped).post(skip))
+        .route("/api/skipped-authors/{handle}", delete(unskip))
         .route("/api/replies/loop", put(switch_loop))
         .route("/api/replies/loop/resume", post(resume_loop))
         .route("/api/replies/candidates", get(fresh_posts))
@@ -51,6 +55,8 @@ struct LoopStatus {
     scheduled_limit: u32,
     /// Posts young enough to reply to that the reading found, per hour over the last six.
     fresh_per_hour: f64,
+    /// Fresh original posts per hour by where they were first seen, over the last six hours.
+    fresh_by_source: FreshBySource,
 }
 
 #[derive(Serialize)]
@@ -84,6 +90,7 @@ async fn authors_panel(State(state): State<AppState>) -> Result<Json<AuthorsView
             read_limit: READS_PER_DAY,
             scheduled_limit: SCHEDULED_READS_PER_DAY,
             fresh_per_hour: store.fresh_per_hour(chrono::Utc::now()).await?,
+            fresh_by_source: store.fresh_by_source(chrono::Utc::now()).await?,
         },
     }))
 }
@@ -116,6 +123,33 @@ async fn remove_author(
         .store
         .remove_author(handle, state.handle.clone())
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The authors Asterick never replies to or quotes.
+async fn skipped(State(state): State<AppState>) -> Result<Json<Vec<SkippedAuthor>>, ApiError> {
+    Ok(Json(state.agent.store.skipped_authors().await?))
+}
+
+#[derive(Deserialize)]
+struct Skip {
+    handle: String,
+}
+
+async fn skip(
+    State(state): State<AppState>,
+    Json(body): Json<Skip>,
+) -> Result<Json<String>, ApiError> {
+    Ok(Json(
+        state.agent.store.skip_author(body.handle, false).await?,
+    ))
+}
+
+async fn unskip(
+    State(state): State<AppState>,
+    Path(handle): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.agent.store.unskip_author(handle).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

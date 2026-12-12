@@ -9,8 +9,10 @@ Then, for each numbered REPLY:
    number (a figure, date or amount), event (something a named person or company did), quote (what someone said), picture (what a picture or video shows).
    Not claims, list nothing: opinions ("that gets exhausting"), questions with or without a question mark ("how would billing even work"), general remarks ("api keys already let you route anywhere"), reactions, jokes, anything about himself. Never turn a question into a statement.
    For each claim copy the exact supporting words from the SOURCE, or "" if there are none.
-2. fits: does it follow naturally from THIS post (not the post it quotes), would a person reading the thread find it relevant, and does it sound like a person, not a brand? A reply that bends the post toward an unrelated angle ("as a dev, i see the same pattern in tech") does not fit.
+2. fits: does it follow naturally from THIS post (not the post it quotes), would a person reading the thread find it relevant, and does it sound like a person, not a brand? A reply that bends the post toward an unrelated angle ("as a dev, i see the same pattern in tech") does not fit. When HIS OWN REPLIES are given, also ask: would he write this, judged against them? A polished commentator line ("is absolutely terrifying", "is exactly what X needs", "is actually insane") next to his blunt, casual lines does not fit, however correct it is.
 3. noise: would readers call it spam, self-promotion or an empty compliment? A short reaction is not noise.
 
+4. invents: does the reply bring in a place, event, object, person or experience that SOURCE never mentions? A reply must answer what the post says and add nothing it does not. "Hyderabad airport baggage claim is always so chaotic" under a post that only says "Hyderabad is inside me" invents the airport and the baggage claim; "Indore is honestly a great place to stay" under "Indore I'm leaving outside of you" invents a stay. This holds for a reaction or an opinion as much as for a fact, and it is not about claims: name the thing it invents, or use null when the reply stays inside what the post says.
+
 JSON only:
-{"post_sensitive": false, "replies": [{"index": 0, "claims": [{"type": "number", "claim": "", "evidence": ""}], "fits": true, "noise": false, "why": ""}]}
+{"post_sensitive": false, "replies": [{"index": 0, "claims": [{"type": "number", "claim": "", "evidence": ""}], "fits": true, "noise": false, "invents": null, "why": ""}]}

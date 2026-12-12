@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pin, PinOff, Plus, X } from "lucide-react";
+import { Pause, Pin, PinOff, Play, Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 
-import { api, type Author, type AuthorStatus, type GroupMedian, type Reviewer, type ReplyLoop, type Rule, type RuleFile, type RuleStatus } from "../api";
+import { api, type SavedSearch, type SkippedAuthor, type Author, type AuthorStatus, type GroupMedian, type Reviewer, type ReplyLoop, type Rule, type RuleFile, type RuleStatus } from "../api";
 import { LearningSync } from "../components/LearningSync";
 import { ScrollPage } from "../components/ScrollPage";
 import { ago, count, relativeTime } from "../format";
@@ -15,7 +15,7 @@ import { SegmentedControl } from "../ui/SegmentedControl";
 import { SkeletonList } from "../ui/Skeleton";
 import { Switch } from "../ui/Switch";
 import { FormatsPanel } from "./FormatsPanel";
-import { useAuthors, useRules } from "./hooks";
+import { useAuthors, useRules, useSearches } from "./hooks";
 import { ToneProfiles, VoiceReview } from "./VoiceCorpus";
 import { becauseText, RuleRow } from "./RuleRow";
 
@@ -349,6 +349,8 @@ function Accounts() {
         </Button>
       </form>
       {failure && <p className="error">{failure.message}</p>}
+      <Searches />
+      <NeverReply />
 
       {data && data.suggested.length > 0 && (
         <>
@@ -371,6 +373,142 @@ function Accounts() {
         </>
       )}
     </section>
+  );
+}
+
+/** Authors that are never replied to or quoted, from whatever finds their posts. */
+function NeverReply() {
+  const queryClient = useQueryClient();
+  const skipped = useQuery({ queryKey: ["skipped-authors"], queryFn: api.skippedAuthors });
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["authors"] });
+    return queryClient.invalidateQueries({ queryKey: ["skipped-authors"] });
+  };
+  const [handle, setHandle] = useState("");
+  const add = useMutation({
+    mutationFn: api.skipAuthor,
+    onSuccess: () => {
+      setHandle("");
+      return refresh();
+    },
+  });
+  const remove = useMutation({ mutationFn: api.unskipAuthor, onSettled: refresh });
+  const failure = add.error ?? remove.error ?? skipped.error;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (handle.trim()) add.mutate(handle.trim());
+  };
+  return (
+    <section className="authors">
+      <h3 className="author-subtitle">Never reply to</h3>
+      <p className="quiet">Their posts never become candidates, are never quoted, and they are never suggested as accounts to watch.</p>
+      {skipped.data && skipped.data.length > 0 && (
+        <ul className="author-list">
+          {skipped.data.map((author: SkippedAuthor) => (
+            <li key={author.handle} className="author-row">
+              <div className="author-main">
+                <span className="author-name">@{author.handle}</span>
+                {author.from_config && <span className="mono muted">set in asterick.toml</span>}
+              </div>
+              {!author.from_config && (
+                <div className="author-actions">
+                  <IconButton icon={X} size="sm" label="Remove" onClick={() => remove.mutate(author.handle)} />
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="reply-form" onSubmit={submit}>
+        <Input value={handle} aria-label="Handle never to reply to" placeholder="@handle" onChange={(event) => setHandle(event.target.value)} />
+        <Button type="submit" icon={Plus} loading={add.isPending} disabled={!handle.trim()}>
+          Add
+        </Button>
+      </form>
+      {failure && <p className="error">{failure.message}</p>}
+    </section>
+  );
+}
+
+/** The saved X searches: their posts, when fresh enough, are offered for replies like a watched account's. */
+function Searches() {
+  const queryClient = useQueryClient();
+  const searches = useSearches();
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["searches"] });
+  const [query, setQuery] = useState("");
+  const add = useMutation({
+    mutationFn: api.addSearch,
+    onSuccess: () => {
+      setQuery("");
+      return refresh();
+    },
+  });
+  const change = useMutation({
+    mutationFn: (action: () => Promise<unknown>) => action(),
+    onSettled: refresh,
+  });
+  const data = searches.data;
+  const failure = add.error ?? change.error ?? searches.error;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (query.trim()) add.mutate(query.trim());
+  };
+  return (
+    <section className="authors">
+      <h3 className="author-subtitle">Searches</h3>
+      <p className="quiet">
+        Saved X searches, run on a schedule. Use X's own operators, like <span className="mono">rust lang:en min_faves:20</span>. Fresh posts they find are offered for replies like a watched account's.
+      </p>
+      {searches.isLoading && <SkeletonList rows={2} height={48} />}
+      {data?.watch.off_reason && <p className="error">{data.watch.off_reason}</p>}
+      {data && !data.watch.off_reason && data.watch.backend === "xai" && (
+        <span className="mono">
+          xAI X Search: {count(data.xai.posts_today)} of {count(data.xai.daily_post_cap)} posts fetched in the last 24 h
+        </span>
+      )}
+      {data && data.searches.length > 0 && (
+        <ul className="author-list">
+          {data.searches.map((search) => (
+            <SearchRow key={search.id} search={search} onChange={(action) => change.mutate(action)} />
+          ))}
+        </ul>
+      )}
+      <form className="reply-form" onSubmit={submit}>
+        <Input value={query} aria-label="X search" placeholder="local llm min_faves:20 lang:en" onChange={(event) => setQuery(event.target.value)} />
+        <Button type="submit" icon={Plus} loading={add.isPending} disabled={!query.trim()}>
+          Add
+        </Button>
+      </form>
+      {failure && <p className="error">{failure.message}</p>}
+    </section>
+  );
+}
+
+function SearchRow({ search, onChange }: { search: SavedSearch; onChange: (action: () => Promise<unknown>) => void }) {
+  return (
+    <li className="author-row">
+      <div className="author-main">
+        <span className="author-name">
+          <span className="mono">{search.query}</span>
+          {search.paused && <Chip tone="muted">Paused</Chip>}
+          {!search.paused && search.gap_minutes > search.every_minutes && <Chip tone="attention">Slowed to {search.gap_minutes} min</Chip>}
+        </span>
+        <span className="mono">
+          {search.last_run_at ? `last run ${ago(search.last_run_at)}` : "not run yet"} · every {search.every_minutes} min · {count(search.posts_found)} posts found ·{" "}
+          {count(search.candidates_made)} candidates made
+        </span>
+        {search.last_error && <span className="mono muted">{search.last_error}</span>}
+      </div>
+      <div className="author-actions">
+        <IconButton
+          icon={search.paused ? Play : Pause}
+          size="sm"
+          label={search.paused ? "Resume this search" : "Pause this search"}
+          onClick={() => onChange(() => api.pauseSearch(search.id, !search.paused))}
+        />
+        <IconButton icon={X} size="sm" label="Remove" onClick={() => onChange(() => api.removeSearch(search.id))} />
+      </div>
+    </li>
   );
 }
 

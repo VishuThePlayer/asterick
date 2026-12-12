@@ -348,6 +348,18 @@ impl Store {
         .await
     }
 
+    /// Every reply he wrote himself, with its views: what the reply writer is told to sound like.
+    pub async fn his_replies(&self) -> Result<Vec<(String, Option<i64>)>, StoreError> {
+        self.call(|conn| {
+            Ok(outcomes(conn)?
+                .into_iter()
+                .filter(|outcome| outcome.kind == "reply" && outcome.writer == "him")
+                .map(|outcome| (outcome.text, outcome.views_24h.or(outcome.views)))
+                .collect())
+        })
+        .await
+    }
+
     /// Every measured post, newest first.
     pub async fn outcomes(&self) -> Result<Vec<PostOutcome>, StoreError> {
         self.call(|conn| Ok(outcomes(conn)?)).await

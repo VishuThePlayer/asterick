@@ -43,7 +43,7 @@ export const SEEN_KEY = 'commaSeen';
 const MAX_ENTRIES = 400;
 const MAX_PER_OWNER = 60;
 const MAX_AGE_MS = 7 * 24 * 3_600_000;
-const SEEN_TOOLS = new Set(['read_page', 'get_page_text', 'read_article', 'find', 'web_search', 'x_read_timeline']);
+const SEEN_TOOLS = new Set(['read_page', 'get_page_text', 'read_article', 'find', 'web_search', 'x_read_timeline', 'x_search']);
 const SEEN_MAX_CHARS = 12_000;
 /** The start of a read_page diff: PAGE_DIFF_PREFIX in @asterick/shared, copied because importing it would put zod in the side panel. */
 const DIFF_PREFIX = 'Same page as last read.';

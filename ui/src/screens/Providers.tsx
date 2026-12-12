@@ -94,6 +94,7 @@ export function Providers({ withKeys = true }: { withKeys?: boolean } = {}) {
   const now = useNow();
   const data = usage.data;
   const routes = data?.routes ?? [];
+  const search = useQuery({ queryKey: ["searches"], queryFn: api.searches, refetchInterval: 60_000 }).data;
 
   const columns: Column<ModelUsage>[] = [
     { key: "model", header: "Model", grow: true, cell: (row) => modelName(row.provider === "glm" ? "glm" : `${row.provider}:${row.model}`) },
@@ -159,6 +160,26 @@ export function Providers({ withKeys = true }: { withKeys?: boolean } = {}) {
           empty="No keys are set."
           compact
         />
+      )}
+
+      {search && (
+        <>
+          <h3 className="section-title">X search with xAI</h3>
+          <p className="quiet">
+            The second way to run saved searches (the first goes through your browser). xAI bills every post it fetches, so a daily cap holds it.
+          </p>
+          <p className="mono">
+            {search.xai.key_set ? <Chip tone="muted">{search.xai.key_env} is set</Chip> : <Chip tone="attention">{search.xai.key_env} is not set</Chip>} · {search.xai.model} ·{" "}
+            {count(search.xai.posts_today)} of {count(search.xai.daily_post_cap)} posts fetched in the last 24 h
+            {search.xai.profiles_today > 0 && `, ${count(search.xai.profiles_today)} profiles`}
+          </p>
+          {!search.xai.key_set && (
+            <p className="quiet">
+              Off until a key is set: create one at console.x.ai (it needs a payment method), save it as the user environment variable {search.xai.key_env}, and restart Asterick.
+              {search.watch.backend === "xai" ? " Searches are off meanwhile." : " Searches use your browser until then."}
+            </p>
+          )}
+        </>
       )}
     </div>
   );
