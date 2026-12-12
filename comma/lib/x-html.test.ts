@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { describe, expect, it, vi } from 'vitest';
-import { mediaImages, videoPosters, countFrom, createdAtFromId, decodeEntities, fastOnlyFailure, parseProfileHtml, profileTarget, readTimelineViaHtml, fastPathMiss } from './x-html';
+import { avatarOf, verifiedOf, mediaImages, videoPosters, countFrom, createdAtFromId, decodeEntities, fastOnlyFailure, parseProfileHtml, profileTarget, readTimelineViaHtml, fastPathMiss } from './x-html';
 import fixture from './fixtures/x-profile-logged-out.html?raw';
 
 const timeline = parseProfileHtml(fixture, 'https://x.com/vishubissa1');
@@ -114,6 +114,22 @@ describe('helpers', () => {
     expect(profileTarget('https://x.com/ann/with_replies')).toEqual({ handle: 'ann', withReplies: true });
     expect(profileTarget('https://x.com/search?q=a')).toBeNull();
     expect(profileTarget('https://x.com/ann/status/1')).toBeNull();
+  });
+});
+
+describe('the card author', () => {
+  it('takes the profile picture and says verified only when the mark is there', () => {
+    expect(avatarOf('<img src="https://pbs.twimg.com/media/A.jpg"/><img src="https://pbs.twimg.com/profile_images/1/a_normal.jpg?x=1&amp;y=2"/>'))
+      .toBe('https://pbs.twimg.com/profile_images/1/a_normal.jpg?x=1&y=2');
+    expect(avatarOf('<img src="https://pbs.twimg.com/media/A.jpg"/>')).toBeNull();
+    expect(verifiedOf('<svg aria-label="Verified account" data-testid="icon-verified"></svg>')).toBe(true);
+    expect(verifiedOf('<div dir="auto">Ann</div>')).toBeNull();
+  });
+  it('fills both fields on every parsed post', () => {
+    for (const post of timeline.posts) {
+      expect(post).toHaveProperty('avatar');
+      expect(post).toHaveProperty('verified');
+    }
   });
 });
 

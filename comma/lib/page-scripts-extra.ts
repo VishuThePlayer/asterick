@@ -518,6 +518,7 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
     media_type: 'none' | 'image' | 'video' | 'gif' | 'card'; has_link: boolean; is_pinned: boolean; is_repost: boolean;
     reposted_by: string | null; is_reply: boolean; quoted_id: string | null; is_ad: boolean;
     images: string[]; quoted_handle: string | null; quoted_text: string | null; quoted_images: string[];
+    avatar: string | null; verified: boolean | null;
   };
   const out = new Map<string, XPost>();
   /** True when `el` sits inside a quoted post nested within `article` (X may also wrap whole posts in links). */
@@ -561,6 +562,11 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
       const videos = own<HTMLVideoElement>('video');
       // The first frame of a video or GIF, so the writer can be told what it opens on.
       const posters = [...videos.map(v => v.poster || ''), ...images].filter(src => /^https:\/\/pbs\.twimg\.com\/(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(src));
+      // The card's author: the article's own profile picture (not the quoted post's) and the verified mark in
+      // the name block. Best effort: null when the markup does not carry them. Selectors not checked live.
+      const avatar = images.find(src => /^https:\/\/pbs\.twimg\.com\/profile_images\//.test(src)) ?? null;
+      const nameBlock = own('[data-testid="User-Name"]')[0];
+      const verified = nameBlock ? nameBlock.querySelector('[data-testid="icon-verified"], [aria-label*="Verified"]') !== null : null;
       const media_type: XPost['media_type'] = videos.some(v => /tweet_video/.test(v.getAttribute('src') ?? v.poster ?? '')) ? 'gif'
         : videos.length ? 'video' : images.some(src => /pbs\.twimg\.com\/media\//.test(src)) ? 'image'
         : images.some(src => /card_img/.test(src)) ? 'card' : 'none';
@@ -589,6 +595,7 @@ export function pageXTimeline(scrollFirst: boolean): PageResult {
         quoted_text: quotedText || null,
         quoted_images: mediaOf([...(quoteBox?.querySelectorAll('img') ?? [])].map(img => img.getAttribute('src') ?? '')),
         is_ad: /(^|\n)(Ad|Promoted)(\n|$)/.test(head),
+        avatar, verified,
       };
       const previous = out.get(id);
       if (!previous || (post.views ?? -1) >= (previous.views ?? -1)) out.set(id, post);

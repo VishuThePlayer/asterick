@@ -209,10 +209,19 @@ export async function fillComposer(tabId: number, args: ComposeArgs, grant: Gran
     const closed = await until({ op: 'closed' }, 10);
     return closed.ok ? { ...base, ok: true, sent: true, note: 'Reply sent.' } : fail('the composer stayed open after Reply');
   };
+  /** Presses Post for the posts autopilot and waits for X to close the composer. */
+  const post = async (base: ComposeOutcome): Promise<ComposeOutcome> => {
+    const fail = (why: string): ComposeOutcome => ({ ...base, ok: false, sent: false, note: `Not posted: ${why}` });
+    const press = await click({ op: 'final', name: 'Post' });
+    if (!press.ok) return fail(press.text);
+    const closed = await until({ op: 'closed' }, 10);
+    return closed.ok ? { ...base, ok: true, sent: true, note: 'Posted on X.' } : fail('the composer stayed open after Post');
+  };
   /** What is left to do once the text and media are in: nothing for the user's own Post press. */
   const finish = (outcome: ComposeOutcome): Promise<ComposeOutcome> => {
     if (!outcome.ok || !grant) return Promise.resolve(outcome);
-    return grant.kind === 'schedule' ? schedule(grant.at, outcome) : reply(outcome);
+    if (grant.kind === 'schedule') return schedule(grant.at, outcome);
+    return grant.kind === 'post' ? post(outcome) : reply(outcome);
   };
 
   const box = await until({ op: 'text' }, 10);
