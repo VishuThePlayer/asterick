@@ -409,19 +409,19 @@ impl Handler for Engine {
         };
         let model = Labelled::new(&*env.model, ctx.task().lane, label).task(task);
         ctx.progress("Writing and checking drafts").await;
-        let report = if self.kind == NEXT {
-            match pipeline::draft_next(&model, &env.http, &env.store, &env.skills).await {
+        if self.kind == NEXT {
+            return match pipeline::draft_next(&model, &env.http, &env.store, &env.skills).await {
                 // Nothing new is not a failure: the timer simply comes round again.
-                Err(PipelineError::NothingToDo) => return Done::of(&Value::Null),
-                report => report,
-            }
+                Err(PipelineError::NothingToDo) => Done::of(&Value::Null),
+                Err(error) => Err(error.into()),
+                Ok(reports) => Done::of(&reports),
+            };
+        }
+        let StoryPayload { story_id } = ctx.payload()?;
+        let report = if self.kind == STORY_QUOTE {
+            pipeline::draft_quote(&model, &env.http, &env.store, &env.skills, story_id).await
         } else {
-            let StoryPayload { story_id } = ctx.payload()?;
-            if self.kind == STORY_QUOTE {
-                pipeline::draft_quote(&model, &env.http, &env.store, &env.skills, story_id).await
-            } else {
-                pipeline::draft_story(&model, &env.http, &env.store, &env.skills, story_id).await
-            }
+            pipeline::draft_story(&model, &env.http, &env.store, &env.skills, story_id).await
         }?;
         Done::of(&report)
     }

@@ -184,7 +184,15 @@ pub struct ProvidersConfig {
     pub openrouter: CloudConfig,
     pub relay: RelayConfig,
     pub privacy: PrivacyConfig,
+    /// How many requests one piece of work may have in flight at once when its route starts
+    /// with a cloud model: the stories of a drafting run, the posts a reply pass judges, the
+    /// pictures of a post, the reviewer's calls. A route that starts with the local model takes
+    /// one at a time, behind the GPU gate. At least 1.
+    pub parallel: usize,
 }
+
+/// Work items in flight at once on a cloud-first route, unless `[providers] parallel` says.
+pub const PARALLEL: usize = 3;
 
 /// Named exceptions to the privacy rule. Each is off unless the file turns it on.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -225,6 +233,7 @@ impl Default for ProvidersConfig {
                 ]),
             },
             privacy: PrivacyConfig::default(),
+            parallel: PARALLEL,
             relay: RelayConfig::default(),
             groq: CloudConfig {
                 key_envs: envs(&["GROQ_API_KEY"]),

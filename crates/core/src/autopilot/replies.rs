@@ -3,7 +3,10 @@
 //! scheduled on X, so Comma presses Reply, and only for a call that carries the replies token (see
 //! `grantFor` in Comma). He can press Send now on an option himself; that goes the same way.
 
+use std::sync::{Mutex, PoisonError};
+
 use chrono::{DateTime, TimeDelta, Utc};
+use futures_util::{StreamExt, stream};
 
 use super::posts::{blocked, checks_step, reader_step_end};
 use super::{
@@ -30,6 +33,45 @@ pub struct Ctx<'a> {
     pub skills: &'a SkillLibrary,
     pub handle: &'a OwnHandle,
     pub settings: &'a Settings,
+    /// Replies that cleared every check and wait for the pace to allow them.
+    pub ready: &'a Ready,
+}
+
+/// Replies that cleared every check while another went out, kept for the next passes. A pass
+/// judges several posts at once when the reply route starts in the cloud, but sends one; the rest
+/// go when the pace allows, if their post is still fresh and nobody has answered it. Kept in
+/// memory only: after a restart those posts are judged again.
+#[derive(Default)]
+pub struct Ready(Mutex<Vec<Passed>>);
+
+/// A reply that cleared every check, with the checks.
+#[derive(Clone)]
+struct Passed {
+    post: FreshPost,
+    text: String,
+    found: Vec<Check>,
+}
+
+impl Ready {
+    fn take(&self) -> Vec<Passed> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn keep(&self, passed: Vec<Passed>) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(passed);
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|passed| passed.post.id.clone())
+            .collect()
+    }
 }
 
 /// What a pass did.
@@ -51,30 +93,40 @@ pub enum Tick {
     Failed(String),
 }
 
-/// The fresh post to look at next: from a watched account, not being worked on by the user, not
-/// looked at before, young enough. The most viewed first, as that is where a reply is read.
-async fn pick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Option<FreshPost>, StoreError> {
+/// Whether the autopilot may look at a fresh post now: not being worked on by the user, not
+/// looked at before, young enough.
+async fn eligible(ctx: &Ctx<'_>, post: &FreshPost, now: DateTime<Utc>) -> Result<bool, StoreError> {
     let max_age = TimeDelta::minutes(ctx.settings.replies.max_age_minutes);
-    let mut best: Option<FreshPost> = None;
-    for post in ctx.store.fresh_posts(ctx.handle.clone()).await? {
-        let age = now - post.posted_at;
-        if post.suggest.is_some()
-            || post.quote.is_some()
-            || post.reply.is_some()
-            || age > max_age
-            || age < TimeDelta::zero()
-            || ctx.store.autopilot_seen_parent(post.id.clone()).await?
-        {
-            continue;
-        }
-        if best
-            .as_ref()
-            .is_none_or(|top| post.views.unwrap_or(0) > top.views.unwrap_or(0))
-        {
-            best = Some(post);
+    let age = now - post.posted_at;
+    if post.suggest.is_some()
+        || post.quote.is_some()
+        || post.reply.is_some()
+        || age > max_age
+        || age < TimeDelta::zero()
+    {
+        return Ok(false);
+    }
+    Ok(!ctx.store.autopilot_seen_parent(post.id.clone()).await?)
+}
+
+/// Up to `limit` fresh posts from watched accounts to look at next, leaving out `skip`. The most
+/// viewed first, as that is where a reply is read.
+async fn pick(
+    ctx: &Ctx<'_>,
+    fresh: &[FreshPost],
+    now: DateTime<Utc>,
+    limit: usize,
+    skip: &[String],
+) -> Result<Vec<FreshPost>, StoreError> {
+    let mut picked = Vec::new();
+    for post in fresh {
+        if !skip.contains(&post.id) && eligible(ctx, post, now).await? {
+            picked.push(post.clone());
         }
     }
-    Ok(best)
+    picked.sort_by_key(|post| std::cmp::Reverse(post.views.unwrap_or(0)));
+    picked.truncate(limit);
+    Ok(picked)
 }
 
 /// Write rounds per post: a rejected reply is written twice more before the post is skipped (the
@@ -108,15 +160,91 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     if let Some(why) = reply_pacing(now, &recent, settings) {
         return Ok(Tick::Idle(why));
     }
-    let Some(post) = pick(ctx, now).await? else {
+    let fresh = ctx.store.fresh_posts(ctx.handle.clone()).await?;
+    // A reply that passed in an earlier pass goes first, while its post is still open to it.
+    let mut waiting = Vec::new();
+    for passed in ctx.ready.take() {
+        if let Some(post) = fresh.iter().find(|post| post.id == passed.post.id)
+            && eligible(ctx, post, now).await?
+            && !ctx
+                .store
+                .replied_under(ctx.handle.clone(), post.id.clone())
+                .await?
+        {
+            waiting.push(passed);
+        }
+    }
+    if !waiting.is_empty() {
+        return send_best(ctx, waiting).await;
+    }
+    let at_once = ctx.model.parallel(Purpose::Reply);
+    let posts = pick(ctx, &fresh, now, at_once, &ctx.ready.ids()).await?;
+    if posts.is_empty() {
         return Ok(Tick::Idle("no fresh post to look at"));
-    };
-    let trace_id = format!("reply:{}", post.id);
-    trace::scope(ctx.store, trace_id, work_on(ctx, &post)).await
+    }
+    let working: Vec<_> = posts
+        .iter()
+        .map(|post| trace::scope(ctx.store, format!("reply:{}", post.id), work_on(ctx, post)))
+        .collect();
+    let worked: Vec<Result<Worked, StoreError>> = stream::iter(working)
+        .buffer_unordered(at_once)
+        .collect()
+        .await;
+    let mut passed = Vec::new();
+    let mut ticks = Vec::new();
+    for result in worked {
+        match result? {
+            Worked::Passed(one) => passed.push(*one),
+            Worked::Done(tick) => ticks.push(tick),
+        }
+    }
+    // A failure (a login wall) says more than a skip, and a skip more than an idle pass.
+    ticks.sort_by_key(|tick| match tick {
+        Tick::Failed(_) => 0,
+        Tick::Skipped { .. } => 1,
+        _ => 2,
+    });
+    if passed.is_empty() {
+        return Ok(ticks
+            .into_iter()
+            .next()
+            .unwrap_or(Tick::Idle("every round was rejected")));
+    }
+    if let Some(why) = blocked(ctx.store, ctx.settings, Channel::Replies).await? {
+        // Paused while the posts were judged; the replies keep while their posts are fresh.
+        ctx.ready.keep(passed);
+        return Ok(ticks.into_iter().next().unwrap_or(Tick::Off(why)));
+    }
+    send_best(ctx, passed).await
 }
 
-/// The write rounds for one post, then the press or the skip.
-async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Tick, StoreError> {
+/// Sends the reply under the most viewed post and keeps the rest for later passes.
+async fn send_best(ctx: &Ctx<'_>, mut passed: Vec<Passed>) -> Result<Tick, StoreError> {
+    passed.sort_by_key(|one| std::cmp::Reverse(one.post.views.unwrap_or(0)));
+    let mut passed = passed.into_iter();
+    let Some(best) = passed.next() else {
+        return Ok(Tick::Idle("no reply is waiting"));
+    };
+    ctx.ready.keep(passed.collect());
+    let trace_id = format!("reply:{}", best.post.id);
+    trace::scope(
+        ctx.store,
+        trace_id,
+        send(ctx, &best.post, best.text, best.found),
+    )
+    .await
+}
+
+/// What the work on one post came to.
+enum Worked {
+    /// Sent nothing: skipped, failed or idle.
+    Done(Tick),
+    /// A reply cleared every check and may be sent.
+    Passed(Box<Passed>),
+}
+
+/// The write rounds for one post, then a reply that passed or the skip.
+async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Worked, StoreError> {
     let candidate = ctx.store.candidate_post(post.id.clone()).await?;
     if candidate.as_ref().is_none_or(|stored| stored.is_reply) {
         return skipped(
@@ -129,7 +257,8 @@ async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Tick, StoreError> {
                 "it is a reply to someone, or no longer stored",
             )],
         )
-        .await;
+        .await
+        .map(Worked::Done);
     }
     let thread_replied = ctx
         .store
@@ -146,10 +275,12 @@ async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Tick, StoreError> {
         .await
         {
             Ok(suggestions) => suggestions,
-            Err(ReplyError::Bridge(error)) => return bridge_trouble(ctx, &error).await,
+            Err(ReplyError::Bridge(error)) => {
+                return bridge_trouble(ctx, &error).await.map(Worked::Done);
+            }
             Err(ReplyError::Write(error)) => {
                 tracing::warn!(%error, post = post.id, "autopilot could not write a reply");
-                return Ok(Tick::Idle("the reply writer could not run"));
+                return Ok(Worked::Done(Tick::Idle("the reply writer could not run")));
             }
             Err(error) => {
                 return skipped(
@@ -158,7 +289,8 @@ async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Tick, StoreError> {
                     "",
                     vec![Check::new("writer", false, error.to_string())],
                 )
-                .await;
+                .await
+                .map(Worked::Done);
             }
         };
         // Each round's options are kept, so the card shows what the newest round wrote.
@@ -170,12 +302,20 @@ async fn work_on(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Tick, StoreError> {
         ctx.store
             .save_reply_options(post.id.clone(), kept, suggestions.step)
             .await?;
-        if let Some(tick) = judge(ctx, post, &suggestions, thread_replied, round == ROUNDS).await? {
-            return Ok(tick);
+        match judge(ctx, post, &suggestions, thread_replied, round == ROUNDS).await? {
+            Judged::Again => {}
+            Judged::Done(tick) => return Ok(Worked::Done(tick)),
+            Judged::Passed { text, found } => {
+                return Ok(Worked::Passed(Box::new(Passed {
+                    post: post.clone(),
+                    text,
+                    found,
+                })));
+            }
         }
         tracing::info!(post = post.id, round, "autopilot writes the reply again");
     }
-    Ok(Tick::Idle("every round was rejected"))
+    Ok(Worked::Done(Tick::Idle("every round was rejected")))
 }
 
 /// A check the writer can fix by writing again; the others (too old, media it cannot see, a
@@ -205,15 +345,23 @@ async fn pause(ctx: &Ctx<'_>, reason: String) -> Result<(), StoreError> {
     ctx.store.pause_autopilot(Channel::Replies, reason).await
 }
 
-/// `None` asks for another round: every option failed a check the writer can fix, and this was
-/// not the last round.
+/// What the checks and the second reader made of one round's options.
+enum Judged {
+    /// Every option failed a check the writer can fix, and this was not the last round.
+    Again,
+    /// Skipped, or the second reader could not run.
+    Done(Tick),
+    /// The first option that cleared every check.
+    Passed { text: String, found: Vec<Check> },
+}
+
 async fn judge(
     ctx: &Ctx<'_>,
     post: &FreshPost,
     suggestions: &Suggestions,
     thread_replied: bool,
     last: bool,
-) -> Result<Option<Tick>, StoreError> {
+) -> Result<Judged, StoreError> {
     let never = ctx.store.never_mention().await?;
     let recent = ctx.store.autopilot_recent_reply_texts(20).await?;
     let age = Utc::now() - post.posted_at;
@@ -254,9 +402,9 @@ async fn judge(
         });
         checks_step(&found).await;
         if !last && rewritable(&found) {
-            return Ok(None);
+            return Ok(Judged::Again);
         }
-        return skipped(ctx, post, "", found).await.map(Some);
+        return skipped(ctx, post, "", found).await.map(Judged::Done);
     };
     checks_step(&found).await;
     let text = text.to_owned();
@@ -274,16 +422,16 @@ async fn judge(
             step.end(State::Failed, "Could not answer", None, vec![])
                 .await;
             tracing::warn!(%error, post = post.id, "autopilot's second reader could not answer");
-            return Ok(Some(Tick::Idle("the second reader could not run")));
+            return Ok(Judged::Done(Tick::Idle("the second reader could not run")));
         }
     }
     if first_failed(&found).is_some() {
         if !last && rewritable(&found) {
-            return Ok(None);
+            return Ok(Judged::Again);
         }
-        return skipped(ctx, post, &text, found).await.map(Some);
+        return skipped(ctx, post, &text, found).await.map(Judged::Done);
     }
-    send(ctx, post, text, found).await.map(Some)
+    Ok(Judged::Passed { text, found })
 }
 
 async fn skipped(
@@ -645,6 +793,7 @@ mod tests {
         skills: SkillLibrary,
         handle: OwnHandle,
         settings: Settings,
+        ready: Ready,
     }
 
     impl Setup {
@@ -666,6 +815,7 @@ mod tests {
                 http,
                 skills: SkillLibrary::open(Vec::new()),
                 handle: OwnHandle::from("me"),
+                ready: Ready::default(),
                 // Round the clock, so the tests do not depend on the hour they run.
                 settings: Settings {
                     replies: ReplySettings {
@@ -688,14 +838,18 @@ mod tests {
                 skills: &self.skills,
                 handle: &self.handle,
                 settings: &self.settings,
+                ready: &self.ready,
             }
         }
 
+        /// Judges one round as the last, and sends what passes.
         async fn judge(&self, post: &FreshPost, suggestions: &Suggestions) -> Tick {
-            judge(&self.ctx(), post, suggestions, false, true)
-                .await
-                .unwrap()
-                .unwrap()
+            let ctx = self.ctx();
+            match judge(&ctx, post, suggestions, false, true).await.unwrap() {
+                Judged::Done(tick) => tick,
+                Judged::Passed { text, found } => send(&ctx, post, text, found).await.unwrap(),
+                Judged::Again => panic!("the last round asked for another"),
+            }
         }
     }
 
@@ -882,6 +1036,37 @@ mod tests {
         ));
         let state = setup.store.autopilot_state(Channel::Replies).await.unwrap();
         assert!(state.paused.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_best_of_several_passed_replies_goes_and_the_rest_wait_for_the_pace() {
+        let setup = Setup::new(answers(false, false));
+        let passed = |id: &str, views: i64| {
+            let mut post = fresh("Qwen released a new 7B model today");
+            post.id = id.to_owned();
+            post.views = Some(views);
+            Passed {
+                post,
+                text: GOOD.to_owned(),
+                found: Vec::new(),
+            }
+        };
+        let sent = send_best(&setup.ctx(), vec![passed("1", 100), passed("2", 9_000)])
+            .await
+            .unwrap();
+        assert_eq!(
+            sent,
+            Tick::Sent {
+                post_id: "2".into()
+            }
+        );
+        assert_eq!(setup.ready.ids(), ["1"]);
+        // The pace now says no, and the one that waits is not sent.
+        assert!(matches!(
+            tick(&setup.ctx(), Utc::now()).await.unwrap(),
+            Tick::Idle(_)
+        ));
+        assert_eq!(setup.fake.requests.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

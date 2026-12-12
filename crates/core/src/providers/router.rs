@@ -75,6 +75,8 @@ pub struct Router {
     http: reqwest::Client,
     relay: RelayConfig,
     privacy: PrivacyConfig,
+    /// Requests one piece of work may have in flight on a cloud-first route.
+    parallel: usize,
     routes: HashMap<Purpose, Vec<Arc<Hop>>>,
     book: Mutex<KeyBook>,
     /// Every key that is set, by provider and variable name.
@@ -294,6 +296,7 @@ impl Router {
             http,
             relay: config.relay.clone(),
             privacy: config.privacy,
+            parallel: config.parallel.max(1),
             routes,
             book: Mutex::new(KeyBook::default()),
             keys,
@@ -801,6 +804,16 @@ impl ModelClient for Router {
         }))
     }
 
+    /// Several at once only when the first step that has a key is a cloud model that may see
+    /// the task; otherwise the work goes to the local model, one request at a time.
+    fn parallel(&self, task: Purpose) -> usize {
+        let first = self.route(task).iter().find(|hop| !hop.slots.is_empty());
+        match first {
+            Some(hop) if hop.provider.is_cloud() && task.may_leave(self.privacy) => self.parallel,
+            _ => 1,
+        }
+    }
+
     async fn describe(&self, image: &Image, prompt: &str) -> Result<String, ModelError> {
         let mut last = None;
         for hop in self.route(Purpose::Vision) {
@@ -838,6 +851,14 @@ impl ModelClient for Only {
             Ok(stream) => Ok(stream),
             Err(Miss::Skipped(reason)) => Err(ModelError::Unavailable(reason)),
             Err(Miss::Failed(error) | Miss::Refused(error)) => Err(error),
+        }
+    }
+
+    fn parallel(&self, task: Purpose) -> usize {
+        if self.hop.provider.is_cloud() && task.may_leave(self.router.privacy) {
+            self.router.parallel
+        } else {
+            1
         }
     }
 }
@@ -1023,6 +1044,39 @@ mod tests {
             Keys::default()
         };
         router_with(store, local, config, keys, routes_for(&LOCAL_FIRST))
+    }
+
+    #[tokio::test]
+    async fn only_a_cloud_first_route_runs_several_at_once() {
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        let mut config = config(&server);
+        config.parallel = 4;
+        let router = router(&store, &local(true), &config, true);
+        // Replies start with glm here; the study route starts with Gemini.
+        assert_eq!(router.parallel(Purpose::Reply), 1);
+        assert_eq!(router.parallel(Purpose::Study), 4);
+        // Chats never leave the machine, whatever the route says.
+        assert_eq!(router.parallel(Purpose::Chat), 1);
+        // A cloud-first post route still means glm while posts_to_cloud is off.
+        let mut cloud_posts = routes_for(&LOCAL_FIRST);
+        cloud_posts.insert(Purpose::Post, steps(&["gemini:gemini-3.5-flash", "glm"]));
+        let gemini_only = || Keys {
+            gemini: vec![key("GEMINI_API_KEY", "g")],
+            groq: vec![],
+            openrouter: vec![],
+        };
+        let private = router_with(
+            &store,
+            &local(true),
+            &config,
+            gemini_only(),
+            cloud_posts.clone(),
+        );
+        assert_eq!(private.parallel(Purpose::Post), 1);
+        config.privacy.posts_to_cloud = true;
+        let allowed = router_with(&store, &local(true), &config, gemini_only(), cloud_posts);
+        assert_eq!(allowed.parallel(Purpose::Post), 4);
     }
 
     fn gemini_answer(text: &str) -> ResponseTemplate {

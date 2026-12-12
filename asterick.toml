@@ -25,6 +25,13 @@ thinking = false
 # or 403 until restart; then the next key, then the next route step. Every model's limits below
 # apply to each key, so three keys give three times the quota. All are free tiers that the provider may use to improve its products, so they only
 # ever see public X posts, web pages and images (see [routing]).
+[providers]
+# Work whose route starts with a cloud model runs this many at once: stories in a drafting run,
+# posts a reply pass judges (one is sent, the rest wait for the pace), pictures of a post, the
+# reviewer's calls. Work for glm goes one at a time through the GPU gate, as does any work once
+# every cloud quota is spent. The limits below still hold per key.
+parallel = 3
+
 [providers.gemini]
 key_envs = ["GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"]
 base_url = "https://generativelanguage.googleapis.com/v1beta"

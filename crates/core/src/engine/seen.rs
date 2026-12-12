@@ -10,8 +10,9 @@ use std::time::Duration;
 use url::Url;
 
 use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, stream};
 
-use crate::model::{Image, ModelClient};
+use crate::model::{Image, ModelClient, Purpose};
 use crate::providers::Provider;
 use crate::store::Store;
 use crate::trace::{self, Kind, Line, State};
@@ -61,20 +62,33 @@ pub async fn look(
     } else {
         None
     };
-    let mut outcomes = Vec::new();
-    for url in post.images.iter().take(POST_IMAGES) {
-        let found = describe(model, http, store, url, prompt).await;
-        described
-            .post
-            .push(found.as_ref().map(|found| found.text.clone()));
-        outcomes.push(found);
-    }
-    for url in post.quoted_images.iter().take(QUOTE_IMAGES) {
-        let found = describe(model, http, store, url, DESCRIBE).await;
-        described
-            .quote
-            .push(found.as_ref().map(|found| found.text.clone()));
-        outcomes.push(found);
+    // Several pictures are described at once when the vision route starts in the cloud; in the
+    // order of the post either way.
+    let asking: Vec<_> = post
+        .images
+        .iter()
+        .take(POST_IMAGES)
+        .map(|url| (url, prompt))
+        .chain(
+            post.quoted_images
+                .iter()
+                .take(QUOTE_IMAGES)
+                .map(|url| (url, DESCRIBE)),
+        )
+        .map(|(url, prompt)| describe(model, http, store, url, prompt))
+        .collect();
+    let outcomes: Vec<Option<Described>> = stream::iter(asking)
+        .buffered(model.parallel(Purpose::Vision))
+        .collect()
+        .await;
+    let in_post = post.images.len().min(POST_IMAGES);
+    for (index, found) in outcomes.iter().enumerate() {
+        let text = found.as_ref().map(|found| found.text.clone());
+        if index < in_post {
+            described.post.push(text);
+        } else {
+            described.quote.push(text);
+        }
     }
     if let Some(step) = step {
         let (state, summary, lines) = vision_summary(video, &outcomes);

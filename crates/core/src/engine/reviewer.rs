@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use chrono::Utc;
+use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -394,18 +395,27 @@ pub async fn calibrate(
                 .map(|(better, worse)| (Side::from(*better), Side::from(*worse)))
                 .collect(),
         );
-        for (index, batch) in calls.iter().enumerate() {
-            progress(format!(
-                "{} {} of {}",
-                if of_replies {
-                    "replies, call"
-                } else {
-                    "posts, call"
-                },
-                index + 1,
-                calls.len()
-            ));
-            let asked = judge(&model, &voice, &known, batch, (of_replies, Wait::Yes)).await;
+        // Several calls at once when the judge is in the cloud; read back in order.
+        let (model, voice, known) = (&model, &voice, &known);
+        let what = if of_replies {
+            "replies, call"
+        } else {
+            "posts, call"
+        };
+        let total = calls.len();
+        let asking: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .map(|(index, batch)| async move {
+                progress(format!("{what} {} of {total}", index + 1));
+                judge(model, voice, known, batch, (of_replies, Wait::Yes)).await
+            })
+            .collect();
+        let answered: Vec<Result<Vec<Option<bool>>, ReviewerError>> = stream::iter(asking)
+            .buffered(model.parallel(Purpose::Judge))
+            .collect()
+            .await;
+        for (batch, asked) in calls.iter().zip(answered) {
             let answers = match asked {
                 Ok(answers) => answers,
                 // The judge is unreachable: a half measurement is no measurement.
@@ -538,9 +548,10 @@ async fn give_standings(
         .iter()
         .map(|draft| about_draft(draft.format.as_deref(), draft.story_title.as_deref()))
         .collect();
-    let mut duels: Vec<Vec<(&Known, bool)>> = vec![Vec::new(); new.len()];
+    // In each round every draft meets a different opponent, so no text is in two pairs. Each
+    // round is one call (asked twice); several go at once when the judge is in the cloud.
+    let mut rounds: Vec<(Vec<(Side<'_>, Side<'_>)>, usize)> = Vec::new();
     for round in 0..faced.len() {
-        // In each round every draft meets a different opponent, so no text is in two pairs.
         let mut pairs: Vec<(Side<'_>, Side<'_>)> = Vec::new();
         for (at, draft) in new.iter().enumerate() {
             let entrant = Side {
@@ -561,12 +572,25 @@ async fn give_standings(
                 .iter()
                 .map(|(better, worse)| (Side::from(*better), Side::from(*worse))),
         );
-        let answers = judge(model, &voice, &known, &pairs, (false, Wait::No)).await?;
+        rounds.push((pairs, asked.len()));
+    }
+    let (voice, known) = (&voice, &known);
+    let calls: Vec<_> = rounds
+        .iter()
+        .map(|(pairs, _)| judge(model, voice, known, pairs, (false, Wait::No)))
+        .collect();
+    let answered: Vec<Result<Vec<Option<bool>>, ReviewerError>> = stream::iter(calls)
+        .buffered(model.parallel(Purpose::Judge))
+        .collect()
+        .await;
+    let mut duels: Vec<Vec<(&Known, bool)>> = vec![Vec::new(); new.len()];
+    for (round, ((_, asked), answers)) in rounds.iter().zip(answered).enumerate() {
+        let answers = answers?;
         let right = answers[new.len()..]
             .iter()
             .filter(|answer| **answer == Some(true))
             .count();
-        if !asked.is_empty() && right < CHECKS_RIGHT.min(asked.len()) {
+        if *asked > 0 && right < CHECKS_RIGHT.min(*asked) {
             tracing::info!(
                 round,
                 right,

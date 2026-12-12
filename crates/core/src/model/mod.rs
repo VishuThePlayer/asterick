@@ -261,7 +261,9 @@ pub async fn complete(
 }
 
 /// Sends everything it is asked to under one lane, label and task, so the code that builds a
-/// request need not know where in the queue it belongs or which providers may see it.
+/// request need not know where in the queue it belongs or which providers may see it. A request
+/// that already names its task keeps it: a `Labelled` wrapped around another can send one kind of
+/// work under the inner one's lane, such as the fact check of replies on the `check` route.
 pub struct Labelled<'a> {
     inner: &'a dyn ModelClient,
     lane: Lane,
@@ -291,7 +293,12 @@ impl<'a> Labelled<'a> {
 #[async_trait]
 impl ModelClient for Labelled<'_> {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
-        let (lane, label, task) = (self.lane, self.label, self.task);
+        let (lane, label) = (self.lane, self.label);
+        let task = if request.task == Purpose::Other {
+            self.task
+        } else {
+            request.task
+        };
         self.inner
             .chat(ChatRequest {
                 lane,
@@ -304,6 +311,10 @@ impl ModelClient for Labelled<'_> {
 
     async fn describe(&self, image: &Image, prompt: &str) -> Result<String, ModelError> {
         self.inner.describe(image, prompt).await
+    }
+
+    fn parallel(&self, task: Purpose) -> usize {
+        self.inner.parallel(task)
     }
 }
 
@@ -319,5 +330,12 @@ pub trait ModelClient: Send + Sync {
         Err(ModelError::Unavailable(
             "this model cannot read images".to_owned(),
         ))
+    }
+
+    /// How many requests for `task` one piece of work may have in flight at once. More than one
+    /// only where the route starts with a cloud model, which keeps its own limits; the local
+    /// model takes one request at a time behind the GPU gate, so work for it goes one by one.
+    fn parallel(&self, _task: Purpose) -> usize {
+        1
     }
 }
