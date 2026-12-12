@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALWAYS_FULL_BELOW_LINES, diffPageRead, PAGE_DIFF_PREFIX } from '../src/page-diff.js';
+import { ALWAYS_FULL_BELOW_LINES, diffPageRead, isPageRef, PAGE_DIFF_PREFIX, refEpoch } from '../src/page-diff.js';
 
 /** A long page: header lines plus `count` fields, with optional per-field values. */
 const page = (count: number, values: Record<number, string> = {}) =>
@@ -45,5 +45,24 @@ describe('diffPageRead', () => {
   it('sends the whole page when more than half of it changed', () => {
     const values = Object.fromEntries(Array.from({ length: 40 }, (_, index) => [index + 1, 'x']));
     expect(diffPageRead(page(60), page(60, values)).mode).toBe('full');
+  });
+
+  it('treats a new page load (new ref epoch) as new elements, so it is sent whole', () => {
+    const epoch = (name: string, values: Record<number, string> = {}) => page(60, values).replace(/^r(\d+) /gm, `${name}-$1 `);
+    expect(diffPageRead(epoch('k3x'), epoch('k3x', { 3: 'Asha' })).mode).toBe('diff');
+    expect(diffPageRead(epoch('k3x'), epoch('q7a')).mode).toBe('full');
+  });
+});
+
+describe('page refs', () => {
+  it('accepts epoch refs and old r-refs, not selectors or ids', () => {
+    for (const ref of ['k3x-15', 'ab-1', 'r15']) expect(isPageRef(ref)).toBe(true);
+    for (const value of ['#question_123', 'question_123-label', '15', 'k3x-', 'K3X-15', 'k3x-15 ']) expect(isPageRef(value)).toBe(false);
+  });
+
+  it('names the page-load epoch of a ref', () => {
+    expect(refEpoch('k3x-15')).toBe('k3x');
+    expect(refEpoch('r15')).toBeNull();
+    expect(refEpoch('#id')).toBeNull();
   });
 });

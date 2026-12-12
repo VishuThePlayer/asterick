@@ -1,4 +1,4 @@
-import type { CandidateProfile } from '@asterick/shared';
+import { REF_SOURCE, type CandidateProfile } from '@asterick/shared';
 import type { RoleLlm } from './router.js';
 import { modelFor } from './registry.js';
 
@@ -293,7 +293,7 @@ export async function buildDomFormPlan(
     if (!question) continue;
     const choices: Array<{ ref: string; label: string }> = [];
     for (const next of lines.slice(index + 1)) {
-      const choice = next.match(/^\s+(r\d+)\s+\S+\s+"([^"]*)"/);
+      const choice = next.match(new RegExp(`^\\s+(${REF_SOURCE})\\s+\\S+\\s+"([^"]*)"`));
       if (!choice) break;
       choices.push({ ref: choice[1]!, label: choice[2]! });
     }
@@ -304,7 +304,7 @@ export async function buildDomFormPlan(
   }
 
   for (const line of lines) {
-    const match = line.match(/^(r\d+)\s+(\S+)\s+"([^"]*)"(.*)$/);
+    const match = line.match(new RegExp(`^(${REF_SOURCE})\\s+(\\S+)\\s+"([^"]*)"(.*)$`));
     if (!match) continue;
     const [, ref, kindRaw, labelRaw, tail] = match;
     const label = labelRaw!.replace(/\s+/g, ' ').trim();
@@ -388,7 +388,7 @@ export async function buildDomFormPlan(
   }
 
   // Some sites (Lever) show only an "Attach resume" link or button; the real file input is hidden behind it.
-  const attach = lines.map(line => line.match(/^(r\d+)\s+(?:a|button)\s+"([^"]*(?:attach|upload) (?:your )?(?:resume|cv)[^"]*)"/i)).find(Boolean);
+  const attach = lines.map(line => line.match(new RegExp(`^(${REF_SOURCE})\\s+(?:a|button)\\s+"([^"]*(?:attach|upload) (?:your )?(?:resume|cv)[^"]*)"`, 'i'))).find(Boolean);
   if (attach && !fields.some(item => item.kind === 'file')) {
     fields.push({ selector: `[data-asterick-ref="${attach[1]}"]`, kind: 'file', value: 'resume', label: attach[2]!, source: 'profile' });
   }

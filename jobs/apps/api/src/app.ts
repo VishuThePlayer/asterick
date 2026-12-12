@@ -213,7 +213,8 @@ export function createApp(services: Services) {
       "x_read_timeline",
       "web_search",
     ];
-    const acting = ["click", "type", "key", "form_input"];
+    // click_sequence is gated like click: site allow-list, then one user approval for the whole batch.
+    const acting = ["click", "type", "key", "form_input", "click_sequence"];
     // Fills X's composer for the user and never sends; the user presses Post.
     const composing = ["x_compose"];
     if (!body.tool || ![...readOnly, ...acting, ...composing].includes(body.tool))

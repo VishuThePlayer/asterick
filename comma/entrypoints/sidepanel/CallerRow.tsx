@@ -47,6 +47,7 @@ function StepRow({ entry, seen, now }: { entry: ActivityEntry; seen: Seen | unde
       <span>{entry.tool}</span>
       {entry.target && <span>{entry.target}</span>}
       {entry.outcome && !failed && <span>{entry.outcome}</span>}
+      {entry.clicked?.length ? <ol className="clicked">{entry.clicked.map((label, index) => <li key={index}>{label}</li>)}</ol> : null}
       {entry.endedAt !== undefined && <span>{plural(entry.chars ?? 0, 'character')} returned{entry.hasImage ? ' · with an image' : ''}</span>}
       {entry.waitUntil !== undefined && entry.waitUntil > now && <span>Waiting for its turn</span>}
       {received && <details>

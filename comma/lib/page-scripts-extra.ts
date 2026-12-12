@@ -391,11 +391,14 @@ export function pageSuggestions(ref: string): PageResult {
     const list = lists.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
     if (list) options = [...list.children].filter(child => visible(child) && (child.textContent ?? '').trim() !== '');
   }
-  const w = window as unknown as { __asterickRef?: number };
+  const w = window as unknown as { __asterickRef?: number; __asterickEpoch?: string };
   w.__asterickRef = w.__asterickRef ?? 0;
+  // Same epoch rule as pageReadPage ("k3x-15": refs from another page load never match here).
+  w.__asterickEpoch = w.__asterickEpoch ?? (Math.floor(Math.random() * 33_696) + 12_960).toString(36);
+  const epoch = `${w.__asterickEpoch}-`;
   const found = options.slice(0, 15).map(el => {
     let optionRef = el.getAttribute('data-asterick-ref');
-    if (!optionRef) { optionRef = `r${++w.__asterickRef!}`; el.setAttribute('data-asterick-ref', optionRef); }
+    if (!optionRef?.startsWith(epoch)) { optionRef = `${epoch}${++w.__asterickRef!}`; el.setAttribute('data-asterick-ref', optionRef); }
     return { ref: optionRef, text: ((el as HTMLElement).innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100) };
   }).filter(option => !/no (results|location|matches) found|loading|searching/i.test(option.text));
   return { ok: found.length > 0, text: JSON.stringify(found) };
@@ -647,4 +650,87 @@ export function pageArticle(maxChars: number): PageResult {
   if (!body) return { ok: false, text: `${header}\nNo article text found on this page. Try get_page_text.` };
   if (body.length > maxChars) body = `${body.slice(0, maxChars).replace(/\s+\S*$/, '')}\n…(cut: ${body.length - maxChars} more characters; ask with a larger max_chars)`;
   return { ok: true, text: `${header}\n\n${body}` };
+}
+/**
+ * click_sequence, in one injected call: click the first visible match of step 1, then wait (polling every
+ * 100 ms, up to waitMs) for each next step and click it; with `repeat`, start over until step 1 matches
+ * nothing, `max` rounds are done or the budget runs out. Matching is case-sensitive on the aria-label or
+ * the visible text. Only buttons, links, menu items, options and tabs are ever clicked (never a field,
+ * so never a password or card input), and nothing is typed. max 0 only counts step 1's matches.
+ * text is JSON: { clicked: labels in order, rounds, remaining, stopped? }.
+ */
+export async function pageClickSequence(steps: Array<{ label: string; match: 'exact' | 'prefix' | 'contains'; role?: string; scope?: string }>, repeat: boolean, max: number, waitMs: number, budgetMs: number): Promise<PageResult> {
+  const deadline = Date.now() + budgetMs;
+  const sleep = (ms: number) => new Promise(done => setTimeout(done, ms));
+  const clean = (value: string | null | undefined, limit = 200) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+  // Opacity is not checked: row actions ("More options") are often transparent until hovered.
+  const shown = (el: Element) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const topmost = (selector: string) => [...document.querySelectorAll(selector)].filter(shown).pop() ?? null;
+  const rootsFor = (scope?: string): ParentNode[] => {
+    if (!scope) return [document];
+    if (scope === 'dialog') return [topmost('[role=dialog], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog], mat-dialog-container')].filter((root): root is Element => root !== null);
+    if (scope === 'menu') return [topmost('[role=menu], [role=listbox], .mat-mdc-menu-panel, .mat-menu-panel, .cdk-overlay-pane')].filter((root): root is Element => root !== null);
+    try { return [...document.querySelectorAll(scope)].filter(shown); } catch { return []; }
+  };
+  const clickable = 'button, a[href], input[type=button], input[type=submit], [role=button], [role=link], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=tab], mat-option';
+  const roleOf = (el: Element) => el.getAttribute('role') ?? (el.matches('button, input[type=button], input[type=submit]') ? 'button' : el.matches('a[href]') ? 'link' : el.matches('mat-option') ? 'option' : '');
+  const labelOf = (el: Element) => clean(el.getAttribute('aria-label')) || clean((el as HTMLElement).innerText) || clean((el as HTMLInputElement).value);
+  const fits = (el: Element, step: typeof steps[number]) => {
+    if (step.role && roleOf(el) !== step.role) return false;
+    if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    return [clean(el.getAttribute('aria-label')), clean((el as HTMLElement).innerText), clean((el as HTMLInputElement).value)].filter(Boolean)
+      .some(text => step.match === 'exact' ? text === step.label : step.match === 'prefix' ? text.startsWith(step.label) : text.includes(step.label));
+  };
+  const matches = (step: typeof steps[number]) => {
+    const found = new Set<Element>();
+    for (const root of rootsFor(step.scope)) for (const el of root.querySelectorAll(clickable)) if (shown(el) && fits(el, step)) found.add(el);
+    // A match nested in another match (an icon button inside a list item button): keep the innermost.
+    return [...found].filter(el => ![...found].some(other => other !== el && el.contains(other)));
+  };
+  const press = (el: Element) => {
+    (el as HTMLElement).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+    const rect = el.getBoundingClientRect();
+    const opts = { bubbles: true, cancelable: true, composed: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, view: window, button: 0 };
+    el.dispatchEvent(new PointerEvent('pointerover', opts)); el.dispatchEvent(new MouseEvent('mouseover', opts));
+    el.dispatchEvent(new PointerEvent('pointerdown', opts)); el.dispatchEvent(new MouseEvent('mousedown', opts));
+    if (el instanceof HTMLElement) el.focus({ preventScroll: true });
+    el.dispatchEvent(new PointerEvent('pointerup', opts)); el.dispatchEvent(new MouseEvent('mouseup', opts));
+    if (el instanceof HTMLElement) el.click(); else el.dispatchEvent(new MouseEvent('click', opts));
+  };
+  const waitFor = async (step: typeof steps[number]) => {
+    for (const until = Math.min(deadline, Date.now() + waitMs); ;) {
+      const found = matches(step)[0];
+      if (found) return found;
+      if (Date.now() >= until) return null;
+      await sleep(100);
+    }
+  };
+  const clicked: string[] = [];
+  let rounds = 0;
+  let stopped = '';
+  const report = (ok: boolean) => ({ ok, text: JSON.stringify({ clicked, rounds, remaining: matches(steps[0]!).length, ...(stopped ? { stopped } : {}) }) });
+  if (max <= 0) return report(true);
+  outer: while (rounds < max) {
+    if (Date.now() >= deadline) { stopped = 'time budget used up'; break; }
+    const first = matches(steps[0]!)[0];
+    if (!first) { if (rounds === 0) stopped = `nothing matches step 1 "${steps[0]!.label}"`; break; }
+    clicked.push(labelOf(first)); press(first);
+    for (const [index, step] of steps.slice(1).entries()) {
+      const next = await waitFor(step);
+      if (!next) { stopped = `step ${index + 2} "${step.label}" did not appear within ${waitMs} ms`; break outer; }
+      clicked.push(labelOf(next)); press(next);
+    }
+    rounds++;
+    if (!repeat) break;
+    // The item must go away before the next round, or the same one would be clicked again.
+    let gone = false;
+    for (const until = Math.min(deadline, Date.now() + waitMs); Date.now() < until; await sleep(100)) if (!first.isConnected || !shown(first)) { gone = true; break; }
+    if (!gone) { stopped = `"${labelOf(first)}" was still there ${waitMs} ms after the last step; stopped so it is not clicked twice`; break; }
+  }
+  if (!stopped && repeat && rounds >= max && matches(steps[0]!).length) stopped = `max ${max} rounds reached`;
+  return report(rounds > 0);
 }
