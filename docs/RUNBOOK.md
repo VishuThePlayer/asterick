@@ -12,16 +12,6 @@
 Start them in that order, each in its own terminal. Keys are read from the Windows user environment, so nothing else is needed.
 Chrome must be open with the Comma extension; WhatsApp Web and X should stay logged in.
 
-## Auto restart
-
-The "Asterick" scheduled task runs `ops\supervise.ps1` hidden at every logon. Every 30 seconds it starts
-whichever of the job engine, Asterick and Relay is down, and asks the job engine to start GLM (the
-engine refuses when memory is short, so it never fights the watchdog). Logs go to `data\logs\`.
-- Install or reinstall: `powershell -ExecutionPolicy Bypass -File ops\install-autostart.ps1`
-- Remove: `Unregister-ScheduledTask -TaskName Asterick -Confirm:$false`
-- **Before rebuilding asterick.exe or relay.exe**, create `data\supervisor.pause` (otherwise it restarts the
-  old binary and locks the file), stop the program, build, then delete the pause file.
-
 ## After a Claude usage limit resets
 
 The programs above keep running on their own; a limit only pauses the agents.
