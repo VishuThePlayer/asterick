@@ -16,9 +16,10 @@ use super::xlab::write_timeline;
 use super::{OwnHandle, Store, StoreError};
 use crate::xlab::{Post, Timeline};
 
-/// Accounts read on the schedule at one time. Raised from 5 when the user lifted the daily read
-/// budget (2026-12-12): more watched accounts means more fresh posts for replies.
-pub const ACTIVE_SLOTS: usize = 20;
+/// Accounts read on the schedule at one time. Raised from 5, then 20, when the user lifted the daily read
+/// budget (2026-12-12): more watched accounts means more fresh posts for replies. Busy accounts
+/// are read more often and quiet ones less (see `engine::authors::cadence_for_rate`).
+pub const ACTIVE_SLOTS: usize = 30;
 /// Below this many followers a reply is seen by too few people to be worth the read.
 pub const MIN_FOLLOWERS: i64 = 500;
 /// A reply to a post older than this is buried under the others.
@@ -31,6 +32,13 @@ const MAX_ERRORS: i64 = 3;
 const FRESH_LIMIT: usize = 5;
 /// Suggestions from the user's own reply results.
 const SUGGESTED_LIMIT: usize = 8;
+/// Accounts offered because his single best replies landed under them.
+const TOP_REPLY_LIMIT: usize = 8;
+
+/// The posts an account's rate is counted over, and the least time a rate is believed over.
+const RATE_WINDOW: TimeDelta = TimeDelta::hours(48);
+const MIN_RATE_HOURS: i64 = 6;
+const SUPPLY_WINDOW: TimeDelta = TimeDelta::hours(6);
 
 const SEEDED_KEY: &str = "authors_seeded";
 
@@ -738,6 +746,46 @@ impl Store {
         .await
     }
 
+    /// How many posts an hour `handle` makes, from the posts stored for it over the last two
+    /// days (or since it was first seen, when that is less, but never over under six hours).
+    /// `None` when nothing is stored for it yet.
+    pub async fn author_post_rate(
+        &self,
+        handle: String,
+        now: DateTime<Utc>,
+    ) -> Result<Option<f64>, StoreError> {
+        self.call(move |conn| {
+            let (count, first): (i64, Option<DateTime<Utc>>) = conn.query_row(
+                "SELECT COUNT(*), MIN(first_seen_at) FROM posts
+                 WHERE handle = ?1 COLLATE NOCASE AND is_repost = 0 AND created_at > ?2",
+                params![handle, now - RATE_WINDOW],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let Some(first) = first else { return Ok(None) };
+            let hours = (now - first)
+                .num_minutes()
+                .clamp(MIN_RATE_HOURS * 60, RATE_WINDOW.num_minutes());
+            #[allow(clippy::cast_precision_loss, reason = "a few hundred posts at most")]
+            Ok(Some(count as f64 * 60.0 / hours as f64))
+        })
+        .await
+    }
+
+    /// Posts found in the last six hours that were young enough to reply to, per hour: how much
+    /// the reading is supplying.
+    pub async fn fresh_per_hour(&self, now: DateTime<Utc>) -> Result<f64, StoreError> {
+        self.call(move |conn| {
+            let found: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM reply_candidates WHERE found_at > ?1",
+                [now - SUPPLY_WINDOW],
+                |row| row.get(0),
+            )?;
+            #[allow(clippy::cast_precision_loss, reason = "a few hundred posts at most")]
+            Ok(found as f64 / SUPPLY_WINDOW.num_hours() as f64)
+        })
+        .await
+    }
+
     /// Offers accounts that news sources repost, for the user to add or ignore.
     pub async fn suggest_authors(
         &self,
@@ -1086,6 +1134,62 @@ fn find_candidates(
     Ok(new)
 }
 
+/// Accounts under which his best single replies landed, then the ones he keeps answering.
+fn more_from_replies(
+    conn: &Connection,
+    replies: &OwnReplies,
+    overall: Option<f64>,
+    known: &mut HashSet<String>,
+    suggested: &mut Vec<SuggestedAuthor>,
+) -> rusqlite::Result<()> {
+    // Accounts under which his best single replies landed, even when the median was lower.
+    let mut best: Vec<(&String, &ReplyResults)> = replies
+        .by_author
+        .iter()
+        .filter(|(author, results)| {
+            !known.contains(*author)
+                && results
+                    .max_views
+                    .zip(overall)
+                    .is_some_and(|(best, overall)| {
+                        #[allow(
+                            clippy::cast_precision_loss,
+                            reason = "view counts are far below 2^52"
+                        )]
+                        let best = best as f64;
+                        best >= overall
+                    })
+        })
+        .collect();
+    best.sort_by(|a, b| b.1.max_views.cmp(&a.1.max_views).then_with(|| a.0.cmp(b.0)));
+    for (author, results) in best.into_iter().take(TOP_REPLY_LIMIT) {
+        known.insert(author.clone());
+        suggested.push(SuggestedAuthor {
+            handle: original_case(conn, author)?,
+            reason: format!(
+                "your best reply there got {} views",
+                results.max_views.unwrap_or_default()
+            ),
+        });
+    }
+
+    // Everyone else he has replied to more than once.
+    let mut repeated: Vec<(&String, &ReplyResults)> = replies
+        .by_author
+        .iter()
+        .filter(|(author, results)| !known.contains(*author) && results.count >= 2)
+        .collect();
+    repeated.sort_by(|a, b| b.1.count.cmp(&a.1.count).then_with(|| a.0.cmp(b.0)));
+    for (author, results) in repeated.into_iter().take(SUGGESTED_LIMIT) {
+        known.insert(author.clone());
+        suggested.push(SuggestedAuthor {
+            handle: original_case(conn, author)?,
+            reason: format!("you have replied to them {} times", results.count),
+        });
+    }
+    Ok(())
+}
+
 /// Accounts the user's replies did well under, accounts that answered the user, and accounts the
 /// news sources repost, minus everyone already listed.
 fn suggested_authors(
@@ -1129,6 +1233,8 @@ fn suggested_authors(
             ),
         });
     }
+
+    more_from_replies(conn, replies, overall, &mut known, &mut suggested)?;
 
     let mut answered = conn.prepare_cached(
         "SELECT handle, COUNT(*) FROM posts
@@ -1222,7 +1328,7 @@ mod tests {
     /// the active slots: the last filler.
     const FILLERS: [&str; ACTIVE_SLOTS - 5] = [
         "f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08", "f09", "f10", "f11", "f12", "f13",
-        "f14", "f15",
+        "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25",
     ];
     const LAST_FILLER: &str = FILLERS[FILLERS.len() - 1];
 
@@ -1657,6 +1763,58 @@ mod tests {
         assert_eq!(
             store.due_author(Utc::now()).await.unwrap(),
             Some(("reposted_one".to_owned(), 1))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_accounts_post_rate_and_the_fresh_supply_are_counted_from_stored_posts() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(
+            store
+                .author_post_rate("busy".into(), Utc::now())
+                .await
+                .unwrap(),
+            None
+        );
+        let posts: Vec<Value> = (0..24)
+            .map(|n| article(&format!("b{n}"), "busy", 60 + n * 30, 1_000, 1))
+            .collect();
+        store
+            .record_timeline(page("https://x.com/busy", Some(4_000), posts))
+            .await
+            .unwrap();
+        let rate = store
+            .author_post_rate("busy".into(), Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(rate > 0.5, "{rate}");
+        assert!(store.fresh_per_hour(Utc::now()).await.unwrap() >= 0.0);
+    }
+
+    #[tokio::test]
+    async fn accounts_his_best_replies_landed_under_and_ones_he_keeps_answering_are_offered() {
+        let store = Store::open_in_memory().unwrap();
+        replied(&store, "huge", &[3_000, 3_000, 3_000, 3_000, 3_000, 3_000]).await;
+        replied(&store, "bigone", &[4_000, 10]).await;
+        replied(&store, "regular", &[1, 1, 1]).await;
+        let panel = store.authors_panel(me()).await.unwrap();
+        let offered: Vec<(&str, &str)> = panel
+            .suggested
+            .iter()
+            .map(|s| (s.handle.as_str(), s.reason.as_str()))
+            .collect();
+        assert!(
+            offered
+                .iter()
+                .any(|(h, r)| *h == "bigone" && r.contains("best reply there got 4000")),
+            "{offered:?}"
+        );
+        assert!(
+            offered
+                .iter()
+                .any(|(h, r)| *h == "regular" && r.contains("3 times")),
+            "{offered:?}"
         );
     }
 

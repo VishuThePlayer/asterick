@@ -920,9 +920,10 @@ pub fn media_upload(path: &str) -> Result<Value, String> {
             limit / (1024 * 1024)
         ));
     }
-    let name = std::path::Path::new(path)
-        .file_name()
-        .map_or_else(|| "media".to_owned(), |name| name.to_string_lossy().into_owned());
+    let name = std::path::Path::new(path).file_name().map_or_else(
+        || "media".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
     Ok(serde_json::json!({
         "name": name,
         "mime": mime,
@@ -983,7 +984,10 @@ mod tests {
             ..PostSettings::default()
         };
         let now = ist(12, 10, 0);
-        assert!(plan_slot(now, &[], &settings, settings.per_day, &Timing::any()).unwrap() - now >= MIN_LEAD);
+        assert!(
+            plan_slot(now, &[], &settings, settings.per_day, &Timing::any()).unwrap() - now
+                >= MIN_LEAD
+        );
     }
 
     #[test]
@@ -991,17 +995,38 @@ mod tests {
         let settings = PostSettings::default();
         // 22:30 plus an hour is 23:30, outside the window: the next slot is tomorrow at 09:00.
         assert_eq!(
-            plan_slot(ist(12, 22, 30), &[], &settings, settings.per_day, &Timing::any()).unwrap(),
+            plan_slot(
+                ist(12, 22, 30),
+                &[],
+                &settings,
+                settings.per_day,
+                &Timing::any()
+            )
+            .unwrap(),
             ist(13, 9, 0)
         );
         // Small hours too.
         assert_eq!(
-            plan_slot(ist(12, 3, 0), &[], &settings, settings.per_day, &Timing::any()).unwrap(),
+            plan_slot(
+                ist(12, 3, 0),
+                &[],
+                &settings,
+                settings.per_day,
+                &Timing::any()
+            )
+            .unwrap(),
             ist(12, 9, 0)
         );
         // 22:00 plus an hour is 23:00, which is still inside.
         assert_eq!(
-            plan_slot(ist(12, 22, 0), &[], &settings, settings.per_day, &Timing::any()).unwrap(),
+            plan_slot(
+                ist(12, 22, 0),
+                &[],
+                &settings,
+                settings.per_day,
+                &Timing::any()
+            )
+            .unwrap(),
             ist(12, 23, 0)
         );
     }
@@ -1010,14 +1035,23 @@ mod tests {
     fn posts_are_three_hours_apart() {
         let settings = PostSettings::default();
         let busy = [ist(12, 12, 0)];
-        let slot = plan_slot(ist(12, 10, 0), &busy, &settings, settings.per_day, &Timing::any()).unwrap();
+        let slot = plan_slot(
+            ist(12, 10, 0),
+            &busy,
+            &settings,
+            settings.per_day,
+            &Timing::any(),
+        )
+        .unwrap();
         assert_eq!(slot, ist(12, 15, 0));
         // Both sides of an existing post.
         let before = plan_slot(
             ist(12, 6, 0),
             &[ist(12, 12, 0)],
             &settings,
-            settings.per_day, &Timing::any())
+            settings.per_day,
+            &Timing::any(),
+        )
         .unwrap();
         assert_eq!(before, ist(12, 9, 0));
     }
@@ -1028,7 +1062,14 @@ mod tests {
         let busy = [ist(12, 9, 0), ist(12, 12, 0), ist(12, 15, 0)];
         // The day is full: the next slot is the next morning.
         assert_eq!(
-            plan_slot(ist(12, 8, 0), &busy, &settings, settings.per_day, &Timing::any()).unwrap(),
+            plan_slot(
+                ist(12, 8, 0),
+                &busy,
+                &settings,
+                settings.per_day,
+                &Timing::any()
+            )
+            .unwrap(),
             ist(13, 9, 0)
         );
     }
@@ -1110,19 +1151,41 @@ mod tests {
     #[test]
     fn posting_now_keeps_the_window_the_gap_and_the_day() {
         let settings = PostSettings::default();
-        assert!(may_post_now(ist(12, 10, 0), &[], &settings, 1, &Timing::any()));
-        assert!(!may_post_now(ist(12, 3, 0), &[], &settings, 1, &Timing::any()));
+        assert!(may_post_now(
+            ist(12, 10, 0),
+            &[],
+            &settings,
+            1,
+            &Timing::any()
+        ));
+        assert!(!may_post_now(
+            ist(12, 3, 0),
+            &[],
+            &settings,
+            1,
+            &Timing::any()
+        ));
         assert!(!may_post_now(
             ist(12, 10, 0),
             &[ist(12, 9, 0)],
             &settings,
-            3, &Timing::any()));
+            3,
+            &Timing::any()
+        ));
         assert!(!may_post_now(
             ist(12, 20, 0),
             &[ist(12, 9, 0)],
             &settings,
-            1, &Timing::any()));
-        assert!(may_post_now(ist(12, 20, 0), &[ist(12, 9, 0)], &settings, 2, &Timing::any()));
+            1,
+            &Timing::any()
+        ));
+        assert!(may_post_now(
+            ist(12, 20, 0),
+            &[ist(12, 9, 0)],
+            &settings,
+            2,
+            &Timing::any()
+        ));
     }
 
     #[test]
@@ -1413,9 +1476,21 @@ mod tests {
         let slot = plan_slot(ist(12, 10, 0), &[], &settings, 2, &timing).unwrap();
         assert_eq!(slot, ist(12, 20, 0));
         assert!(!may_post_now(ist(12, 10, 0), &[], &settings, 2, &timing));
-        assert!(may_post_now(ist(12, 21, 0), &[ist(12, 20, 0)], &settings, 2, &timing));
+        assert!(may_post_now(
+            ist(12, 21, 0),
+            &[ist(12, 20, 0)],
+            &settings,
+            2,
+            &timing
+        ));
         // Sunday the 13th is not a best day: one post, then the day is full.
         assert!(may_post_now(ist(13, 20, 0), &[], &settings, 2, &timing));
-        assert!(!may_post_now(ist(13, 21, 30), &[ist(13, 20, 0)], &settings, 2, &timing));
+        assert!(!may_post_now(
+            ist(13, 21, 30),
+            &[ist(13, 20, 0)],
+            &settings,
+            2,
+            &timing
+        ));
     }
 }

@@ -120,19 +120,57 @@ fn is_emoji(c: char) -> bool {
 pub fn topic_of(text: &str) -> &'static str {
     let lower = text.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
-    if has(&["bitcoin", "btc", "crypto", "ethereum", "solana", "token sale", "memecoin", "$eth", "$sol"]) {
+    if has(&[
+        "bitcoin",
+        "btc",
+        "crypto",
+        "ethereum",
+        "solana",
+        "token sale",
+        "memecoin",
+        "$eth",
+        "$sol",
+    ]) {
         "crypto"
     } else if has(&[
-        " ai ", "ai ", "gpt", "claude", "gemini", "llm", "model", "openai", "anthropic", "agent",
-        "prompt", "deepseek", "glm", "qwen",
+        " ai ",
+        "ai ",
+        "gpt",
+        "claude",
+        "gemini",
+        "llm",
+        "model",
+        "openai",
+        "anthropic",
+        "agent",
+        "prompt",
+        "deepseek",
+        "glm",
+        "qwen",
     ]) {
         "ai"
     } else if has(&[
-        "code", "rust", "typescript", "javascript", "python", "github", "api", "dev", "bug",
-        "deploy", "server", "app", "open source", "laptop", "gpu", "linux",
+        "code",
+        "rust",
+        "typescript",
+        "javascript",
+        "python",
+        "github",
+        "api",
+        "dev",
+        "bug",
+        "deploy",
+        "server",
+        "app",
+        "open source",
+        "laptop",
+        "gpu",
+        "linux",
     ]) {
         "tech"
-    } else if has(&["lmao", "lol", "😭", "💀", "bro ", "nobody:", "me when", "pov"]) {
+    } else if has(&[
+        "lmao", "lol", "😭", "💀", "bro ", "nobody:", "me when", "pov",
+    ]) {
         "memes"
     } else {
         "other"
@@ -284,14 +322,21 @@ mod tests {
 
     #[test]
     fn the_two_formats_he_noticed_are_found() {
-        assert!(formats_of("Me after buying 128GB of RAM to run models locally :", "gif")
-            .contains(&"sentence, ':', then a GIF"));
+        assert!(
+            formats_of(
+                "Me after buying 128GB of RAM to run models locally :",
+                "gif"
+            )
+            .contains(&"sentence, ':', then a GIF")
+        );
         let points = "Every AI startup landing page in 2026:\n> agents\n> 10x\n> waitlist";
         let found = formats_of(points, "none");
         assert!(found.contains(&"a line, then '>' points"));
         assert!(found.contains(&"number up front") || !found.is_empty());
         assert!(formats_of(">be me\n>ship on friday", "none").contains(&"> greentext"));
-        assert!(!formats_of("Me after the update :", "none").contains(&"sentence, ':', then a GIF"));
+        assert!(
+            !formats_of("Me after the update :", "none").contains(&"sentence, ':', then a GIF")
+        );
     }
 
     fn sample(id: &str, text: &str, media: &str, lift: f64) -> Sample {
@@ -310,8 +355,18 @@ mod tests {
     fn formats_are_ranked_by_lift_per_topic_and_his_own_record_counts() {
         let mut samples = Vec::new();
         for index in 0..5 {
-            samples.push(sample(&format!("g{index}"), "Me running GLM on a laptop GPU :", "gif", 8.0));
-            samples.push(sample(&format!("t{index}"), "A long plain thought about servers and code that goes on", "none", 0.5));
+            samples.push(sample(
+                &format!("g{index}"),
+                "Me running GLM on a laptop GPU :",
+                "gif",
+                8.0,
+            ));
+            samples.push(sample(
+                &format!("t{index}"),
+                "A long plain thought about servers and code that goes on",
+                "none",
+                0.5,
+            ));
         }
         let stats = library(&samples);
         let gif = stats
@@ -324,6 +379,9 @@ mod tests {
         assert!(prompt.starts_with("Formats working"));
         assert!(prompt.contains("sentence, ':', then a GIF: 8.0x"));
         assert!(!prompt.contains("text only"));
-        assert_eq!(prompt_for(&stats, "crypto").lines().count() > 1, prompt.lines().count() > 1);
+        assert_eq!(
+            prompt_for(&stats, "crypto").lines().count() > 1,
+            prompt.lines().count() > 1
+        );
     }
 }

@@ -249,3 +249,23 @@ a.ap-chip:hover { background: var(--hover); color: var(--text); }
 .an-top ol { display: grid; gap: 2px; margin: 0; padding-left: var(--s-4); font: var(--t-caption); }
 .an-top li { display: flex; gap: var(--s-2); justify-content: space-between; min-width: 0; }
 .an-top li .link { min-width: 0; }
+
+/* ---------- ship log, made stories, formats ---------- */
+.made-media { display: grid; gap: var(--s-2); }
+.made-media-choices { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.made-thumb { width: 96px; height: 64px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; background: var(--surface); cursor: pointer; }
+.made-thumb[data-on="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.made-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.made-source { display: grid; gap: var(--s-2); }
+.made-breakdown { display: grid; gap: var(--s-1); margin: 0; }
+.made-breakdown div { display: grid; grid-template-columns: 6rem 1fr; gap: var(--s-2); }
+.made-breakdown dd { margin: 0; color: var(--text-2); }
+.made-thread { display: grid; gap: var(--s-2); justify-items: start; }
+.ship { display: grid; gap: var(--s-2); margin-block: var(--s-4); }
+.ship-actions { display: flex; gap: var(--s-2); }
+.ship-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-1); }
+.ship-row { display: grid; grid-template-columns: 8rem 1fr auto; gap: var(--s-3); align-items: baseline; min-width: 0; }
+.ship-row[data-skipped="true"] { color: var(--text-3); }
+.an-warning { padding: var(--s-3); border: 1px solid var(--attention, var(--accent)); border-radius: var(--r-md); }
+.formats td.truncate { max-width: 28rem; }
+.shot { width: 1200px; padding: var(--s-5); background: var(--bg); min-height: 100vh; }

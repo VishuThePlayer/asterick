@@ -113,12 +113,15 @@ pub enum ShotError {
     Empty,
 }
 
-static TAG: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?s)<script.*?</script>|<style.*?</style>|<[^>]+>").ok());
+static TAG: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?s)<script.*?</script>|<style.*?</style>|<[^>]+>").ok());
 
 /// The visible text of a page's markup, roughly.
 fn text_of(html: &str) -> String {
-    TAG.as_ref()
-        .map_or_else(|| html.to_owned(), |tag| tag.replace_all(html, " ").into_owned())
+    TAG.as_ref().map_or_else(
+        || html.to_owned(),
+        |tag| tag.replace_all(html, " ").into_owned(),
+    )
 }
 
 /// What on the page must not be in a picture, if anything.
@@ -130,7 +133,11 @@ pub fn unsafe_text(page: &str, never: &NeverMention) -> Option<String> {
     privacy::leak(page).map(str::to_owned)
 }
 
-async fn chrome(config: &ShotConfig, profile: &Path, args: &[String]) -> Result<Vec<u8>, ShotError> {
+async fn chrome(
+    config: &ShotConfig,
+    profile: &Path,
+    args: &[String],
+) -> Result<Vec<u8>, ShotError> {
     let child = Command::new(&config.chrome)
         .args([
             "--headless=new",
@@ -159,7 +166,9 @@ async fn chrome(config: &ShotConfig, profile: &Path, args: &[String]) -> Result<
         Ok(Err(error)) => Err(ShotError::Chrome(error.to_string())),
         Err(_) => {
             tracing::warn!(?pid, "headless Chrome took too long and was stopped");
-            Err(ShotError::Chrome("it took longer than 45 seconds".to_owned()))
+            Err(ShotError::Chrome(
+                "it took longer than 45 seconds".to_owned(),
+            ))
         }
     }
 }
@@ -180,7 +189,11 @@ pub async fn capture(
         std::process::id(),
         chrono::Utc::now().timestamp_millis()
     ));
-    let url = format!("{}/shot/{}", config.app.trim_end_matches('/'), screen.name());
+    let url = format!(
+        "{}/shot/{}",
+        config.app.trim_end_matches('/'),
+        screen.name()
+    );
     let result = async {
         let dom = chrome(config, &profile, &["--dump-dom".to_owned(), url.clone()]).await?;
         let page = text_of(&String::from_utf8_lossy(&dom));
@@ -235,6 +248,11 @@ mod tests {
         assert!(unsafe_text("Routes: gemini, groq. Client: ACME", &never).is_some());
         assert!(unsafe_text("key sk-abcdefghijklmnopqrstuvwx", &never).is_some());
         assert_eq!(unsafe_text("post: gemini, groq, glm", &never), None);
-        assert_eq!(text_of("<p>Who <b>does</b> what</p><script>x=1</script>").split_whitespace().collect::<Vec<_>>(), ["Who", "does", "what"]);
+        assert_eq!(
+            text_of("<p>Who <b>does</b> what</p><script>x=1</script>")
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["Who", "does", "what"]
+        );
     }
 }

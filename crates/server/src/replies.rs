@@ -49,6 +49,8 @@ struct LoopStatus {
     reads: ReadMeter,
     read_limit: u32,
     scheduled_limit: u32,
+    /// Posts young enough to reply to that the reading found, per hour over the last six.
+    fresh_per_hour: f64,
 }
 
 #[derive(Serialize)]
@@ -81,6 +83,7 @@ async fn authors_panel(State(state): State<AppState>) -> Result<Json<AuthorsView
             reads: store.x_read_meter().await?,
             read_limit: READS_PER_DAY,
             scheduled_limit: SCHEDULED_READS_PER_DAY,
+            fresh_per_hour: store.fresh_per_hour(chrono::Utc::now()).await?,
         },
     }))
 }

@@ -75,7 +75,9 @@ pub async fn work(
         }
         match project_work(project, Path::new(path), from, to, never).await {
             Ok(work) => found.push(work),
-            Err(error) => tracing::warn!(project = project.name, %error, "ship log: reading a repo failed"),
+            Err(error) => {
+                tracing::warn!(project = project.name, %error, "ship log: reading a repo failed")
+            }
         }
     }
     found
@@ -127,7 +129,11 @@ async fn project_work(
             }
             if is_media(file) {
                 let full = repo.join(file);
-                if full.exists() && !media.iter().any(|item: &MediaFile| Path::new(&item.path) == full) {
+                if full.exists()
+                    && !media
+                        .iter()
+                        .any(|item: &MediaFile| Path::new(&item.path) == full)
+                {
                     media.push(media_file(&project.name, &full));
                 }
             }
@@ -356,7 +362,14 @@ fn sample_files(repo: &Path) -> Vec<(PathBuf, SystemTime)> {
             if meta.is_dir() && !in_target {
                 depth_two.push(path);
             } else if meta.is_file()
-                && has_extension(&path, if in_target { &["gif"] } else { &MEDIA_EXTENSIONS })
+                && has_extension(
+                    &path,
+                    if in_target {
+                        &["gif"]
+                    } else {
+                        &MEDIA_EXTENSIONS
+                    },
+                )
                 && let Ok(modified) = meta.modified()
             {
                 found.push((path, modified));
@@ -425,7 +438,10 @@ mod tests {
     fn a_line_with_a_path_a_secret_or_a_never_term_is_dropped_not_half_kept() {
         let never = NeverMention::new(["acme".to_owned()]);
         assert_eq!(clean_line("Cut 40% of calls at Acme", &never), None);
-        assert_eq!(clean_line("Moved C:\\Users\\vishu\\x to 3 files", &never), None);
+        assert_eq!(
+            clean_line("Moved C:\\Users\\vishu\\x to 3 files", &never),
+            None
+        );
         assert_eq!(
             clean_line("Cut 40% of calls", &never).as_deref(),
             Some("Cut 40% of calls")

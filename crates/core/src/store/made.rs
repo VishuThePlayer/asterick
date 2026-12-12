@@ -100,7 +100,15 @@ fn as_f64_u(value: u64) -> f64 {
 }
 
 /// A post for the format library: id, handle, text, media, views, his percentile, his own.
-type SampleRow = (String, String, String, String, Option<i64>, Option<f64>, bool);
+type SampleRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<f64>,
+    bool,
+);
 
 const MADE_SELECT: &str = "SELECT kind, key, story_id, skipped, not_before, source_post_id, media,
         created_at FROM made_stories";
@@ -223,14 +231,10 @@ impl Store {
         keys: Vec<String>,
     ) -> Result<HashMap<String, Made>, StoreError> {
         self.call(move |conn| {
-            let mut statement =
-                conn.prepare_cached(&format!("{MADE_SELECT} WHERE key = ?1"))?;
+            let mut statement = conn.prepare_cached(&format!("{MADE_SELECT} WHERE key = ?1"))?;
             let mut found = HashMap::new();
             for key in keys {
-                if let Some(made) = statement
-                    .query_row([&key], made_from_row)
-                    .optional()?
-                {
+                if let Some(made) = statement.query_row([&key], made_from_row).optional()? {
                     found.insert(key, made);
                 }
             }
@@ -338,17 +342,14 @@ impl Store {
                    AND length(p.text) >= 20
                  ORDER BY views DESC LIMIT ?4",
             )?;
-            let rows = statement.query_map(
-                params![handle.as_str(), from, to, limit],
-                |row| {
-                    Ok(TopOwnPost {
-                        id: row.get(0)?,
-                        text: row.get(1)?,
-                        posted_at: row.get(2)?,
-                        views: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
-                    })
-                },
-            )?;
+            let rows = statement.query_map(params![handle.as_str(), from, to, limit], |row| {
+                Ok(TopOwnPost {
+                    id: row.get(0)?,
+                    text: row.get(1)?,
+                    posted_at: row.get(2)?,
+                    views: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                })
+            })?;
             Ok(rows
                 .collect::<rusqlite::Result<Vec<_>>>()?
                 .into_iter()
@@ -596,7 +597,8 @@ impl Store {
                    AND f.writer IN ('him', 'edited') AND p.created_precision = 'exact'
                    AND COALESCE(f.settled_views, f.views_24h) IS NOT NULL",
             )?;
-            let rows = statement.query_map([handle.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let rows =
+                statement.query_map([handle.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await
@@ -638,12 +640,26 @@ mod tests {
         );
         let made = store.made_for_story(story_id).await.unwrap().unwrap();
         assert_eq!(made.media[0].mime(), Some("image/gif"));
-        assert!(store.made_exists("shiplog:2026-12-12".into()).await.unwrap());
+        assert!(
+            store
+                .made_exists("shiplog:2026-12-12".into())
+                .await
+                .unwrap()
+        );
         store
-            .record_made_skip("shiplog", "shiplog:2026-12-11".into(), "nothing real".into())
+            .record_made_skip(
+                "shiplog",
+                "shiplog:2026-12-11".into(),
+                "nothing real".into(),
+            )
             .await
             .unwrap();
-        assert!(store.made_exists("shiplog:2026-12-11".into()).await.unwrap());
+        assert!(
+            store
+                .made_exists("shiplog:2026-12-11".into())
+                .await
+                .unwrap()
+        );
         let runs = store
             .series_runs_since(Utc::now() - chrono::TimeDelta::hours(1))
             .await

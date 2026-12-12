@@ -88,10 +88,10 @@ pub async fn seed_repos(store: &Store, repos: &[RepoConfig]) -> anyhow::Result<(
     let known = store.projects().await?;
     for repo in repos {
         let same = |path: &str| Path::new(path) == Path::new(&repo.path);
-        if known
-            .iter()
-            .any(|project| project.repo_path.as_deref().is_some_and(same) || project.name.eq_ignore_ascii_case(&repo.name))
-        {
+        if known.iter().any(|project| {
+            project.repo_path.as_deref().is_some_and(same)
+                || project.name.eq_ignore_ascii_case(&repo.name)
+        }) {
             continue;
         }
         let added = projects::add(
@@ -145,7 +145,12 @@ async fn pass(ship: &ShipLog, now: DateTime<Utc>) -> Result<(), StoreError> {
     if let Some(id) = make::weekly_thread(&maker, now, &timing).await? {
         enqueue(store, &[id], "the weekly thread").await;
     }
-    enqueue(store, &make::week_plan(&maker, now, &timing).await?, "the week plan").await;
+    enqueue(
+        store,
+        &make::week_plan(&maker, now, &timing).await?,
+        "the week plan",
+    )
+    .await;
     enqueue(store, &make::encore(&maker, now).await?, "an encore").await;
     if let Some(every) = ship.remix_every {
         let last: Option<DateTime<Utc>> = store
@@ -177,7 +182,9 @@ async fn watch_reach(ship: &ShipLog, now: DateTime<Utc>) -> Result<(), StoreErro
     if warned.is_some_and(|at| now - at < REACH_QUIET) {
         return Ok(());
     }
-    store.set_setting(REACH_WARNED_KEY, now.to_rfc3339()).await?;
+    store
+        .set_setting(REACH_WARNED_KEY, now.to_rfc3339())
+        .await?;
     store
         .pause_autopilot(
             Channel::Posts,
@@ -405,7 +412,7 @@ async fn set_media(
     if let Some(path) = &body.path {
         let candidate = store.autopilot_candidate(draft).await?;
         let offered = match candidate.story_id {
-            Some(story) => store.made_for_story(story).await?,
+            Some(story_id) => store.made_for_story(story_id).await?,
             None => None,
         };
         if !offered.is_some_and(|made| made.media.iter().any(|file| &file.path == path)) {

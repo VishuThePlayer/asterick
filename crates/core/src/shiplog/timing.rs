@@ -126,7 +126,11 @@ pub fn learn(posts: &[(DateTime<Utc>, i64)], offset_minutes: i32) -> Timing {
     let hours_learned = enough && hours.len() >= 2;
     let days_learned = enough && days.len() >= BEST_DAYS;
     let best_hours: Vec<u32> = if hours_learned {
-        hours.iter().take(BEST_HOURS).map(|(hour, ..)| *hour).collect()
+        hours
+            .iter()
+            .take(BEST_HOURS)
+            .map(|(hour, ..)| *hour)
+            .collect()
     } else {
         FALLBACK_HOURS.to_vec()
     };
@@ -141,7 +145,11 @@ pub fn learn(posts: &[(DateTime<Utc>, i64)], offset_minutes: i32) -> Timing {
             .take(BEST_HOURS)
             .map(|(hour, views, n)| format!("{hour:02}:00 (median {views:.0}, n={n})"))
             .collect();
-        format!("hours from {} of your posts: {}", posts.len(), shown.join(", "))
+        format!(
+            "hours from {} of your posts: {}",
+            posts.len(),
+            shown.join(", ")
+        )
     } else {
         format!(
             "mornings 09:00 to 12:59 until {MIN_POSTS} posts fill at least two hours ({} so far)",
@@ -192,7 +200,14 @@ mod tests {
     fn the_hours_and_days_that_earned_most_are_learned() {
         let mut posts = Vec::new();
         // Evenings at 20:00 do best, 08:00 worst, on Friday to Sunday.
-        for (day, views) in [(18, 300), (19, 280), (20, 260), (25, 310), (26, 290), (27, 270)] {
+        for (day, views) in [
+            (18, 300),
+            (19, 280),
+            (20, 260),
+            (25, 310),
+            (26, 290),
+            (27, 270),
+        ] {
             posts.push((at(day, 20), views));
         }
         for (day, views) in [(18, 10), (19, 12), (20, 9), (25, 8)] {
@@ -213,7 +228,10 @@ mod tests {
     fn the_next_good_moment_is_a_best_day_at_a_best_hour() {
         let timing = learn(&[], 330);
         // Monday 14th at 15:00 IST: the next is Tuesday 15th at 09:00 IST.
-        assert_eq!(timing.next_good(at(14, 15), 330), at(15, 9) - TimeDelta::minutes(5));
+        assert_eq!(
+            timing.next_good(at(14, 15), 330),
+            at(15, 9) - TimeDelta::minutes(5)
+        );
         assert!(Timing::any().allows_hour(3));
     }
 }

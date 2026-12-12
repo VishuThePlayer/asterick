@@ -69,7 +69,60 @@ export type Draft = {
   target?: XPost | null;
   /** What the autopilot will do with it; absent for drafts that are not waiting. */
   auto?: DraftAuto | null;
+  /** A story made from his own work: the ship log, the thread, the week plan, an encore or a remix. */
+  made?: MadeView | null;
 };
+
+/** A file of his own a post can carry: a screenshot of his app, a Vider render. */
+export type MediaFile = { project: string; path: string; kind: "screenshot" | "gif" | "image" | "video" | string; why: string };
+
+export type MadeKind = "shiplog" | "thread" | "week" | "encore" | "remix";
+
+export type MadeView = {
+  kind: MadeKind;
+  /** A post of it waits for this (the week plan's day, the thread's morning). */
+  not_before: string | null;
+  /** The files his drafts of it may carry; the one on a draft is its media_query when media_kind is "file". */
+  media: MediaFile[];
+  /** The post an encore rewrites or a remix borrows the format of. */
+  source: XPost | null;
+  /** A remix: what the model said the source's format is. */
+  breakdown: { hook?: string; structure?: string; length?: string; images?: string; why?: string } | null;
+};
+
+export type Made = {
+  kind: MadeKind;
+  key: string;
+  story_id: number | null;
+  skipped: string | null;
+  not_before: string | null;
+  source_post_id: string | null;
+  media: MediaFile[];
+  created_at: string;
+};
+
+export type Timing = { hours: number[]; days: number[]; hours_learned: boolean; days_learned: boolean; detail: string };
+export type Reach = { median_7d: number | null; n_7d: number; baseline: number | null; n_baseline: number; fell: boolean; detail: string };
+export type ShipLog = { made: Made[]; timing: Timing; reach: Reach; feed: string };
+
+export type FormatStat = {
+  format: string;
+  topic: string;
+  posts: number;
+  median_lift: number;
+  outliers: number;
+  /** [id, handle, text, lift] */
+  examples: [string, string, string, number][];
+  own_posts: number;
+  own_median_pct: number | null;
+};
+export type FormatLibrary = {
+  formats: FormatStat[];
+  named: { post_id: string; handle: string; views: number; author_median: number; breakdown: NonNullable<MadeView["breakdown"]> }[];
+};
+
+/** Where the page loads one of his files from. */
+export const mediaUrl = (path: string) => `/api/media?path=${encodeURIComponent(path)}`;
 
 /** The reviewer's comparison of one draft with posts whose outcome is known. */
 export type Standing = {
@@ -198,11 +251,13 @@ export type Analytics = {
     previous_28d: number | null;
   }[];
   engagement: { rate_7d: number | null; previous_7d: number | null; rate_28d: number | null; previous_28d: number | null };
-  followers: { week_start: string; followers: number }[];
+  followers: { week_start: string; followers: number; /** Against the week before; null for the first. */ change: number | null }[];
   reply_share: { median: number; n: number } | null;
   /** Monday is day 0; null until 30 posts have settled views. */
   heatmap: { day: number; hour: number; posts: number; median_views: number }[] | null;
   top: { id: string; text: string; kind: ImpressionKind; views: number; posted_at: string }[];
+  /** A sharp fall in his views pauses the posts autopilot. */
+  reach: Reach;
 };
 
 /** What one engine run did with a story; drafts land in the drafts list. */
@@ -375,6 +430,8 @@ export type ReplyLoop = {
   reads: { total: number; scheduled: number; in_tab: number; walls: number };
   read_limit: number;
   scheduled_limit: number;
+  /** Posts young enough to reply to that the reading found, per hour over the last six. */
+  fresh_per_hour: number;
 };
 
 export type Authors = { authors: Author[]; suggested: SuggestedAuthor[]; reply_loop: ReplyLoop };
@@ -725,7 +782,38 @@ export type ReplyOpened = { attempt: ReplyAttempt | null } & ComposeResult;
 
 export type AuthSession = { remote: boolean; authed: boolean };
 
+export type VoiceSourceName = "x_post" | "x_reply" | "x_dm" | "linkedin" | "whatsapp";
+export type VoiceSource = {
+  source: VoiceSourceName;
+  tone: string;
+  enabled: boolean;
+  lines: number;
+  last_run_at: string | null;
+  last_added: number | null;
+  note: string | null;
+  own_name: string | null;
+  sample: { id: number; text: string; context: string | null; added_at: string }[];
+};
+export type ToneProfile = { tone: string; lines: number; summary: string };
+export type VoicePanel = {
+  sources: VoiceSource[];
+  profiles: ToneProfile[];
+  check: { at: string; tone: string; pairs: number; correct: number; note: string | null } | null;
+  folder: string;
+};
+export type ImportScan = { files: number; added: number; waiting: string[] };
+export type VoiceCheckResult = { pairs: number; correct: number; accuracy: number; near_chance: boolean; note: string };
+
 export const api = {
+  voice: () => request<VoicePanel>("/api/voice"),
+  setVoiceSource: (source: VoiceSourceName, on: boolean) => request<null>(`/api/voice/sources/${source}/on`, { method: "PUT", body: JSON.stringify({ on }) }),
+  deleteVoiceSource: (source: VoiceSourceName) => request<number>(`/api/voice/sources/${source}`, { method: "DELETE" }),
+  deleteVoiceLine: (id: number) => request<null>(`/api/voice/lines/${id}`, { method: "DELETE" }),
+  setVoiceName: (source: VoiceSourceName, name: string) =>
+    request<ImportScan>(`/api/voice/sources/${source}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
+  scanVoiceFolder: () => post<ImportScan>("/api/voice/scan"),
+  uploadVoiceFile: (file: File) => request<ImportScan>(`/api/voice/upload?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file }),
+  checkVoice: () => post<VoiceCheckResult>("/api/voice/check"),
   sessions: () => request<SessionSummary[]>("/api/sessions"),
   createSession: () => post<number>("/api/sessions"),
   deleteSession: (id: number) => request<null>(`/api/sessions/${id}`, { method: "DELETE" }),
@@ -773,6 +861,12 @@ export const api = {
   scheduleDraft: (id: number, text?: string) => post<AutopilotRow | Queued>(`/api/drafts/${id}/schedule`, text === undefined ? undefined : { text }),
   postDraft: (id: number, text?: string) => post<AutopilotRow | Queued>(`/api/drafts/${id}/post`, text === undefined ? undefined : { text }),
   holdDraft: (id: number, held: boolean) => post<null>(`/api/drafts/${id}/hold`, { held }),
+  /** Swaps the file a draft carries for another its story offers, or takes it off with null. */
+  setDraftMedia: (id: number, path: string | null) => post<null>(`/api/drafts/${id}/media`, { path }),
+  shipLog: () => request<ShipLog>("/api/shiplog"),
+  runShipLog: () => post<Queued>("/api/shiplog/run"),
+  runRemix: () => post<Queued>("/api/shiplog/remix"),
+  formatLibrary: () => request<FormatLibrary>("/api/learning/formats"),
   autopilotFeed: () => request<AutomationItem[]>("/api/autopilot/feed?limit=40"),
   xTrace: (trace: string) => request<Step[]>(`/api/x/trace/${encodeURIComponent(trace)}`),
   xMe: () => request<XAuthor>("/api/x/me"),

@@ -90,7 +90,10 @@ impl FeedState {
 /// What one tick did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Pass {
-    Read { posts: usize, new: usize },
+    Read {
+        posts: usize,
+        new: usize,
+    },
     Walled,
     /// Not now, and why.
     Waiting(&'static str),
@@ -135,7 +138,9 @@ pub async fn tick(
     }
     let meter = store.x_read_meter().await?;
     if meter.scheduled >= SCHEDULED_READS_PER_DAY / TIGHT_SHARE * 3 {
-        return Ok(Pass::Waiting("reads are tight today; the other readers go first"));
+        return Ok(Pass::Waiting(
+            "reads are tight today; the other readers go first",
+        ));
     }
     // Walls on the reply loop this hour count as a reason to go slower too.
     let mut current = current;
@@ -192,13 +197,20 @@ mod tests {
             state = state.after(at(minute), true, 0);
             assert_eq!(state.gap(), TimeDelta::minutes(gap));
         }
-        assert!(state.describe(330).starts_with("Feed: slowed to 80 min after a wall at "));
+        assert!(
+            state
+                .describe(330)
+                .starts_with("Feed: slowed to 80 min after a wall at ")
+        );
         // A clean pass within the hour keeps the slow pace; after a quiet hour it is back to 10.
         state = state.after(at(170), false, 40);
         assert_eq!(state.gap(), TimeDelta::minutes(80));
         state = state.after(at(220), false, 40);
         assert_eq!(state.gap(), TimeDelta::minutes(10));
-        assert_eq!(state.describe(330), "Feed: every 10 min, 40 posts last pass");
+        assert_eq!(
+            state.describe(330),
+            "Feed: every 10 min, 40 posts last pass"
+        );
     }
 
     #[test]

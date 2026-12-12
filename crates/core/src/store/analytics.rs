@@ -555,7 +555,12 @@ mod tests {
         let now = Utc::now();
         let posts = |recent: i64, earlier: i64| -> Vec<(DateTime<Utc>, i64)> {
             (0..6)
-                .map(|day| (now - TimeDelta::days(2 + day % 5) - TimeDelta::hours(day), recent))
+                .map(|day| {
+                    (
+                        now - TimeDelta::days(2 + day % 5) - TimeDelta::hours(day),
+                        recent,
+                    )
+                })
                 .chain((0..6).map(|day| (now - TimeDelta::days(10 + day * 3), earlier)))
                 .collect()
         };

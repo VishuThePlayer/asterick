@@ -109,8 +109,13 @@ async fn write_thread(
     let reply: Reply = match write::complete_json(model, &messages, MAX_TOKENS).await {
         Ok(reply) => reply,
         Err(error) => {
-            step.end(State::Failed, format!("The writer could not run: {error}"), None, vec![])
-                .await;
+            step.end(
+                State::Failed,
+                format!("The writer could not run: {error}"),
+                None,
+                vec![],
+            )
+            .await;
             return Err(error.into());
         }
     };
@@ -133,8 +138,13 @@ async fn write_thread(
     .await;
     let step = trace::begin(Kind::Checks).await;
     if let Some(why) = rejected(&posts, &corpus, &never) {
-        step.end(State::Failed, format!("Failed: {why}"), Some("house_rules"), vec![])
-            .await;
+        step.end(
+            State::Failed,
+            format!("Failed: {why}"),
+            Some("house_rules"),
+            vec![],
+        )
+        .await;
         store
             .mark_story_processed(story_id, Some(why.clone()))
             .await?;
@@ -143,14 +153,26 @@ async fn write_thread(
     let joined = posts.join("\n\n");
     match verify::unsupported_claim(model, &made.text, &joined).await {
         Ok(None) => {
-            step.end(State::Ok, "Every claim is backed by the week's facts", None, vec![])
-                .await;
+            step.end(
+                State::Ok,
+                "Every claim is backed by the week's facts",
+                None,
+                vec![],
+            )
+            .await;
         }
         Ok(Some(claim)) => {
             let why = format!("\"{claim}\" is not in the week's facts");
-            step.end(State::Failed, format!("Failed: {why}"), Some("claims_verified"), vec![])
-                .await;
-            store.mark_story_processed(story_id, Some(why.clone())).await?;
+            step.end(
+                State::Failed,
+                format!("Failed: {why}"),
+                Some("claims_verified"),
+                vec![],
+            )
+            .await;
+            store
+                .mark_story_processed(story_id, Some(why.clone()))
+                .await?;
             return Err(ThreadError::Rejected(why));
         }
         Err(error) => {
@@ -180,7 +202,10 @@ mod tests {
 
     #[test]
     fn a_thread_is_three_to_six_posts_that_each_pass_the_house_rules() {
-        let corpus = Corpus::new([("1", "Vider renders four seconds of animation in under a second now")]);
+        let corpus = Corpus::new([(
+            "1",
+            "Vider renders four seconds of animation in under a second now",
+        )]);
         let never = privacy::NeverMention::new(["acme".to_owned()]);
         let good: Vec<String> = [
             "Vider, my animation engine, now exports GIFs under X's 15 MB budget.",
@@ -190,12 +215,24 @@ mod tests {
         .map(str::to_owned)
         .to_vec();
         assert_eq!(rejected(&good, &corpus, &never), None);
-        assert!(rejected(&good[..2], &corpus, &never).unwrap().contains("2 posts"));
+        assert!(
+            rejected(&good[..2], &corpus, &never)
+                .unwrap()
+                .contains("2 posts")
+        );
         let mut leaky = good.clone();
         leaky[1] = "Built it for Acme".to_owned();
-        assert!(rejected(&leaky, &corpus, &never).unwrap().starts_with("post 2"));
+        assert!(
+            rejected(&leaky, &corpus, &never)
+                .unwrap()
+                .starts_with("post 2")
+        );
         let mut copied = good;
         copied[0] = "Vider renders four seconds of animation in under a second now".to_owned();
-        assert!(rejected(&copied, &corpus, &never).unwrap().contains("copies"));
+        assert!(
+            rejected(&copied, &corpus, &never)
+                .unwrap()
+                .contains("copies")
+        );
     }
 }

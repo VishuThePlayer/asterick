@@ -36,7 +36,10 @@ pub fn copies(draft: &str, original: &str) -> Option<String> {
     if mine.is_empty() {
         return None;
     }
-    let shared = mine.iter().filter(|phrase| phrases.contains(*phrase)).count();
+    let shared = mine
+        .iter()
+        .filter(|phrase| phrases.contains(*phrase))
+        .count();
     let share = f64::from(u32::try_from(shared).unwrap_or(u32::MAX))
         / f64::from(u32::try_from(mine.len()).unwrap_or(u32::MAX));
     (share > MAX_SHARED).then(|| {

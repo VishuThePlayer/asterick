@@ -367,7 +367,10 @@ pub async fn write_options(
         prompt.push_str("\nWrite different shapes, not rewordings of these.\n");
     }
     let topic = voice::topic_of(&post.text);
-    let guidance = Guidance::load(store, "reply", topic, &[]).await?;
+    let guidance = Guidance::load(store, "reply", topic, &[])
+        .await?
+        .with_voice_lines(store, &post.text)
+        .await?;
     let learned = learned_block(store, topic).await?;
     let openers = if openers.is_empty() {
         "(none)".to_owned()

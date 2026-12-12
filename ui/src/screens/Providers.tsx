@@ -88,7 +88,8 @@ function RouteRows({ routes, names, served }: { routes: Route[]; names: Record<s
 }
 
 /** Which model does each kind of work, and how much of each model's free quota is left today. */
-export function Providers() {
+/** `withKeys` off leaves out the table of keys, for a screenshot that may be posted. */
+export function Providers({ withKeys = true }: { withKeys?: boolean } = {}) {
   const usage = useQuery({ queryKey: ["provider-usage"], queryFn: api.providerUsage, refetchInterval: 10_000 });
   const now = useNow();
   const data = usage.data;
@@ -144,7 +145,7 @@ export function Providers() {
         empty="Nothing has been asked of a model yet."
         compact
       />
-      {data?.keys && data.keys.length > 0 && (
+      {withKeys && data?.keys && data.keys.length > 0 && (
         <DataTable
           label="Keys today"
           columns={[

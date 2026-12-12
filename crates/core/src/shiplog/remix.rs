@@ -9,9 +9,9 @@ use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::collect;
 use super::formats;
 use super::make::week_facts;
-use super::collect;
 use crate::engine::seen;
 use crate::engine::write::{self, WriteError};
 use crate::model::{Labelled, Lane, Message, ModelClient, Purpose};
@@ -59,7 +59,8 @@ async fn break_down(
 ) -> Result<Breakdown, RemixError> {
     let post = &outlier.post;
     let seen = seen::look(model, http, store, post).await;
-    let study = Labelled::new(model, Lane::Background, "Breaking down a viral post").task(Purpose::Study);
+    let study =
+        Labelled::new(model, Lane::Background, "Breaking down a viral post").task(Purpose::Study);
     let views = post.views.unwrap_or(0);
     let messages = [
         Message::System {
@@ -80,14 +81,24 @@ async fn break_down(
                 Line::new(None, "structure", breakdown.structure.clone()),
                 Line::new(None, "length", breakdown.length.clone()),
                 Line::new(None, "images", breakdown.images.clone()),
-                Line::new(Some(breakdown.fits_builder), "fits his work", breakdown.why.clone()),
+                Line::new(
+                    Some(breakdown.fits_builder),
+                    "fits his work",
+                    breakdown.why.clone(),
+                ),
             ];
-            step.end(State::Ok, "Broke the format down", None, lines).await;
+            step.end(State::Ok, "Broke the format down", None, lines)
+                .await;
             Ok(breakdown)
         }
         Err(error) => {
-            step.end(State::Failed, format!("Could not break it down: {error}"), None, vec![])
-                .await;
+            step.end(
+                State::Failed,
+                format!("Could not break it down: {error}"),
+                None,
+                vec![],
+            )
+            .await;
             Err(error.into())
         }
     }
@@ -145,14 +156,15 @@ pub async fn run(
     let works = collect::work(&projects, today, now, &never).await;
     let (facts, real) = week_facts(&works);
     let at_once = model.parallel(Purpose::Study);
-    let broken: Vec<(Outlier, Result<Breakdown, RemixError>)> = stream::iter(outliers.into_iter().map(|outlier| async move {
-        let id = format!("remix:{}", outlier.post.id);
-        let result = trace::scope(store, id, break_down(model, http, store, &outlier)).await;
-        (outlier, result)
-    }))
-    .buffer_unordered(at_once.max(1))
-    .collect()
-    .await;
+    let broken: Vec<(Outlier, Result<Breakdown, RemixError>)> =
+        stream::iter(outliers.into_iter().map(|outlier| async move {
+            let id = format!("remix:{}", outlier.post.id);
+            let result = trace::scope(store, id, break_down(model, http, store, &outlier)).await;
+            (outlier, result)
+        }))
+        .buffer_unordered(at_once.max(1))
+        .collect()
+        .await;
     let mut made = Vec::new();
     for (outlier, result) in broken {
         let breakdown = match result {
@@ -173,16 +185,25 @@ pub async fn run(
             continue;
         }
         // A picture only from his own work, and only when the original's picture was the point.
-        let media = if breakdown.images.trim().is_empty() || breakdown.images.eq_ignore_ascii_case("none") {
+        let media = if breakdown.images.trim().is_empty()
+            || breakdown.images.eq_ignore_ascii_case("none")
+        {
             Vec::new()
         } else {
-            works.iter().flat_map(|work| work.media.iter().cloned()).take(2).collect()
+            works
+                .iter()
+                .flat_map(|work| work.media.iter().cloned())
+                .take(2)
+                .collect()
         };
         let id = store
             .record_made(NewMade {
                 kind: "remix",
                 key,
-                title: format!("Remix of @{}'s format: {}", outlier.post.handle, breakdown.hook),
+                title: format!(
+                    "Remix of @{}'s format: {}",
+                    outlier.post.handle, breakdown.hook
+                ),
                 brief: remix_brief(&outlier, &breakdown),
                 facts: facts.clone(),
                 not_before: None,
@@ -206,7 +227,8 @@ mod tests {
             post: Post {
                 id: "1".into(),
                 handle: "someone".into(),
-                text: "Me buying a MacBook with 128GB of RAM just to run AI models locally :".into(),
+                text: "Me buying a MacBook with 128GB of RAM just to run AI models locally :"
+                    .into(),
                 views: Some(462_000),
                 media_type: "video".into(),
                 ..Post::default()

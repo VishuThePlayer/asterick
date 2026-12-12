@@ -28,7 +28,7 @@ pub struct Story {
 
 static CHORE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(merge|wip|fmt|format|typo|bump|chore|lint|clippy|rustfmt|readme|docs?:|record where|update (the )?readme|rename|revert|tidy|cleanup|clean up|minor)\b",
+        r"(?i)^(merge|wip|fmt|format|bump|chore|lint|clippy|rustfmt|readme|docs?:|record where|update (the )?readme|rename|revert|tidy|cleanup|clean up|minor)\b|\b(typos?|cargo fmt|formatting|whitespace)\b",
     )
     .ok()
 });
@@ -47,7 +47,11 @@ fn has_digit(text: &str) -> bool {
 
 /// How strong a project's stretch is as a post, or `None` when it has nothing real to show.
 fn strength(work: &Work) -> Option<(f64, Vec<&Change>)> {
-    let real: Vec<&Change> = work.changes.iter().filter(|change| !is_chore(change)).collect();
+    let real: Vec<&Change> = work
+        .changes
+        .iter()
+        .filter(|change| !is_chore(change))
+        .collect();
     if real.is_empty() {
         return None;
     }
@@ -56,13 +60,14 @@ fn strength(work: &Work) -> Option<(f64, Vec<&Change>)> {
     if !numbered && !visible {
         return None;
     }
-    let lines: i64 = real.iter().map(|change| change.added + change.removed).sum();
+    let lines: i64 = real
+        .iter()
+        .map(|change| change.added + change.removed)
+        .sum();
     let lines = f64::from(u32::try_from(lines.max(1)).unwrap_or(u32::MAX));
     let count = f64::from(u32::try_from(real.len().min(6)).unwrap_or(6));
-    let score = count
-        + if numbered { 3.0 } else { 0.0 }
-        + if visible { 2.0 } else { 0.0 }
-        + lines.log10();
+    let score =
+        count + if numbered { 3.0 } else { 0.0 } + if visible { 2.0 } else { 0.0 } + lines.log10();
     Some((score, real))
 }
 
@@ -80,14 +85,19 @@ pub fn pick(days: &[Work]) -> Result<Story, String> {
         return Err(if changes == 0 {
             "no commits in any project".to_owned()
         } else {
-            format!("{changes} commits, but only chores or nothing with a number or a visible result")
+            format!(
+                "{changes} commits, but only chores or nothing with a number or a visible result"
+            )
         });
     };
     // The headline is the change that carries a number, else the largest.
     let headline = real
         .iter()
         .find(|change| has_digit(&change.subject))
-        .or_else(|| real.iter().max_by_key(|change| change.added + change.removed))
+        .or_else(|| {
+            real.iter()
+                .max_by_key(|change| change.added + change.removed)
+        })
         .map_or_else(String::new, |change| change.subject.clone());
     let mut facts = vec![if work.summary.trim().is_empty() {
         format!("{} is a project he is building.", work.project)
@@ -159,7 +169,11 @@ mod tests {
         assert_eq!(pick(&[]), Err("no commits in any project".to_owned()));
         let chores = work(
             "Asterick",
-            vec![change("Fix typo", 2), change("cargo fmt", 400), change("Bump deps", 30)],
+            vec![
+                change("Fix typo", 2),
+                change("cargo fmt", 400),
+                change("Bump deps", 30),
+            ],
             &["took 3 s"],
             0,
         );
@@ -172,7 +186,10 @@ mod tests {
     fn the_story_with_a_number_and_a_visible_result_wins_and_says_what_the_project_is() {
         let plain = work(
             "Relay",
-            vec![change("Add per-key rpm limits", 200), change("Rotate keys", 80)],
+            vec![
+                change("Add per-key rpm limits", 200),
+                change("Rotate keys", 80),
+            ],
             &["cut 429s by 40%"],
             0,
         );
@@ -190,14 +207,25 @@ mod tests {
         assert_eq!(story.project, "Vider");
         assert_eq!(story.title, "Vider: Render 4 s of animation in 0.93 s");
         assert_eq!(story.facts[0], "Vider is his project: Vider does a thing.");
-        assert!(story.facts.iter().any(|fact| fact == "Measured: 8 of 9 first-try passes"));
+        assert!(
+            story
+                .facts
+                .iter()
+                .any(|fact| fact == "Measured: 8 of 9 first-try passes")
+        );
         assert!(!story.facts.iter().any(|fact| fact.contains("typo")));
         assert_eq!(story.media.len(), 2);
     }
 
     #[test]
     fn a_visible_result_alone_is_enough() {
-        let story = pick(&[work("Vider", vec![change("Add the chalk film", 60)], &[], 1)]).unwrap();
+        let story = pick(&[work(
+            "Vider",
+            vec![change("Add the chalk film", 60)],
+            &[],
+            1,
+        )])
+        .unwrap();
         assert_eq!(story.title, "Vider: Add the chalk film");
     }
 }

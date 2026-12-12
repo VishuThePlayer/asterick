@@ -268,11 +268,7 @@ async fn write_story(
     }
     let standalone = !material.from_x;
     let (made, original) = made_context(store, story_id, &material).await?;
-    let source_post = items
-        .first()
-        .filter(|_| material.from_x)
-        .map(|post| post.summary.clone());
-    let corpus = copy_corpus(store, source_post, original.clone()).await?;
+    let corpus = copy_corpus(store, &items, &material, original.clone()).await?;
     let playbook = skills.playbooks(material.skills());
     let source = material.text;
     // A story that is an X post is answered like one; any other starts a post of his own.
@@ -280,7 +276,10 @@ async fn write_story(
     let topic = voice::topic_of(&source);
     let mut learned = store.learned_prompt(kind, topic).await?;
     learned.text = with_formats(store, &learned.text, &source).await?;
-    let guidance = Guidance::load(store, kind, topic, &[]).await?;
+    let guidance = Guidance::load(store, kind, topic, &[])
+        .await?
+        .with_voice_lines(store, &source)
+        .await?;
     let never = store.never_mention().await?;
     let context = guidance.context(learned.rule_ids.clone(), &write::writer_prompt(&guidance));
     let writing = Writing {
@@ -381,9 +380,14 @@ async fn made_context(
 /// rewrites or a remix borrows from.
 async fn copy_corpus(
     store: &Store,
-    source_post: Option<String>,
+    items: &[material::SourceItem],
+    material: &material::Material,
     original: Option<String>,
 ) -> Result<Corpus, StoreError> {
+    let source_post = items
+        .first()
+        .filter(|_| material.from_x)
+        .map(|post| post.summary.clone());
     let mut known = store.recent_post_texts(COPY_WINDOW).await?;
     known.extend(source_post.map(|text| ("the source post".to_owned(), text)));
     known.extend(original.map(|text| ("the original post".to_owned(), text)));
@@ -749,9 +753,7 @@ async fn keep(
         .save_engine_draft(EngineDraft {
             story_id,
             text: version.text,
-            format: writing
-                .tag
-                .map_or(version.format, str::to_owned),
+            format: writing.tag.map_or(version.format, str::to_owned),
             score: total,
             scores: review.scores,
             review_note: note,

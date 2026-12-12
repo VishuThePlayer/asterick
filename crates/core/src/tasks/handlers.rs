@@ -16,7 +16,6 @@ use crate::engine::reflect;
 use crate::engine::reply::{self, ReplyError};
 use crate::engine::seen;
 use crate::engine::write::WriteError;
-use futures_util::StreamExt;
 use crate::model::{CompleteError, Labelled, Lane, ModelClient, ModelError, Purpose};
 use crate::shiplog;
 use crate::skills::SkillLibrary;
@@ -27,6 +26,7 @@ use crate::store::{
 use crate::trace;
 use crate::xlab::publish::{Composer, PublishMode, Published, Publisher, compose_reply};
 use crate::xlab::{self, RefreshError};
+use futures_util::StreamExt;
 
 pub const SUGGEST: &str = "reply.suggest";
 pub const SUGGEST_URL: &str = "reply.suggest_url";
@@ -128,16 +128,21 @@ pub fn episode_task(story_id: i64) -> NewTask {
 /// Drafts stories made from his own work: the ship log, the thread, the week plan, an encore.
 #[must_use]
 pub fn made_task(story_ids: &[i64], what: &str) -> NewTask {
-    NewTask::new(MADE, format!("Drafting {what}"), Lane::Background, Pool::Background)
-        .payload(json!({ "story_ids": story_ids }))
-        .deduped_on(format!(
-            "made:{}",
-            story_ids
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        ))
+    NewTask::new(
+        MADE,
+        format!("Drafting {what}"),
+        Lane::Background,
+        Pool::Background,
+    )
+    .payload(json!({ "story_ids": story_ids }))
+    .deduped_on(format!(
+        "made:{}",
+        story_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    ))
 }
 
 /// Looks for outlier posts, breaks their formats down and drafts remixes for Suggestions.
@@ -472,10 +477,14 @@ struct MadePayload {
 async fn draft_one(env: &Env, model: &dyn ModelClient, story_id: i64) -> Result<Value, TaskError> {
     let made = env.store.made_for_story(story_id).await?;
     if made.is_some_and(|made| made.kind == "thread") {
-        return Ok(match shiplog::thread::draft(model, &env.store, story_id).await {
-            Ok(draft) => json!({ "story_id": story_id, "drafts": draft.into_iter().collect::<Vec<_>>() }),
-            Err(error) => json!({ "story_id": story_id, "skipped": error.to_string() }),
-        });
+        return Ok(
+            match shiplog::thread::draft(model, &env.store, story_id).await {
+                Ok(draft) => {
+                    json!({ "story_id": story_id, "drafts": draft.into_iter().collect::<Vec<_>>() })
+                }
+                Err(error) => json!({ "story_id": story_id, "skipped": error.to_string() }),
+            },
+        );
     }
     Ok(
         match pipeline::draft_story(model, &env.http, &env.store, &env.skills, story_id).await {
@@ -585,6 +594,9 @@ impl Handler for RefreshOwn {
         // Whatever the read stored is measured now: features, percentiles, and the decisions
         // his own posts reveal.
         env.store.measure_posts(env.handle.clone()).await?;
+        // His posts and replies join the voice corpus (the sources that are on).
+        let never = env.store.never_mention().await?;
+        env.store.copy_x_lines(env.handle.clone(), never).await?;
         Done::of(&refreshed)
     }
 }

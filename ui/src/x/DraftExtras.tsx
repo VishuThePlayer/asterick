@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Button, buttonClass } from "../ui/Button";
 
 /** Build-in-public episodes have no page; their story link is only an id. */
-export const isEpisodeUrl = (url: string | null | undefined) => Boolean(url?.startsWith("backlog://"));
+export const isEpisodeUrl = (url: string | null | undefined) => Boolean(url?.startsWith("backlog://") || url?.startsWith("made://"));
 
 /** Reply and quote target the draft's source post, so they need an X status link. */
 export function isXStatus(url: string | null | undefined): boolean {

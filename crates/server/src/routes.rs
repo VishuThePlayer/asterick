@@ -62,6 +62,8 @@ pub struct AppState {
     pub router: Arc<ModelRouter>,
     /// The ship log: where screenshots go, and whether the home feed is read.
     pub ship_log: Arc<crate::shiplog::ShipLog>,
+    /// Where exports are dropped for the voice corpus.
+    pub voice_dir: Arc<std::path::PathBuf>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -92,6 +94,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::autopilot::routes())
         .merge(crate::learning::routes())
         .merge(crate::xpages::routes())
+        .merge(crate::voice::routes())
         .merge(crate::knowledge::routes())
         .merge(crate::shiplog::routes())
         .route(

@@ -5,7 +5,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, TimeZone, Timelike, Utc, Weekday};
+use chrono::{
+    DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, TimeZone, Timelike, Utc, Weekday,
+};
 
 use super::collect::{self, Work};
 use super::pick::{self, Story};
@@ -22,12 +24,30 @@ const THREAD_MIN_CHANGES: usize = 3;
 
 /// The angles of the Sunday week plan, in the order the days take them.
 const ANGLES: [(&str, &str); 7] = [
-    ("working-on", "what he is working on this week, in one concrete line"),
-    ("lesson", "one lesson he learned building it, with the number that taught him"),
-    ("tip", "a five-minute tip another developer can use today, from what he did"),
-    ("behind-the-scenes", "behind the scenes: how one thing actually works inside"),
-    ("take", "one contrarian take his week gives him evidence for"),
-    ("question", "one specific question for developers who have done the same, answerable in a line"),
+    (
+        "working-on",
+        "what he is working on this week, in one concrete line",
+    ),
+    (
+        "lesson",
+        "one lesson he learned building it, with the number that taught him",
+    ),
+    (
+        "tip",
+        "a five-minute tip another developer can use today, from what he did",
+    ),
+    (
+        "behind-the-scenes",
+        "behind the scenes: how one thing actually works inside",
+    ),
+    (
+        "take",
+        "one contrarian take his week gives him evidence for",
+    ),
+    (
+        "question",
+        "one specific question for developers who have done the same, answerable in a line",
+    ),
     ("by-friday", "what he wants done by Friday, honestly"),
 ];
 
@@ -61,7 +81,11 @@ impl Maker<'_> {
         Utc.from_utc_datetime(&date.and_time(time)) - self.zone()
     }
 
-    async fn works(&self, from: NaiveDate, to: NaiveDate) -> Result<(Vec<Work>, Vec<Project>), StoreError> {
+    async fn works(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<(Vec<Work>, Vec<Project>), StoreError> {
         let projects = self.store.projects().await?;
         let never = self.store.never_mention().await?;
         let works = collect::work(&projects, self.midnight(from), self.midnight(to), &never).await;
@@ -88,7 +112,11 @@ pub fn week_facts(works: &[Work]) -> (Vec<String>, usize) {
             (added + change.added, removed + change.removed)
         });
         if !work.summary.trim().is_empty() {
-            facts.push(format!("{} is his project: {}", work.project, work.summary.trim()));
+            facts.push(format!(
+                "{} is his project: {}",
+                work.project,
+                work.summary.trim()
+            ));
         }
         facts.push(format!(
             "In {}: {} commits, {added} lines added and {removed} removed.",
@@ -146,7 +174,11 @@ pub async fn ship_log(maker: &Maker<'_>, now: DateTime<Utc>) -> Result<Option<i6
                         media,
                     })
                     .await?;
-                tracing::info!(story = id, why = story.why, "ship log: made the day's story");
+                tracing::info!(
+                    story = id,
+                    why = story.why,
+                    "ship log: made the day's story"
+                );
                 return Ok(Some(id));
             }
         }
@@ -294,7 +326,10 @@ pub async fn week_plan(
     let monday = local.date() + TimeDelta::days(1);
     let week = monday.iso_week();
     let prefix = format!("week:{}-W{:02}", week.year(), week.week());
-    if maker.store.made_exists(format!("{prefix}:{}", ANGLES[0].0)).await?
+    if maker
+        .store
+        .made_exists(format!("{prefix}:{}", ANGLES[0].0))
+        .await?
         || maker.store.made_exists(prefix.clone()).await?
     {
         return Ok(Vec::new());
@@ -368,7 +403,9 @@ pub async fn encore(maker: &Maker<'_>, now: DateTime<Utc>) -> Result<Vec<i64>, S
         return Ok(Vec::new());
     }
     let today = local.date();
-    let (works, _) = maker.works(today - TimeDelta::days(30), today + TimeDelta::days(1)).await?;
+    let (works, _) = maker
+        .works(today - TimeDelta::days(30), today + TimeDelta::days(1))
+        .await?;
     let (fresh, real) = week_facts(&works);
     if real == 0 {
         return Ok(Vec::new());
@@ -395,10 +432,11 @@ pub async fn encore(maker: &Maker<'_>, now: DateTime<Utc>) -> Result<Vec<i64>, S
                 kind: "encore",
                 key,
                 title: "Encore of one of his best posts".to_owned(),
-                brief: "Bring back the idea of his old post (the first fact) with what is true now: \
+                brief:
+                    "Bring back the idea of his old post (the first fact) with what is true now: \
                         the newest numbers from the other facts. Write it fresh: not one phrase of \
                         the old post's wording may come back, and it will be checked."
-                    .to_owned(),
+                        .to_owned(),
                 facts,
                 not_before: None,
                 source_post_id: Some(post.id.clone()),
@@ -463,7 +501,9 @@ mod tests {
         learned.hours = vec![20, 11];
         learned.days = vec![5, 3];
         assert_eq!(
-            maker.local(thread_slot(&maker, monday, &learned)).to_string(),
+            maker
+                .local(thread_slot(&maker, monday, &learned))
+                .to_string(),
             "2026-12-17 11:00:00"
         );
     }
