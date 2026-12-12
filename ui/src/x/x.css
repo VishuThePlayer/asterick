@@ -56,6 +56,18 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 /* replies and activity */
 .reply-form { display: flex; gap: var(--s-2); }
 .reply-form .field { flex: 1; min-width: 0; }
+.x-sub .reply-form { max-width: var(--col); }
+/* Paste a link: one field with its button inside. The button turns to ink once there is something to send. */
+.paste-link { display: flex; align-items: center; gap: var(--s-2); max-width: var(--col); height: 40px; padding: 0 6px 0 var(--s-3); border-radius: var(--r-md); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow var(--dur-exit) var(--ease-out); }
+.paste-link:hover { box-shadow: inset 0 0 0 1px var(--text-3); }
+.paste-link:focus-within { box-shadow: inset 0 0 0 1px var(--text-3), 0 0 0 3px var(--hover); }
+.paste-link[data-error] { box-shadow: inset 0 0 0 1px var(--danger); transition-duration: var(--revert-dur); }
+.paste-link[data-error]:focus-within { box-shadow: inset 0 0 0 1px var(--danger), 0 0 0 3px var(--danger-soft); }
+.paste-link > svg { flex: none; width: 16px; height: 16px; color: var(--text-3); }
+.paste-link-input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; font: var(--t-ui); outline: none; }
+.paste-link-input::placeholder { color: var(--text-3); }
+.paste-link-error { margin-top: calc(-1 * var(--s-1)); color: var(--danger); font: var(--t-caption); }
+.paste-link-error:empty { display: none; }
 .stat-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
 @media (min-width: 720px) { .stat-row { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .muted { color: var(--text-3); }
@@ -308,7 +320,6 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .ready-grid > li { min-width: 0; }
 .sg-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 28rem), 1fr)); align-items: start; }
 .sg-grid > li { min-width: 0; }
-.x-sub .reply-form { max-width: var(--col); }
 .bip-story-title { font: 500 17px/24px var(--serif); }
 /* The other fresh posts are kit/affect/DecisionInbox rows; these are only what stands inside a row. */
 .fresh-who { flex: none; color: var(--text); font-weight: 500; }

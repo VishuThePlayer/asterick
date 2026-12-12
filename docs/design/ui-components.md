@@ -92,6 +92,18 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/affect/DecisionInbox.tsx` + `decision-inbox.css`: affectUI's Decision Inbox (MIT). Its white card and its fixed pair of answers are gone; the row mechanics are its own.
 - **Kept.** Everything in the opened row (the post as on X, the options with Edit and Send, Write again, Draft a quote, what the writer saw in the pictures, the steps, "Already replied from X?"), Dismiss on hover or focus, the tooltips on the time.
 
+## 6. Paste-a-link box
+
+- **Job.** Get reply options for any post on X by its link.
+- **Seen first.** One field, 40 px, with a link mark at its head and its button inside at its end. It is the only text field on Today, so it is a step larger than a 32 px control and sits on the card tone.
+- **Space.** Capped at the reading column (45 rem). The button is inside the field, 6 px from its edge, so field and action read as one object and the row has no loose button beside it. The message, when there is one, is one line under it; results (the post, the options with "Reply on X") follow below as before.
+- **Colour.** Hairline at rest, `--text-3` on hover and focus with a 3 px soft halo. The button is a ghost while the field is empty and turns to ink once there is something to send: the field arms it. Refused: the hairline and the message are red (6.7:1 dark, 6.3:1 light).
+- **States.** Empty (button disabled), typed (button ink), working ("Reading the post" with a spinner, the button keeps the focus), done ("Options below" with a drawn tick, the field clears), refused. A link that is not a post on X is refused before anything is sent: the field shakes once and says what a post link looks like. A failure from the server is said in the same place. Typing again clears the message. Enter presses the button.
+- **Motion.** transitions.dev's error shake: 6 px, four legs of 80, 60, 80 and 60 ms, each on its own curve; the message fades in 280 ms. The button's label crossfades and its width follows on a spring. Reduced motion: no shake, the message simply appears.
+- **Library.** `kit/transitions/transitions.css`: transitions.dev "Error state shake" (its own licence). `kit/arc/ActionButton.tsx`: Arc Action Button (MIT).
+- **Kept.** The request and its results, the task line while it works, the note on what the writer could not see.
+- **Changed.** A link is now checked in the page first (x.com or twitter.com, ending in /status/ and a number); before, anything typed was sent and the server answered.
+
 ## 7. "On X now" list
 
 - **Job.** Say what of his is in flight on X: a post Asterick is looking for, one it could not find, one it found and is unsure of, one just confirmed; and his own posts in their first hour.
