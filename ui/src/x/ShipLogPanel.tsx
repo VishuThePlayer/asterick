@@ -26,23 +26,19 @@ export function ShipLogPanel() {
     return queryClient.invalidateQueries({ queryKey: ["ship-log"] });
   };
   const fail = (error: Error) => toast.show({ message: error.message, tone: "error" });
-  const run = useMutation({ mutationFn: api.runShipLog, onSuccess: () => done("Drafting today's ship log. It lands in Suggestions."), onError: fail });
-  const remix = useMutation({ mutationFn: api.runRemix, onSuccess: () => done("Looking for viral formats to remix. Remixes land in Suggestions."), onError: fail });
+  const run = useMutation({ mutationFn: api.runShipLog, onSuccess: () => done("Drafting today's ship log. It shows on Today."), onError: fail });
   const data = ship.data;
   if (ship.error) return <p className="error">{ship.error.message}</p>;
   if (!data) return null;
   const hours = [...data.timing.hours].sort((a, b) => a - b).map((hour) => `${String(hour).padStart(2, "0")}:00`);
   const days = data.timing.days.map((day) => DAY_NAMES[day] ?? "?");
   return (
-    <section className="ship" aria-label="Posts from your own work">
+    <section className="x-sub ship" aria-label="Posts from your own work">
       <div className="section-head">
-        <h3 className="section-title">From your own work</h3>
+        <h3 className="x-sub-title">From your own work</h3>
         <div className="ship-actions">
           <Button size="sm" loading={run.isPending} onClick={() => run.mutate()}>
             Make today's ship log
-          </Button>
-          <Button size="sm" variant="ghost" loading={remix.isPending} onClick={() => remix.mutate()}>
-            Remix a viral format
           </Button>
         </div>
       </div>

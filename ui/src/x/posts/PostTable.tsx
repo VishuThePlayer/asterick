@@ -1,30 +1,16 @@
 import { ArrowUpRight, RefreshCw } from "lucide-react";
 import { useState } from "react";
 
-import type { Outcome, Post } from "../api";
-import { ScrollPage } from "../components/ScrollPage";
-import { count, relativeTime } from "../format";
-import { useTasksRunning } from "../shell/tasks";
-import { Button, buttonClass } from "../ui/Button";
-import { Chip } from "../ui/Chip";
-import { ContextPanel } from "../ui/ContextPanel";
-import { DataTable, type Column } from "../ui/DataTable";
-import { Stat } from "../ui/StatStrip";
-import { Analytics } from "./Analytics";
-import { useMyPosts, useRefreshMyPosts } from "./hooks";
-import { ShipLogPanel } from "./ShipLogPanel";
-import { XPostCard } from "./XPostCard";
-
-/** How his posts are doing, then every post on his account, each with who wrote it and how it stands among his own. */
-export function YourPosts() {
-  return (
-    <ScrollPage wide>
-      <Analytics />
-      <ShipLogPanel />
-      <Posts />
-    </ScrollPage>
-  );
-}
+import type { Outcome, Post } from "../../api";
+import { count, relativeTime } from "../../format";
+import { useTasksRunning } from "../../shell/tasks";
+import { Button, buttonClass } from "../../ui/Button";
+import { Chip } from "../../ui/Chip";
+import { ContextPanel } from "../../ui/ContextPanel";
+import { DataTable, type Column } from "../../ui/DataTable";
+import { Stat } from "../../ui/StatStrip";
+import { useMyPosts, useRefreshMyPosts } from "../hooks";
+import { XPostCard } from "../XPostCard";
 
 /** Who wrote it: his own words, Asterick's that he changed, Asterick's as written, or what autopilot sent. */
 function writerText(outcome: Outcome | null): string {
@@ -37,7 +23,7 @@ function writerText(outcome: Outcome | null): string {
 const standingText = (outcome: Outcome | null) => (outcome?.standing == null ? "–" : Math.round(outcome.standing).toString());
 
 /** Every post on his account; a row opens its numbers. */
-function Posts() {
+export function PostTable() {
   const posts = useMyPosts();
   const refresh = useRefreshMyPosts();
   const reading = useTasksRunning(["x.refresh_own"]);

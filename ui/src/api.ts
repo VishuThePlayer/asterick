@@ -353,6 +353,8 @@ export type FreshPost = {
   options: ReplyOption[];
   /** Why autopilot did not send a reply, when it looked and held back. */
   held: { fail: string | null; why: string } | null;
+  /** Draft mode: a reply passed every check and waits for his Send. Absent on an older server. */
+  ready?: boolean;
   /** The pictures the vision model reads (three of the post's, one of its quote's) and what it said. */
   pictures: { url: string; frame: boolean; description: string | null; by: string | null }[];
   /** The newest request to have its pictures read. */
@@ -423,6 +425,8 @@ export type Author = {
   replies_sent: number;
   median_views: number | null;
   max_views: number | null;
+  /** Autopilot may send a reply under this account's posts without him. Absent on a server without the safety layer. */
+  auto_reply?: boolean;
 };
 
 type SuggestedAuthor = { handle: string; reason: string };
@@ -455,6 +459,8 @@ export type SavedSearch = {
   runs: number;
   posts_found: number;
   candidates_made: number;
+  /** Autopilot may send a reply under a post this search found. Absent on a server without the safety layer. */
+  auto_reply?: boolean;
 };
 
 /** An author Asterick never replies to or quotes; `from_config` ones can only be removed in asterick.toml. */
@@ -520,7 +526,7 @@ export type Autopilot = {
       window_end: string;
       lead_minutes: number;
     };
-    replies: { per_hour: number; min_gap_minutes: number; window_start: string; window_end: string; max_age_minutes: number };
+    replies: { per_hour: number; min_gap_minutes: number; max_gap_minutes?: number; window_start: string; window_end: string; max_age_minutes: number; min_views?: number; min_followers?: number };
   };
   /** `interim`: pass/fail checks decide alone. `full`: the measured reviewer chooses the draft. */
   posts_gate: { mode: "interim" | "full"; detail: string };
@@ -530,7 +536,22 @@ export type Autopilot = {
   x_scheduled_url: string;
   /** Autopilot replies with under 5 views an hour in, out of those read at that age (last 14 days). */
   low_reach: { read: number; low: number };
+  /* The safety layer's additions. All optional: an older server sends none of them, and x/pilot.ts reads them. */
+  /** What each channel does with a reply or post that passed: nothing, wait for him, or send. */
+  mode?: Partial<Record<AutopilotChannelName, AutopilotMode>>;
+  /** The limits in force, set in Setup at or below the ceilings. */
+  limits?: AutopilotLimits;
+  /** The most each limit can be, from asterick.toml. */
+  ceilings?: AutopilotLimits;
+  /** What went out today against the day's cap. */
+  today?: Partial<Record<AutopilotChannelName, AutopilotToday>>;
+  /** Every press is skipped and logged as "would have". */
+  dry_run?: boolean;
 };
+export type AutopilotMode = "off" | "draft" | "auto";
+/** Nested by channel, then by limit name; x/pilot.ts names the ones the UI shows. */
+export type AutopilotLimits = { [key: string]: AutopilotLimits | number | string | boolean | string[] | null | undefined };
+export type AutopilotToday = { sent?: number; cap?: number; drafts?: number; next_slot?: string | null };
 
 /** `x_manager` is the X workspace's own conversation, which the chat lists leave out. */
 export type SessionSummary = { id: number; created_at: string; title: string | null; kind?: "chat" | "x_manager" };
@@ -621,7 +642,7 @@ export type Reviewer = {
   runs: ReviewerRun[];
 };
 export type VoiceProfile = { id: number; text: string; built_from: number; built_at: string };
-export type LearningOverview = { voice: VoiceProfile | null; medians: GroupMedian[]; sync: SyncStatus; reviewer: Reviewer };
+export type LearningOverview = { voice: VoiceProfile | null; medians: GroupMedian[]; sync: SyncStatus };
 
 export type ServiceStatus = { model: boolean; bridge: boolean };
 
@@ -909,7 +930,17 @@ export type GithubSynced = { repos: number; added: number; commits: number };
 /** Fired when the server says this browser is not signed in (a phone without a valid pairing). */
 export const LOCKED_EVENT = "asterick:locked";
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  /** The HTTP status, when the server answered. */
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** True when the server has no such route: an older binary that lacks a newer control. */
+export const isMissingRoute = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 405);
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   // Only a JSON body gets the JSON content type: a body-less POST that claims JSON fails to parse on
@@ -919,7 +950,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const body = await response.text();
   // A phone whose pairing was revoked: the phone app asks for the code again.
   if (response.status === 401) window.dispatchEvent(new Event(LOCKED_EVENT));
-  if (!response.ok) throw new ApiError(errorMessage(body) ?? `${response.status} ${response.statusText}`);
+  if (!response.ok) throw new ApiError(errorMessage(body) ?? `${response.status} ${response.statusText}`, response.status);
   if (!body) return null as T;
   try {
     return JSON.parse(body) as T;
@@ -967,6 +998,8 @@ export type VoiceSource = {
   tone: string;
   enabled: boolean;
   lines: number;
+  /** How many of its lines the writers are shown. Absent on an older server. */
+  in_use?: number;
   last_run_at: string | null;
   last_added: number | null;
   note: string | null;
@@ -992,14 +1025,11 @@ export const api = {
     request<ImportScan>(`/api/voice/sources/${source}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
   scanVoiceFolder: () => post<ImportScan>("/api/voice/scan"),
   uploadVoiceFile: (file: File) => request<ImportScan>(`/api/voice/upload?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file }),
-  checkVoice: () => post<VoiceCheckResult>("/api/voice/check"),
   sessions: () => request<SessionSummary[]>("/api/sessions"),
   createSession: () => post<number>("/api/sessions"),
   deleteSession: (id: number) => request<null>(`/api/sessions/${id}`, { method: "DELETE" }),
   /** A server without /api/status reads as both services being down. */
   status: () => optional(request<ServiceStatus>("/api/status"), { model: false, bridge: false }),
-  /** The newest stories the news engine found, to draft from. */
-  newsFeed: () => request<FeedItem[]>("/api/x/feed?kind=news&limit=10"),
   messages: (session: number) => request<Message[]>(`/api/sessions/${session}/messages`),
   drafts: () => request<Draft[]>("/api/drafts"),
   approve: (id: number, text: string) => post<null>(`/api/drafts/${id}/approve`, { text }),
@@ -1016,9 +1046,7 @@ export const api = {
   myPosts: () => request<Post[]>("/api/me/posts"),
   myAnalytics: () => request<Analytics>("/api/me/analytics"),
   refreshMyPosts: () => post<Queued>("/api/me/refresh"),
-  draftNext: () => post<Queued>("/api/engine/next"),
   rules: () => optional(request<Rule[]>("/api/learning/rules"), []),
-  ledger: () => request<LedgerRow[]>("/api/learning/ledger"),
   addRule: (file: RuleFile, text: string) => post<number>("/api/learning/rules", { file, text }),
   updateRule: (id: number, change: { text?: string; status?: RuleStatus }) =>
     request<null>(`/api/learning/rules/${id}`, { method: "PATCH", body: JSON.stringify(change) }),
@@ -1044,8 +1072,6 @@ export const api = {
   setDraftMedia: (id: number, path: string | null) => post<null>(`/api/drafts/${id}/media`, { path }),
   shipLog: () => request<ShipLog>("/api/shiplog"),
   runShipLog: () => post<Queued>("/api/shiplog/run"),
-  runRemix: () => post<Queued>("/api/shiplog/remix"),
-  formatLibrary: () => request<FormatLibrary>("/api/learning/formats"),
   autopilotFeed: () => request<AutomationItem[]>("/api/autopilot/feed?limit=40"),
   xTrace: (trace: string) => request<Step[]>(`/api/x/trace/${encodeURIComponent(trace)}`),
   xMe: () => request<XAuthor>("/api/x/me"),
@@ -1078,17 +1104,22 @@ export const api = {
   switchAutopilot: (channel: AutopilotChannelName, on: boolean) =>
     request<null>(`/api/autopilot/${channel}/switch`, { method: "PUT", body: JSON.stringify({ on }) }),
   resumeAutopilot: (channel: AutopilotChannelName) => post<null>(`/api/autopilot/${channel}/resume`),
+  setAutopilotMode: (channel: AutopilotChannelName, mode: AutopilotMode) =>
+    request<unknown>(`/api/autopilot/${channel}/mode`, { method: "PUT", body: JSON.stringify({ mode }) }),
+  setAutopilotLimits: (limits: AutopilotLimits) => request<unknown>("/api/autopilot/limits", { method: "PUT", body: JSON.stringify(limits) }),
+  /** Both channels Off and reading off, in one press. */
+  stopAutopilot: () => post<unknown>("/api/autopilot/stop"),
+  /** Tells the server he opened X Manager, so Auto does not fall back to Draft for want of him. */
+  autopilotSeen: () => post<unknown>("/api/autopilot/seen"),
+  setAuthorAuto: (handle: string, auto: boolean) =>
+    request<unknown>(`/api/authors/${encodeURIComponent(handle)}/auto`, { method: "PUT", body: JSON.stringify({ auto }) }),
+  setSearchAuto: (id: number, auto: boolean) => request<unknown>(`/api/searches/${id}/auto`, { method: "PUT", body: JSON.stringify({ auto }) }),
   /** "I deleted it on X": noted at once as a cancellation, which the learner reads as a strong no. */
   autopilotCancelled: (id: number) => post<null>(`/api/autopilot/log/${id}/cancelled`),
   learningSync: () => request<SyncStatus>("/api/learning/sync"),
   learningOverview: () => request<LearningOverview>("/api/learning/overview"),
   outcomes: () => request<Outcomes>("/api/learning/outcomes"),
-  reviewer: () => request<Reviewer>("/api/learning/reviewer"),
-  /** Queues a measurement of the reviewer; the result arrives as a ledger row. */
-  measureReviewer: () => post<null>("/api/learning/reviewer/measure"),
   learnNow: () => post<SyncStatus>("/api/learning/sync"),
-  setLearningSchedule: (schedule: { auto: boolean; every_minutes: number }) =>
-    request<SyncStatus>("/api/learning/sync/settings", { method: "PUT", body: JSON.stringify(schedule) }),
   /** Whether this browser is the laptop or a phone on the tunnel, and if a phone, whether it is paired. */
   authSession: () => request<AuthSession>("/api/auth/session"),
   login: (code: string) => post<{ ok: boolean }>("/api/auth/login", { code }),

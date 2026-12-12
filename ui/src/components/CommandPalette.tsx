@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
-import { GraduationCap, Keyboard, MessageSquare, MessageSquarePlus, Moon, RefreshCw, Search, Sparkles, Sun, type LucideIcon } from "lucide-react";
+import { GraduationCap, Keyboard, MessageSquare, MessageSquarePlus, Moon, OctagonX, RefreshCw, Search, Sun, type LucideIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
@@ -10,7 +10,8 @@ import { useRuns } from "../chat/runs";
 import { emit, OPEN_PALETTE_EVENT, OPEN_SHORTCUTS_EVENT } from "../shell/events";
 import { PLACES } from "../shell/places";
 import { useNeedsYouCount } from "../shell/useNeedsYou";
-import { useDraftNext, useRefreshMyPosts } from "../x/hooks";
+import { useRefreshMyPosts } from "../x/hooks";
+import { useStopEverything } from "../x/pilot";
 import { useLearnNow } from "./learning";
 
 /** Search chats, jump between screens, run quick actions or start a chat. Opens with Ctrl+K. */
@@ -22,7 +23,7 @@ export function CommandPalette() {
   const { resolvedTheme, setTheme } = useTheme();
   const { ask } = useRuns();
   const refresh = useRefreshMyPosts();
-  const draftNext = useDraftNext();
+  const stopEverything = useStopEverything();
   const learnNow = useLearnNow();
   const needsYou = useNeedsYouCount();
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions });
@@ -98,8 +99,8 @@ export function CommandPalette() {
         </Command.Group>
 
         <Command.Group heading="Actions">
-          <Item icon={Sparkles} label="Draft next story" onSelect={() => run(() => draftNext.mutate())} />
-          <Item icon={GraduationCap} label="Learn now" onSelect={() => run(() => learnNow.mutate())} />
+          <Item icon={OctagonX} label="X Manager: stop everything" onSelect={() => run(() => stopEverything.mutate())} />
+          <Item icon={GraduationCap} label="Sync rules and voice now" onSelect={() => run(() => learnNow.mutate())} />
           <Item icon={RefreshCw} label="Refresh from X" onSelect={() => run(() => refresh.mutate())} />
           <Item icon={light ? Moon : Sun} label={light ? "Switch to dark theme" : "Switch to light theme"} onSelect={() => run(() => setTheme(light ? "dark" : "light"))} />
           <Item icon={Keyboard} label="Keyboard shortcuts" keys="?" onSelect={() => run(() => emit(OPEN_SHORTCUTS_EVENT))} />

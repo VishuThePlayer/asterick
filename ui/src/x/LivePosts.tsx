@@ -17,9 +17,9 @@ export function LivePosts() {
   if (live.length === 0) return null;
 
   return (
-    <section className="fresh">
+    <section className="x-sub">
       <div className="section-head">
-        <h2 className="section-title">Your live posts</h2>
+        <h3 className="x-sub-title">Your live posts</h3>
         <Button size="sm" icon={RefreshCw} loading={refresh.isPending || reading} onClick={() => refresh.mutate()}>
           Refresh numbers
         </Button>

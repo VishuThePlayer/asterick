@@ -6,7 +6,7 @@ import type { DraftStage } from "../api";
 import { useToast } from "../ui/Toast";
 import { useDrafts } from "./hooks";
 
-/** Says so when a post is confirmed while the user is somewhere other than Suggestions, where its row would show. */
+/** Says so when a post is confirmed while the user is somewhere other than Today, where its row would show. */
 export function usePostedToast() {
   const drafts = useDrafts().data;
   const toast = useToast();

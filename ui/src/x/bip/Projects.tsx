@@ -61,10 +61,10 @@ export function Projects({ projects }: { projects: BipProject[] }) {
   const postable = active.filter((project) => project.may_post).length;
   const row = (project: BipProject) => <Row key={project.id} project={project} onChange={(may_post) => change.mutate({ id: project.id, may_post })} />;
   return (
-    <section className="bip-section" aria-labelledby="bip-projects">
+    <section className="x-sub" aria-labelledby="bip-projects">
       <div className="section-head">
-        <h3 id="bip-projects" className="section-title">
-          Projects
+        <h3 id="bip-projects" className="x-sub-title">
+          Repos from GitHub
         </h3>
         <span className="mono">
           {active.length} active · {postable} may be posted about

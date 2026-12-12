@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Send } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router";
 
 import { api, type FreshPost, type ReplyOption, type TaskState, type XAuthor } from "../api";
 import { count } from "../format";
@@ -13,11 +12,12 @@ import { useToast } from "../ui/Toast";
 import { DraftEditor } from "./DraftEditor";
 import { clock, isLate, isUrgent, tier, timeToLate } from "./fresh";
 import { useAutopilot, useEngineRun } from "./hooks";
+import { modeOf } from "./pilot";
 import { ReplyStatus } from "./ReplyStatus";
 import { StepTimeline } from "./StepTimeline";
 import { Avatar, XPostCard } from "./XPostCard";
 
-const KIND_LABEL: Record<string, string> = {
+export const KIND_LABEL: Record<string, string> = {
   reaction: "Reaction",
   take: "Take",
   add: "Adds a detail",
@@ -26,7 +26,7 @@ const KIND_LABEL: Record<string, string> = {
   experience: "From experience",
 };
 
-const MAX_CHARS = 280;
+export const MAX_CHARS = 280;
 
 /** The one quiet line under the buttons while a task works: its stage, or that it waits its turn. */
 export function TaskLine({ progress, state }: { progress: string | null; state: TaskState }) {
@@ -48,7 +48,7 @@ export function Blindness({ notes }: { notes: string[] | undefined }) {
 }
 
 /** The presses one reply target offers; each refreshes the list and says what went wrong. */
-function useReplyItem(post: FreshPost) {
+export function useReplyItem(post: FreshPost) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["fresh-posts"] });
@@ -165,17 +165,14 @@ function Seen({ post }: { post: FreshPost }) {
 function StateLine({ post }: { post: FreshPost }) {
   const autopilot = useAutopilot().data;
   const replies = autopilot?.replies;
-  if (post.held) return <span>Autopilot did not send: {post.held.why}.</span>;
+  if (post.held) return <span>Not sent by itself: {post.held.why}.</span>;
   if (post.options.length > 0 || !replies || !autopilot) return null;
-  if (replies.running) {
-    const tooOld = Date.now() - new Date(post.posted_at).getTime() > autopilot.settings.replies.max_age_minutes * 60_000;
-    return <span>{tooOld ? "Too old for autopilot. Write one yourself?" : "Autopilot has not reached this post yet."}</span>;
-  }
-  return (
-    <Link className="link" to="/x/automation">
-      {replies.paused ? `Autopilot replies is paused: ${replies.paused}.` : "Autopilot replies is off."}
-    </Link>
-  );
+  if (replies.paused) return <span>Replies paused itself: {replies.paused}. Write one yourself?</span>;
+  const mode = modeOf(autopilot, "replies");
+  if (mode === "off") return <span>Replies are Off, so nothing is written by itself. Write one yourself?</span>;
+  const tooOld = Date.now() - new Date(post.posted_at).getTime() > autopilot.settings.replies.max_age_minutes * 60_000;
+  if (mode === "auto" && tooOld) return <span>Too old for Auto. Write one yourself?</span>;
+  return <span>{mode === "draft" ? "No draft has been written for this post yet." : "Auto has not reached this post yet."}</span>;
 }
 
 /** One reply he can send as it is: his avatar on the thread line, the text, and one tap. */
@@ -209,7 +206,7 @@ function OptionRow({ option, me, primary, busy, onSend }: { option: ReplyOption;
               Edit
             </Button>
             <Button size="sm" variant={primary ? "primary" : "secondary"} icon={Send} loading={busy} disabled={length > MAX_CHARS} onClick={() => onSend(text)}>
-              Send now
+              Send
             </Button>
           </div>
         </>

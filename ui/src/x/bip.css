@@ -1,15 +1,12 @@
 /* Build in public: today's story and its versions, the projects, the history. */
-.bip-section { display: grid; gap: var(--s-3); padding-top: var(--s-4); border-top: 1px solid var(--line); }
-.bip-today { border-top: 0; padding-top: 0; }
 .bip-writing { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--text-2); font: var(--t-caption); }
-.bip-writing svg { width: 14px; height: 14px; }
 .bip-keys { color: var(--text-3); font: var(--t-caption); line-height: 22px; }
 
 /* one story */
 .bip-story { display: grid; gap: var(--s-3); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
 .bip-story:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .bip-story-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); min-width: 0; }
-.bip-story-title { margin: 0; font: var(--t-ui); font-weight: 600; overflow-wrap: anywhere; }
+.bip-story-title { margin: 0; overflow-wrap: anywhere; }
 .bip-story-head > .mono { margin-left: auto; }
 .bip-when { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-3); padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); background: var(--bg); font: var(--t-ui); }
 .bip-when[data-tone="attention"] { background: var(--attention-soft); color: var(--attention); }
@@ -99,9 +96,9 @@ a.bip-thumb:hover { border-color: var(--text-3); }
   .bip-past-head { flex-wrap: wrap; }
 }
 
-.bip-retry { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line, currentColor); border-radius: var(--r-2, 8px); }
+.bip-retry { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); animation: body-in var(--dur-enter) var(--ease-out); }
 .bip-retry-chips { display: flex; flex-wrap: wrap; gap: var(--s-2); }
 .bip-retry-chips button { cursor: pointer; background: none; border: none; padding: 0; font: inherit; }
 .bip-retry-chips button[aria-pressed="true"] .chip { outline: 2px solid currentColor; }
 .bip-retries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-2); }
-.bip-hint { color: var(--muted, inherit); font-size: 0.9em; }
+.bip-hint { color: var(--text-3); font: var(--t-caption); }

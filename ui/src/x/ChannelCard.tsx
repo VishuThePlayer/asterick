@@ -1,0 +1,130 @@
+import { useState, type ReactNode } from "react";
+import { Link } from "react-router";
+
+import { api, type Autopilot, type AutopilotChannelName, type AutopilotMode } from "../api";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { AgentCard, CapMeter } from "../ui/AgentCard";
+import { Button } from "../ui/Button";
+import { ModeSwitch } from "../ui/ModeSwitch";
+import { Skeleton } from "../ui/Skeleton";
+import type { Status } from "../ui/Status";
+import { useToast } from "../ui/Toast";
+import { useAutopilot } from "./hooks";
+import { CHANNEL_WORD, hasModes, modeOf, todayOf, useSetMode } from "./pilot";
+
+const STATE: Record<AutopilotChannelName, Record<AutopilotMode, string>> = {
+  replies: {
+    off: "Nothing is written or sent by itself",
+    draft: "Writes and checks, then waits for your Send",
+    auto: "Sends what passes, inside the caps",
+  },
+  posts: {
+    off: "Nothing is scheduled by itself",
+    draft: "You approve, then X schedules it",
+    auto: "Schedules project posts that clear 8.5",
+  },
+};
+
+const AUTO_ASK: Record<AutopilotChannelName, string> = {
+  replies: "Auto sends replies on X without you, only under accounts and searches flagged Auto, and stops itself at the caps.",
+  posts: "Auto schedules project posts on X without you when a version clears the 8.5 bar.",
+};
+
+type Props = {
+  channel: AutopilotChannelName;
+  /** What went out today when the server does not count it. */
+  sentFallback?: number | null;
+  /** The cap when the server does not give one for the day. */
+  capFallback?: number | null;
+  children?: (data: Autopilot) => ReactNode;
+};
+
+/** One channel on Today: its mode (Off, Draft, Auto), what it did today against the cap, and a pause with Resume. */
+export function ChannelCard({ channel, sentFallback = null, capFallback = null, children }: Props) {
+  const { data, error } = useAutopilot();
+  const setMode = useSetMode(data);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [asking, setAsking] = useState(false);
+  const resume = useMutation({
+    mutationFn: () => api.resumeAutopilot(channel),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["autopilot"] }),
+    onError: (failure) => toast.show({ message: failure.message, tone: "error" }),
+  });
+  const name = CHANNEL_WORD[channel];
+  if (!data) {
+    return (
+      <AgentCard name={name} status="unknown" state={error ? <span className="error">{error.message}</span> : "Reading its state…"} control={<Skeleton width={180} height={32} />} />
+    );
+  }
+  const state = data[channel];
+  const mode = modeOf(data, channel);
+  const today = todayOf(data, channel);
+  const status: Status = state.paused ? "needs-you" : mode === "auto" ? "running" : mode === "draft" ? "queued" : "stopped";
+  const removed = !state.configured;
+  const choose = (next: AutopilotMode) => {
+    if (next === "auto") setAsking(true);
+    else {
+      setAsking(false);
+      setMode.mutate({ channel, mode: next });
+    }
+  };
+
+  return (
+    <AgentCard
+      name={name}
+      status={status}
+      state={removed ? "Switched off in asterick.toml" : state.paused ? "Paused itself" : STATE[channel][mode]}
+      control={
+        <ModeSwitch
+          label={`${name} mode`}
+          value={mode}
+          busy={setMode.isPending}
+          onChange={choose}
+          options={[
+            { value: "off", label: "Off", disabled: removed ? "enabled = false in asterick.toml: only the file turns it back on" : undefined },
+            { value: "draft", label: "Draft", disabled: removed ? "Switched off in asterick.toml" : hasModes(data) ? undefined : "Draft mode comes with the new server build" },
+            { value: "auto", label: "Auto", tone: "accent", disabled: removed ? "Switched off in asterick.toml" : undefined },
+          ]}
+        />
+      }
+      meter={<CapMeter value={today.sent ?? sentFallback} max={today.cap ?? capFallback} label="today" />}
+      confirm={
+        asking && (
+          <div className="agent-confirm" role="alertdialog" aria-label={`Turn on Auto for ${name.toLowerCase()}?`}>
+            <span>
+              {AUTO_ASK[channel]}{" "}
+              <Link className="link" to="/x/setup#automation">
+                See the caps.
+              </Link>
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => setAsking(false)}>
+              Keep {mode === "off" ? "Off" : "Draft"}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              autoFocus
+              loading={setMode.isPending}
+              onClick={() => setMode.mutate({ channel, mode: "auto" }, { onSettled: () => setAsking(false) })}
+            >
+              Turn on Auto
+            </Button>
+          </div>
+        )
+      }
+      alert={
+        state.paused && (
+          <>
+            <span>Paused itself: {state.paused}</span>
+            <Button size="sm" loading={resume.isPending} onClick={() => resume.mutate()}>
+              Resume
+            </Button>
+          </>
+        )
+      }
+    >
+      {children?.(data)}
+    </AgentCard>
+  );
+}
