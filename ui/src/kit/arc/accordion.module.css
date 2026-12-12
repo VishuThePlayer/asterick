@@ -1,0 +1,15 @@
+/* Arc's Accordion (MIT): hairline rows, the title left and a chevron right that turns on a spring. */
+.accordion { width: 100%; border-top: 1px solid var(--line); }
+.item { border-bottom: 1px solid var(--line); }
+.header { margin: 0; font: inherit; }
+.trigger { display: flex; width: 100%; min-height: 40px; align-items: center; gap: var(--s-3); padding: var(--s-2) 0; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--text-2); font: var(--t-caption); text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: color var(--dur-exit) var(--ease-out); }
+.title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.meta { flex: none; color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; }
+@media (hover: hover) and (pointer: fine) { .trigger:hover { color: var(--text); } .trigger:hover .icon { color: var(--text); } }
+/* Rotation is driven by a spring in Accordion.tsx; CSS only handles colour. */
+.icon { display: inline-flex; flex: 0 0 auto; color: var(--text-3); transition: color var(--dur-exit) var(--ease-out); }
+.trigger[aria-expanded="true"] { color: var(--text); }
+.trigger[aria-expanded="true"] .icon { color: var(--text); }
+.panel { overflow: hidden; color: var(--text-2); font: var(--t-caption); }
+.panelInner { overflow-wrap: anywhere; padding: 0 0 var(--s-4) 0; }
+@media (prefers-reduced-motion: reduce) { .trigger, .icon { transition: none; } }

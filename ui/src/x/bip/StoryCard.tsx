@@ -1,20 +1,28 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, Pencil, RefreshCw, RotateCcw } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { Check, ChevronRight, Pencil, RefreshCw, RotateCcw } from "lucide-react";
+import { LayoutGroup, motion } from "motion/react";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
 
 import { api, mediaUrl, type BipPosting, type BipStory, type BipVersion, type DraftAuto } from "../../api";
 import { ago } from "../../format";
+import { Accordion, type AccordionItem } from "../../kit/arc/Accordion";
+import { motionTokens } from "../../kit/arc/motion-tokens";
+import { ScoreRing } from "../../kit/arc/ScoreRing";
 import { Button } from "../../ui/Button";
 import { Chip, type ChipTone } from "../../ui/Chip";
+import { Fold } from "../../ui/Fold";
 import { Textarea } from "../../ui/Field";
 import { IconButton } from "../../ui/IconButton";
+import { StatusDot, type Status } from "../../ui/Status";
 import { useToast } from "../../ui/Toast";
 import { useNow } from "../hooks";
-import { Work } from "../ReplyItem";
+import { WorkSteps } from "../ReplyItem";
 import { KIND, liveDraft, modeChip, oldVersionsByRetry, rounds, slotTime, standing } from "./when";
 
 const MAX_CHARS = 280;
 const MIN_REASON_WORDS = 3;
+/** The mark a project post has to reach. */
+const BAR = 8.5;
 const REASON_CHIPS = ["Nobody knows what this project is", "Too generic", "Wrong angle", "Doesn't sound like me", "Needs a number/proof", "Picture is wrong/unneeded"];
 
 const wordCount = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
@@ -97,11 +105,14 @@ function VersionEditor({ version, number, saving, onSave, onCancel }: { version:
   );
 }
 
-/** One version: how it tells the story, its words, its marks, why it stood where it did, and what he can do with it. */
+/** One version: how it tells the story, its mark against the bar, its words, and what he can do with it. Why it stood where it did is one "Notes" away. */
 function VersionCard({ version, number, locked, busy, editing, setEditing, onFocus, actions }: VersionProps) {
   const chip = verdictChip(version);
   const length = [...version.text].length;
   const working = busy === version.id;
+  const [notes, setNotes] = useState(false);
+  const notesId = useId();
+  const passed = version.verdict !== "failed" || version.chosen_by !== null;
   return (
     <li
       className="bip-version"
@@ -110,17 +121,25 @@ function VersionCard({ version, number, locked, busy, editing, setEditing, onFoc
       aria-label={`Version ${number}, ${version.format}, ${chip.label}${version.score === null ? "" : `, score ${version.score.toFixed(1)}`}`}
       onFocus={onFocus}
     >
+      {/* One ring for the version in the draft; it glides to the next one chosen. */}
+      {version.chosen_by && <motion.span layoutId="chosen" className="bip-chosen" transition={motionTokens.spring.morph} aria-hidden="true" />}
       <div className="bip-version-head">
         <kbd>{number}</kbd>
-        <Chip tone="outline">{version.format || "post"}</Chip>
-        <Chip tone={chip.tone} title={chip.title}>
-          {chip.label}
-        </Chip>
-        {version.edited && <Chip tone="outline">edited</Chip>}
-        {version.score !== null && (
-          <span className="mono bip-score" title={version.scores ? Object.entries(version.scores).map(([name, value]) => `${name} ${value}`).join(", ") : "The reviewer's total out of 10"}>
-            {version.score.toFixed(1)}
+        <span className="bip-version-kind">
+          <strong>{version.format || "post"}</strong>
+          <span className="bip-verdict" data-passed={passed || undefined} title={chip.title}>
+            {passed && <Check aria-hidden="true" />}
+            {chip.label}
           </span>
+          {version.edited && <span className="bip-verdict">edited</span>}
+        </span>
+        {version.score !== null && (
+          <ScoreRing
+            value={version.score}
+            bar={BAR}
+            label={`Version ${number} score`}
+            title={`${version.score.toFixed(1)} of 10; a project post needs ${BAR}. ${version.scores ? Object.entries(version.scores).map(([name, value]) => `${name} ${value}`).join(", ") : ""}`}
+          />
         )}
       </div>
       {editing ? (
@@ -139,27 +158,6 @@ function VersionCard({ version, number, locked, busy, editing, setEditing, onFoc
           Needs a picture, and none was found
         </p>
       )}
-      {/* Why it was written this way and how it was marked: the writer's side, one click away. */}
-      <details className="bip-thinking">
-        <summary>Notes</summary>
-        {version.angle && <p className="bip-prose">{version.angle}</p>}
-        {version.reason && (
-          <p className="bip-reason" data-tone={version.verdict === "failed" ? "out" : undefined}>
-            {version.reason}
-          </p>
-        )}
-        <p className="bip-prose muted">
-          {version.needs_picture ? "Needs a picture" : "Text only, no picture"}
-          {version.picture_why && `: ${version.picture_why}`} · {length} of {MAX_CHARS} characters
-        </p>
-        {version.why && <p className="bip-prose">{version.why}</p>}
-        {version.written !== version.text && (
-          <>
-            <h4 className="bip-label">As first written</h4>
-            <p className="bip-prose">{version.written}</p>
-          </>
-        )}
-      </details>
       {!editing && (
         <div className="bip-actions">
           {version.chosen_by ? (
@@ -167,7 +165,7 @@ function VersionCard({ version, number, locked, busy, editing, setEditing, onFoc
               <Check aria-hidden="true" /> In the draft
             </span>
           ) : (
-            <Button size="sm" loading={working} disabled={locked || busy !== null} onClick={() => actions.choose(version)} title={version.verdict === "failed" ? "It did not pass, so it will be held: posting it is your call" : "Make this the post"}>
+            <Button size="sm" loading={working} disabled={locked || busy !== null} onClick={() => actions.choose(version)} title={version.verdict === "failed" ? "It did not pass, so it will be held: posting it is your call" : "Make this the draft"}>
               Use this one
             </Button>
           )}
@@ -178,8 +176,33 @@ function VersionCard({ version, number, locked, busy, editing, setEditing, onFoc
               {length} of {MAX_CHARS}
             </span>
           )}
+          <button type="button" className="fold-toggle bip-notes-toggle" aria-expanded={notes} aria-controls={notesId} onClick={() => setNotes(!notes)}>
+            <ChevronRight aria-hidden="true" /> Notes
+          </button>
         </div>
       )}
+      {/* Why it was written this way and how it was marked: the writer's side, one click away. */}
+      <Fold open={notes && !editing} id={notesId}>
+        <div className="bip-notes">
+          {version.angle && <p className="bip-prose">{version.angle}</p>}
+          {version.reason && (
+            <p className="bip-reason" data-tone={version.verdict === "failed" ? "out" : undefined}>
+              {version.reason}
+            </p>
+          )}
+          <p className="bip-prose muted">
+            {version.needs_picture ? "Needs a picture" : "Text only, no picture"}
+            {version.picture_why && `: ${version.picture_why}`} · {length} of {MAX_CHARS} characters
+          </p>
+          {version.why && <p className="bip-prose">{version.why}</p>}
+          {version.written !== version.text && (
+            <>
+              <h4 className="bip-label">As first written</h4>
+              <p className="bip-prose">{version.written}</p>
+            </>
+          )}
+        </div>
+      </Fold>
     </li>
   );
 }
@@ -370,48 +393,174 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
     }
   };
 
+  const planList = (plan: { changed: string; why_care: string; number: string; picture?: string }, withPicture: boolean) => (
+    <dl className="bip-plan-list">
+      <div>
+        <dt>What changed</dt>
+        <dd>{plan.changed || "–"}</dd>
+      </div>
+      <div>
+        <dt>Why a stranger cares</dt>
+        <dd>{plan.why_care || "–"}</dd>
+      </div>
+      <div>
+        <dt>The one number</dt>
+        <dd>{plan.number || "–"}</dd>
+      </div>
+      {withPicture && (
+        <div>
+          <dt>The picture</dt>
+          <dd>{plan.picture || "–"}</dd>
+        </div>
+      )}
+    </dl>
+  );
+
+  /** Everything behind the versions, in the order it happened: the plan, each retry, the editor, what was cut, the facts, the steps. */
+  const behind: AccordionItem[] = [
+    ...(story.plan || picture
+      ? [
+          {
+            id: "plan",
+            title: `The plan: what changed, why a stranger cares, the one number${picture ? ", the picture" : ""}`,
+            defaultOpen: undecided,
+            content: (
+              <section className="bip-plan" aria-label="The thinking before writing">
+                {story.plan && planList(story.plan, true)}
+                {picture && <Thumb path={picture.path} why={picture.why} large />}
+              </section>
+            ),
+          },
+        ]
+      : []),
+    ...story.retries.map((one) => ({
+      id: `retry-${one.id}`,
+      title: (
+        <>
+          Retry {one.round}: <q>{one.reason}</q>
+          {one.finished_at === null ? " (writing…)" : one.note ? ` (${one.note})` : ""}
+        </>
+      ),
+      content: (
+        <>
+          {one.plan && planList(one.plan, false)}
+          <ul className="bip-list">
+            {story.versions
+              .filter((version) => version.retry === one.round)
+              .map((version) => (
+                <li key={version.id}>{version.text}</li>
+              ))}
+          </ul>
+        </>
+      ),
+    })),
+    ...story.verdicts.map((verdict) => ({
+      id: `verdict-${verdict.created_at}`,
+      title: `Strict editor: ${verdict.outcome === "picked" ? "let one through" : "turned them all down"}`,
+      content: (
+        <>
+          {verdict.reasoning && <p className="bip-prose">{verdict.reasoning}</p>}
+          {verdict.detail && <p className="bip-prose muted">{verdict.outcome === "picked" ? `Edits asked for: ${verdict.detail}` : `Why each failed: ${verdict.detail}`}</p>}
+        </>
+      ),
+    })),
+    ...oldVersionsByRetry(earlier).map((group) => ({
+      id: `old-${group.retry}`,
+      title: `${group.retry === 0 ? (story.retries.length > 0 ? "Before any retry" : "Earlier round") : `Retry ${group.retry}, earlier round`}: versions that did not make it`,
+      meta: group.versions.length,
+      content: (
+        <ul className="bip-versions">
+          {group.versions.map((version) => (
+            <li key={version.id} className="bip-version bip-version-old">
+              <div className="bip-version-head">
+                <span className="bip-version-kind">
+                  <strong>{version.format || "post"}</strong>
+                </span>
+                {version.score !== null && <ScoreRing value={version.score} bar={BAR} label="Score" />}
+              </div>
+              <p className="bip-version-text">{version.text}</p>
+              {version.reason && (
+                <p className="bip-reason" data-tone="out">
+                  {version.reason}
+                </p>
+              )}
+              {!locked && (
+                <div className="bip-actions">
+                  <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => choose.mutate(version)}>
+                    Use this one
+                  </Button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      ),
+    })),
+    ...(story.thinking ? [{ id: "thinking", title: "Why this story, and what was cut", content: <p className="bip-prose">{story.thinking}</p> }] : []),
+    ...(story.facts.length > 0
+      ? [
+          {
+            id: "facts",
+            title: "The facts it may use",
+            meta: story.facts.length,
+            content: (
+              <ul className="bip-list">
+                {story.facts.map((fact) => (
+                  <li key={fact}>{fact}</li>
+                ))}
+              </ul>
+            ),
+          },
+        ]
+      : []),
+    ...(story.story_id !== null ? [{ id: "work", title: "How this was made", content: (isOpen: boolean) => <WorkSteps trace={`story:${story.story_id}`} enabled={isOpen} /> }] : []),
+  ];
+  const mark: Status = stand.label === "Posted" ? "done" : stand.label === "Will post" ? "running" : stand.label === "Scheduled" || stand.label === "Approved" ? "queued" : stand.attention || stand.tone === "attention" ? "needs-you" : "stopped";
+
   return (
     <article ref={card} className="bip-story" tabIndex={0} aria-label={`${story.title}: ${stand.label}`} onKeyDown={onKeyDown}>
       <header className="bip-story-head">
         <h4 className="bip-story-title">{story.skipped ? `${label}: nothing to post` : story.title}</h4>
-        <Chip tone={stand.tone}>{stand.label}</Chip>
         {intro && (
           <Chip tone="outline" title={intro.title}>
             {intro.label}
           </Chip>
         )}
-        <span className="mono">
-          {[story.project, label, ago(story.created_at, now)].filter(Boolean).join(" · ")}
-        </span>
+        <span className="mono">{[story.project, label, ago(story.created_at, now)].filter(Boolean).join(" · ")}</span>
       </header>
 
       <div className="bip-when" data-tone={stand.attention ? "attention" : undefined} role="status">
-        <span className="bip-when-line">{stand.line}</span>
-        {canRetry && !retrying && (
-          <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => setRetrying(true)} title="Say why, and have it planned and written again (T)">
-            Retry
-          </Button>
-        )}
-        {stand.open && draft && (
-          <span className="bip-when-actions">
-            {draft.status === "proposed" && (
-              <Button size="sm" loading={hold.isPending} disabled={pressing} onClick={() => hold.mutate(!stand.held)}>
-                {stand.held ? "Release" : "Hold"}
-              </Button>
-            )}
-            {posting.can_post_now && (
-              <Button size="sm" loading={press.isPending && press.variables === "post"} disabled={pressing} onClick={() => press.mutate("post")}>
-                Post now
-              </Button>
-            )}
-            <Button size="sm" variant="primary" loading={press.isPending && press.variables === "schedule"} disabled={pressing} onClick={() => press.mutate("schedule")} title="Approves this text and schedules it on X at the next free slot">
-              Approve and schedule
+        <span className="bip-when-line" title={stand.label}>
+          <StatusDot status={mark} />
+          {stand.line}
+        </span>
+        <span className="bip-when-actions">
+          {canRetry && !retrying && (
+            <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => setRetrying(true)} title="Say why, and have it planned and written again (T)">
+              Retry
             </Button>
-            <Button size="sm" variant="ghost" loading={reject.isPending} disabled={pressing} onClick={() => reject.mutate()}>
-              Reject story
-            </Button>
-          </span>
-        )}
+          )}
+          {stand.open && draft && (
+            <>
+              <Button size="sm" variant="ghost" loading={reject.isPending} disabled={pressing} onClick={() => reject.mutate()}>
+                Reject story
+              </Button>
+              {draft.status === "proposed" && (
+                <Button size="sm" loading={hold.isPending} disabled={pressing} onClick={() => hold.mutate(!stand.held)}>
+                  {stand.held ? "Release" : "Hold"}
+                </Button>
+              )}
+              {posting.can_post_now && (
+                <Button size="sm" loading={press.isPending && press.variables === "post"} disabled={pressing} onClick={() => press.mutate("post")}>
+                  Post now
+                </Button>
+              )}
+              <Button size="sm" variant="primary" loading={press.isPending && press.variables === "schedule"} disabled={pressing} onClick={() => press.mutate("schedule")} title="Approves this text and schedules it on X at the next free slot">
+                Approve and schedule
+              </Button>
+            </>
+          )}
+        </span>
       </div>
 
       {rewriting && (
@@ -433,148 +582,28 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
 
       {open && (
         <>
-          {story.retries.length > 0 && (
-            <ul className="bip-retries" aria-label="Retries">
-              {story.retries.map((one) => (
-                <li key={one.id}>
-                  <details className="bip-thinking">
-                    <summary>
-                      Retry {one.round}: {one.reason}
-                      {one.finished_at === null ? " (writing…)" : one.note ? ` (${one.note})` : ""}
-                    </summary>
-                    {one.plan && (
-                      <dl className="bip-plan-list">
-                        <div>
-                          <dt>What changed</dt>
-                          <dd>{one.plan.changed || "–"}</dd>
-                        </div>
-                        <div>
-                          <dt>Why a stranger cares</dt>
-                          <dd>{one.plan.why_care || "–"}</dd>
-                        </div>
-                        <div>
-                          <dt>The one number</dt>
-                          <dd>{one.plan.number || "–"}</dd>
-                        </div>
-                      </dl>
-                    )}
-                    <ul className="bip-list">
-                      {story.versions
-                        .filter((version) => version.retry === one.round)
-                        .map((version) => (
-                          <li key={version.id}>{version.text}</li>
-                        ))}
-                    </ul>
-                  </details>
-                </li>
-              ))}
-            </ul>
-          )}
-          {(story.plan || picture) && (
-            <details open={undecided || undefined} className="bip-thinking">
-              <summary>The plan: what changed, why a stranger cares, the one number{picture ? ", the picture" : ""}</summary>
-            <section className="bip-plan" aria-label="The thinking before writing">
-              {story.plan && (
-                <dl className="bip-plan-list">
-                  <div>
-                    <dt>What changed</dt>
-                    <dd>{story.plan.changed || "–"}</dd>
-                  </div>
-                  <div>
-                    <dt>Why a stranger cares</dt>
-                    <dd>{story.plan.why_care || "–"}</dd>
-                  </div>
-                  <div>
-                    <dt>The one number</dt>
-                    <dd>{story.plan.number || "–"}</dd>
-                  </div>
-                  <div>
-                    <dt>The picture</dt>
-                    <dd>{story.plan.picture || "–"}</dd>
-                  </div>
-                </dl>
-              )}
-              {picture && <Thumb path={picture.path} why={picture.why} large />}
-            </section>
-            </details>
-          )}
-
           {latest.length > 0 ? (
-            <ul className="bip-versions bip-versions-now" aria-label="Versions, side by side">
-              {latest.map((version, index) => (
-                <VersionCard
-                  key={version.id}
-                  version={version}
-                  number={index + 1}
-                  locked={locked}
-                  busy={busy}
-                  editing={editing === version.id}
-                  setEditing={setEditing}
-                  onFocus={() => setFocused(version.id)}
-                  actions={actions}
-                />
-              ))}
-            </ul>
+            <LayoutGroup id={`story-${story.key}`}>
+              <ul className="bip-versions bip-versions-now" aria-label="Versions, side by side">
+                {latest.map((version, index) => (
+                  <VersionCard
+                    key={version.id}
+                    version={version}
+                    number={index + 1}
+                    locked={locked}
+                    busy={busy}
+                    editing={editing === version.id}
+                    setEditing={setEditing}
+                    onFocus={() => setFocused(version.id)}
+                    actions={actions}
+                  />
+                ))}
+              </ul>
+            </LayoutGroup>
           ) : (
             draft && <p className="bip-version-text bip-legacy">{draft.text}</p>
           )}
-
-          <div className="bip-more">
-            {story.verdicts.map((verdict) => (
-              <details key={verdict.created_at} className="bip-thinking">
-                <summary>Strict editor: {verdict.outcome === "picked" ? "let one through" : "turned them all down"}</summary>
-                {verdict.reasoning && <p className="bip-prose">{verdict.reasoning}</p>}
-                {verdict.detail && <p className="bip-prose muted">{verdict.outcome === "picked" ? `Edits asked for: ${verdict.detail}` : `Why each failed: ${verdict.detail}`}</p>}
-              </details>
-            ))}
-            {oldVersionsByRetry(earlier).map((group) => (
-              <details key={group.retry} className="bip-thinking">
-                <summary>
-                  {group.retry === 0 ? (story.retries.length > 0 ? "Before any retry" : "Earlier round") : `Retry ${group.retry}, earlier round`}: {group.versions.length} versions that did not make it
-                </summary>
-                <ul className="bip-versions">
-                  {group.versions.map((version) => (
-                    <li key={version.id} className="bip-version bip-version-old">
-                      <div className="bip-version-head">
-                        <Chip tone="outline">{version.format || "post"}</Chip>
-                        {version.score !== null && <span className="mono bip-score">{version.score.toFixed(1)}</span>}
-                      </div>
-                      <p className="bip-version-text">{version.text}</p>
-                      {version.reason && (
-                        <p className="bip-reason" data-tone="out">
-                          {version.reason}
-                        </p>
-                      )}
-                      {!locked && (
-                        <div className="bip-actions">
-                          <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => choose.mutate(version)}>
-                            Use this one
-                          </Button>
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            ))}
-            {story.thinking && (
-              <details className="bip-thinking">
-                <summary>Why this story, and what was cut</summary>
-                <p className="bip-prose">{story.thinking}</p>
-              </details>
-            )}
-            {story.facts.length > 0 && (
-              <details className="bip-thinking">
-                <summary>The facts it may use ({story.facts.length})</summary>
-                <ul className="bip-list">
-                  {story.facts.map((fact) => (
-                    <li key={fact}>{fact}</li>
-                  ))}
-                </ul>
-              </details>
-            )}
-            {story.story_id !== null && <Work trace={`story:${story.story_id}`} />}
-          </div>
+          {behind.length > 0 && <Accordion className="bip-behind" label="Behind this story" items={behind} />}
         </>
       )}
     </article>
