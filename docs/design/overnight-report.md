@@ -51,3 +51,29 @@ Work in progress. This file is the log of decisions as they are made.
 
 ## Morning notes (must read)
 - asterick.toml and the binary must move together: the old binary will not start on the new toml (`deny_unknown_fields`). The running server is the OLD binary, kept alive with both channels switched off.
+
+## Cuts (step 3, Sonnet, merged from xpr/cuts)
+| Step | Commit | What went |
+|---|---|---|
+| 3a | 5b30e09 | `formats.rs`, `remix.rs`, `engine/home.rs`, `remix_breakdown.md`, `feed_loop`, the remix task and 2 routes |
+| 3b | a943aec | Study step, reflection, `refresh_lessons`, the learner timer, 2 routes. `learn::run` stays behind Sync now |
+| 3c | 6406c5f | `engine/reviewer.rs`, `store/reviewer.rs`, `autopilot/gate.rs`, `server/calibrate.rs`, `reviewer_pairs.md`, the reviewer routes, the Full gate. `interim_per_day` is the single posts pace |
+| 3d | 818f4d4 | The news ingest and drafting loops, `[engine]` with its 18 sources, `/api/engine/next`, the feed, HN and X-list fetchers, the `feed-rs` crate |
+| 3e | 8e9cc5a | `voice_check.rs`, its prompt and route, the 10-minute import loop. "Read the folder now" stays |
+
+In total 15 files deleted, about 7,500 lines net removed, no table dropped, no migration.
+
+Removed keys (their function is gone): `[ship_log] remix`, `remix_every_hours`, `home_feed`; `[autopilot.posts] per_day` (Full-gate pace); `[engine] draft_every_minutes`, `[[engine.sources]]`.
+Added keys: `[ship_log] weekly_post`, `week_plan`, `encore` (all false; the code is kept).
+Moved: draft expiry now runs in its own 10-minute `expiry_loop`.
+Kept on purpose (keep list): ledger writer, `store/reflect.rs` (draft context and rule credit), `lessons.rs` helpers, `news.rs` items for "paste a link", `rank.rs` (chat tool, bench), all the judges.
+Known: old queued tasks of the removed kinds fail with "nothing handles X tasks"; the setting rows `learning.auto` and `learning.every_minutes` are now unread.
+
+## UI revamp (Fable, merged from xpr/ui as 064e409)
+- Direction: kept Asterick's own tokens, with no Tailwind or shadcn. The noise was in what was shown, not in how the CSS was written (docs/design/ui-revamp-critique.md).
+- The system: serif for titles and for words he will send, sans for controls, mono only for code and keys. Ink at three strengths. Green means on, amber means needs you, red means failed. The primary button is ink. A chip is a plain word, and a card exists only for a decision.
+- Before and after on Today: green buttons 4 to 2, ticking clocks 5 to 0, chips 11 to 0, "How this was made" 5 to 0 until opened, picture descriptions folded.
+- Libraries: recharts (MIT) is the only new dependency (the Posts views chart). Ideas and values only from horizonx (ink palette), kobra (sliding pill), affectUI (a row that opens), transitions.dev (timing), evilcharts (chart styling), boardui (stats and tables). Licence corrections: affectUI's Approval Card is Pro (ours is our own build), and transitions.dev has its own free-use licence.
+- Decision: the story's plan stays folded behind the visible line "The plan: what changed, why a stranger cares, the one number". It's one click to open, and leaving it folded keeps the card calm; the owner can ask for it open by default.
+- Known: the `seen` ping fires only while the page is visible, so a window left open keeps Auto alive past 18 h.
+- Not verified: the phone app (it needs a paired session).
