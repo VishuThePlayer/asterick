@@ -10,9 +10,9 @@ The three-tab X Manager put every control in the right place. It is still noisy 
 
 | What | Count on one screen | Why it is noise |
 |---|---|---|
-| Green "Send" buttons | 5, plus a green "Suggest replies" | Six primary actions. A primary button means "the one thing to do here"; six of them mean nothing |
+| Green buttons | 4: three "Send" and "Suggest replies". Five "Send" buttons in all | A primary button means "the one thing to do here". Four of them on one screen mean nothing |
 | Ticking `mm:ss` timers | 5 (two in the eyebrows, three at 18 px in red) | Five numbers change every second. Three are red although nothing is wrong: a post that is 43 minutes old is not an error |
-| Chips | 10: `Reach` (blue) ×3, `Question`, `Adds a detail`, `Take`, `6 replies here · usual 55.5 views` (green) ×3 | Four colours of label for facts that do not change what he does |
+| Chips | 11: `Reach` (blue) ×4, `Question` ×2, `Adds a detail`, `Take`, `6 replies here · usual 55.5 views` (green) ×3 | Three colours of label for facts that do not change what he does |
 | "How this was made" | 5, one under every card | The same fold repeated. It is for an audit, not for a decision |
 | Vision descriptions | 7 lines under one post ("Image 1 read by Gemini · gemini-3.1-flash-lite: The image displays the flag…") | It describes a picture that is drawn right above it. It is the writer's input, not his |
 | The two channel boxes | 2 boxes, each with a status ring, a bold name, a sentence, a three-way switch, a count, a row of ticks and three or four facts | Nine things to say "Draft, 3 of 8". The boxes are the heaviest objects on the page and are not what he came for |
@@ -41,13 +41,13 @@ The three-tab X Manager put every control in the right place. It is still noisy 
 - **Sidebar**: mono "Workspaces" and "Recents" labels; three service marks always shown, two of them saying "fine".
 - **Skills**: every row is a grey slab. This is a bug, not a style: the row is a `<button>` whose default background was never reset. Two chips per row (`v1`, `460 tokens`) and a mono "Use when" line.
 - **Projects**: `active` and `private` chips, a mono line of facts, and "Recent build log" at section size under every project with eight commits, each with a mono path line. The page is mostly git log.
-- **Settings**: the nav is four filled slabs. The quota tables print `Ready` as a chip fifteen times; the three rows that are not ready (red `Used up for today`, amber `Resting until`) are the only ones that matter.
+- **Settings**: the nav is four filled slabs. The quota tables print `Ready` as a chip eleven times; the four rows that are not ready (red `Used up for today`, amber `Resting until`) are the only ones that matter.
 - **Job Manager**: two green buttons on one screen ("Find jobs" and "Find"), a strip of four zeros, a card with a green border, a score beside a chip that repeats the button's word (`100 Apply` next to "Apply"), and a legend of seven keys.
 - **Chat** is already calm. It is the model for the rest: serif words, one control, nothing else.
 
 ### The pattern behind all of it
 
-1. **Mono is used as "quiet", and it is not quiet.** `--t-meta` is 12 px Geist Mono and almost every secondary fact uses it. A monospaced line reads as data, so the eye tries to parse it. There are over a hundred mono lines across the app.
+1. **Mono is used as "quiet", and it is not quiet.** `--t-meta` is 12 px Geist Mono and almost every secondary fact uses it. A monospaced line reads as data, so the eye tries to parse it. The code has 137 places that set a line in mono.
 2. **A chip is used for any fact.** A filled, coloured box is the loudest way to show a word. The app has eight chip tones.
 3. **A border is used for any group.** Card inside section inside page, each with a line around it.
 4. **Status is printed when it is normal.** `Ready`, `Posted`, `active`, `Passed every check`, a tick beside "Bridge".
