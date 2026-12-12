@@ -1,6 +1,21 @@
 # Overnight report: X pipeline review (2026-12-12/13)
 
-Work in progress. This file is the log of decisions as they are made.
+Finished 13 Dec 2026. Everything is on branch `feat/x-pipeline-review` (not pushed, not merged to main). Both autopilot channels are still OFF on the live server, and `press = "schedule"`. Nothing was posted, replied to or scheduled on X.
+
+## Summary for the owner
+- **Kept (your overrides):** autopilot, automatic replies, scheduling, one-tap Send, reply drafting and the judges, search watch, the voice corpus, the learner tables, the project pipeline, routing, every table, Comma with its Gemini integration.
+- **New safety layer:**
+  - Off/Draft/Auto per channel (Draft is the default);
+  - ceilings of 2 an hour, 8 a day and 1 per author a day, with a 20–40 min random gap;
+  - quiet hours (sends 09:30–22:30, reading 09:00–23:00);
+  - only allow-listed accounts auto-send; reactions and searches are drafts only;
+  - a second never-reply check before every press;
+  - Stop everything, and fallbacks to Draft (low reach, or 18 h without you);
+  - dry-run mode, and an automatic backup before migrations.
+- **Cut:** remix, the home feed, formats, the learner loop (study, reflect, timer), the reviewer and Full gate, the news drafting loops with their 18 sources, the voice check and the import loop. 15 files and about 7,500 lines are gone, plus one crate. No table was dropped.
+- **UI:** X Manager is now Today / Posts / Setup, and the whole app has a calmer design system. Every control moved somewhere you can still reach it.
+- **Tests:** everything green (below), including a real Gemini call through Comma.
+- **To switch over in the morning:** follow docs/RUNBOOK.md, "Switching to the new build (13 Dec 2026)". The new binary and the new asterick.toml must move together.
 
 ## Decisions made for the owner
 | # | Decision | Reason |
@@ -15,6 +30,8 @@ Work in progress. This file is the log of decisions as they are made.
 | 9 | Kept the UI agent's new `ModeSwitch` instead of reusing `SegmentedControl` | SegmentedControl changes value on arrow keys, which could switch to Auto by accident |
 | 10 | Owner, during the run: installing libraries is allowed. Sent the UI agent back for a polish pass that may add MIT-licensed dependencies (charts, affectui components), but no wholesale Tailwind or shadcn conversion | A wholesale conversion is a restyle of every page, not a polish, and risks the night's other work |
 | 11 | Owner, during the run: "the UI looks noisy, revamp the whole project with those libraries". Started a fresh Fable (high effort): it writes an honest critique first (docs/design/ui-revamp-critique.md), then picks a direction (keep our tokens, or adopt Tailwind and shadcn so the listed libraries can be used directly) and revamps every page. No code from horizonx (paid only) or kobra (personal-use license) | The owner allowed a full restyle; a fresh critic avoids the first agent's bias toward its own work |
+| 13 | Accepted Fable's sign-off fixes, including searches drafts-only by default (overrides the plan's 5 searches on) | Safer reading of "niche-only targets" and X's rules; you can switch a search on yourself |
+| 14 | Fixed the tester's finding: autopilot read only the UI's first 5 fresh posts, so 5 stale ones could hide a new post for up to 2 h (14c8d8e) | A real bug in the reply path, small and covered by a new test |
 | 12 | Owner: kobra may be used (his personal project fits its personal-use tier); horizonx ideas may be rebuilt in our own code (no copying its paid code) | Owner's explicit permission |
 | 5 | Ran the UI library vetting in parallel with Fable's Phase 0 (Sonnet) | It does not depend on the plan, and running it now saves time |
 
@@ -50,7 +67,8 @@ Work in progress. This file is the log of decisions as they are made.
 - Decisions the Sonnet agent made (I accept them): choosing Draft or Auto switches the channel on and Off switches it off; in Auto a post without the flag or a repeat author becomes a draft; a "ceiling" means no looser for every limit; new toml keys `per_day`, `per_author_per_day`, `auto_kinds`, `draft_max_age_minutes` and `auto_min_score`.
 
 ## Morning notes (must read)
-- asterick.toml and the binary must move together: the old binary will not start on the new toml (`deny_unknown_fields`). The running server is the OLD binary, kept alive with both channels switched off.
+- asterick.toml and the binary must move together: the old binary will not start on the new toml (`deny_unknown_fields`). The running server is the OLD binary, kept alive with both channels switched off. Because the main folder now has the feature branch checked out, restarting the OLD exe will fail. Use the new one (target-night\release\asterick.exe) or `git checkout main` first.
+- Steps: docs/RUNBOOK.md, "Switching to the new build (13 Dec 2026)".
 
 ## Cuts (step 3, Sonnet, merged from xpr/cuts)
 | Step | Commit | What went |
@@ -88,3 +106,43 @@ Fixes ordered (Sonnet, worktree xpr/signoff):
 5. The toml comment is fixed; the story plan opens by default while undecided.
 6. Morning hand-over and rollback steps in docs/RUNBOOK.md.
 Decision: all accepted. #2 overrides the earlier plan (5 searches on) because it's the safer reading of "niche-only targets" and of X's rules; the owner can still switch on a search himself.
+
+## Model choices (rest of the night)
+| Agent | Model | Why |
+|---|---|---|
+| Step 3: cuts (worktree C) | Sonnet | Multi-file Rust deletions with tests after each step |
+| Backend mechanical tests | Haiku | Builds, counts, inventory diff |
+| End-to-end tester | Sonnet | Running a test server, API and dry-run paths, screenshots |
+| Plan sign-off | Fable (the original planner) | The owner asked whether its author agrees with the build |
+| Sign-off fixes | Sonnet | Multi-file Rust and UI fixes |
+
+## Fable's automation recommendation and the disagreement
+- **Fable's objection (recorded; you win):** auto-send as the default. X's automation rules list scripting the website as grounds for suspension, and X removed 42,000 accounts in July 2026 for automated chatbot replies. Fable's evidence: 23 of the 30 autopilot replies went under @Kalshi, and 16 of 19 were "reaction" replies.
+- **Its recommendation (built):**
+  - modes per channel, Draft by default, with Auto available behind the ceilings above;
+  - Auto's real advantage is speed (replies went out 12–14 minutes after the post);
+  - Draft keeps most of the time saving, since tapping Send on 8 judged drafts takes minutes.
+- **Unresolved:** none blocking. Fable still recommends starting on Draft for a few days before Auto. In its own words, the growth data so far shows nothing either way.
+
+## Accounts created
+None. No library site needed a sign-up, and no payments were made.
+
+## Test results (real output in overnight-baseline.md, overnight-tests-backend.md and overnight-tests-e2e.md)
+- **Baseline before any change:** clippy pass, core 496 / server 27 tests, UI tsc pass, comma vitest 211 tests.
+- **Final:** `cargo clippy --workspace --all-targets -j 2 -- -D warnings` is clean, and `cargo test --workspace -j 2` gives `481 passed` (core) and `27 passed` (server), 0 failed. The core count fell from 496 because the cut code took its tests with it.
+- **UI:** `npx tsc --noEmit` is clean and `vite build` is OK. Headless checks of 17 URLs found 0 console errors, and both old-path redirects work.
+- **Migration 0038 on a copy of the live database:** v37 → v38, the auto-backup was written, and row counts are identical (autopilot_log 61, posts 1530, voice_corpus 44374…). 14 authors are on and 0 searches.
+- **Autopilot API on the test server:** modes work; looser limits get a 422 (`replies per_day must be from 1 to 8, not 50`) and tighter ones a 200; Stop everything and the per-account and per-search switches work.
+- **Dry runs:** Draft logs `approval` rows. Auto logs "would have replied". Posts logs one "would have scheduled for 10:00", with no second row on the next pass. 87 autopilot unit tests cover the stops (caps, quiet hours, per author, allow-list, reaction, @ramxcodes).
+- **Gemini through Comma:** `{"ok":true,"result":{"text":"night test ok","model":"Neon","thinking":"low"}}`.
+- **Old binary on the migrated database:** with the new toml it refuses cleanly (`unknown field weekly_post`). With the old toml it starts and the data stays intact (integrity ok).
+- **Live state at the end:** 8790 shows replies off and posts off, `press = "schedule"`, and 0 sent or posted autopilot_log rows after id 61.
+- **Removed settings keys:** `home_feed_state` and `remix_last_at` (3a), `learning.studied_at` (3b), `learning.every_minutes` (3b; the row is now unread).
+
+## Skipped or unverified
+- The phone app (it needs a paired session).
+- A real send, schedule or post: forbidden overnight. Only dry runs and unit tests were done.
+- Comma's X actions with the new binary. The test server pointed Comma at a closed port on purpose.
+- The live server still runs the old binary and the old UI, by design, until you switch over.
+- Old leftover worktree folders in C:\coding (asterick-comma, -extract, -fixes, -gemweb, -search, -xpages) are not deleted, because they may hold node_modules links into main. Delete them by hand if you like.
+- Relay's single-key change is on Relay's master (b2d9b02). The running Relay picks it up on its next restart.
