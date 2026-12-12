@@ -4,7 +4,7 @@
 use asterick_core::bridge::{READS_PER_DAY, SCHEDULED_READS_PER_DAY};
 use asterick_core::engine::authors::{self, Pause};
 use asterick_core::engine::reply::ReplyError;
-use asterick_core::store::{AuthorsPanel, FreshPost, ReadMeter, ReplyAttempt};
+use asterick_core::store::{AuthorsPanel, FreshPost, ReadMeter, ReplyAttempt, StoreError};
 use asterick_core::tasks::handlers;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -228,6 +228,9 @@ async fn compose(
     State(state): State<AppState>,
     Json(body): Json<Compose>,
 ) -> Result<Response, ApiError> {
+    if body.text.trim().is_empty() {
+        return Err(StoreError::Invalid("the reply text is empty".to_owned()).into());
+    }
     candidate_handle(&state, &body.post_id).await?;
     let task = handlers::compose_task(&body.post_id, &body.text, body.suggestion_id);
     answer_when_done(&state, task).await

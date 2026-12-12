@@ -386,6 +386,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.call(move |conn| {
             let tx = conn.transaction()?;
+            require_reply_attempt(&tx, attempt)?;
             let at = next_read_slot(&tx, now)?;
             recheck(&tx, attempt, at)?;
             tx.commit()?;
@@ -619,6 +620,7 @@ impl Store {
         let finished = self
             .call(move |conn| {
                 let tx = conn.transaction()?;
+                require_reply_attempt(&tx, attempt)?;
                 if let Some(post_id) = &post_id {
                     let text: String = tx.query_row(
                         "SELECT text FROM post_attempts WHERE id = ?1",
@@ -660,6 +662,7 @@ impl Store {
     /// "I didn't post it": nothing watches the reply any more and the post stays a candidate.
     pub async fn cancel_reply_attempt(&self, attempt: i64) -> Result<(), StoreError> {
         self.call(move |conn| {
+            require_reply_attempt(conn, attempt)?;
             conn.execute(
                 "UPDATE post_attempts SET state = 'cancelled', finished_at = ?2, candidate_id = NULL
                  WHERE id = ?1 AND draft_id IS NULL AND state IN ('watching', 'unseen')",
@@ -679,6 +682,7 @@ impl Store {
         post_id: String,
     ) -> Result<(), StoreError> {
         self.call(move |conn| {
+            require_reply_attempt(conn, attempt)?;
             conn.execute(
                 "UPDATE post_attempts SET candidate_id = NULL,
                      declined = TRIM(COALESCE(declined, '') || ' ' || ?2)
@@ -877,6 +881,23 @@ fn next_read_slot(tx: &Connection, now: DateTime<Utc>) -> rusqlite::Result<DateT
             row.get(0)
         })?;
     Ok(last_read.map_or(now, |read| now.max(read + READ_GAP)))
+}
+
+/// A reply attempt the user named must exist; ids the page no longer knows are a 404, not a
+/// database error.
+fn require_reply_attempt(conn: &Connection, attempt: i64) -> Result<(), StoreError> {
+    let found: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM post_attempts WHERE id = ?1 AND draft_id IS NULL)",
+        [attempt],
+        |row| row.get(0),
+    )?;
+    if found {
+        Ok(())
+    } else {
+        Err(StoreError::Missing(
+            "that reply attempt does not exist".into(),
+        ))
+    }
 }
 
 /// An unseen attempt gets one more check; a watching one is looked at sooner.

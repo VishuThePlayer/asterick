@@ -317,6 +317,13 @@ async fn mark_posted(
     State(state): State<AppState>,
     Path(seq): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
+    if let Some(series) = &state.series {
+        let episodes =
+            backlog::load(&series.file).map_err(|error| StoreError::Invalid(error.to_string()))?;
+        if episodes.iter().all(|episode| episode.seq != seq) {
+            return Err(StoreError::Missing("that episode does not exist".to_owned()).into());
+        }
+    }
     state.agent.store.mark_episode_posted(seq).await?;
     Ok(StatusCode::NO_CONTENT)
 }

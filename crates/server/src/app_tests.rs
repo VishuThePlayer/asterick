@@ -182,6 +182,16 @@ async fn post(app: &App, path: &str) -> (u16, Value) {
     (response.status().as_u16(), response.json().await.unwrap())
 }
 
+async fn post_json(app: &App, path: &str, body: Value) -> (u16, Value) {
+    let response = reqwest::Client::new()
+        .post(format!("{}{path}", app.base))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap())
+}
+
 async fn get(app: &App, path: &str) -> Value {
     reqwest::Client::new()
         .get(format!("{}{path}", app.base))
@@ -227,6 +237,54 @@ async fn a_suggestion_finishes_after_the_client_is_gone_and_is_there_when_the_pa
     let tasks = get(&app, "/api/tasks?kind=reply.suggest&owner=candidate:77").await;
     assert_eq!(tasks.as_array().unwrap().len(), 2);
     assert_eq!(app.model.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn things_the_user_names_that_do_not_exist_are_not_found() {
+    let app = test_app().await;
+
+    let (status, body) = post(&app, "/api/replies/attempts/9999/verify").await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"], "that reply attempt does not exist");
+    let (status, _) = post(&app, "/api/replies/attempts/9999/posted").await;
+    assert_eq!(status, 404);
+    let (status, _) = post(&app, "/api/replies/candidates/nope/dismiss").await;
+    assert_eq!(status, 404);
+    let (status, _) = post_json(&app, "/api/drafts/9999/approve", json!({ "text": "hi" })).await;
+    assert_eq!(status, 404);
+    let (status, _) = post(&app, "/api/drafts/9999/schedule").await;
+    assert_eq!(status, 404);
+    let (status, _) = post_json(
+        &app,
+        "/api/replies/candidates/nope/send",
+        json!({ "text": "hi" }),
+    )
+    .await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn approval_needs_text_that_fits_on_x() {
+    let app = test_app().await;
+    let (status, _) = post_json(&app, "/api/drafts/1/approve", json!({ "text": "  \n" })).await;
+    assert_eq!(status, 422);
+    let long = "a".repeat(281);
+    let (status, body) = post_json(&app, "/api/drafts/1/approve", json!({ "text": long })).await;
+    assert_eq!(status, 422);
+    assert!(body["error"].as_str().unwrap().contains("280"));
+}
+
+#[tokio::test]
+async fn a_reply_without_text_is_refused_before_the_post_is_looked_up() {
+    let app = test_app().await;
+    let (status, body) = post_json(
+        &app,
+        "/api/replies/compose",
+        json!({ "post_id": "nope", "text": " " }),
+    )
+    .await;
+    assert_eq!(status, 422);
+    assert_eq!(body["error"], "the reply text is empty");
 }
 
 /// A stand-in for the job engine: it knows one pairing code and one session token, and counts the

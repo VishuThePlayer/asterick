@@ -920,12 +920,17 @@ impl Store {
         reason: Option<String>,
     ) -> Result<(), StoreError> {
         self.call(move |conn| {
-            conn.execute(
+            let changed = conn.execute(
                 "UPDATE reply_candidates SET state = 'dismissed',
                      dismissed_why = COALESCE(?2, dismissed_why)
                  WHERE post_id = ?1",
                 params![id, reason],
             )?;
+            if changed == 0 {
+                return Err(StoreError::Missing(
+                    "that post is not in the reply list".into(),
+                ));
+            }
             Ok(())
         })
         .await

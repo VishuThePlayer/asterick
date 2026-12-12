@@ -188,9 +188,18 @@ pub enum ChatEvent {
     },
 }
 
+/// What the user reads when the model server cannot be reached: the local model is the usual one.
+fn transport_text(error: &reqwest::Error) -> String {
+    if error.is_connect() {
+        "The local model (GLM) is not running. Start it from Settings \u{2192} System.".to_owned()
+    } else {
+        format!("model endpoint unreachable: {error}")
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    #[error("model endpoint unreachable: {0}")]
+    #[error("{}", transport_text(.0))]
     Transport(#[from] reqwest::Error),
     #[error("model endpoint returned {status}: {body}")]
     Status { status: u16, body: String },

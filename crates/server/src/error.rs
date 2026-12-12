@@ -30,6 +30,9 @@ pub enum ApiError {
     /// A task that ran while the request waited for it, and failed.
     #[error("{0}")]
     TaskFailed(String),
+    /// The request is fine but the state of things forbids it.
+    #[error("{0}")]
+    Conflict(String),
 }
 
 impl From<RehearseError> for ApiError {
@@ -47,7 +50,8 @@ impl IntoResponse for ApiError {
             Self::Store(
                 StoreError::UnknownSession(_)
                 | StoreError::UnknownDraft(_)
-                | StoreError::UnknownRule(_),
+                | StoreError::UnknownRule(_)
+                | StoreError::Missing(_),
             )
             | Self::Engine(PipelineError::NothingToDo | PipelineError::EmptyStory(_))
             | Self::Reply(ReplyError::PostMissing)
@@ -55,9 +59,8 @@ impl IntoResponse for ApiError {
             Self::Store(
                 StoreError::DraftState { .. } | StoreError::Protected(_) | StoreError::Posting(_),
             )
-            | Self::Task(CancelError::Over(_) | CancelError::NotCancellable) => {
-                StatusCode::CONFLICT
-            }
+            | Self::Task(CancelError::Over(_) | CancelError::NotCancellable)
+            | Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Store(StoreError::Invalid(_))
             | Self::Publish(PublishError::TooLong { .. } | PublishError::NoXSource)
             | Self::Engine(

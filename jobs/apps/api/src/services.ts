@@ -491,6 +491,13 @@ export class Services {
   }
 
   /** Queue several tracked jobs for the browser agent in one go. */
+  /** The ids that are not stored jobs, so a queue request cannot start a run for nothing. */
+  async unknownJobIds(jobIds: string[]): Promise<string[]> {
+    const data = await this.store.load();
+    const known = new Set(data.jobs.map(job => job.id));
+    return [...new Set(jobIds)].filter(id => !known.has(id));
+  }
+
   async enqueueJobs(jobIds: string[], mode?: 'ASSISTED' | 'SUPERVISED' | 'AUTONOMOUS') {
     const runs: Run[] = [];
     for (const jobId of jobIds.slice(0, 25)) runs.push(await this.startBrowserAgent('Apply to this job with my profile and resume. Ask before submitting.', { jobId, ...(mode ? { mode } : {}) }));

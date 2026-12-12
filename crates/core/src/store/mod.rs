@@ -93,6 +93,9 @@ pub enum StoreError {
     Invalid(String),
     #[error("draft {0} does not exist")]
     UnknownDraft(DraftId),
+    /// Something the user named by id is not there; the text says what.
+    #[error("{0}")]
+    Missing(String),
     #[error("draft {id} is {status}")]
     DraftState { id: DraftId, status: DraftStatus },
     #[error("draft {0} is being looked for on X; wait for the result or mark it posted")]
