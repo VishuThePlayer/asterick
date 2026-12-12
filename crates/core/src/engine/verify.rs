@@ -67,6 +67,8 @@ struct ReplyJudged {
     claims: Vec<Claim>,
     fits: Option<bool>,
     noise: Option<bool>,
+    /// False when the reply has a misspelt word, name or handle.
+    spelling: Option<bool>,
     #[serde(default)]
     why: String,
 }
@@ -80,6 +82,9 @@ pub struct Verdict {
     pub fits: Option<bool>,
     /// Readers would call it spam, self-promotion or an empty compliment.
     pub noise: Option<bool>,
+    /// `Some(false)`: the judge found a misspelt word, name or handle. `None`: not judged.
+    #[serde(default)]
+    pub spelling: Option<bool>,
     /// The judge's reason, when it gave one.
     pub why: String,
 }
@@ -135,6 +140,7 @@ pub async fn judge_replies(
                 unsupported: first_unsupported(&claims, source),
                 fits: found.and_then(|judged| judged.fits),
                 noise: found.and_then(|judged| judged.noise),
+                spelling: found.and_then(|judged| judged.spelling),
                 why: found.map(|judged| judged.why.clone()).unwrap_or_default(),
             }
         })

@@ -4,7 +4,7 @@
 //! suggestion open, or a suggestion he changed before sending). No model is called here.
 
 use chrono::{DateTime, TimeDelta, Utc};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::lessons::median;
@@ -184,6 +184,9 @@ pub struct PostOutcome {
     pub reach_pct: Option<f64>,
     /// The two together: how well it did by his own standards.
     pub standing: Option<f64>,
+    /// Followers gained in the hours after it, where the stored reads show it. A secondary
+    /// signal: views stay the main one.
+    pub follows: Option<i64>,
 }
 
 /// How one group of posts did: his, the ones Asterick wrote, and the ones autopilot sent.
@@ -397,6 +400,7 @@ fn medians(outcomes: &[PostOutcome]) -> Vec<GroupMedian> {
 }
 
 pub(super) fn outcomes(conn: &Connection) -> rusqlite::Result<Vec<PostOutcome>> {
+    let readings = own_readings(conn)?;
     let mut statement = conn.prepare_cached(
         "SELECT o.post_id, o.writer, o.autopilot, o.kind, o.topic, p.text, p.created_at,
                 o.views_2h, o.views_24h,
@@ -429,9 +433,33 @@ pub(super) fn outcomes(conn: &Connection) -> rusqlite::Result<Vec<PostOutcome>> 
             pct,
             reach_pct,
             standing: standing(pct, reach_pct),
+            follows: None,
         })
     })?;
-    rows.collect()
+    let mut list: Vec<PostOutcome> = rows.collect::<rusqlite::Result<_>>()?;
+    for outcome in &mut list {
+        outcome.follows = outcome
+            .posted_at
+            .and_then(|at| super::follows::gained(&readings, at));
+    }
+    Ok(list)
+}
+
+/// The follower reads of every account the database holds posts of, which is his own: only his
+/// profile is read for posts with follower counts.
+fn own_readings(conn: &Connection) -> rusqlite::Result<Vec<super::follows::Reading>> {
+    let handle: Option<String> = conn
+        .query_row(
+            "SELECT p.handle FROM metric_snapshots m JOIN posts p ON p.id = m.post_id
+             WHERE m.followers_at IS NOT NULL GROUP BY p.handle ORDER BY COUNT(*) DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match handle {
+        Some(handle) => super::follows::readings(conn, &OwnHandle::from(handle.as_str())),
+        None => Ok(Vec::new()),
+    }
 }
 
 fn exemplar(outcome: &PostOutcome) -> Exemplar {

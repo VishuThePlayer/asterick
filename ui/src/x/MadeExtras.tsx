@@ -12,7 +12,8 @@ export const THREAD_BREAK = "\n---\n";
 
 const LABEL: Record<MadeView["kind"], string> = {
   shiplog: "ship log",
-  thread: "weekly thread",
+  thread: "weekly thread (old)",
+  weekly: "weekly post",
   week: "week plan",
   encore: "encore",
   remix: "remix (beta)",

@@ -11,6 +11,7 @@ Then, for each numbered REPLY:
    For each claim copy the exact supporting words from the SOURCE, or "" if there are none.
 2. fits: does it follow naturally from THIS post (not the post it quotes), would a person reading the thread find it relevant, and does it sound like a person, not a brand? A reply that bends the post toward an unrelated angle ("as a dev, i see the same pattern in tech") does not fit.
 3. noise: would readers call it spam, self-promotion or an empty compliment? A short reaction is not noise.
+4. spelling: false when the reply has a misspelt word, or a name, handle, product or domain spelt differently from the SOURCE (or from how it is normally written). Casual lowercase, slang and missing apostrophes in the way people type fast are fine; typos are not. Name the word in "why".
 
 JSON only:
-{"post_sensitive": false, "replies": [{"index": 0, "claims": [{"type": "number", "claim": "", "evidence": ""}], "fits": true, "noise": false, "why": ""}]}
+{"post_sensitive": false, "replies": [{"index": 0, "claims": [{"type": "number", "claim": "", "evidence": ""}], "fits": true, "noise": false, "spelling": true, "why": ""}]}

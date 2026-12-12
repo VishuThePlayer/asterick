@@ -1,5 +1,5 @@
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::{DraftId, Store, StoreError};
 use crate::engine::material::SourceItem;
@@ -62,10 +62,25 @@ impl Store {
                     MediaKind::Video => (Some("video"), Some(draft.media.query)),
                 };
                 let scores = serde_json::to_string(&draft.scores)?;
+                let made_key: Option<String> = conn
+                    .query_row(
+                        "SELECT key FROM made_stories WHERE story_id = ?1",
+                        [draft.story_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let episode: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM news_items WHERE story_id = ?1
+                                    AND url LIKE 'backlog://build-in-public/%')",
+                    [draft.story_id],
+                    |row| row.get(0),
+                )?;
+                let bucket =
+                    crate::engine::mix::bucket(&draft.format, made_key.as_deref(), episode);
                 conn.execute(
                     "INSERT INTO drafts (text, hook_type, status, created_at, story_id, score,
-                                     review_note, media_kind, media_query, scores)
-                 VALUES (?1, ?2, 'proposed', ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                     review_note, media_kind, media_query, scores, mix_bucket)
+                 VALUES (?1, ?2, 'proposed', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         draft.text,
                         draft.format,
@@ -76,6 +91,7 @@ impl Store {
                         media_kind,
                         media_query,
                         scores,
+                        bucket,
                     ],
                 )?;
                 Ok(DraftId(conn.last_insert_rowid()))

@@ -9,6 +9,7 @@ mod corpus;
 mod drafts;
 mod engine;
 mod feed;
+pub mod follows;
 mod learning;
 mod ledger;
 mod lessons;

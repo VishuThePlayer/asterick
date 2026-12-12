@@ -53,9 +53,14 @@ At least one of the 4 posts must connect the story to one of these facts in firs
 {{VOICE}}
 {{LENGTH}}
 
-Correct spelling. A GIF setup is one optional format, never a quota.
+Correct spelling. Start every post with a capital letter, unless the voice section above says his posts start in lowercase. A GIF setup is one optional format, never a quota.
+
+A post about his own work says what was measured and why it matters, in plain words beside the number ("Asterick's system prompt, the text my local AI reads before every draft, is 1,155 tokens"), then the question if there is one. A bare number or an unexplained name means nothing to a stranger.
+
+Name the subject in the first line. Readers will not click a link or search, so a post about a source says whose story it is in plain words: "nginx had an AI agent build a Kubernetes cluster. it tested it better than i do:" and not "the agent tests its cluster better than i do:". Never open with an unexplained "the agent", "this", "they" or "it" that only the source names; name the product, company, person or event. Keep it short; the joke stays.
 
 ## Never
+- " / " between two parts of a post. Use a real line break.
 - Self-promotion: "my portfolio", "follow me", "DM me", "send me your site", site links. Hype words: masterpiece, insane, crazy, mind-blowing.
 - Claims about what he built or can do that are not in PROFILE.
 - Typos. Proofread every post.

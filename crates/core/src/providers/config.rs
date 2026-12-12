@@ -348,7 +348,9 @@ impl RoutingConfig {
                 "gemini:gemini-3.5-flash",
                 "openrouter:nvidia/nemotron-3.5-super-vl:free",
             ],
-            Purpose::Chat | Purpose::Post | Purpose::Learn | Purpose::Other => &["glm"],
+            Purpose::Chat | Purpose::Post | Purpose::ShipLog | Purpose::Learn | Purpose::Other => {
+                &["glm"]
+            }
         };
         route.iter().map(|&step| step.to_owned()).collect()
     }

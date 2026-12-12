@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
@@ -30,6 +30,19 @@ pub struct ShotConfig {
     /// The running Asterick, e.g. `http://127.0.0.1:8790`.
     pub app: String,
     pub dir: PathBuf,
+}
+
+static PUBLISHED: OnceLock<ShotConfig> = OnceLock::new();
+
+/// Remembers the shot settings the server started with, so a "measured" post can get its proof
+/// picture from the post pipeline. Without it no picture is taken.
+pub fn publish(config: ShotConfig) {
+    let _ = PUBLISHED.set(config);
+}
+
+#[must_use]
+pub fn published() -> Option<&'static ShotConfig> {
+    PUBLISHED.get()
 }
 
 /// A screen of the app a post can show.
@@ -111,6 +124,8 @@ pub enum ShotError {
     Unsafe(String),
     #[error("the screen did not load")]
     Empty,
+    #[error("the picture would not show {0}")]
+    Missing(String),
 }
 
 static TAG: LazyLock<Option<Regex>> =
@@ -183,6 +198,40 @@ pub async fn capture(
     name: &str,
     never: &NeverMention,
 ) -> Result<MediaFile, ShotError> {
+    capture_showing(config, screen, name, never, &[]).await
+}
+
+/// The numbers in `text`, whole, without thousands commas: "1,155 tokens at 32.5 tok/s" gives
+/// "1155" and "32.5".
+#[must_use]
+pub fn numbers_in(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_ascii_digit() && c != ',' && c != '.')
+        .map(|token| token.replace(',', "").trim_matches('.').to_owned())
+        .filter(|token| token.chars().any(|c| c.is_ascii_digit()))
+        .collect()
+}
+
+/// The first of `numbers` that `page` does not show as a whole number.
+#[must_use]
+pub fn missing_number<'a>(page: &str, numbers: &'a [String]) -> Option<&'a String> {
+    let shown = numbers_in(page);
+    numbers
+        .iter()
+        .find(|number| !shown.contains(&number.replace(',', "")))
+}
+
+/// Like [`capture`], but only when the page shows every one of `numbers`: a proof picture has to
+/// show the number it proves.
+///
+/// # Errors
+/// As [`capture`], or the page does not show a number.
+pub async fn capture_showing(
+    config: &ShotConfig,
+    screen: Screen,
+    name: &str,
+    never: &NeverMention,
+    numbers: &[String],
+) -> Result<MediaFile, ShotError> {
     std::fs::create_dir_all(&config.dir).map_err(|error| ShotError::Chrome(error.to_string()))?;
     let profile = std::env::temp_dir().join(format!(
         "asterick-shot-{}-{}",
@@ -202,6 +251,9 @@ pub async fn capture(
         }
         if let Some(what) = unsafe_text(&page, never) {
             return Err(ShotError::Unsafe(what));
+        }
+        if let Some(number) = missing_number(&page, numbers) {
+            return Err(ShotError::Missing(number.clone()));
         }
         let path = config.dir.join(format!("{name}.png"));
         chrome(
@@ -225,6 +277,65 @@ pub async fn capture(
     result
 }
 
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Renders `excerpt` (a table or a terminal capture, as text) as a picture, for a post whose
+/// number it proves. Nothing is captured when the text holds a secret, a never-mention term or
+/// a local path.
+///
+/// # Errors
+/// Chrome could not run, or the text must not be posted.
+pub async fn capture_text(
+    config: &ShotConfig,
+    title: &str,
+    excerpt: &str,
+    name: &str,
+    never: &NeverMention,
+    project: &str,
+) -> Result<MediaFile, ShotError> {
+    if let Some(what) = unsafe_text(excerpt, never) {
+        return Err(ShotError::Unsafe(what));
+    }
+    std::fs::create_dir_all(&config.dir).map_err(|error| ShotError::Chrome(error.to_string()))?;
+    let stamp = format!(
+        "{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis()
+    );
+    let profile = std::env::temp_dir().join(format!("asterick-shot-{stamp}"));
+    let page = std::env::temp_dir().join(format!("asterick-proof-{stamp}.html"));
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><body style=\"background:#0d1117;color:#e6edf3;font:15px/1.45 Consolas,monospace;margin:0;padding:28px;width:1140px\"><div style=\"color:#8b949e;margin-bottom:12px\">{}</div><pre style=\"margin:0;white-space:pre-wrap\">{}</pre>",
+        escape(title),
+        escape(excerpt)
+    );
+    std::fs::write(&page, html).map_err(|error| ShotError::Chrome(error.to_string()))?;
+    let path = config.dir.join(format!("{name}.png"));
+    let url = format!("file:///{}", page.display().to_string().replace('\\', "/"));
+    let result = chrome(
+        config,
+        &profile,
+        &[format!("--screenshot={}", path.display()), url],
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&profile);
+    let _ = std::fs::remove_file(&page);
+    result?;
+    if !path.exists() {
+        return Err(ShotError::Empty);
+    }
+    Ok(MediaFile {
+        project: project.to_owned(),
+        path: path.display().to_string(),
+        kind: "screenshot".to_owned(),
+        why: title.to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +351,19 @@ mod tests {
             Some(Screen::Automation)
         );
         assert_eq!(screen_for("Renamed a module"), None);
+    }
+
+    #[test]
+    fn a_proof_picture_must_show_the_number() {
+        let numbers = vec!["1,155".to_owned(), "32".to_owned()];
+        assert_eq!(
+            missing_number("prompt 1155 tokens, 32 tok/s", &numbers),
+            None
+        );
+        assert_eq!(
+            missing_number("prompt 1155 tokens", &numbers),
+            Some(&"32".to_owned())
+        );
     }
 
     #[test]

@@ -9,7 +9,8 @@ const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const KIND: Record<Made["kind"], string> = {
   shiplog: "Ship log",
-  thread: "Weekly thread",
+  thread: "Weekly thread (old)",
+  weekly: "Weekly post",
   week: "Week plan",
   encore: "Encore",
   remix: "Remix (beta)",

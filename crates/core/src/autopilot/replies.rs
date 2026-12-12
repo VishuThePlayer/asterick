@@ -470,6 +470,7 @@ async fn judge(
         .collect();
     for option in options {
         let house_rules = checks::check_fixed(&option.text)
+            .and_then(|()| checks::check_names(&option.text, &source))
             .err()
             .map(|rejection| rejection.to_string())
             .or_else(|| privacy::violation(&option.text, &never));
@@ -751,6 +752,7 @@ pub async fn send_for_you(
     };
     let never = ctx.store.never_mention().await?;
     let house_rules = checks::check_fixed(text)
+        .and_then(|()| checks::check_names(text, &post.text))
         .err()
         .map(|rejection| rejection.to_string())
         .or_else(|| privacy::violation(text, &never));
@@ -930,6 +932,7 @@ mod tests {
         unsupported: None,
         fits: Some(true),
         noise: Some(false),
+        spelling: None,
         why: String::new(),
     };
 

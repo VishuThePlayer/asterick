@@ -100,6 +100,11 @@ pub struct PostSettings {
     pub per_day: u32,
     /// Posts a day until then, when only the pass/fail checks and the second reader decide.
     pub interim_per_day: u32,
+    /// Posts a day about his own projects (ship log, episodes, the weekly post), counted apart
+    /// from the other originals so a news post or a remix never takes their slots.
+    pub project_per_day: u32,
+    /// The least gap between two of them, in minutes, spread over his best hours.
+    pub project_gap_minutes: i64,
     pub min_gap_hours: i64,
     pub window_start: String,
     pub window_end: String,
@@ -110,6 +115,30 @@ pub struct PostSettings {
     pub news_max_age_hours: i64,
     /// A post that reacts to a post on X must be younger than this at the minute it goes out.
     pub x_max_age_hours: i64,
+    /// Set on the copy used for project posts; never read from the file.
+    #[serde(skip)]
+    pub project_class: bool,
+}
+
+impl PostSettings {
+    /// The same settings for posts about his own projects: their gap, and no one-post limit on a
+    /// day that is not one of his best.
+    #[must_use]
+    pub fn for_projects(&self) -> Self {
+        Self {
+            project_class: true,
+            ..self.clone()
+        }
+    }
+
+    /// The least gap between two posts.
+    fn gap(&self) -> TimeDelta {
+        if self.project_class {
+            TimeDelta::minutes(self.project_gap_minutes)
+        } else {
+            TimeDelta::hours(self.min_gap_hours)
+        }
+    }
 }
 
 impl Default for PostSettings {
@@ -120,6 +149,8 @@ impl Default for PostSettings {
             hold_minutes: 30,
             per_day: 2,
             interim_per_day: 1,
+            project_per_day: 5,
+            project_gap_minutes: 90,
             min_gap_hours: 3,
             window_start: "09:00".to_owned(),
             window_end: "23:00".to_owned(),
@@ -127,6 +158,7 @@ impl Default for PostSettings {
             utc_offset_minutes: 330,
             news_max_age_hours: 24,
             x_max_age_hours: 12,
+            project_class: false,
         }
     }
 }
@@ -193,7 +225,11 @@ impl Settings {
         if replies.max_gap_minutes < replies.min_gap_minutes {
             return Err("[autopilot.replies] max_gap_minutes is below min_gap_minutes".to_owned());
         }
-        if posts.per_day == 0 || posts.interim_per_day == 0 || replies.per_hour == 0 {
+        if posts.per_day == 0
+            || posts.interim_per_day == 0
+            || posts.project_per_day == 0
+            || replies.per_hour == 0
+        {
             return Err(
                 "[autopilot] per_day, interim_per_day and per_hour must be at least 1; set enabled = false to stop a channel"
                     .to_owned(),
@@ -271,13 +307,14 @@ fn fits(
         .iter()
         .filter(|other| local(**other, settings.utc_offset_minutes).0 == day)
         .count();
-    let gap = TimeDelta::hours(settings.min_gap_hours);
+    let gap = settings.gap();
     let hour = u32::try_from(minute / 60).unwrap_or(0);
-    let per_day = if timing.is_best_day(day.weekday().num_days_from_monday()) {
-        per_day
-    } else {
-        per_day.min(1)
-    };
+    let per_day =
+        if settings.project_class || timing.is_best_day(day.weekday().num_days_from_monday()) {
+            per_day
+        } else {
+            per_day.min(1)
+        };
     in_window(
         at,
         settings.utc_offset_minutes,
@@ -1270,6 +1307,7 @@ mod tests {
         unsupported: None,
         fits: Some(true),
         noise: Some(false),
+        spelling: None,
         why: String::new(),
     };
 

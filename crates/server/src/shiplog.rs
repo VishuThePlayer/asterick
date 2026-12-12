@@ -11,6 +11,7 @@ use asterick_core::bridge::BridgeClient;
 use asterick_core::engine::home;
 use asterick_core::projects;
 use asterick_core::shiplog::make::{self, Maker};
+use asterick_core::shiplog::playbook;
 use asterick_core::shiplog::shots::ShotConfig;
 use asterick_core::shiplog::{formats, timing::Timing};
 use asterick_core::store::{
@@ -140,10 +141,20 @@ async fn pass(ship: &ShipLog, now: DateTime<Utc>) -> Result<(), StoreError> {
     if let Some(id) = make::ship_log(&maker, now).await? {
         enqueue(store, &[id], "the day's ship log").await;
     }
+    if let Some(path) = playbook::published() {
+        for draft in playbook::pending(path) {
+            if let Some((views_2h, views_24h)) = store.autopilot_views(draft).await?
+                && (views_2h.is_some() || views_24h.is_some())
+                && let Err(error) = playbook::settle(path, draft, (views_2h, views_24h))
+            {
+                tracing::warn!(%error, "could not update the playbook");
+            }
+        }
+    }
     let settings = autopilot::published_settings();
     let timing = posts::timing(store, &ship.handle, &settings.posts).await?;
-    if let Some(id) = make::weekly_thread(&maker, now, &timing).await? {
-        enqueue(store, &[id], "the weekly thread").await;
+    if let Some(id) = make::weekly_post(&maker, now, &timing).await? {
+        enqueue(store, &[id], "the weekly post").await;
     }
     enqueue(
         store,

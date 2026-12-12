@@ -1,5 +1,7 @@
 //! Deterministic checks a draft must pass before any model reviews it.
 
+use super::spelling;
+
 /// X's limit for accounts without Premium.
 pub const MAX_CHARS: usize = 280;
 /// Most emoji a post may carry when emoji are allowed at all.
@@ -95,6 +97,23 @@ const BAIT: &[&str] = &[
     "comment below",
 ];
 
+/// Self-promotion no autopilot post may carry: asking for follows or messages, sending people to
+/// his portfolio or offering work. Matched case-insensitively.
+const SELF_PROMO: &[&str] = &[
+    "follow me",
+    "dm me",
+    "dms are open",
+    "dms open",
+    "send me your",
+    "send me a link",
+    "my portfolio",
+    "my website",
+    "my site",
+    "link in bio",
+    "hire me",
+    "check out my",
+];
+
 /// Speakers a "Name: …" line may use without the source naming them: the author and groups he
 /// can joke about. Anyone else must appear in the source; invented quotes are misinformation.
 const SELF_AND_GROUPS: &[&str] = &[
@@ -181,6 +200,13 @@ pub enum Rejection {
     UnsourcedSpeaker(String),
     UnsourcedSuperlative(&'static str),
     RestatedPunchline,
+    /// The first line points at something only the source names.
+    UnnamedSubject(String),
+    SelfPromo(&'static str),
+    /// A " / " standing in for a line break.
+    SlashBreak,
+    Typo(String),
+    MisspeltName(String),
 }
 
 impl std::fmt::Display for Rejection {
@@ -202,6 +228,16 @@ impl std::fmt::Display for Rejection {
                 write!(f, "claims \"{word}\", which the source does not")
             }
             Self::RestatedPunchline => f.write_str("the last line restates the first"),
+            Self::UnnamedSubject(words) => write!(
+                f,
+                "starts with \"{words}\", which only the source explains: name the product, company or person in the first line"
+            ),
+            Self::SelfPromo(phrase) => write!(f, "self-promotion (\"{phrase}\")"),
+            Self::SlashBreak => {
+                f.write_str("has \" / \" where a line break belongs: use real line breaks")
+            }
+            Self::Typo(typo) => write!(f, "spelling: {typo}"),
+            Self::MisspeltName(name) => write!(f, "spelling of a name or handle: {name}"),
             Self::UnsourcedSpeaker(name) => {
                 write!(
                     f,
@@ -224,6 +260,7 @@ pub fn check(
     style: &Style,
 ) -> Result<(), Rejection> {
     check_style(text, style)?;
+    check_names(text, &[source, profile].join("\n"))?;
     let trimmed = text.trim();
     let source = normalise(source);
     let known = [source.as_str(), &normalise(profile)].join(" ");
@@ -304,14 +341,68 @@ pub fn check_fixed(text: &str) -> Result<(), Rejection> {
     if lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
         return Err(Rejection::Link);
     }
+    if let Some(phrase) = SELF_PROMO.iter().find(|phrase| lower.contains(*phrase)) {
+        return Err(Rejection::SelfPromo(phrase));
+    }
+    if lower.split_whitespace().any(|word| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.contains("vishu") && word.contains('.')
+    }) {
+        return Err(Rejection::SelfPromo("his portfolio address"));
+    }
     if is_advice(&lower) {
         return Err(Rejection::Advice);
     }
     if restates_setup(&lower) {
         return Err(Rejection::RestatedPunchline);
     }
+    if !trimmed.contains('\n') && trimmed.contains(" / ") {
+        return Err(Rejection::SlashBreak);
+    }
+    if let Some(typo) = spelling::typo(trimmed) {
+        return Err(Rejection::Typo(typo));
+    }
 
     Ok(())
+}
+
+/// Words that point back at something named elsewhere, when they open a post.
+const REFERENCES: &[&str] = &[
+    "the", "this", "that", "these", "those", "they", "it", "its", "their", "he", "she",
+];
+
+/// A post of his own about a source starts by saying what it is about: a stranger will not open
+/// the link. "the agent tests its cluster..." or "they shipped it" refer to something only the
+/// source names. A reference followed by a name ("The Kubernetes team") is fine.
+pub fn check_subject(text: &str) -> Result<(), Rejection> {
+    let mut words = text.split_whitespace();
+    let first = words.next().map(|word| {
+        word.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    });
+    let Some(first) = first.filter(|word| REFERENCES.contains(&word.as_str())) else {
+        return Ok(());
+    };
+    let Some(second) = words.next() else {
+        return Err(Rejection::UnnamedSubject(first));
+    };
+    let named = second.chars().next().is_some_and(char::is_uppercase)
+        || second.chars().any(|c| c.is_ascii_digit());
+    if named {
+        Ok(())
+    } else {
+        let second = second.trim_matches(|c: char| !c.is_alphanumeric());
+        Err(Rejection::UnnamedSubject(format!("{first} {second}")))
+    }
+}
+
+/// A name or handle spelt differently from the source or his own names. `known` is the text the
+/// names come from: the source, plus the profile for a post.
+pub fn check_names(text: &str, known: &str) -> Result<(), Rejection> {
+    match spelling::misspelt_name(text, known) {
+        Some(name) => Err(Rejection::MisspeltName(name)),
+        None => Ok(()),
+    }
 }
 
 /// A "Name: …" speaker who is neither in the source nor the author or a group.
@@ -801,5 +892,40 @@ mod tests {
             check(&"a".repeat(281), &ok, SOURCE, "", &Style::STRICT),
             Err(Rejection::TooLong(281))
         );
+    }
+
+    #[test]
+    fn an_original_must_name_its_subject_in_the_first_line() {
+        let draft = "the agent tests its Kubernetes cluster better than i do:\n> curls it from outside\n> checks a wrong hostname gets a 404\n> takes a screenshot\nme: pods are running, ship it";
+        assert!(matches!(
+            check_subject(draft),
+            Err(Rejection::UnnamedSubject(_))
+        ));
+        let rewrite = "Nginx had an AI agent build a Kubernetes cluster. it tested it better than i do:\n> curls it from outside\n> takes a screenshot\nme: pods are running, ship it";
+        assert_eq!(check_subject(rewrite), Ok(()));
+        assert!(check_subject("They shipped it").is_err());
+        assert_eq!(check_subject("The Kubernetes team shipped it"), Ok(()));
+    }
+
+    #[test]
+    fn self_promotion_and_slash_line_breaks_fail() {
+        for text in [
+            "Send me your website and I'll redo it",
+            "Follow me for more Rust",
+            "my portfolio is live",
+            "see Vishu.com for the demo",
+        ] {
+            assert!(
+                matches!(check_fixed(text), Err(Rejection::SelfPromo(_))),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            check_fixed(
+                "How many tokens is your prompt before the user types anything? / mine is 1,155 in Asterick"
+            ),
+            Err(Rejection::SlashBreak)
+        );
+        assert_eq!(check_fixed("TCP / UDP\nmine is 1,155"), Ok(()));
     }
 }

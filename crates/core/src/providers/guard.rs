@@ -224,7 +224,13 @@ mod tests {
     #[test]
     fn private_tasks_never_go_to_a_cloud_provider() {
         let never = NeverMention::default();
-        for task in [Purpose::Chat, Purpose::Post, Purpose::Learn, Purpose::Other] {
+        for task in [
+            Purpose::Chat,
+            Purpose::Post,
+            Purpose::ShipLog,
+            Purpose::Learn,
+            Purpose::Other,
+        ] {
             let refused = for_cloud(task, &[system("a public post")], &never);
             assert_eq!(refused, Err(Refusal::PrivateTask(task)), "{task:?}");
         }

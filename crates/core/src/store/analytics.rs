@@ -8,8 +8,10 @@ use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Timelike, Utc};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
+use super::follows;
 use super::lessons::median;
 use super::{OwnHandle, Store, StoreError};
+use crate::engine::mix;
 
 /// The hour-by-day map needs this many settled posts before it says anything.
 const HEATMAP_FROM: usize = 30;
@@ -82,6 +84,28 @@ pub struct WeekFollowers {
     /// Against the week before it; `None` for the first week read.
     pub change: Option<i64>,
 }
+
+/// One bucket of the week's content mix of originals: how many went out against its share.
+#[derive(Debug, Serialize)]
+pub struct MixShare {
+    pub bucket: &'static str,
+    pub target_pct: u32,
+    pub count: i64,
+    pub pct: u32,
+}
+
+/// Followers gained around one of his recent posts or replies, where the stored reads show it.
+#[derive(Debug, Serialize)]
+pub struct PostFollows {
+    pub id: String,
+    pub text: String,
+    pub kind: &'static str,
+    pub posted_at: DateTime<Utc>,
+    pub gained: i64,
+}
+
+/// What follows and profile visits can be measured from, said plainly.
+const FOLLOWS_NOTE: &str = "Follows gained = followers on the read just before the post against the first read 2 to 8 hours after it. Reads come every few hours, so it is rough, and posts with no read in that window are left out. Profile visits are not shown: X gives analytics only from 50 followers.";
 
 /// Whether his reach has fallen sharply: the median views of his posts of the last week (a day
 /// old or more, so their views have mostly come in) against the four weeks before.
@@ -180,6 +204,82 @@ pub struct Analytics {
     pub top: Vec<TopPost>,
     /// A sharp fall in his views, which pauses the posts autopilot.
     pub reach: Reach,
+    /// The autopilot's originals of the last 7 days by content-mix bucket, against the target.
+    pub mix: Vec<MixShare>,
+    /// Follows gained around his latest posts and replies, newest first, where measurable.
+    pub follows: Vec<PostFollows>,
+    pub follows_note: &'static str,
+}
+
+/// How many of the last 7 days' originals the autopilot sent went to each bucket.
+fn mix_week(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<Vec<MixShare>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT d.mix_bucket, COUNT(*) FROM autopilot_log l
+         JOIN drafts d ON d.id = l.draft_id
+         WHERE l.channel = 'posts' AND l.status IN ('scheduling', 'scheduled', 'sent', 'posted')
+           AND l.acted_at >= ?1 AND d.mix_bucket IS NOT NULL
+         GROUP BY d.mix_bucket",
+    )?;
+    let counts: Vec<(String, i64)> = statement
+        .query_map([now - TimeDelta::days(7)], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let total: i64 = counts.iter().map(|(_, count)| *count).sum();
+    Ok(mix::TARGET
+        .iter()
+        .map(|(bucket, share)| {
+            let count = counts
+                .iter()
+                .find(|(name, _)| name == bucket)
+                .map_or(0, |(_, count)| *count);
+            MixShare {
+                bucket,
+                target_pct: percent(*share),
+                count,
+                pct: if total > 0 {
+                    percent(as_f64(count) / as_f64(total))
+                } else {
+                    0
+                },
+            }
+        })
+        .collect())
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a share between 0 and 1"
+)]
+fn percent(share: f64) -> u32 {
+    (share * 100.0).round().clamp(0.0, 100.0) as u32
+}
+
+/// Follows gained around each of the last 28 days' posts that has a read before and after.
+fn post_follows(
+    conn: &Connection,
+    handle: &OwnHandle,
+    posts: &[Own],
+    now: DateTime<Utc>,
+) -> rusqlite::Result<Vec<PostFollows>> {
+    let readings = follows::readings(conn, handle)?;
+    let mut list: Vec<PostFollows> = posts
+        .iter()
+        .filter(|post| post.posted >= now - TimeDelta::days(28))
+        .filter_map(|post| {
+            Some(PostFollows {
+                id: post.id.clone(),
+                text: post.text.clone(),
+                kind: post.kind,
+                posted_at: post.posted,
+                gained: follows::gained(&readings, post.posted)?,
+            })
+        })
+        .collect();
+    list.sort_by_key(|post| std::cmp::Reverse(post.posted_at));
+    list.truncate(12);
+    Ok(list)
 }
 
 fn own_posts(
@@ -482,6 +582,9 @@ impl Store {
                     })
                     .collect(),
                 reach: reach_of(&viewed, now),
+                mix: mix_week(conn, now)?,
+                follows: post_follows(conn, &handle, &posts, now)?,
+                follows_note: FOLLOWS_NOTE,
             })
         })
         .await

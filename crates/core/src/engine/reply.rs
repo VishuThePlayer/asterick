@@ -507,6 +507,14 @@ async fn judge_options(
             });
             continue;
         }
+        if verdict.spelling == Some(false) {
+            rejected.push(RejectedReply {
+                reason: format!("the judge found a misspelling{}", why_suffix(&verdict.why)),
+                text: suggestion.text,
+                check: "spelling",
+            });
+            continue;
+        }
         if let Some(number) = verify::number_not_in_source(&suggestion.text, &source) {
             rejected.push(RejectedReply {
                 reason: format!("says {number}, a figure the source does not have"),
@@ -520,6 +528,15 @@ async fn judge_options(
     }
     end_judge(step, &replies, &rejected[before..], post_sensitive).await;
     Ok((replies, post_sensitive, judge_step))
+}
+
+fn why_suffix(why: &str) -> String {
+    let why = why.trim();
+    if why.is_empty() {
+        String::new()
+    } else {
+        format!(" ({why})")
+    }
 }
 
 /// The checks code makes on the writer's options: his typography, no copied wording, his style
@@ -558,6 +575,7 @@ async fn code_checks(
             continue;
         }
         let verdict = checks::check_style(&suggestion.text, style)
+            .and_then(|()| checks::check_names(&suggestion.text, &post.text))
             .map_err(|reason| reason.to_string())
             .and_then(|()| privacy::violation(&suggestion.text, &never).map_or(Ok(()), Err));
         match verdict {
