@@ -31,7 +31,6 @@ pub const QUOTE: &str = "reply.quote";
 pub const COMPOSE: &str = "reply.compose";
 pub const STORY: &str = "engine.story";
 pub const STORY_QUOTE: &str = "engine.quote";
-pub const NEXT: &str = "engine.next";
 pub const EPISODE: &str = "engine.episode";
 pub const REFRESH_OWN: &str = "x.refresh_own";
 pub const PUBLISH: &str = "draft.publish";
@@ -100,12 +99,6 @@ pub fn story_task(story_id: i64, quote: bool) -> NewTask {
     NewTask::new(kind, title, Lane::User, Pool::User)
         .payload(json!({ "story_id": story_id }))
         .owned_by(format!("story:{story_id}"))
-}
-
-/// The best story the engine has not handled yet, by the button or on the engine's timer.
-#[must_use]
-pub fn next_task(lane: Lane) -> NewTask {
-    NewTask::new(NEXT, "Drafting the next story", lane, Pool::of(lane)).deduped_on(NEXT)
 }
 
 /// Drafts stories made from his own work: the ship log, the weekly post, the week plan, an encore.
@@ -241,10 +234,6 @@ pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
             url: true,
         }),
         Arc::new(Quote(env.clone())),
-        Arc::new(Engine {
-            env: env.clone(),
-            kind: NEXT,
-        }),
         Arc::new(Engine {
             env: env.clone(),
             kind: STORY,
@@ -450,14 +439,6 @@ impl Handler for Engine {
         };
         let model = Labelled::new(&*env.model, ctx.task().lane, label).task(task);
         ctx.progress("Writing and checking drafts").await;
-        if self.kind == NEXT {
-            return match pipeline::draft_next(&model, &env.http, &env.store, &env.skills).await {
-                // Nothing new is not a failure: the timer simply comes round again.
-                Err(PipelineError::NothingToDo) => Done::of(&Value::Null),
-                Err(error) => Err(error.into()),
-                Ok(reports) => Done::of(&reports),
-            };
-        }
         let StoryPayload { story_id } = ctx.payload()?;
         let report = if self.kind == STORY_QUOTE {
             pipeline::draft_quote(&model, &env.http, &env.store, &env.skills, story_id).await
@@ -1150,7 +1131,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_button_and_the_timer_share_one_engine_task_and_a_restart_does_not_rerun_it() {
+    async fn a_restart_does_not_rerun_a_story_that_was_drafting() {
         let store = Store::open_in_memory().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let engine = |kind| {
@@ -1159,23 +1140,7 @@ mod tests {
                 kind,
             }) as Arc<dyn Handler>
         };
-        let runner = Runner::new(store.clone(), vec![engine(NEXT), engine(STORY)]);
-
-        let (timer, _) = store.enqueue(next_task(Lane::Background)).await.unwrap();
-        let (button, deduped) = store.enqueue(next_task(Lane::User)).await.unwrap();
-        assert!(deduped);
-        assert_eq!((button.id, button.pool), (timer.id, Pool::User));
-        assert!(runner.step(Pool::User).await.unwrap());
-        assert!(!runner.step(Pool::Background).await.unwrap());
-        let ran = store
-            .tasks(crate::store::TaskFilter {
-                kind: Some(NEXT.into()),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        // No story to draft is not a failure, and nothing was asked of the model.
-        assert_eq!((ran.len(), ran[0].state), (1, TaskState::Done));
+        let runner = Runner::new(store.clone(), vec![engine(STORY)]);
 
         let (drafting, _) = store.enqueue(story_task(5, false)).await.unwrap();
         store.claim_task(Pool::User, Utc::now()).await.unwrap();

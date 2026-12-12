@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use asterick_core::engine::authors::Schedule;
-use asterick_core::engine::news::{Source, SourceKind};
 use asterick_core::providers::{Keys, ProvidersConfig, RoutingConfig};
 use chrono::{FixedOffset, NaiveTime, TimeDelta};
 use serde::Deserialize;
@@ -30,7 +29,6 @@ pub struct Config {
     #[serde(default)]
     pub routing: RoutingConfig,
     pub comma: CommaConfig,
-    pub engine: EngineConfig,
     pub x: XConfig,
     pub jobs: JobsConfig,
     #[serde(default)]
@@ -281,60 +279,6 @@ pub struct JobsConfig {
 
 fn default_job_skills() -> PathBuf {
     "jobs/skills".into()
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EngineConfig {
-    /// Minutes between automatic drafting runs; 0 drafts only on request.
-    pub draft_every_minutes: u64,
-    sources: Vec<SourceConfig>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum SourceConfig {
-    Feed {
-        url: String,
-        every_minutes: u64,
-    },
-    HackerNews {
-        every_minutes: u64,
-    },
-    /// An X profile or list URL, read through the browser extension.
-    X {
-        url: String,
-        every_minutes: u64,
-    },
-}
-
-impl EngineConfig {
-    pub fn draft_every(&self) -> Option<Duration> {
-        (self.draft_every_minutes > 0).then(|| minutes(self.draft_every_minutes))
-    }
-
-    pub fn sources(&self) -> Vec<Source> {
-        self.sources
-            .iter()
-            .map(|source| match source {
-                SourceConfig::Feed { url, every_minutes } => Source {
-                    kind: SourceKind::Feed,
-                    url: url.clone(),
-                    every: minutes(*every_minutes),
-                },
-                SourceConfig::X { url, every_minutes } => Source {
-                    kind: SourceKind::X,
-                    url: url.clone(),
-                    every: minutes(*every_minutes),
-                },
-                SourceConfig::HackerNews { every_minutes } => Source {
-                    kind: SourceKind::HackerNews,
-                    url: String::new(),
-                    every: minutes(*every_minutes),
-                },
-            })
-            .collect()
-    }
 }
 
 fn minutes(count: u64) -> Duration {

@@ -29,7 +29,6 @@ const PHONE_PREFIXES: &[&str] = &[
     "/api/replies/candidates",
     "/api/replies/attempts",
     "/api/replies/compose",
-    "/api/engine/next",
     "/api/tasks",
 ];
 

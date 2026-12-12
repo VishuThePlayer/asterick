@@ -7,7 +7,6 @@ use std::time::Duration;
 use asterick_core::ability::{Ability, Audience, BackgroundLoop, Harness, Manifest};
 use asterick_core::autopilot::{DryHands, Hands, Settings};
 use asterick_core::engine::authors::Schedule;
-use asterick_core::engine::news::Source;
 use asterick_core::store::{OwnHandle, StoreError};
 use asterick_core::tasks::Handler;
 use asterick_core::tasks::handlers::{self, Env};
@@ -25,8 +24,6 @@ use crate::scheduler;
 pub struct XAbility {
     handle: OwnHandle,
     refresh_every: Option<Duration>,
-    draft_every: Option<Duration>,
-    sources: Vec<Source>,
     schedule: Schedule,
     /// Wakes the checker that looks for posts the user sent to X.
     checker: Arc<Notify>,
@@ -43,8 +40,6 @@ impl XAbility {
         Ok(Self {
             handle,
             refresh_every: config.x.refresh_every(),
-            draft_every: config.engine.draft_every(),
-            sources: config.engine.sources(),
             schedule,
             checker: Arc::new(Notify::new()),
             autopilot: config.autopilot.clone(),
@@ -166,16 +161,6 @@ impl Ability for XAbility {
             )),
         });
         loops.push(BackgroundLoop {
-            name: "news ingest",
-            run: Box::pin(scheduler::ingest_loop(
-                store.clone(),
-                harness.http.clone(),
-                background,
-                self.handle.clone(),
-                self.sources.clone(),
-            )),
-        });
-        loops.push(BackgroundLoop {
             name: "autopilot",
             run: Box::pin(crate::autopilot::run(crate::autopilot::Autopilot {
                 store: store.clone(),
@@ -191,12 +176,10 @@ impl Ability for XAbility {
                 settings: self.autopilot.clone(),
             })),
         });
-        if let Some(every) = self.draft_every {
-            loops.push(BackgroundLoop {
-                name: "drafting",
-                run: Box::pin(scheduler::engine_loop(store.clone(), every)),
-            });
-        }
+        loops.push(BackgroundLoop {
+            name: "draft shelf life",
+            run: Box::pin(scheduler::expiry_loop(store.clone())),
+        });
         loops
     }
 }
