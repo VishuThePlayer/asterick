@@ -192,21 +192,38 @@ describe('API surface', () => {
 
 describe('Comma route', () => {
   const makeApp = (reply: Record<string, unknown>) => {
-    const calls: Array<{ runId: string; tool: string; timeout: number | undefined }> = [];
-    const bridge = { connected: true, call: async (runId: string, tool: string, _args: unknown, timeout?: number) => { calls.push({ runId, tool, timeout }); return reply; } } as unknown as ExtensionBridge;
+    const calls: Array<{ runId: string; tool: string; args: Record<string, unknown>; timeout: number | undefined }> = [];
+    const bridge = { connected: true, call: async (runId: string, tool: string, args: Record<string, unknown>, timeout?: number) => { calls.push({ runId, tool, args, timeout }); return reply; } } as unknown as ExtensionBridge;
     return { calls, bridge };
   };
   const post = async (reply: Record<string, unknown>, body: unknown) => {
     const dir = await mkdtemp(join(tmpdir(), 'asterick-comma-'));
     const { calls, bridge } = makeApp(reply);
     const services = new Services(new JsonStore(join(dir, 'store.json')), new SettingsStore(dir, {}), new CredentialVault(dir), bridge, new RunManager(), () => undefined);
-    const response = await createApp(services).request('/v1/comma/call', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify(body) });
+    const response = await createApp(services).request('/v1/comma/call', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: body instanceof Uint8Array ? new Blob([new Uint8Array(body)]) : JSON.stringify(body) });
     return { response, calls };
   };
 
   it('refuses a call without a valid client name', async () => {
     expect((await post({ text: 'ok' }, { tool: 'read_page' })).response.status).toBe(400);
     expect((await post({ text: 'ok' }, { tool: 'read_page', client: 'Bad Name!' })).response.status).toBe(400);
+  });
+
+  it('passes non-ASCII text through to the extension intact', async () => {
+    const text = '\u00b7 \u00e9 \u2014 \u{1F642} \u0928\u092e\u0938\u094d\u0924\u0947';
+    const bytes = new TextEncoder().encode(JSON.stringify({ tool: 'type', client: 'tester-utf8', args: { ref: 'e1', text } }));
+    const { response, calls } = await post({ text: 'ok' }, bytes);
+    expect(response.status).toBe(200);
+    expect(calls[0]?.args.text).toBe(text);
+  });
+
+  it('rejects a body that is not UTF-8 instead of typing U+FFFD', async () => {
+    // What Windows curl sends for a "\u00b7" on the command line: one Latin-1 byte, 0xB7.
+    const bytes = Uint8Array.from(Buffer.concat([Buffer.from('{"tool":"type","client":"tester-utf8","args":{"text":"a '), Buffer.from([0xb7]), Buffer.from(' b"}}')]));
+    const { response, calls } = await post({ text: 'ok' }, bytes);
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toMatch(/not valid UTF-8/);
+    expect(calls).toHaveLength(0);
   });
 
   it('serves switch_tab and close_tab, and runs them as the named caller', async () => {

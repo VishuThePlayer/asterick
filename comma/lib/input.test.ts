@@ -62,6 +62,16 @@ describe('trusted typing and keys', () => {
     expect(seen).toEqual(['hel', 'hello']);
   });
 
+  it('sends non-ASCII text whole: no per-character splitting that would cut an emoji or a Devanagari cluster', async () => {
+    const text = '\u00b7 \u00e9 \u2014 \u{1F642} \u0928\u092e\u0938\u094d\u0924\u0947';
+    await trustedType(1, text);
+    const inserts = commands.filter(c => c.method === 'Input.insertText');
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]?.params.text).toBe(text);
+    // It survives the JSON the debugger protocol carries it in.
+    expect((JSON.parse(JSON.stringify(inserts[0]?.params)) as { text: string }).text).toBe(text);
+  });
+
   it('presses a key with its modifiers, the editing command and the text it types', async () => {
     await trustedKey(1, 'ctrl+a');
     expect(commands.filter(c => c.method === 'Input.dispatchKeyEvent').map(c => c.params)).toMatchObject([

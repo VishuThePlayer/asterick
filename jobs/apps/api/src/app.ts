@@ -28,6 +28,7 @@ import {
   stopLocal,
 } from "./local-llm.js";
 import { snapshot } from "./watchdog.js";
+import { decodeUtf8Json } from "./utf8-json.js";
 import { mountTestForm } from "./test-form.js";
 import { mountTestEasyApply } from "./test-easy-apply.js";
 import { mountTestLeverLike } from "./test-lever-like.js";
@@ -207,7 +208,10 @@ export function createApp(services: Services) {
   // Reading works on any page. Where clicking and typing are allowed is decided by the extension, from a
   // list only its side panel can change, so no API caller can widen it.
   app.post("/v1/comma/call", async (context) => {
-    const body = (await context.req.json().catch(() => ({}))) as {
+    // Strict UTF-8: a sloppy decode would turn stray bytes into U+FFFD and Comma would type garbage.
+    const decoded = decodeUtf8Json(await context.req.arrayBuffer());
+    if ("error" in decoded) return context.json({ error: decoded.error }, 400);
+    const body = (decoded.value ?? {}) as {
       tool?: string;
       args?: Record<string, unknown>;
       /** Caller name. Each name gets its own tab and its calls run one at a time, so two callers never move each other's page. */
