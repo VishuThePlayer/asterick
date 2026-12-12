@@ -328,7 +328,7 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     if mode == ChannelMode::Draft && pass.room == 0 {
         return Ok(Tick::Idle("five drafts are waiting for you"));
     }
-    let fresh = ctx.store.fresh_posts(ctx.handle.clone()).await?;
+    let fresh = ctx.store.fresh_posts_all(ctx.handle.clone()).await?;
     // A reply that passed in an earlier pass goes first, while its post is still open to it.
     let mut waiting = Vec::new();
     for passed in ctx.ready.take() {

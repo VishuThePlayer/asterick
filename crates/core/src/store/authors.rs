@@ -914,6 +914,21 @@ impl Store {
     /// Posts under 2 hours old worth replying to now: accounts the user's replies did best on
     /// first, then the freshest. Posts the user already answered or quoted are left out.
     pub async fn fresh_posts(&self, own: OwnHandle) -> Result<Vec<FreshPost>, StoreError> {
+        self.fresh_posts_up_to(own, Some(FRESH_LIMIT)).await
+    }
+
+    /// Every open post worth replying to, in the same order as [`Store::fresh_posts`] but not
+    /// cut to its first few: autopilot checks age itself, so a cut here could hide a new post
+    /// behind older ones.
+    pub async fn fresh_posts_all(&self, own: OwnHandle) -> Result<Vec<FreshPost>, StoreError> {
+        self.fresh_posts_up_to(own, None).await
+    }
+
+    async fn fresh_posts_up_to(
+        &self,
+        own: OwnHandle,
+        limit: Option<usize>,
+    ) -> Result<Vec<FreshPost>, StoreError> {
         self.call(move |conn| {
             let replies = own_replies(conn, &own)?;
             let mut posts = conn
@@ -994,7 +1009,9 @@ impl Store {
                     .then_with(|| best(b).total_cmp(&best(a)))
                     .then_with(|| b.posted_at.cmp(&a.posted_at))
             });
-            posts.truncate(FRESH_LIMIT);
+            if let Some(limit) = limit {
+                posts.truncate(limit);
+            }
             Ok(posts)
         })
         .await
@@ -1656,6 +1673,34 @@ mod tests {
             .collect();
         assert!(!ids.contains(&"a".to_owned()), "{ids:?}");
         assert!(store.candidate_post("a".into()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn autopilot_sees_every_open_post_while_the_list_shows_the_first_few() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        // Each account keeps two open posts, so seven come from four accounts.
+        let handles = ["xenovacom", "Prince_Canuma", "cocktailpeanut", "jmorganca"];
+        let mut minutes = 10;
+        for (n, handle) in handles.into_iter().enumerate() {
+            let posts: Vec<_> = (0..if n == 3 { 1 } else { 2 })
+                .map(|i| {
+                    minutes += 5;
+                    article(&format!("{handle}{i}"), handle, minutes, 100, 0)
+                })
+                .collect();
+            store
+                .record_author_page(
+                    handle.into(),
+                    page(&format!("https://x.com/{handle}"), Some(4_000), posts),
+                    me(),
+                    TimeDelta::minutes(90),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(store.fresh_posts(me()).await.unwrap().len(), FRESH_LIMIT);
+        assert_eq!(store.fresh_posts_all(me()).await.unwrap().len(), 7);
     }
 
     #[tokio::test]
