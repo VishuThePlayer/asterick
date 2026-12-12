@@ -111,6 +111,18 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** The link on a project's name, both switches, Refresh, Remove with its confirmation, "left out" with its reason as a title, the 14 days of commits with folders and line counts, Enter to save and Escape to put the saved line back, the four fields of the form, the sentence about syncing and the link to X Manager. The log has the whole tree keyboard: arrows, Home, End, Enter.
 - **Changed place.** The two switch sentences moved to the column headings (and their titles) and to the line under the form. "Read 6 min ago · last commit Dec 13" joined the facts line. Refresh moved from the end of that line to the name row, beside Remove. "Show all 158" is gone: the log opens as days, and a day opens to all of its commits. The newest day is open already when it has ten commits or fewer.
 
+## 2. Skills: the list and an opened skill
+
+- **Job.** See which playbooks the agent has, what each is for and what it costs to read; open one and read it.
+- **Seen first.** The names, in one column at the left edge. Beside each, what it is for; at the right, its tokens. Before, every row carried `v1` and `460 tokens` as two chips after the name (12 times "v1"); the version is now inside the opened skill and the tokens are a column of numbers under one heading.
+- **Space.** Each group is 32 px under the one before: its title, then its sentence, whose line also carries the heading "Tokens" for the number column. Rows on hairlines in three columns: name 160 px, the description (it wraps to two lines at most at this width; nothing is cut), the number 48 px, the chevron. One-line rows are 40 px, two-line rows 58 px, with the number and the chevron on the first line. Opened: "Use when" and "Version" as a small list on the same two columns, 16 px, then the playbook at the full width of the column.
+- **Colour.** Name `--text` 500; description `--text-2` (7.9:1 dark, 7.2:1 light), full ink under the pointer and when open; headings and list labels `--text-3`. The playbook is serif, as words written for the agent. Amber in two places only: a skill's warnings (the count in its row, each warning as a line when opened) and the index meter when the index is at its limit, which it is now (12 of 12).
+- **States.** Loading: a title and four rows of two lines in the list's columns; an opened skill shows five lines of text until its file arrives, so the row does not jump twice. Empty: one sentence. Error: one red sentence with "Try again", for the list and for a file. A skill with reference files gets a switch between "Playbook" and each file.
+- **Motion.** The row opens on Arc's accordion: height on the smooth spring, the content settling 6 px with a 2 px blur, the chevron on the snappy spring. The meter's bar grows once and its number rolls. Reduced motion lands all of it in one step.
+- **Library.** `kit/arc/Accordion.tsx` (Arc Accordion, MIT), one per group; several skills can be open at once. `kit/arc/Meter.tsx` (Arc Usage Meter, MIT) for the index. `kit/arc/SegmentedControl.tsx` through `ui/SegmentedControl` for a skill's files. `kit/arc/Alert.tsx` for warnings and errors.
+- **Kept.** The intro, the index figures, the three groups with their sentences, name, description, "Use when", version, tokens, warnings, the reference files, the playbook without its header line.
+- **Changed place.** Version moved from the row into the opened skill. "Use when" is shown as soon as the row opens, as before, but under the row instead of inside the button. The file buttons became one segmented control.
+
 ---
 
 # Left over, and sign-ups not made
