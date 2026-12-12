@@ -1,6 +1,6 @@
 //! Copy protection: a draft that repeats a run of words from a stored post is dropped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::xlab::verify::tokens;
 
@@ -35,6 +35,45 @@ impl Corpus {
     }
 }
 
+/// Consecutive words shared with one of his lines that make an option a copy of it.
+const LINE_RUN: usize = 8;
+/// A line of fewer words than this is a blurt ("How", "sure") that may be said again whole.
+const SHORT_LINE: usize = 3;
+
+/// His own lines (replies, posts, corpus): an option may take their style, never their text.
+pub struct Lines {
+    whole: HashSet<String>,
+    runs: HashSet<String>,
+}
+
+impl Lines {
+    pub fn new<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut whole = HashSet::new();
+        let mut runs = HashSet::new();
+        for line in lines {
+            let words = tokens(line);
+            if words.len() >= SHORT_LINE {
+                whole.insert(words.join(" "));
+            }
+            for run in words.windows(LINE_RUN) {
+                runs.insert(run.join(" "));
+            }
+        }
+        Self { whole, runs }
+    }
+
+    /// Whether `draft` is one of his lines (ignoring case and punctuation) or shares a run of
+    /// eight words with one.
+    #[must_use]
+    pub fn repeated_by(&self, draft: &str) -> bool {
+        let words = tokens(draft);
+        self.whole.contains(&words.join(" "))
+            || words
+                .windows(LINE_RUN)
+                .any(|run| self.runs.contains(&run.join(" ")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,5 +102,19 @@ mod tests {
             None
         );
         assert_eq!(corpus.copied_from(""), None);
+    }
+
+    #[test]
+    fn his_own_lines_are_not_repeated_whole_or_in_a_long_run() {
+        let lines = Lines::new([
+            "Uncles who discovers AI can do anything",
+            "Is this the new era of engineering ahh moment lol",
+            "sure",
+        ]);
+        assert!(lines.repeated_by("uncles who discovers ai can do anything!"));
+        assert!(lines.repeated_by("honestly is this the new era of engineering ahh moment"));
+        assert!(!lines.repeated_by("Uncles who discover things"));
+        assert!(!lines.repeated_by("a whole new era of engineering"));
+        assert!(!lines.repeated_by("sure"));
     }
 }

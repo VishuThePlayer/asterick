@@ -18,6 +18,26 @@ const SLANG: [&str; 14] = [
     "brah", "bro", "bruh", "lol", "lmao", "ahh", "ahhh", "tryna", "wadu", "heck", "lowkey", "tbh",
     "ngl", "uncles",
 ];
+/// Phrases he repeats so often that two in one set of options read as a tic. An option set may
+/// carry one of them at most.
+pub const CATCHPHRASES: [&str; 5] = [
+    "crazy thing to witness",
+    "ahh moment",
+    "brah",
+    "wadu heck",
+    "uncles who",
+];
+
+/// The catchphrases `text` carries.
+#[must_use]
+pub fn catchphrases_in(text: &str) -> Vec<&'static str> {
+    let padded = format!(" {} ", words(text).join(" "));
+    CATCHPHRASES
+        .into_iter()
+        .filter(|phrase| padded.contains(&format!(" {phrase} ")))
+        .collect()
+}
+
 /// The words of polished commentary: an intensifier doing the work a point should do.
 const INTENSIFIERS: [&str; 10] = [
     "absolutely",
@@ -271,5 +291,13 @@ mod tests {
         );
         assert!(picked.contains(&"Wadu heck".to_owned()));
         assert!(picked.contains(&"lol".to_owned()));
+    }
+
+    #[test]
+    fn catchphrases_are_found_whole() {
+        assert_eq!(catchphrases_in("Is this running locally?"), Vec::<&str>::new());
+        assert_eq!(catchphrases_in("Brah, 192 cores is a crazy thing to witness").len(), 2);
+        assert_eq!(catchphrases_in("a brahmin"), Vec::<&str>::new());
+        assert_eq!(catchphrases_in("3 heads is some real engineering ahh moment"), ["ahh moment"]);
     }
 }

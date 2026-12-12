@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::checks::{self, Style};
-use super::dedupe::Corpus;
+use super::dedupe::{Corpus, Lines};
 use super::guidance::Guidance;
 use super::his_voice;
 use super::seen;
@@ -579,6 +579,15 @@ async fn code_checks(
     known.push((post.id.clone(), post.text.clone()));
     let corpus = Corpus::new(known.iter().map(|(id, text)| (id.as_str(), text.as_str())));
     let never = store.never_mention().await?;
+    let his_replies = store.his_replies().await?;
+    let voice = store.voice_candidates().await?;
+    let his = Lines::new(
+        his_replies
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .chain(voice.iter().map(|line| line.text.as_str())),
+    );
+    let mut tic: Option<&str> = None;
     let mut passing = Vec::new();
     let mut rejected = Vec::new();
     for mut suggestion in options {
@@ -601,6 +610,27 @@ async fn code_checks(
                 check: "copied",
             });
             continue;
+        }
+        if his.repeated_by(&suggestion.text) {
+            rejected.push(RejectedReply {
+                text: suggestion.text,
+                reason: "repeats one of his own lines; use them for style, not text".to_owned(),
+                check: "copied",
+            });
+            continue;
+        }
+        if let Some(phrase) = his_voice::catchphrases_in(&suggestion.text).first().copied() {
+            if let Some(first) = tic {
+                rejected.push(RejectedReply {
+                    text: suggestion.text,
+                    reason: format!(
+                        "\"{phrase}\" is a catchphrase and \"{first}\" is already in this set; one per set"
+                    ),
+                    check: "catchphrase",
+                });
+                continue;
+            }
+            tic = Some(phrase);
         }
         let verdict = checks::check_style(&suggestion.text, style)
             .and_then(|()| checks::check_names(&suggestion.text, &post.text))
@@ -1199,6 +1229,49 @@ pub(crate) mod tests {
         let none = suggest_with(&store, &server, &all_fail).await;
         assert!(none.replies.is_empty());
         assert_eq!(none.rejected.len(), 2);
+    }
+
+    fn option(text: &str) -> Suggestion {
+        Suggestion {
+            kind: "take".to_owned(),
+            text: text.to_owned(),
+            intent_url: String::new(),
+            verdict: Verdict::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn his_own_lines_are_never_repeated_and_a_set_has_one_catchphrase_at_most() {
+        let (store, _server) = setup(0).await;
+        store
+            .add_voice_lines(
+                "x_reply".to_owned(),
+                vec![("Uncles who discovers AI can do anything".to_owned(), None)],
+                crate::privacy::NeverMention::default(),
+                String::new(),
+            )
+            .await
+            .unwrap();
+        let post = post_saying("a post about agents");
+        let options = vec![
+            option("Uncles who discovers AI can do anything"),
+            option("192 cores is a crazy thing to witness"),
+            option("which one handles the harbor map better brah"),
+            option("how long did it take to find those heads"),
+        ];
+        let (passing, rejected) = code_checks(&store, &post, options, &Style::STRICT)
+            .await
+            .unwrap();
+        let kept: Vec<&str> = passing.iter().map(|reply| reply.text.as_str()).collect();
+        assert_eq!(
+            kept,
+            [
+                "192 cores is a crazy thing to witness",
+                "How long did it take to find those heads"
+            ]
+        );
+        let checks: Vec<&str> = rejected.iter().map(|reply| reply.check).collect();
+        assert_eq!(checks, ["copied", "catchphrase"]);
     }
 
     async fn thread_reads(server: &MockServer) -> usize {
