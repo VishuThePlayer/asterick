@@ -25,38 +25,24 @@
 .approval-reasons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); width: 100%; }
 .approval-reasons > .mono { margin-right: var(--s-1); }
 
-/* Agent card: a worker, its mode and its count for the day. No box: a line of text and one control. */
-.agent { display: grid; gap: var(--s-2); }
-.agent-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-3); }
-.agent-name { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-2); min-width: 0; font: var(--t-ui); color: var(--text-2); }
-.agent-name strong { color: var(--text); font-weight: 500; }
-.agent-state { color: var(--text-2); }
-.agent-body { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); color: var(--text-3); font: var(--t-caption); }
-.agent-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); min-width: 0; }
+/* Agent card: the head of a section a worker runs. The heading, the day's count and the mode share the section's
+   rule; under it one sentence says what the mode does. No box. */
+.agent { display: grid; gap: var(--s-3); }
+.agent-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); min-height: 44px; padding-bottom: var(--s-2); border-bottom: 1px solid var(--line); }
+.agent-control { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2) var(--s-4); margin-left: auto; }
+.agent-cap { color: var(--text-2); font: var(--t-caption); }
+.agent-body { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-4); color: var(--text-3); font: var(--t-caption); }
+.agent-state { color: var(--text-2); font: var(--t-ui); }
+.agent-facts { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-4); min-width: 0; }
 .agent-facts strong { color: var(--text-2); font-weight: 400; }
-.agent-control { display: inline-flex; align-items: center; gap: var(--s-3); }
-/* The first fact is always there; the others wait for the pointer or the keyboard. */
-.agent-facts > * + * { opacity: 0; transition: opacity var(--dur-fast); }
+/* The first fact is always there; the rest come with the pointer or the keyboard, and always on a touch screen. */
+.agent-facts > * + *:not(.agent-fact-shown) { opacity: 0; transition: opacity var(--dur-fast); }
 .agent:hover .agent-facts > *, .agent:focus-within .agent-facts > * { opacity: 1; }
 @media (hover: none) { .agent-facts > * + * { opacity: 1; } }
 .agent-alert { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); color: var(--attention); font: var(--t-caption); }
-.agent-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-3); border-radius: var(--r-md); background: var(--surface); font: var(--t-caption); }
+.agent-confirm-wrap { overflow: hidden; }
+.agent-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-3) var(--s-3) var(--s-3) var(--s-4); border-radius: var(--r-md); background: var(--surface); font: var(--t-caption); }
 .agent-confirm > span { flex: 1 1 16rem; min-width: 0; color: var(--text-2); }
-
-.cap-meter { display: inline-flex; align-items: baseline; gap: var(--s-2); color: var(--text-3); font: var(--t-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.cap-meter-text strong { color: var(--text); font-weight: 500; }
-.cap-meter[data-full] .cap-meter-text strong { color: var(--attention); }
-
-/* Mode switch: the pill slides under the mode in force (250 ms, the shared curve). Auto is the one green face. */
-.mode-switch { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--hover); }
-.mode-switch[aria-busy] { opacity: 0.7; }
-.mode-switch button { position: relative; height: 26px; min-width: 3.25rem; padding: 0 var(--s-3); border: 0; border-radius: 6px; background: none; color: var(--text-2); font: var(--t-caption); transition: color var(--dur-exit) var(--ease-out); }
-.mode-switch button:hover { color: var(--text); }
-.mode-switch button[aria-disabled] { color: var(--text-3); cursor: default; }
-.mode-switch button[aria-checked="true"] { color: var(--text); font-weight: 500; }
-.mode-pill { position: absolute; inset: 0; border-radius: 6px; background: var(--pill-face); box-shadow: var(--pill-shadow); }
-.mode-switch button[data-tone="accent"][aria-checked="true"] { color: var(--accent); }
-.mode-label { position: relative; }
 
 /* Fold: detail that opens by growing its row. */
 .fold { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--dur-enter) var(--ease-out), opacity var(--dur-exit) var(--ease-out); }

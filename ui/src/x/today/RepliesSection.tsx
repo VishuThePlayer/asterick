@@ -48,13 +48,7 @@ export function RepliesSection() {
 
   return (
     <section className="x-section" aria-labelledby="today-replies">
-      <div className="x-section-head">
-        <h2 id="today-replies" className="section-title">
-          Replies
-        </h2>
-      </div>
-
-      <ChannelCard channel="replies" sentFallback={sentToday}>
+      <ChannelCard channel="replies" title="Replies" titleId="today-replies" sentFallback={sentToday}>
         {(data) => (
           <>
             <span>

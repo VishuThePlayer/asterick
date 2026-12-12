@@ -96,10 +96,7 @@
 .tab:hover { color: var(--text); }
 .tab.active { border-bottom-color: var(--text); color: var(--text); }
 
-.segmented { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--hover); }
-.segmented button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--text-2); font: var(--t-caption); transition: background-color var(--dur-fast), color var(--dur-fast); }
-.segmented button:hover { color: var(--text); }
-.segmented button[aria-checked="true"] { background: var(--pill-face); color: var(--text); font-weight: 500; box-shadow: var(--pill-shadow); }
+/* The segmented control is kit/arc/SegmentedControl (Arc, MIT). */
 
 /* skeleton and empty state */
 .skeleton { display: block; max-width: 100%; border-radius: var(--r-xs); background: var(--hover); animation: pulse 1.4s ease-in-out infinite; }

@@ -67,18 +67,20 @@ export function BuildInPublicSection() {
 
   return (
     <section className="x-section" aria-labelledby="today-bip">
-      <div className="x-section-head">
-        <h2 id="today-bip" className="section-title">
-          Build in public
-        </h2>
-        {writing && (
-          <span className="bip-writing" role="status">
-            <span className="thinking-beam" aria-hidden="true" /> Claude is writing and checking…
-          </span>
-        )}
-      </div>
-
-      <ChannelCard channel="posts" sentFallback={view ? postedToday(view) : null} capFallback={view?.posting.per_day ?? null}>
+      <ChannelCard
+        channel="posts"
+        title="Build in public"
+        titleId="today-bip"
+        status={
+          writing && (
+            <span className="bip-writing" role="status">
+              <span className="thinking-beam" aria-hidden="true" /> Claude is writing and checking…
+            </span>
+          )
+        }
+        sentFallback={view ? postedToday(view) : null}
+        capFallback={view?.posting.per_day ?? null}
+      >
         {(data) => {
           const slot = view?.posting.next_slot ?? data.posts_next_slot;
           return (
