@@ -1,18 +1,24 @@
 import { autocompleteQueries, diffPageRead, isPageRef, loadingNote, REF_SOURCE, pickSuggestion, valueWasRejected, type BridgeRequest, type BridgeResponse } from '@asterick/shared';
 import { browser } from 'wxt/browser';
-import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
+import { pageBusy, pageClick, pageFocusRef, pageMessageBox, pageScrollerAt, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
-import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
+import { closeOwned, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageJob } from './page-job';
 import { looksLikeJobPage } from './job-page';
-import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
+import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions, pageVideo, pageHasArticle } from './page-scripts-extra';
 import { parseClickSequence, SEQUENCE_BUDGET_MS, sequenceApprovalLabel } from './click-sequence';
 import { fastOnlyFailure, fastPathMiss, readTimelineViaHtml } from './x-html';
 import { begin, finish, start, waiting, type Refusal } from './activity';
 import { canActOn, hostOf } from './allowed-sites';
 import { isPaused, PAUSED_TEXT, readControl } from './control';
 import { approveSubmit as awaitSubmitApproval, raise } from './requests';
-import { closeTab, requestedWindowSince, captureScreenshot, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
+import { closeTab, requestedWindowSince, captureScreenshot, detachNow, isAttached, prepareTrustedInput, trustedClick, trustedKey, trustedType, trustedWheel, wakePage } from './cdp';
+import { isEnter, parseKeys } from './keys';
+import { clipOfRect, regionToClip } from './shots';
+import { frameTimes, captureFrames } from './video-frames';
+import { messageBoxAllowed, unknownArgs } from './message-box';
+import { downloadUrl, watchDownloads } from './downloads';
+import { formatXPost, statusIdOf } from './x-post';
 import { grantFor, isComposerUrl, parseComposeArgs } from './x-compose-rules';
 import { fillComposer, type ComposeOutcome } from './x-compose';
 import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits, pageSensitiveField } from './page-scripts';
@@ -111,22 +117,36 @@ async function inPage<A extends unknown[]>(context: RunContext, func: (...args: 
   }
 }
 
-/** Viewport screenshot, downscaled to ~1100px wide JPEG to keep vision tokens low. */
-async function screenshot(context: RunContext, passive = false, targetRunId = ''): Promise<{ text: string; image?: string; ok: boolean }> {
+/**
+ * Viewport screenshot, downscaled to ~1100px wide JPEG to keep vision tokens low. With `region` (in the last
+ * screenshot's pixels) a zoomed capture of just that part, at full detail. A one-off shot detaches the debugger
+ * again unless something else had it attached.
+ */
+async function screenshot(context: RunContext, passive = false, targetRunId = '', region: unknown = null): Promise<{ text: string; image?: string; ok: boolean }> {
   // Live view: inspect the requested run's tab (or the most recent agent tab), never the user's own tabs.
   const tabId = passive ? await runLiveTab(targetRunId || undefined) : await ensureTab(context);
   if (tabId === null) return { ok: false, text: 'No agent tab is open.' };
   const tab = await browser.tabs.get(tabId);
   let dataUrl: string;
+  const wasAttached = isAttached(tabId);
   if (passive) {
     // Never steal focus or attach the debugger just for a preview: use CDP only if an action already attached it.
-    if (isAttached(tabId)) dataUrl = await captureScreenshot(tabId, false);
+    if (wasAttached) dataUrl = await captureScreenshot(tabId, false);
     else if (tab.active) dataUrl = await browser.tabs.captureVisibleTab(tab.windowId ?? browser.windows.WINDOW_ID_CURRENT, { format: 'jpeg', quality: 60 });
     else return { ok: false, text: 'The agent tab is in the background right now.' };
   } else {
+    if (region !== null && region !== undefined) {
+      const scale = lastShotToCss.get(tabId);
+      if (scale === undefined) return { ok: false, text: 'Take a full screenshot first: region is given in its pixels.' };
+      const clip = regionToClip(region, scale);
+      if (typeof clip === 'string') return { ok: false, text: clip };
+      await prepareTrustedInput(tabId).catch(() => undefined);
+      try { dataUrl = await captureScreenshot(tabId, true, clip); } finally { if (!wasAttached) await detachNow(tabId); }
+      return { ok: true, text: `Zoomed region ${Math.round(clip.width)}x${Math.round(clip.height)} page pixels at ${clip.scale.toFixed(1)}x.`, image: dataUrl };
+    }
     // CDP captures a background tab too, so the run never has to bring its tab to the front.
     await prepareTrustedInput(tabId).catch(() => undefined);
-    dataUrl = await captureScreenshot(tabId);
+    try { dataUrl = await captureScreenshot(tabId); } finally { if (!wasAttached) await detachNow(tabId); }
   }
   const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
   // captureVisibleTab is in device pixels; clicks use CSS pixels. Read the page's CSS width.
@@ -141,7 +161,7 @@ async function screenshot(context: RunContext, passive = false, targetRunId = ''
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   // A preview must not change how the agent's own x/y clicks are scaled.
   if (!passive) lastShotToCss.set(tabId, cssWidth / canvas.width);
-  return { ok: true, text: `Screenshot ${canvas.width}x${canvas.height}. Give click x/y in THIS image's pixels; they are converted to page coordinates automatically.`, image: `data:image/jpeg;base64,${btoa(binary)}` };
+  return { ok: true, text: `Screenshot ${canvas.width}x${canvas.height}. Give click x/y in THIS image's pixels; they are converted to page coordinates automatically. For detail, call screenshot again with region [x0, y0, x1, y1] in these pixels.`, image: `data:image/jpeg;base64,${btoa(binary)}` };
 }
 
 type FormField = { selector?: string; ref?: string; value: string | boolean; kind?: 'text' | 'select' | 'check' | 'file' };
@@ -329,7 +349,10 @@ type OpenedTab = import('wxt/browser').Browser.tabs.Tab;
 /** A tab created with no opener id still counts as opened by the click when it appears this soon after it. */
 const NEW_TAB_WINDOW_MS = 3_000;
 
-/** Collect tabs the page opens (links with target=_blank, window.open) while an action runs. Call stop() when done. */
+/**
+ * Collect tabs that appear while an action runs. Only the ones the page itself opened are adopted later (see
+ * adoptOpenedTab): tabs Comma made, and opener-less tabs the page never asked for, are ignored. Call stop() when done.
+ */
 function watchForNewTabs(opener: { id: number; windowId?: number }) {
   const startedAt = Date.now();
   const opened: OpenedTab[] = [];
@@ -339,7 +362,7 @@ function watchForNewTabs(opener: { id: number; windowId?: number }) {
     if (openedByThisTab || createdRightAfterInSameWindow) opened.push(tab);
   };
   browser.tabs.onCreated.addListener(onCreated);
-  return { opened, stop: () => browser.tabs.onCreated.removeListener(onCreated) };
+  return { opened, openerId: opener.id, startedAt, stop: () => browser.tabs.onCreated.removeListener(onCreated) };
 }
 
 /** A fresh tab shows about:blank or nothing until its real page arrives: wait for the real page. */
@@ -355,8 +378,7 @@ async function waitForOpenedPage(tabId: number, timeoutMs = 15_000) {
 
 /** Open an address in a new background tab that belongs to this run, make it the run's current tab, and say so. */
 async function openForRun(context: RunContext, openerTabId: number, url: string): Promise<string> {
-  const created = await browser.tabs.create({ url, active: false, openerTabId });
-  if (created.id === undefined) return 'A new tab could not be opened.';
+  const created = { id: await createTab(url, { openerTabId }) };
   await rememberTab(created.id, 'opened by click', context.runId, context.runTitle);
   await waitForOpenedPage(created.id);
   await touchTab(created.id);
@@ -365,11 +387,13 @@ async function openForRun(context: RunContext, openerTabId: number, url: string)
 }
 
 /** If the action opened a tab, make it this run's current tab (the old one stays remembered) and say so. Empty text if none opened. */
-async function adoptOpenedTab(context: RunContext, watch: { opened: OpenedTab[] }, waitMs = 0): Promise<string> {
+async function adoptOpenedTab(context: RunContext, watch: { opened: OpenedTab[]; openerId: number; startedAt: number }, waitMs = 0): Promise<string> {
   for (const startedAt = Date.now(); watch.opened.length === 0 && Date.now() - startedAt < waitMs;) await sleep(100);
   // Another run's own tabs are created in the same window too: never take those.
   const ownedByOthers = new Set((await listTabs()).filter(tab => tab.runId !== ownerOf(context.runId)).map(tab => tab.tabId));
-  const opened = watch.opened.find(tab => tab.id !== undefined && !ownedByOthers.has(tab.id) && !/^(chrome|edge|chrome-extension|moz-extension):/i.test(tab.pendingUrl ?? tab.url ?? ''));
+  // A tab Comma made (a search's temp tab) is never the page's. An opener-less tab counts only when the page asked for a window.
+  const pageAsked = requestedWindowSince(watch.openerId, watch.startedAt) !== null;
+  const opened = watch.opened.find(tab => tab.id !== undefined && !isExtensionMade(tab.id) && !ownedByOthers.has(tab.id) && (tab.openerTabId === watch.openerId || pageAsked) && !/^(chrome|edge|chrome-extension|moz-extension):/i.test(tab.pendingUrl ?? tab.url ?? ''));
   if (opened?.id === undefined) return '';
   await rememberTab(opened.id, 'opened by click', context.runId, context.runTitle);
   await waitForOpenedPage(opened.id);
@@ -404,6 +428,100 @@ async function uploadResume(context: RunContext, ref: string, selector = ''): Pr
   return inPage(context, pageUpload, [ref, btoa(binary), fileName, response.headers.get('content-type') ?? 'application/pdf']);
 }
 
+/** Open an address in the run's current tab and wait for it. */
+async function goTo(context: RunContext, url: string) {
+  const tabId = await ensureTab(context);
+  const before = (await browser.tabs.get(tabId)).url;
+  await browser.tabs.update(tabId, { url });
+  await waitForChange(tabId, before);
+  await waitForLoad(tabId);
+  await touchTab(tabId);
+}
+
+/** X fills its feed lazily: after a navigation the page has no posts for a moment. Wait for the first one, scrolling once if it does not come. */
+async function waitForFeed(context: RunContext) {
+  const tabId = await ensureTab(context);
+  const url = (await browser.tabs.get(tabId)).url ?? '';
+  if (!/^https:\/\/(www\.)?(x|twitter)\.com\//.test(url) || /^https:\/\/(www\.)?(x|twitter)\.com\/(compose|settings|i\/|intent)/.test(url)) return;
+  const arrived = async (ms: number) => { for (const until = Date.now() + ms; Date.now() < until; await sleep(300)) if ((await inPage(context, pageHasArticle, [])).ok) return true; return false; };
+  if (await arrived(6_000)) return;
+  await inPage(context, pageScroll, ['down', 0.3]);
+  await arrived(3_000);
+}
+
+/** Type like a person: a real click to place the caret, then real keystrokes. Falls back to setting the value when real input is unavailable. */
+async function typeTrusted(context: RunContext, ref: string, text: string, clear: boolean): Promise<PageResult> {
+  const legacy = async () => {
+    const set = await inPage(context, pageSetValue, [ref, text, 'type', false, clear, '', '']);
+    return clear ? retryIfRejected(context, ref, text, set) : set;
+  };
+  const tabId = await ensureTab(context);
+  const editable = await inPage(context, pageFocusRef, [ref]);
+  if (!editable.ok) return editable.text === 'not-editable' ? legacy() : editable;
+  try {
+    await prepareTrustedInput(tabId);
+    const point = await settledPoint(context, ref);
+    if (!point.ok || point.x === undefined || point.y === undefined) return point;
+    await inPage(context, pageShowCursor, [point.x, point.y, `type ${text}`.slice(0, 30), true]);
+    await trustedClick(tabId, point.x, point.y);
+    await inPage(context, pageFocusRef, [ref]);
+    if (clear) await trustedKey(tabId, 'ctrl+a'); else await trustedKey(tabId, 'ctrl+End');
+    if (text === '') { if (clear) await trustedKey(tabId, 'Delete'); } else await trustedType(tabId, text);
+    return { ok: true, text: clear && text === '' ? `Cleared ${ref}.` : `Typed ${text.length} characters into ${ref} with real keystrokes.` };
+  } catch { return legacy(); }
+}
+
+/** Press keys for real; falls back to synthetic events when the debugger cannot attach. */
+async function keyTrusted(context: RunContext, keys: string): Promise<PageResult> {
+  const strokes = parseKeys(keys);
+  if (typeof strokes === 'string') return { ok: false, text: strokes };
+  const tabId = await ensureTab(context);
+  try {
+    await prepareTrustedInput(tabId);
+    for (const stroke of strokes) { await trustedKey(tabId, stroke); await sleep(40); }
+    return { ok: true, text: `Pressed ${keys} (real keys).` };
+  } catch { return inPage(context, pageKey, [keys]); }
+}
+
+/** Scroll with a real wheel at a point (a ref, x/y of the last screenshot, or the middle), and say where the pane that moved now stands. */
+async function scrollTrusted(context: RunContext, a: Record<string, unknown>): Promise<PageResult> {
+  const tabId = await ensureTab(context);
+  const direction = a.direction === 'up' ? 'up' : 'down';
+  const amount = typeof a.amount === 'number' ? a.amount : 1;
+  try { await prepareTrustedInput(tabId); } catch { return inPage(context, pageScroll, [direction, amount]); }
+  let x: number | null = null; let y: number | null = null;
+  if (typeof a.ref === 'string' && a.ref) {
+    const point = await settledPoint(context, a.ref);
+    if (!point.ok) return point;
+    x = point.x ?? null; y = point.y ?? null;
+  } else if (typeof a.x === 'number' && typeof a.y === 'number') {
+    const scale = lastShotToCss.get(tabId) ?? 1;
+    x = Math.round(a.x * scale); y = Math.round(a.y * scale);
+  }
+  type Scroller = { x: number; y: number; label: string; top: number; max: number; view: number };
+  const probe = async (): Promise<Scroller | null> => {
+    const found = await inPage(context, pageScrollerAt, [x, y]);
+    try { return found.ok ? JSON.parse(found.text) as Scroller : null; } catch { return null; }
+  };
+  const before = await probe();
+  if (!before) return { ok: false, text: 'Could not find anything to scroll there.' };
+  await trustedWheel(tabId, before.x, before.y, (direction === 'down' ? 1 : -1) * amount * before.view * 0.8);
+  // The pane may glide: look until it stops.
+  let after = before;
+  for (let i = 0; i < 6; i += 1) {
+    await sleep(200);
+    const now = await probe();
+    if (!now) break;
+    const settled = now.top === after.top && i > 0;
+    after = now;
+    if (settled) break;
+  }
+  const where = `Now at ${after.top}/${after.max}px in ${after.label}.`;
+  return after.top === before.top
+    ? { ok: true, text: `Scrolled ${direction} but ${after.label} did not move (${after.top}/${after.max}px${direction === 'down' && after.top >= after.max ? ', already at the bottom' : direction === 'up' && after.top === 0 ? ', already at the top' : ''}). Try x/y or a ref inside the pane that should scroll.` }
+    : { ok: true, text: `Scrolled ${direction}. ${where}` };
+}
+
 const ACTING_TOOLS = new Set(['click', 'type', 'key', 'form_input', 'click_sequence']);
 /** Element lines of a read_page result start with a ref ("k3x-12 "). */
 const REF_LINE = new RegExp(`^\\s*${REF_SOURCE} `);
@@ -425,6 +543,9 @@ function oneAtATime<T>(owner: string, work: () => Promise<T>): Promise<T> {
 
 /** Keeping the activity log is never a reason for a tool call to fail. */
 const quietly = (work: Promise<unknown>) => work.catch(() => undefined);
+
+/** The key tool's argument: `keys`, or `key` as models often write it. */
+const keysOf = (args: Record<string, unknown>) => typeof args.keys === 'string' ? args.keys : typeof args.key === 'string' ? args.key : '';
 
 /** Execute one bridge request: an agent run's, or an outside caller's ("caller:<name>"). */
 export async function executeTool(request: BridgeRequest): Promise<BridgeResponse> {
@@ -470,6 +591,18 @@ async function gateAndRun(request: BridgeRequest): Promise<Gated> {
       return refuse('Refused: this is a password or card field, or the field could not be checked. Ask the user to fill it.', 'protected');
     }
   }
+  // Message boxes (a chat composer, a reply or comment box) are for x_compose alone, which leaves the sending to the user.
+  if (request.tool === 'type' || request.tool === 'key' || request.tool === 'form_input') {
+    const ref = typeof request.args.ref === 'string' ? request.args.ref : null;
+    const box = await inPage(context, pageMessageBox, [ref]);
+    if (box.ok) {
+      const strokes = request.tool === 'key' ? parseKeys(keysOf(request.args)) : null;
+      if (Array.isArray(strokes) && strokes.some(isEnter)) {
+        return refuse('Refused: Enter in a message box sends the message. Only the user presses send; use x_compose to write a post.', 'submit');
+      }
+      if (!messageBoxAllowed(url, owner)) return refuse(`Refused: "${box.text || 'this box'}" is a message box. Outside callers do not type into chats, replies or comments; use x_compose for an X post.`, 'protected');
+    }
+  }
   // A caller can send intent "submit" itself, so only the user's own answer in the panel lets a submit through.
   let denied = false;
   const approveSubmit = async (label: string) => {
@@ -494,9 +627,16 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
   const context: RunContext = { runId: request.runId, runTitle: request.runTitle ?? '' };
   const str = (key: string) => (typeof a[key] === 'string' ? a[key] as string : '');
   const num = (key: string) => (typeof a[key] === 'number' ? a[key] as number : null);
-  let result: { ok: boolean; text: string; image?: string };
+  let result: { ok: boolean; text: string; image?: string; images?: string[] };
   const calledAt = Date.now();
   try {
+    const wrong = unknownArgs(request.tool, a);
+    if (wrong) return { kind: 'result', id: request.id, ok: false, text: wrong };
+    // `tab` on any call: work in that one of your own tabs (switch_tab and close_tab read it themselves).
+    if (typeof a.tab === 'string' && a.tab && request.tool !== 'switch_tab' && request.tool !== 'close_tab' && request.tool !== 'tabs_list') {
+      if (!await ownsTab(a.tab, context.runId)) return { kind: 'result', id: request.id, ok: false, text: `Refused: tab "${a.tab}" is not one of your tabs. Use tabs_list.` };
+      await reopen(a.tab, { runId: context.runId });
+    }
     // Models sometimes pass an element id/selector ("#question_123", "question_123-label") as ref.
     if (typeof a.ref === 'string' && a.ref && !isPageRef(a.ref)) {
       const raw = a.ref.replace(/-label$/, '');
@@ -545,6 +685,11 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         result = { ok: true, text: `Now working in tab ${entry.key}: ${entry.title} — ${entry.url}. Call read_page.` };
         break;
       }
+      case 'close_tab': {
+        const entry = await closeOwned(str('tab'), context.runId);
+        result = { ok: true, text: `Closed tab ${entry.key} (${entry.title || entry.url}). tabs_list shows what is left.` };
+        break;
+      }
       case 'navigate': {
         let tabId = await ensureTab(context);
         const url = str('url');
@@ -576,6 +721,7 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         // auto = the page script picks "form" for pages with 5+ form controls, else "interactive".
         const requested = str('filter');
         const filter = requested === 'all' || requested === 'form' || requested === 'auto' ? requested : 'interactive';
+        await waitForFeed(context);
         const count = (text: string) => text.split('\n').filter(line => REF_LINE.test(line)).length;
         result = await inPage(context, pageReadPage, [filter]);
         // Also keep waiting (up to ~8 s) while the page or its dialog is loading (only strong evidence counts, see pageBusy).
@@ -610,10 +756,27 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
       }
       case 'find': result = await inPage(context, pageFind, [str('query'), a.exact === true, str('role'), str('scope')]); break;
       case 'inspect_design': result = await inPage(context, pageInspectDesign, []); break;
-      case 'get_page_text': result = await inPage(context, (a.chat === true ? pageChat : a.chatList === true ? pageChatList : pageText) as () => PageResult, []); break;   // an async page script is awaited by executeScript
+      case 'get_page_text': {
+        if (a.chat === true || a.chatList === true) { result = await inPage(context, (a.chat === true ? pageChat : pageChatList) as unknown as () => PageResult, []); break; }
+        await waitForFeed(context);
+        result = await inPage(context, pageText, [Math.min(40_000, Math.max(1_000, num('max_chars') ?? 9_000)), Math.max(0, Math.floor(num('from') ?? 0))]);
+        break;
+      }   // an async page script is awaited by executeScript
       case 'read_article': {
         // Just the readable body (title, byline, paragraphs), capped: far fewer tokens than get_page_text on a news page.
         const url = str('url');
+        // An X post has no paragraphs for the article reader: read it as a post, at the pace of the other X reads.
+        const statusId = statusIdOf(url || await currentUrl(context.runId));
+        if (statusId) {
+          if (!await xReadTurn(request.id)) { result = { ok: false, text: 'Too many X reads are waiting; try again in a minute.' }; break; }
+          if (url) await goTo(context, url);
+          await wakePage(await ensureTab(context)).catch(() => undefined);
+          await waitForFeed(context);
+          const read = await inPage(context, pageXTimeline, [false]);
+          const text = read.ok ? formatXPost((JSON.parse(read.text) as { posts: Parameters<typeof formatXPost>[0] }).posts, statusId) : read.text;
+          result = text ? { ok: read.ok, text } : { ok: false, text: `The post ${statusId} was not found on this page (it may be deleted, or X showed a login wall).` };
+          break;
+        }
         if (url) {
           if (!/^https?:\/\//i.test(url)) { result = { ok: false, text: 'Only http(s) URLs are allowed.' }; break; }
           const tabId = await ensureTab(context);
@@ -632,7 +795,7 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         break;
       }
       case 'read_job': result = await inPage(context, pageJob, [Math.min(12_000, Math.max(1_000, num('max_chars') ?? 4_000))]); break;
-      case 'screenshot': result = await screenshot(context, a.passive === true, str('runId')); break;
+      case 'screenshot': result = await screenshot(context, a.passive === true, str('runId'), a.region ?? null); break;
       case 'click': {
         const x = num('x'); const y = num('y');
         // An upload/attach button would open the OS file picker, which the agent cannot operate: attach directly.
@@ -676,13 +839,17 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         }
         const clickedAt = Date.now();
         const watch = watchForNewTabs({ id: tabId, windowId: (await browser.tabs.get(tabId)).windowId });
+        const downloads = typeof chrome !== 'undefined' && chrome.downloads ? watchDownloads() : null;
         try {
           if (point.ok && point.x !== undefined && point.y !== undefined) {
             await inPage(context, pageShowCursor, [point.x, point.y, 'click', false]); await sleep(380);
             await inPage(context, pageShowCursor, [point.x, point.y, 'click', true]);
-            try { await trustedClick(tabId, point.x, point.y); result = { ok: true, text: `Clicked "${point.text}".` }; }
-            catch { result = await inPage(context, pageClick, [str('ref') || null, point.x, point.y]); }
-          } else result = await inPage(context, pageClick, [str('ref') || null, x, y]);
+            try { await trustedClick(tabId, point.x, point.y); result = { ok: true, text: `Clicked "${point.text}" (real click).` }; }
+            catch {
+              const synthetic = await inPage(context, pageClick, [str('ref') || null, point.x, point.y]);
+              result = synthetic.ok ? { ...synthetic, text: `${synthetic.text} (synthetic click: real input was not available)` } : synthetic;
+            }
+          } else { const synthetic = await inPage(context, pageClick, [str('ref') || null, x, y]); result = synthetic.ok ? { ...synthetic, text: `${synthetic.text} (synthetic click: no position found)` } : synthetic; }
           // Let the click start its work, then wait for navigation and for spinners to go away.
           await sleep(400); await waitForLoad(tabId, 8000); await waitUntilSettled(context); await touchTab(tabId);
           justActed.add(context.runId);
@@ -693,10 +860,12 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
             // The page asked for a new window (a button calling window.open) but the browser blocked it: open it for the run.
             const requested = newTab ? null : requestedWindowSince(tabId, clickedAt);
             if (requested) newTab = await openForRun(context, tabId, requested);
-            const notes = [change, newTab].filter(Boolean).join(' ');
+            // A download the click started is reported with where it was saved; expect_download waits longer for one.
+            const saved = await downloads?.report(a.expect_download === true ? 5_000 : change || newTab ? 0 : 300, 30_000, a.expect_download === true) ?? '';
+            const notes = [change, newTab, saved].filter(Boolean).join(' ');
             if (notes) result = { ...result, text: `${result.text} ${notes}` };
           }
-        } finally { watch.stop(); }
+        } finally { watch.stop(); downloads?.stop(); }
         break;
       }
       case 'click_sequence': {
@@ -729,9 +898,8 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         break;
       }
       case 'type': {
-        result = await inPage(context, pageSetValue, [str('ref'), str('text'), 'type', false, a.clear !== false, '', '']);
-        // Appending (clear: false) cannot be compared with one value; only a replaced text can be checked.
-        if (a.clear !== false) result = await retryIfRejected(context, str('ref'), str('text'), result);
+        if (!str('ref')) { result = { ok: false, text: 'type needs a ref (from read_page) of the field to type into.' }; break; }
+        result = await typeTrusted(context, str('ref'), str('text'), a.clear !== false);
         break;
       }
       case 'form_input': {
@@ -743,24 +911,28 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         break;
       }
       case 'key': {
-        // Enter inside a form field submits the form: same approval rule as a submit click.
-        if (/enter|return/i.test(str('keys')) && (await inPage(context, pageEnterSubmits, [])).ok) {
+        const keys = keysOf(a);
+        const strokes = parseKeys(keys);
+        if (typeof strokes === 'string') { result = { ok: false, text: strokes }; break; }
+        const enter = strokes.some(isEnter);
+        // Enter inside a form field submits the form, and in a message box it sends: same approval rule as a submit click.
+        if (enter && ((await inPage(context, pageEnterSubmits, [])).ok || (await inPage(context, pageMessageBox, [null])).ok)) {
           if (!approveSubmit) { result = { ok: false, text: 'Refused: Enter here would submit the form. Click the submit button with intent "submit" instead.' }; break; }
           if (!await approveSubmit('Enter')) { result = notApproved('Enter'); break; }
         }
         const tabId = await ensureTab(context);
         const watch = watchForNewTabs({ id: tabId, windowId: (await browser.tabs.get(tabId)).windowId });
         try {
-          result = await inPage(context, pageKey, [str('keys')]);
+          result = await keyTrusted(context, keys);
           // Enter on a link or button can open a tab like a click does.
-          if (result.ok && /enter|return/i.test(str('keys'))) {
+          if (result.ok && enter) {
             const newTab = await adoptOpenedTab(context, watch, 1_000);
             if (newTab) result = { ...result, text: `${result.text} ${newTab}` };
           }
         } finally { watch.stop(); }
         break;
       }
-      case 'scroll': result = await inPage(context, pageScroll, [str('direction') === 'up' ? 'up' : 'down', num('amount') ?? 1]); break;
+      case 'scroll': result = await scrollTrusted(context, a); break;
       case 'upload_resume': {
         const attached = await uploadInsteadOfPicker(context, str('ref'), a.replace === true);
         result = attached ?? await uploadResume(context, str('ref'));
@@ -772,13 +944,12 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         const params = new URLSearchParams({ q: str('query'), kl: 'in-en' });
         if (freshness === 'day' || freshness === 'week' || freshness === 'month') params.set('df', freshness[0]!);
         const url = `https://html.duckduckgo.com/html/?${params}`;
-        const tab = await browser.tabs.create({ url, active: false });
+        const tab = { id: await createTab(url, { temp: true }) };
         try {
-          if (tab.id === undefined) throw new Error('no tab');
           await waitForLoad(tab.id, 15_000);
           const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: pageSearchResults });
           result = (res?.result as PageResult | undefined) ?? { ok: false, text: '[]' };
-        } finally { if (tab.id !== undefined) await browser.tabs.remove(tab.id).catch(() => undefined); }
+        } finally { await browser.tabs.remove(tab.id).catch(() => undefined); }
         break;
       }
       case 'x_read_timeline': {
@@ -801,12 +972,15 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
           await sleep(3000);
         }
         await wakePage(await ensureTab(context)).catch(() => undefined);
+        await waitForFeed(context);
         // Scroll, wait and collect from here: timers inside a background tab's page are throttled.
         // His home timeline is read deeper, for the format library: up to 30 scrolls, 200 posts or 3 minutes.
         const home = /^https:\/\/(www\.)?(x|twitter)\.com\/home\/?$/.test(url);
-        const rounds = Math.min(home ? 30 : 10, Math.max(0, Math.floor(num('scrolls') ?? 4)));
+        // `max` asks for that many posts (up to 500): scroll as far as that takes, still one read at a time and within the time limit.
+        const wanted = num('max') === null ? null : Math.min(500, Math.max(1, Math.floor(num('max')!)));
+        const rounds = wanted !== null ? Math.min(60, Math.max(Math.floor(num('scrolls') ?? 0), Math.ceil(wanted / 4))) : Math.min(home ? 30 : 10, Math.max(0, Math.floor(num('scrolls') ?? 4)));
         const readUntil = Date.now() + (home ? 180_000 : 600_000);
-        const maxPosts = home ? 200 : Number.POSITIVE_INFINITY;
+        const maxPosts = wanted ?? (home ? 200 : Number.POSITIVE_INFINITY);
         type XRead = { page: string; captured_at: string; profile_followers: number | null; stopped_by_wall: boolean };
         type XPostRef = { id: string; views: number | null };
         const posts = new Map<string, XPostRef>();
@@ -828,7 +1002,7 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
           if (round < rounds) await sleep(1800 + Math.random() * 1200);
         }
         result = failure ?? (last
-          ? { ok: true, text: JSON.stringify({ ...last, via: 'page', ...(url && fastPathMiss() ? { fast_path_miss: fastPathMiss() } : {}), posts: [...posts.values()] }) }
+          ? { ok: true, text: JSON.stringify({ ...last, via: 'page', ...(url && fastPathMiss() ? { fast_path_miss: fastPathMiss() } : {}), posts: [...posts.values()].slice(0, wanted ?? undefined) }) }
           : { ok: false, text: 'Nothing could be read from this page.' });
         break;
       }
@@ -848,14 +1022,43 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         lastLinkedIn = Date.now();
         const hours = Math.min(720, Math.max(0.1, num('hours') ?? 24));
         const url = `https://www.linkedin.com/jobs/search/?${new URLSearchParams({ keywords: str('keywords'), location: str('location') || 'India', f_TPR: `r${Math.round(hours * 3600)}`, sortBy: 'DD' })}`;
-        const tab = await browser.tabs.create({ url, active: false });
+        const tab = { id: await createTab(url, { temp: true }) };
         try {
-          if (tab.id === undefined) throw new Error('no tab');
           await waitForLoad(tab.id, 20_000);
           await sleep(2500);
           const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: pageLinkedInJobs });
           result = (res?.result as PageResult | undefined) ?? { ok: false, text: 'Could not read the LinkedIn page (site access for linkedin.com may not be granted to the extension).' };
-        } finally { if (tab.id !== undefined) await browser.tabs.remove(tab.id).catch(() => undefined); }
+        } finally { await browser.tabs.remove(tab.id).catch(() => undefined); }
+        break;
+      }
+      case 'download': {
+        const url = str('url');
+        // Outside callers may fetch only from sites the user allowed.
+        if (context.runId.startsWith('caller:') && !await canActOn(url)) { result = { ok: false, text: `Refused: downloads are only allowed from sites you allowed in the Comma panel (not ${hostOf(url) || url}).` }; break; }
+        result = await downloadUrl(url, context.runId.replace(/^caller:/, ''));
+        break;
+      }
+      case 'video_frames': {
+        const tabId = await ensureTab(context);
+        const wasAttached = isAttached(tabId);
+        type Seen = PageResult & { rect?: { x: number; y: number; width: number; height: number }; duration?: number };
+        const look = (t: number | null) => inPage(context, pageVideo as unknown as (...args: unknown[]) => PageResult, [str('ref') || null, t]) as Promise<Seen>;
+        try {
+          await prepareTrustedInput(tabId);
+          await wakePage(tabId).catch(() => undefined);
+          const first = await look(null);
+          if (!first.ok || !first.duration) { result = { ok: false, text: first.ok ? 'The video has no known length (a live stream?).' : first.text }; break; }
+          const times = frameTimes({ count: num('count'), from: num('from'), to: num('to'), at: Array.isArray(a.at) ? a.at.filter((t): t is number => typeof t === 'number') : null }, first.duration);
+          const [view] = await browser.scripting.executeScript({ target: { tabId }, func: () => ({ width: window.innerWidth, height: window.innerHeight }) });
+          const viewport = view?.result as { width: number; height: number };
+          let seen: Seen = first;
+          const { images, at } = await captureFrames(times, async t => { seen = await look(t); return seen.ok; }, async () => {
+            const clip = clipOfRect(seen.rect!, viewport);
+            if (!clip) throw new Error('The video is not on screen.');
+            return captureScreenshot(tabId, true, clip);
+          });
+          result = { ok: images.length > 0, text: JSON.stringify({ duration: Math.round(first.duration * 100) / 100, times: at }), images };
+        } finally { if (!wasAttached) await detachNow(tabId); }
         break;
       }
       case 'focus_tab': {
@@ -876,5 +1079,5 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
   } catch (error) {
     result = { ok: false, text: `Extension error: ${error instanceof Error ? error.message : String(error)}` };
   }
-  return { kind: 'result', id: request.id, ok: result.ok, text: result.text, ...(result.image ? { image: result.image } : {}) };
+  return { kind: 'result', id: request.id, ok: result.ok, text: result.text, ...(result.image ? { image: result.image } : {}), ...(result.images ? { images: result.images } : {}) };
 }

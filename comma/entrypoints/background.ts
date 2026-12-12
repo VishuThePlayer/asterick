@@ -3,6 +3,8 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { resetLive } from '../lib/activity';
 import { refreshAttention, watchRequests } from '../lib/attention';
 import { ensureBridge } from '../lib/bridge-client';
+import { listAllowedSites } from '../lib/allowed-sites';
+import { syncAutoDownloads } from '../lib/downloads';
 import { peek } from '../lib/tools';
 
 /**
@@ -22,6 +24,8 @@ export default defineBackground(() => {
     if (alarm.name !== 'comma-bridge') return;
     ensureBridge();
     void refreshAttention().catch(() => undefined);
+    // A site whose time ran out loses its automatic-downloads permission too.
+    void listAllowedSites().then(sites => syncAutoDownloads(browser.storage.local, Object.keys(sites))).catch(() => undefined);
   });
   // The side panel can ask for an immediate reconnect, or for a look at an owner's tab.
   browser.runtime.onMessage.addListener((message: unknown, _sender, respond: (answer: unknown) => void) => {

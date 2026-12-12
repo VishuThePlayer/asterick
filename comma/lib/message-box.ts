@@ -1,0 +1,24 @@
+import { AUTOPILOT_CALLERS, isComposerUrl } from './x-compose-rules';
+
+/**
+ * May this caller type or press keys into a message box (a chat composer, a reply or comment box)?
+ * Only Asterick's autopilot, on X's own composer, where x_compose's grants apply. Everyone else must
+ * go through x_compose, which fills the composer and leaves the sending to the user.
+ */
+export const messageBoxAllowed = (url: string, owner: string) => AUTOPILOT_CALLERS.has(owner) && isComposerUrl(url);
+
+/** Argument names each tool understands besides the ones every call may carry; a name outside them is an error, not a silent no-op. */
+const COMMON = new Set(['tab', 'client', 'inline', 'passive', 'runId']);
+const KNOWN: Record<string, string[]> = {
+  key: ['keys', 'key', 'ref'],
+  type: ['ref', 'text', 'clear', 'secret'],
+  scroll: ['direction', 'amount', 'ref', 'x', 'y'],
+  video_frames: ['ref', 'count', 'from', 'to', 'at'],
+  download: ['url'],
+};
+export function unknownArgs(tool: string, args: Record<string, unknown>): string | null {
+  const known = KNOWN[tool];
+  if (!known) return null;
+  const extra = Object.keys(args).filter(name => !known.includes(name) && !COMMON.has(name));
+  return extra.length ? `${tool} does not take ${extra.map(name => `"${name}"`).join(', ')}. It takes: ${known.join(', ')}.` : null;
+}

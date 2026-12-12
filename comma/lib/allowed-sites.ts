@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { isInternalTestOrUiUrl } from './agent-tabs';
+import { autoDownloadHosts, setAutoDownloads } from './downloads';
 import { closeSiteRequests } from './requests';
 
 // Sites where an outside caller (Asterick or another AI, through /v1/comma/call) may click and type. Only the side panel writes this list,
@@ -33,6 +34,8 @@ export async function removeSite(host: string) {
   const sites = await listAllowedSites();
   delete sites[host];
   await browser.storage.local.set({ [SITES_KEY]: sites });
+  // The "download several files" permission goes with the site.
+  if ((await autoDownloadHosts(browser.storage.local)).includes(host)) await setAutoDownloads(browser.storage.local, host, false).catch(() => undefined);
 }
 
 export async function canActOn(url: string): Promise<boolean> {

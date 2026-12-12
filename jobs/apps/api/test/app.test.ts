@@ -1,3 +1,5 @@
+import { readFile, rm } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -184,5 +186,53 @@ describe('API surface', () => {
       body: '{}',
     });
     expect(enrichRes.status).toBe(200);
+  });
+});
+
+describe('Comma route', () => {
+  const makeApp = (reply: Record<string, unknown>) => {
+    const calls: Array<{ runId: string; tool: string; timeout: number | undefined }> = [];
+    const bridge = { connected: true, call: async (runId: string, tool: string, _args: unknown, timeout?: number) => { calls.push({ runId, tool, timeout }); return reply; } } as unknown as ExtensionBridge;
+    return { calls, bridge };
+  };
+  const post = async (reply: Record<string, unknown>, body: unknown) => {
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-comma-'));
+    const { calls, bridge } = makeApp(reply);
+    const services = new Services(new JsonStore(join(dir, 'store.json')), new SettingsStore(dir, {}), new CredentialVault(dir), bridge, new RunManager(), () => undefined);
+    const response = await createApp(services).request('/v1/comma/call', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify(body) });
+    return { response, calls };
+  };
+
+  it('refuses a call without a valid client name', async () => {
+    expect((await post({ text: 'ok' }, { tool: 'read_page' })).response.status).toBe(400);
+    expect((await post({ text: 'ok' }, { tool: 'read_page', client: 'Bad Name!' })).response.status).toBe(400);
+  });
+
+  it('serves switch_tab and close_tab, and runs them as the named caller', async () => {
+    const { response, calls } = await post({ text: 'ok' }, { tool: 'switch_tab', client: 'tester-tabs', args: { tab: 't1' } });
+    expect(response.status).toBe(200);
+    expect(calls[0]).toMatchObject({ runId: 'caller:tester-tabs', tool: 'switch_tab' });
+    expect((await post({ text: 'ok' }, { tool: 'close_tab', client: 'tester-tabs' })).response.status).toBe(200);
+  });
+
+  it('saves a screenshot to a file and keeps the base64 out unless inline is asked for', async () => {
+    const image = `data:image/jpeg;base64,${Buffer.from('jpeg-bytes').toString('base64')}`;
+    const { response } = await post({ text: 'Screenshot', image }, { tool: 'screenshot', client: 'tester-shots' });
+    const body = await response.json() as { image_path: string; image?: string };
+    expect(body.image).toBeUndefined();
+    expect((await readFile(body.image_path)).toString()).toBe('jpeg-bytes');
+    const inline = await (await post({ text: 'Screenshot', image }, { tool: 'screenshot', client: 'tester-shots', args: { inline: true } })).response.json() as { image?: string };
+    expect(inline.image).toBe(image);
+    await rm(dirname(body.image_path), { recursive: true, force: true });
+  });
+
+  it('saves video frames as files with their times', async () => {
+    const frame = (text: string) => `data:image/jpeg;base64,${Buffer.from(text).toString('base64')}`;
+    const { response, calls } = await post({ text: JSON.stringify({ duration: 4, times: [0, 2] }), images: [frame('a'), frame('b')] }, { tool: 'video_frames', client: 'tester-video' });
+    const body = await response.json() as { image_paths: Array<{ path: string; at: number }> };
+    expect(body.image_paths.map(item => item.at)).toEqual([0, 2]);
+    expect((await readFile(body.image_paths[1]!.path)).toString()).toBe('b');
+    expect(calls[0]!.timeout).toBe(90_000);
+    await rm(dirname(body.image_paths[0]!.path), { recursive: true, force: true });
   });
 });

@@ -564,7 +564,7 @@ Comma (`comma/`, built with WXT) is a Chrome MV3 extension. Its service worker h
 |---|---|---|---|
 | `caller:asterick` | Asterick's chat and buttons | its own | yes, as an outside caller |
 | `caller:asterick-auto` | Asterick's scheduled reads | its own, so a scheduled X read never moves the page a chat is reading | yes |
-| `caller:<name>` | Any other program using `/v1/comma/call`; a missing or invalid name becomes `guest` | its own | yes; a new name raises a "New caller" card |
+| `caller:<name>` | Any other program using `/v1/comma/call`; `client` is required (a missing or invalid name is a 400) | its own | yes; a new name raises a "New caller" card |
 | `<run id>` | A job engine apply run | its own, in the Comma tab group | approvals come from the engine |
 | `default` | Internal calls: live view, search, system | shared | no |
 
@@ -578,7 +578,7 @@ Comma (`comma/`, built with WXT) is a Chrome MV3 extension. Its service worker h
 
 | Kind | Tools |
 |---|---|
-| Reading and moving | `read_page`, `read_article`, `find`, `get_page_text`, `inspect_design`, `tabs_list`, `navigate`, `open_tab`, `scroll`, `read_console`, `screenshot`, `wait`, `x_read_timeline`, `web_search` |
+| Reading and moving | `read_page`, `read_article`, `find`, `get_page_text`, `inspect_design`, `tabs_list`, `navigate`, `open_tab`, `switch_tab`, `close_tab`, `scroll`, `read_console`, `screenshot` (with `region` to zoom; saved as a file, `image_path`), `video_frames`, `download`, `wait`, `x_read_timeline`, `web_search` |
 | Acting | `click`, `type`, `key`, `form_input` |
 
 Any other tool name is refused with 400. The engine's own runs can use more (`fill_form`, `select_option`, `upload_resume`, `linkedin_search`, `focus_tab`).

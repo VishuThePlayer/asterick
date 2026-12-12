@@ -27,6 +27,12 @@ export const BrowserToolNameSchema = z.enum([
   'read_job',
   /** Outside callers only: click a short sequence of labelled controls, repeatedly (one approval for the batch). */
   'click_sequence',
+  /** Close one of the caller's own tabs by its key. */
+  'close_tab',
+  /** Download an http(s) URL into Downloads/comma/<client>/ and report the saved path. */
+  'download',
+  /** Capture up to 12 frames of the page's video (muted, seeked), returned as images. */
+  'video_frames',
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 
@@ -49,6 +55,8 @@ export const BridgeResponseSchema = z.object({
   ok: z.boolean(),
   text: z.string().default(''),
   image: z.string().optional(),
+  /** Several images (video_frames), base64 JPEG data URLs in time order. */
+  images: z.array(z.string()).optional(),
 });
 export type BridgeResponse = z.infer<typeof BridgeResponseSchema>;
 

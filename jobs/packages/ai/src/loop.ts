@@ -2,7 +2,7 @@ import type { GroqFunctionTool, GroqMessage, GroqRequest, GroqToolCall } from '.
 import { PAGE_DIFF_PREFIX, REF_SOURCE } from '@asterick/shared';
 import type { RoleLlm } from './router.js';
 
-export type ToolOutput = { text: string; image?: string; isError?: boolean };
+export type ToolOutput = { text: string; image?: string; images?: string[]; isError?: boolean };
 
 export type ToolDef = {
   name: string;

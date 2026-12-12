@@ -6,6 +6,9 @@
  * Everything is per tab (attach state, idle timer), so parallel runs in separate tabs never
  * share it. CDP works on background tabs, so agent tabs never need to be brought to the front.
  */
+import { parseStroke, type Stroke } from './keys';
+import type { Clip } from './shots';
+
 const attached = new Set<number>();
 const idleTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const IDLE_DETACH_MS = 90_000;
@@ -87,17 +90,30 @@ export async function trustedType(tabId: number, text: string) {
   await send(tabId, 'Input.insertText', { text });
 }
 
-const KEYS: Record<string, { code: string; keyCode: number }> = {
-  Enter: { code: 'Enter', keyCode: 13 }, Tab: { code: 'Tab', keyCode: 9 }, Escape: { code: 'Escape', keyCode: 27 },
-  ArrowDown: { code: 'ArrowDown', keyCode: 40 }, ArrowUp: { code: 'ArrowUp', keyCode: 38 }, Backspace: { code: 'Backspace', keyCode: 8 },
-};
-export async function trustedKey(tabId: number, key: string) {
+/** Real key press (with modifiers and the text it types) in the focused element. */
+export async function trustedKey(tabId: number, key: string | Stroke) {
   await ensureAttached(tabId);
-  const info = KEYS[key] ?? { code: `Key${key.toUpperCase()}`, keyCode: key.toUpperCase().charCodeAt(0) };
-  const base = { key, code: info.code, windowsVirtualKeyCode: info.keyCode, nativeVirtualKeyCode: info.keyCode };
-  await send(tabId, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
-  if (key === 'Enter') await send(tabId, 'Input.dispatchKeyEvent', { type: 'char', ...base, text: '\r' });
+  const stroke = typeof key === 'string' ? parseStroke(key) : key;
+  if (typeof stroke === 'string') throw new Error(stroke);
+  const base = { modifiers: stroke.modifiers, key: stroke.key, code: stroke.code, windowsVirtualKeyCode: stroke.keyCode, nativeVirtualKeyCode: stroke.keyCode };
+  await send(tabId, 'Input.dispatchKeyEvent', { type: stroke.text ? 'keyDown' : 'rawKeyDown', ...base, ...(stroke.text ? { text: stroke.text, unmodifiedText: stroke.text } : {}), ...(stroke.commands ? { commands: stroke.commands } : {}) });
   await send(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+}
+
+/** Real mouse wheel at CSS-pixel viewport coordinates: scrolls whatever scrollable pane is under the point. */
+export async function trustedWheel(tabId: number, x: number, y: number, deltaY: number, deltaX = 0) {
+  await ensureAttached(tabId);
+  await send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY });
+}
+
+/** Detach at once (after a one-off screenshot or video capture), unless the page needs the debugger for more. */
+export async function detachNow(tabId: number) {
+  const timer = idleTimers.get(tabId);
+  if (timer) clearTimeout(timer);
+  idleTimers.delete(tabId);
+  attached.delete(tabId);
+  await chrome.debugger.detach({ tabId }).catch(() => undefined);
 }
 
 /**
@@ -113,15 +129,15 @@ export async function closeTab(tabId: number) {
   try { await chrome.tabs.remove(tabId); } finally { chrome.debugger.onEvent.removeListener(leave); }
 }
 
-function cdpAvailable() { return typeof chrome !== 'undefined' && Boolean(chrome.debugger); }
+export function cdpAvailable() { return typeof chrome !== 'undefined' && Boolean(chrome.debugger); }
 
 /**
  * JPEG screenshot of a tab's viewport as a data URL. Unlike tabs.captureVisibleTab this works
  * for background tabs. With `extendIdle: false` it never attaches or resets the detach timer
  * (used by the passive live view, which must not keep the debugging bar alive).
  */
-export async function captureScreenshot(tabId: number, extendIdle = true): Promise<string> {
+export async function captureScreenshot(tabId: number, extendIdle = true, clip?: Clip): Promise<string> {
   if (extendIdle) await ensureAttached(tabId);
-  const result = await send(tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: 60 }) as { data: string };
+  const result = await send(tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: clip ? 80 : 60, ...(clip ? { clip } : {}) }) as { data: string };
   return `data:image/jpeg;base64,${result.data}`;
 }
