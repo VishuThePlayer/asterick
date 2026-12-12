@@ -45,6 +45,7 @@ function describeBrowserTool(name: string, args: Args, result?: ToolResult): str
     case 'key': return text('keys') ? `Pressed ${text('keys')}` : 'Pressed a key';
     case 'scroll': return `Scrolled ${text('direction') === 'up' ? 'up' : 'down'}`;
     case 'upload_resume': return 'Uploaded resume';
+    case 'click_sequence': return 'Clicked a sequence';
     case 'wait': return `Waited ${text('seconds') || '1'}s`;
     case 'reload_extension': return 'Reloaded extension';
     default: return null;

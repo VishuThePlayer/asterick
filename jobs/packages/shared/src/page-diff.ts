@@ -17,8 +17,21 @@ export const ALWAYS_FULL_BELOW_LINES = 45;
 
 export type PageDiff = { text: string; mode: 'full' | 'diff'; changed: number; unchanged: number };
 
-/** The element ids ("r12") listed in a page read. */
-const refsOf = (lines: string[]) => new Set(lines.map(line => /^\s*(r\d+) /.exec(line)?.[1]).filter((ref): ref is string => Boolean(ref)));
+/**
+ * A ref from read_page/find: "<epoch>-<n>" ("k3x-15"). The epoch is random per page load, so a ref
+ * from an earlier page can never point at an element of the current one. Old "r15" refs still parse
+ * (the extension reports them as stale). Regex source, for building line patterns.
+ */
+export const REF_SOURCE = String.raw`(?:[a-z][a-z0-9]{1,3}-\d+|r\d+)`;
+const REF_RE = new RegExp(`^${REF_SOURCE}$`);
+/** Does this string look like a read_page ref (rather than a CSS selector or element id)? */
+export const isPageRef = (value: string) => REF_RE.test(value);
+/** The page-load epoch of a ref ("k3x" for "k3x-15"); null for old-style "r15" refs and non-refs. */
+export const refEpoch = (ref: string) => /^([a-z][a-z0-9]{1,3})-\d+$/.exec(ref)?.[1] ?? null;
+const REF_LINE = new RegExp(`^\\s*(${REF_SOURCE}) `);
+
+/** The element ids ("k3x-12") listed in a page read. */
+const refsOf = (lines: string[]) => new Set(lines.map(line => REF_LINE.exec(line)?.[1]).filter((ref): ref is string => Boolean(ref)));
 
 /**
  * Compare the new read with the previous one of the same tab + URL.

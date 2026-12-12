@@ -11,8 +11,12 @@ export type PageResult = { ok: boolean; text: string };
  * auto (form when the page has 5+ visible form controls, else interactive).
  */
 export function pageReadPage(requested: 'interactive' | 'all' | 'form' | 'auto'): PageResult {
-  const w = window as unknown as { __asterickRef?: number };
+  const w = window as unknown as { __asterickRef?: number; __asterickEpoch?: string };
   w.__asterickRef = w.__asterickRef ?? 0;
+  // Each page load gets its own random epoch ("k3x"), so refs look like "k3x-15". The counter restarts on
+  // every new document; without the epoch an old "r15" would silently hit a different element there.
+  w.__asterickEpoch = w.__asterickEpoch ?? (Math.floor(Math.random() * 33_696) + 12_960).toString(36);
+  const epoch = `${w.__asterickEpoch}-`;
   const clean = (value: string | null | undefined, max = 60) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
   // Text a person can see: skips hidden nodes (hidden helper text like "No location found…" used to leak into labels)
   // and puts a space between text blocks. `until` stops at that element; `skip` leaves out those subtrees (option labels).
@@ -136,8 +140,9 @@ export function pageReadPage(requested: 'interactive' | 'all' | 'form' | 'auto')
   const selector = 'a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=checkbox], [role=radio], [role=combobox], [role=option], [role=tab], [role=menuitem], [contenteditable=true], [data-automation-id]';
   const lines: string[] = [];
   // A modal dialog (LinkedIn Easy Apply, cookie walls, confirm boxes) covers the page: only what
-  // is inside it can be used, so only that is listed. The topmost visible dialog wins.
-  const dialogs = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog]')]
+  // is inside it can be used, so only that is listed. The topmost visible dialog wins. Angular Material
+  // (Gemini, Google apps) puts dialogs in mat-dialog-container and menus in .cdk-overlay-pane.
+  const dialogs = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog], mat-dialog-container, .cdk-overlay-pane')]
     .filter(visible).filter(el => el.querySelector('input, select, textarea, button'));
   const dialog = dialogs.length ? dialogs[dialogs.length - 1]! : null;
   const scope: ParentNode = dialog ?? document;
@@ -170,14 +175,15 @@ export function pageReadPage(requested: 'interactive' | 'all' | 'form' | 'auto')
   const meta = (refWindow.__asterickRefMeta = refWindow.__asterickRefMeta ?? {});
   let count = 0;
   let openGroup: ChoiceGroup | null = null;
-  if (dialog) lines.push('! A dialog is open: only its contents are listed. Close it to reach the page behind.');
+  const isMenu = dialog !== null && dialog.matches('.cdk-overlay-pane') && !dialog.querySelector('mat-dialog-container, [role=dialog], [role=alertdialog]');
+  if (dialog) lines.push(isMenu ? '! A menu/overlay is open: only its contents are listed. Press Escape to close it.' : '! A dialog is open: only its contents are listed. Close it to reach the page behind.');
   for (const el of scope.querySelectorAll(selector)) {
     if (count >= 180) { lines.push('… (more elements; scroll and read_page again)'); break; }
     if (!visible(el)) continue;
     if (filter !== 'all' && el.matches('[data-automation-id]') && !el.matches('a, button, input, select, textarea, [role], [contenteditable]')) continue;
     if (filter === 'form' && !el.matches(controlSelector) && !isFormButton(el)) continue;
     let ref = el.getAttribute('data-asterick-ref');
-    if (!ref) { ref = `r${++w.__asterickRef}`; el.setAttribute('data-asterick-ref', ref); }
+    if (!ref?.startsWith(epoch)) { ref = `${epoch}${++w.__asterickRef}`; el.setAttribute('data-asterick-ref', ref); }
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role');
     const type = el instanceof HTMLInputElement ? el.type : '';
@@ -221,12 +227,19 @@ export function pageReadPage(requested: 'interactive' | 'all' | 'form' | 'auto')
   return { ok: true, text: lines.join('\n') };
 }
 
-/** Loose search: words in any order, case-insensitive, against label/aria-label/placeholder/name/text. */
-export function pageFind(query: string): PageResult {
+/**
+ * Loose search: words in any order, case-insensitive, against label/aria-label/placeholder/name/text.
+ * `exact`: the aria-label or visible text must equal the query, case kept. `role`: only that ARIA role
+ * (implicit ones too: button, link, textbox…). `scope`: "dialog" / "menu" (the topmost open one) or a CSS selector.
+ */
+export function pageFind(query: string, exact = false, role = '', scope = ''): PageResult {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const results: Array<{ score: number; line: string }> = [];
-  const w = window as unknown as { __asterickRef?: number; __asterickRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> };
+  const w = window as unknown as { __asterickRef?: number; __asterickEpoch?: string; __asterickRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> };
   w.__asterickRef = w.__asterickRef ?? 0;
+  // Same epoch rule as pageReadPage.
+  w.__asterickEpoch = w.__asterickEpoch ?? (Math.floor(Math.random() * 33_696) + 12_960).toString(36);
+  const epoch = `${w.__asterickEpoch}-`;
   const meta = (w.__asterickRefMeta = w.__asterickRefMeta ?? {});
   // Same label and question rules as read_page (self-contained copy: injected functions cannot share code).
   const clean = (value: string | null | undefined, max = 60) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -339,21 +352,37 @@ export function pageFind(query: string): PageResult {
     for (const member of members) groupByMember.set(member, group);
     return group;
   };
-  for (const el of document.querySelectorAll('a, button, input:not([type=hidden]), select, textarea, label, [role], [contenteditable=true], [data-automation-id]')) {
+  const shown = (el: Element) => { const rect = el.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  const topmost = (selector: string) => [...document.querySelectorAll(selector)].filter(shown).pop() ?? null;
+  const roots: ParentNode[] = scope === 'dialog' ? [topmost('[role=dialog], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog], mat-dialog-container')].filter((root): root is Element => root !== null)
+    : scope === 'menu' ? [topmost('[role=menu], [role=listbox], .mat-mdc-menu-panel, .mat-menu-panel, .cdk-overlay-pane')].filter((root): root is Element => root !== null)
+      : scope ? (() => { try { return [...document.querySelectorAll(scope)].filter(shown); } catch { return []; } })()
+        : [document];
+  if (scope && !roots.length) return { ok: false, text: `No open ${scope === 'dialog' || scope === 'menu' ? scope : `element matching ${scope}`} to search in.` };
+  const implicitRole = (el: Element) => el.getAttribute('role') ?? (el.matches('button, input[type=button], input[type=submit]') ? 'button' : el.matches('a[href]') ? 'link'
+    : el.matches('select') ? 'combobox' : el.matches('textarea, input:not([type]), input[type=text], input[type=email], input[type=search]') ? 'textbox'
+      : el.matches('input[type=checkbox]') ? 'checkbox' : el.matches('input[type=radio]') ? 'radio' : '');
+  const candidates = new Set(roots.flatMap(root => [...root.querySelectorAll('a, button, input:not([type=hidden]), select, textarea, label, [role], [contenteditable=true], [data-automation-id]')]));
+  for (const el of candidates) {
     const rect = el.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) continue;
+    if (role && implicitRole(el) !== role) continue;
     const text = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('name'), el.getAttribute('data-automation-id'), (el as HTMLElement).innerText?.slice(0, 200), el.id].join(' ').toLowerCase();
-    const score = words.filter(word => text.includes(word)).length;
+    const score = exact ? Number([el.getAttribute('aria-label'), (el as HTMLElement).innerText].some(value => clean(value, 400) === query.trim())) : words.filter(word => text.includes(word)).length;
     if (!score) continue;
     let target: Element = el;
     if (el.tagName === 'LABEL') { const forId = el.getAttribute('for'); const control = forId ? document.getElementById(forId) : el.querySelector('input, select, textarea'); if (control) target = control; }
     let ref = target.getAttribute('data-asterick-ref');
-    if (!ref) { ref = `r${++w.__asterickRef}`; target.setAttribute('data-asterick-ref', ref); }
+    if (!ref?.startsWith(epoch)) { ref = `${epoch}${++w.__asterickRef}`; target.setAttribute('data-asterick-ref', ref); }
     const tag = target.tagName.toLowerCase();
     const targetType = target instanceof HTMLInputElement ? target.type : '';
     meta[ref] = { label: labelOf(target), tag, type: targetType, ...(targetType === 'radio' || targetType === 'checkbox' ? { name: target.getAttribute('name') ?? '', value: target.getAttribute('value') ?? '' } : {}) };
     const question = target.matches(choiceSelector) ? groupOf(target).question : '';
-    results.push({ score, line: `${ref} ${tag}${target.getAttribute('type') ? `[${target.getAttribute('type')}]` : ''} "${text.replace(/\s+/g, ' ').trim().slice(0, 90)}"${question ? ` — question: "${question}"` : ''}` });
+    // The label as the page writes it (case kept), so a caller can pass it to click_sequence or find exact.
+    // The full aria-label when there is one: labels like "More options for <chat title>" are longer than 60 characters.
+    const label = (clean(target.getAttribute('aria-label'), 160) || meta[ref]!.label || clean(text, 90)).replace(/"/g, "'");
+    const kind = target.getAttribute('role') ? `[${target.getAttribute('role')}]` : target.getAttribute('type') ? `[${target.getAttribute('type')}]` : '';
+    results.push({ score, line: `${ref} ${tag}${kind} "${label}"${question ? ` — question: "${question}"` : ''}` });
   }
   // Prefer elements matching every word; show partial matches only when nothing matches fully.
   const best = Math.max(0, ...results.map(item => item.score));
@@ -627,10 +656,13 @@ export function pageIdOf(ref: string): PageResult {
 export function pageRefFor(selector: string): PageResult {
   const el = document.querySelector(selector);
   if (!el) return { ok: false, text: '' };
-  const w = window as unknown as { __asterickRef?: number };
+  const w = window as unknown as { __asterickRef?: number; __asterickEpoch?: string };
   w.__asterickRef = w.__asterickRef ?? 0;
+  // Same epoch rule as pageReadPage.
+  w.__asterickEpoch = w.__asterickEpoch ?? (Math.floor(Math.random() * 33_696) + 12_960).toString(36);
+  const epoch = `${w.__asterickEpoch}-`;
   let ref = el.getAttribute('data-asterick-ref');
-  if (!ref) { ref = `r${++w.__asterickRef}`; el.setAttribute('data-asterick-ref', ref); }
+  if (!ref?.startsWith(epoch)) { ref = `${epoch}${++w.__asterickRef}`; el.setAttribute('data-asterick-ref', ref); }
   return { ok: true, text: ref };
 }
 
@@ -647,15 +679,17 @@ export function pageSensitiveField(ref: string | null): PageResult {
   return { ok: !/password|\bcc-|card.?(number|holder)|cvv|cvc|one-time-code|\botp\b/i.test(hints), text: '' };
 }
 
-/** Is the click target a control that submits/sends/pays? (ok=true means yes; text = its label) */
-export function pageSubmitLike(ref: string | null, x: number | null, y: number | null): PageResult {
+/** Is the click target a control that submits/sends/pays (or, with `destructive`, deletes/removes)? (ok=true means yes; text = its label) */
+export function pageSubmitLike(ref: string | null, x: number | null, y: number | null, destructive = false): PageResult {
   const hit = ref ? document.querySelector(`[data-asterick-ref="${ref}"]`) : x !== null && y !== null ? document.elementFromPoint(x, y) : null;
   const el = hit?.closest('button, input[type=submit], input[type=button], a, [role=button]') ?? hit;
   if (!el) return { ok: false, text: '' };
   const label = ((el as HTMLElement).innerText || (el as HTMLInputElement).value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const isSubmitType = (el instanceof HTMLButtonElement && el.type === 'submit' && Boolean(el.form)) || (el instanceof HTMLInputElement && el.type === 'submit');
   const words = /\b(submit|send( application)?|confirm|finish|complete (my )?application|place order|pay|purchase|apply now|submit application)\b/i.test(label);
-  return { ok: isSubmitType || words, text: label };
+  // Outside callers also need the user's approval for destructive controls (Asterick's own loop keeps its old rule).
+  const destroys = destructive && /\b(delete|remove|discard|clear|unsubscribe)\b/i.test(label);
+  return { ok: isSubmitType || words || destroys, text: label };
 }
 
 /** Would pressing Enter on the focused element submit a form? */
@@ -742,10 +776,13 @@ export function pageFileInputFor(ref: string): PageResult & { selectedName?: str
     }
   }
   if (!input) return { ok: false, text: '' };
-  const w = window as unknown as { __asterickRef?: number };
+  const w = window as unknown as { __asterickRef?: number; __asterickEpoch?: string };
   w.__asterickRef = w.__asterickRef ?? 0;
+  // Same epoch rule as pageReadPage.
+  w.__asterickEpoch = w.__asterickEpoch ?? (Math.floor(Math.random() * 33_696) + 12_960).toString(36);
+  const epoch = `${w.__asterickEpoch}-`;
   let inputRef = input.getAttribute('data-asterick-ref');
-  if (!inputRef) { inputRef = `r${++w.__asterickRef}`; input.setAttribute('data-asterick-ref', inputRef); }
+  if (!inputRef?.startsWith(epoch)) { inputRef = `${epoch}${++w.__asterickRef}`; input.setAttribute('data-asterick-ref', inputRef); }
   // A file already chosen: the input holds it, or a nearby row shows its name (e.g. "PDF resume.pdf 11/30/2026").
   let selectedName = input.files?.[0]?.name ?? '';
   let node: Element | null = container ?? input.parentElement;
@@ -763,6 +800,9 @@ export function pageFileInputFor(ref: string): PageResult & { selectedName?: str
  */
 export function pageReviveRef(ref: string): PageResult {
   if (document.querySelector(`[data-asterick-ref="${ref}"]`)) return { ok: true, text: 'present' };
+  // A ref from another page load (another epoch, or an old "r15") can never be this page's element.
+  const epoch = (window as unknown as { __asterickEpoch?: string }).__asterickEpoch;
+  if (!epoch || !ref.startsWith(`${epoch}-`)) return { ok: false, text: 'old-page' };
   const wanted = (window as unknown as { __asterickRefMeta?: Record<string, { label: string; tag: string; type: string; name?: string; value?: string }> }).__asterickRefMeta?.[ref];
   if (!wanted) return { ok: false, text: 'stale' };
   const clean = (value: string | null | undefined, max = 60) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -822,7 +862,7 @@ export function pageReviveRef(ref: string): PageResult {
     }
     return clean(el.getAttribute('name') ?? el.getAttribute('data-automation-id') ?? el.getAttribute('title'));
   };
-  const dialogs = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog]')].filter(visible);
+  const dialogs = [...document.querySelectorAll('[role=dialog][aria-modal=true], dialog[open], .artdeco-modal[role=dialog], [role=alertdialog], mat-dialog-container, .cdk-overlay-pane')].filter(visible);
   const scopes: ParentNode[] = dialogs.length ? [dialogs[dialogs.length - 1]!, document] : [document];
   for (const scope of scopes) {
     const matches = [...scope.querySelectorAll(wanted.tag)].filter(el => visible(el) && (el instanceof HTMLInputElement ? el.type : '') === wanted.type && labelOf(el) === wanted.label && (wanted.name === undefined || el.getAttribute('name') === wanted.name) && (wanted.value === undefined || el.getAttribute('value') === wanted.value));

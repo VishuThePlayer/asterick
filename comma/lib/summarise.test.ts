@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { outcomeOf, plainUrl, summarise } from './summarise';
+import { outcomeOf, plainUrl, sequenceClicked, summarise } from './summarise';
 
 describe('what the activity log may keep', () => {
   it('counts typed values and never stores them', () => {
@@ -42,5 +42,16 @@ describe('what the activity log may keep', () => {
     expect(outcomeOf('web_search', { query: 'x' }, true, '[{"a":1},{"a":2}]')).toBe('2 results');
     expect(outcomeOf('navigate', { url: 'https://a.com' }, true, 'Now at https://a.com/ — "Home". Call read_page.')).toBe('Home');
     expect(outcomeOf('read_page', {}, true, 'Title: Secret page\nURL: https://a.com')).toBeUndefined();
+  });
+});
+
+describe('click_sequence in the activity log', () => {
+  const result = JSON.stringify({ clicked: ['More options for Chat A', 'Delete', 'Delete'], rounds: 1, remaining: 0 });
+  it('keeps every clicked label, in order', () => {
+    expect(sequenceClicked(result)).toEqual(['More options for Chat A', 'Delete', 'Delete']);
+    expect(sequenceClicked('Refused: no')).toEqual([]);
+  });
+  it('sums up the batch in one line', () => {
+    expect(outcomeOf('click_sequence', {}, true, result)).toBe('1 round, 3 clicks, 0 left');
   });
 });

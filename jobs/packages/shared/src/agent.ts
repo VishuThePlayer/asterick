@@ -23,6 +23,8 @@ export const BrowserToolNameSchema = z.enum([
   'x_compose',
   /** The readable text of an article (title, byline, body) without menus or ads, capped by max_chars. */
   'read_article',
+  /** Outside callers only: click a short sequence of labelled controls, repeatedly (one approval for the batch). */
+  'click_sequence',
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 

@@ -1,5 +1,5 @@
 import type { GroqFunctionTool, GroqMessage, GroqRequest, GroqToolCall } from './groq.js';
-import { PAGE_DIFF_PREFIX } from '@asterick/shared';
+import { PAGE_DIFF_PREFIX, REF_SOURCE } from '@asterick/shared';
 import type { RoleLlm } from './router.js';
 
 export type ToolOutput = { text: string; image?: string; isError?: boolean };
@@ -55,7 +55,8 @@ export type LoopResult = { finalText: string; messages: GroqMessage[]; steps: nu
 export const toFunctionTools = (tools: ToolDef[]): GroqFunctionTool[] =>
   tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
 
-/** First line of a read_page result is "URL: <href>"; the element lines start with a ref like "r12 ". */
+/** First line of a read_page result is "URL: <href>"; the element lines start with a ref like "k3x-12 ". */
+const REF_LINE = new RegExp(`^\\s*${REF_SOURCE} `);
 const isPageRead = (message: GroqMessage) => message.role === 'tool' && message.name === 'read_page';
 const isPageDiff = (message: GroqMessage) => message.role === 'tool' && message.content.startsWith(PAGE_DIFF_PREFIX);
 
@@ -84,7 +85,7 @@ export function compactHistory(messages: GroqMessage[], maxImages: number, stale
       if (isPageRead(message) && !isPageDiff(message) && message.content.startsWith('URL: ')) {
         if (newestFullReadSeen) {
           const url = message.content.match(/^URL: (\S+)/)?.[1] ?? 'unknown URL';
-          const elements = message.content.split('\n').filter(line => /^\s*r\d+ /.test(line)).length;
+          const elements = message.content.split('\n').filter(line => REF_LINE.test(line)).length;
           out[i] = { ...message, content: `[earlier page read: ${url}, ${elements} elements]` };
         }
         newestFullReadSeen = true;

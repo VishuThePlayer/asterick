@@ -3,7 +3,7 @@ import { browser } from 'wxt/browser';
 import { currentUrl, ownerOf } from './agent-tabs';
 import { countCall, noteCaller, resetTotals } from './callers';
 import { serial } from './serial';
-import { clickedLabel, outcomeOf, summarise } from './summarise';
+import { clickedLabel, outcomeOf, sequenceClicked, summarise } from './summarise';
 
 export type Refusal = 'site' | 'protected' | 'submit' | 'paused' | 'rate';
 
@@ -27,6 +27,8 @@ export type ActivityEntry = {
   refused?: Refusal;
   /** One line, at most 160 characters, redacted. */
   outcome?: string;
+  /** click_sequence: every label it pressed, in order (the user approved the batch, so they can check each one). */
+  clicked?: string[];
   /** Length of the text returned to the agent. */
   chars?: number;
   hasImage?: boolean;
@@ -113,11 +115,13 @@ export const finish = (id: string, response: BridgeResponse, refused?: Refusal) 
   const { waitUntil: _waited, ...rest } = entry;
   const outcome = reason ? undefined : outcomeOf(entry.tool, call.args, response.ok, response.text);
   const target = entry.tool === 'click' && response.ok ? clickedLabel(response.text) ?? entry.target : entry.target;
+  const clicked = entry.tool === 'click_sequence' ? sequenceClicked(response.text) : [];
   const ended: ActivityEntry = {
     ...rest, target, endedAt: Date.now(), ok: response.ok, chars: response.text.length,
     ...(response.ok ? { verb: call.done } : {}),
     ...(reason ? { refused: reason } : {}),
     ...(outcome ? { outcome } : {}),
+    ...(clicked.length ? { clicked } : {}),
     ...(response.image ? { hasImage: true } : {}),
   };
   await changeLive(call.owner, entries => entries.filter(item => item.id !== id));

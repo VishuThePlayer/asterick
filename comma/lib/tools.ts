@@ -1,9 +1,10 @@
-import { autocompleteQueries, diffPageRead, loadingNote, pickSuggestion, valueWasRejected, type BridgeRequest, type BridgeResponse } from '@asterick/shared';
+import { autocompleteQueries, diffPageRead, isPageRef, loadingNote, REF_SOURCE, pickSuggestion, valueWasRejected, type BridgeRequest, type BridgeResponse } from '@asterick/shared';
 import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
 import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
-import { pageArticle, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
+import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
+import { parseClickSequence, SEQUENCE_BUDGET_MS, sequenceApprovalLabel } from './click-sequence';
 import { fastOnlyFailure, fastPathMiss, readTimelineViaHtml } from './x-html';
 import { begin, finish, start, waiting, type Refusal } from './activity';
 import { canActOn, hostOf } from './allowed-sites';
@@ -225,7 +226,7 @@ async function typeAndPick(context: RunContext, ref: string, text: string): Prom
 
 /** After text was set programmatically: if the input threw it away, type it for real instead (see typeAndPick). */
 async function retryIfRejected(context: RunContext, ref: string, text: string, firstTry: PageResult): Promise<PageResult> {
-  if (!/^r\d+$/.test(ref) || text.trim() === '') return firstTry;
+  if (!isPageRef(ref) || text.trim() === '') return firstTry;
   const [rejected] = await rejectedByField(context, [{ selector: refSelector(ref), value: text }]);
   return rejected ? typeAndPick(context, ref, text) : firstTry;
 }
@@ -380,7 +381,7 @@ async function adoptOpenedTab(context: RunContext, watch: { opened: OpenedTab[] 
  * instead of letting a click open the OS file picker. Returns null when the ref is not a file control.
  */
 async function uploadInsteadOfPicker(context: RunContext, ref: string, replace: boolean): Promise<PageResult | null> {
-  if (!/^r\d+$/.test(ref)) return null;
+  if (!isPageRef(ref)) return null;
   const found = await inPage(context, pageFileInputFor, [ref]) as PageResult & { selectedName?: string };
   if (!found.ok) return null;
   if (found.selectedName && !replace) return { ok: true, text: `A resume is already selected ("${found.selectedName}"); keeping it. Click Next. (If it may be outdated, ask_user whether to keep it or replace it with the resume saved in the Job Manager profile; replace means calling again with replace: true.)` };
@@ -401,7 +402,9 @@ async function uploadResume(context: RunContext, ref: string, selector = ''): Pr
   return inPage(context, pageUpload, [ref, btoa(binary), fileName, response.headers.get('content-type') ?? 'application/pdf']);
 }
 
-const ACTING_TOOLS = new Set(['click', 'type', 'key', 'form_input']);
+const ACTING_TOOLS = new Set(['click', 'type', 'key', 'form_input', 'click_sequence']);
+/** Element lines of a read_page result start with a ref ("k3x-12 "). */
+const REF_LINE = new RegExp(`^\\s*${REF_SOURCE} `);
 /** Tools that never touch the owner's tab (own temporary tab, passive look, extension itself): no need to queue. */
 const UNQUEUED_TOOLS = new Set(['web_search', 'linkedin_search', 'reload_extension', 'tabs_list']);
 
@@ -456,7 +459,8 @@ async function gateAndRun(request: BridgeRequest): Promise<Gated> {
     return refuse(`Refused: clicking and typing are not allowed on ${host || url}. The user can allow it: open that page, then in the Comma side panel use "This site".`, 'site');
   }
   if (request.args.secret) return refuse('Refused: secrets cannot be filled through this bridge.');
-  if (request.tool !== 'click') {
+  // click_sequence never types and only clicks buttons/menu items, so like click it needs no field check.
+  if (request.tool !== 'click' && request.tool !== 'click_sequence') {
     const ref = typeof request.args.ref === 'string' ? request.args.ref : null;
     const field = await inPage(context, pageSensitiveField, [ref]);
     if (!field.ok) {
@@ -489,17 +493,22 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
   const str = (key: string) => (typeof a[key] === 'string' ? a[key] as string : '');
   const num = (key: string) => (typeof a[key] === 'number' ? a[key] as number : null);
   let result: { ok: boolean; text: string; image?: string };
+  const calledAt = Date.now();
   try {
     // Models sometimes pass an element id/selector ("#question_123", "question_123-label") as ref.
-    if (typeof a.ref === 'string' && a.ref && !/^r\d+$/.test(a.ref)) {
+    if (typeof a.ref === 'string' && a.ref && !isPageRef(a.ref)) {
       const raw = a.ref.replace(/-label$/, '');
       const sel = /^[#.\[]/.test(raw) || /[\s>\[]/.test(raw) ? raw : `#${CSS.escape(raw)}`;
       const found = await inPage(context, pageRefFor, [sel]).catch(() => ({ ok: false, text: '' }));
       if (found.ok && found.text) a.ref = found.text;
     }
-    // Pages re-render between a read and the next action: bring a vanished rN ref back if one element still fits.
-    if (typeof a.ref === 'string' && /^r\d+$/.test(a.ref)) {
+    // Pages re-render between a read and the next action: bring a vanished ref back if one element still fits.
+    if (typeof a.ref === 'string' && isPageRef(a.ref)) {
       const revived = await inPage(context, pageReviveRef, [a.ref]);
+      // A ref from an earlier page load: refuse instead of acting on whatever element has that number now.
+      if (!revived.ok && revived.text === 'old-page') {
+        return { kind: 'result', id: request.id, ok: false, text: `${a.ref} is stale: it comes from an earlier page load (refs change after every navigation or reload). Re-read the page (read_page) and use the new refs.` };
+      }
       if (!revived.ok && revived.text === 'stale') {
         return { kind: 'result', id: request.id, ok: false, text: `${a.ref} no longer exists (the page re-rendered). read_page again and use the new refs.` };
       }
@@ -565,7 +574,7 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         // auto = the page script picks "form" for pages with 5+ form controls, else "interactive".
         const requested = str('filter');
         const filter = requested === 'all' || requested === 'form' || requested === 'auto' ? requested : 'interactive';
-        const count = (text: string) => text.split('\n').filter(line => /^\s*r\d+ /.test(line)).length;
+        const count = (text: string) => text.split('\n').filter(line => REF_LINE.test(line)).length;
         result = await inPage(context, pageReadPage, [filter]);
         // Also keep waiting (up to ~8 s) while the page or its dialog is loading (only strong evidence counts, see pageBusy).
         let loadingNow = await loadingKind(context);
@@ -583,18 +592,21 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         }
         // Same URL read again: send only what changed. `peek` (server-internal reads) and `full: true` skip
         // the diff; a peek also leaves the baseline alone, because the model never saw that text.
+        // Outside callers (scripts) get the full page unless they ask for full: false; Asterick's own loop
+        // relies on the diff (PAGE_DIFF_PREFIX), so its runs keep it.
+        const full = a.full === true || (context.runId.startsWith('caller:') && a.full !== false);
         if (result.ok && a.peek !== true) {
           const tabId = await ensureTab(context);
           const url = result.text.match(/^URL: (\S+)/m)?.[1] ?? '';
           const before = lastPageRead.get(tabId);
           const comparable = before && before.url === url && before.filter === filter ? before.text : null;
           lastPageRead.set(tabId, { url, filter, text: result.text });
-          result = { ...result, text: diffPageRead(comparable, result.text, { full: a.full === true }).text };
+          result = { ...result, text: diffPageRead(comparable, result.text, { full }).text };
         }
         if (loadingNow) result = { ...result, text: `${loadingNote(loadingNow)}\n${result.text}` };
         break;
       }
-      case 'find': result = await inPage(context, pageFind, [str('query')]); break;
+      case 'find': result = await inPage(context, pageFind, [str('query'), a.exact === true, str('role'), str('scope')]); break;
       case 'inspect_design': result = await inPage(context, pageInspectDesign, []); break;
       case 'get_page_text': result = await inPage(context, (a.chat === true ? pageChat : a.chatList === true ? pageChatList : pageText) as () => PageResult, []); break;   // an async page script is awaited by executeScript
       case 'read_article': {
@@ -631,7 +643,8 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         const locate = async (): Promise<PageResult & { x?: number; y?: number }> => x !== null && y !== null
           ? { ok: true, text: '', x: Math.round(x * shotScale), y: Math.round(y * shotScale) }
           : await inPage(context, pageLocate, [str('ref') || null, null]) as PageResult & { x?: number; y?: number };
-        const submitCheck = (at: { x?: number; y?: number }) => inPage(context, pageSubmitLike, [str('ref') || null, at.x ?? null, at.y ?? null]);
+        // Outside callers (approveSubmit given) also need approval for destructive labels (Delete, Remove…).
+        const submitCheck = (at: { x?: number; y?: number }) => inPage(context, pageSubmitLike, [str('ref') || null, at.x ?? null, at.y ?? null, Boolean(approveSubmit)]);
         let point = await locate();
         // Safety: the model's "intent" is not trusted. If the real target is a submit-type control,
         // only intent "submit" (which the server gates behind user approval) may click it.
@@ -676,6 +689,26 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
             if (notes) result = { ...result, text: `${result.text} ${notes}` };
           }
         } finally { watch.stop(); }
+        break;
+      }
+      case 'click_sequence': {
+        // One approval for the whole batch, then one injected call that clicks fast: no cursor, no settle waits.
+        const sequence = parseClickSequence(a);
+        if (typeof sequence === 'string') { result = { ok: false, text: sequence }; break; }
+        if (!approveSubmit) { result = { ok: false, text: 'click_sequence is only available to outside callers (it needs the user\'s approval in the Comma panel).' }; break; }
+        const tabId = await ensureTab(context);
+        // Timers in a background tab are throttled; mark the page active so the 100 ms polling keeps up.
+        await wakePage(tabId).catch(() => undefined);
+        const run = (max: number, budgetMs: number) => inPage(context, pageClickSequence as unknown as (...args: unknown[]) => PageResult, [sequence.steps, sequence.repeatUntilGone, max, sequence.waitMs, budgetMs]);
+        const before = await run(0, 0);
+        const firstCount = (() => { try { return (JSON.parse(before.text) as { remaining: number }).remaining; } catch { return -1; } })();
+        if (firstCount === 0) { result = { ok: false, text: `Nothing on the page matches step 1 "${sequence.steps[0]!.label}" (${sequence.steps[0]!.match}). Use find with exact: true to see the labels as the page writes them.` }; break; }
+        if (firstCount < 0) { result = before; break; }
+        const label = sequenceApprovalLabel(sequence, hostOf((await browser.tabs.get(tabId)).url ?? ''));
+        if (!await approveSubmit(label)) { result = notApproved(label); break; }
+        // The approval may have taken a while: stay inside the bridge's 45 s.
+        result = await run(sequence.max, Math.max(2_000, SEQUENCE_BUDGET_MS - (Date.now() - calledAt)));
+        justActed.add(context.runId);
         break;
       }
       case 'select_option': {
