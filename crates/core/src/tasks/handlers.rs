@@ -112,19 +112,6 @@ pub fn next_task(lane: Lane) -> NewTask {
     NewTask::new(NEXT, "Drafting the next story", lane, Pool::of(lane)).deduped_on(NEXT)
 }
 
-#[must_use]
-pub fn episode_task(story_id: i64) -> NewTask {
-    NewTask::new(
-        EPISODE,
-        "Drafting a build-in-public episode",
-        Lane::Background,
-        Pool::Background,
-    )
-    .payload(json!({ "story_id": story_id }))
-    .owned_by(format!("story:{story_id}"))
-    .deduped_on(EPISODE)
-}
-
 /// Drafts stories made from his own work: the ship log, the weekly post, the week plan, an encore.
 #[must_use]
 pub fn made_task(story_ids: &[i64], what: &str) -> NewTask {

@@ -56,6 +56,10 @@ pub struct Made {
     pub source_post_id: Option<String>,
     pub media: Vec<MediaFile>,
     pub created_at: DateTime<Utc>,
+    /// The project it is about, when it is about one.
+    pub project: Option<String>,
+    /// Why this story was picked and what it left out, in plain words.
+    pub thinking: String,
 }
 
 /// What a new made story is.
@@ -71,6 +75,8 @@ pub struct NewMade {
     pub not_before: Option<DateTime<Utc>>,
     pub source_post_id: Option<String>,
     pub media: Vec<MediaFile>,
+    pub project: Option<String>,
+    pub thinking: String,
 }
 
 /// An outlier post and the median views of its author's other posts.
@@ -111,7 +117,7 @@ type SampleRow = (
 );
 
 const MADE_SELECT: &str = "SELECT kind, key, story_id, skipped, not_before, source_post_id, media,
-        created_at FROM made_stories";
+        created_at, project, thinking FROM made_stories";
 
 fn made_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Made> {
     let media: String = row.get(6)?;
@@ -124,6 +130,8 @@ fn made_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Made> {
         source_post_id: row.get(5)?,
         media: serde_json::from_str(&media).unwrap_or_default(),
         created_at: row.get(7)?,
+        project: row.get(8)?,
+        thinking: row.get(9)?,
     })
 }
 
@@ -176,8 +184,8 @@ impl Store {
             )?;
             tx.execute(
                 "INSERT INTO made_stories (kind, key, story_id, not_before, source_post_id, media,
-                                           created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                           created_at, project, thinking)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     made.kind,
                     made.key,
@@ -186,6 +194,8 @@ impl Store {
                     made.source_post_id,
                     serde_json::to_string(&made.media)?,
                     now,
+                    made.project,
+                    made.thinking,
                 ],
             )?;
             tx.commit()?;
@@ -250,26 +260,6 @@ impl Store {
                 "{MADE_SELECT} ORDER BY created_at DESC, id DESC LIMIT ?1"
             ))?;
             let rows = statement.query_map([limit], made_from_row)?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
-        .await
-    }
-
-    /// When the build-in-public series started a draft since `since`: an episode of the backlog
-    /// or a day's ship log. The day's plan counts both.
-    pub async fn series_runs_since(
-        &self,
-        since: DateTime<Utc>,
-    ) -> Result<Vec<DateTime<Utc>>, StoreError> {
-        self.call(move |conn| {
-            let mut statement = conn.prepare_cached(
-                "SELECT started_at FROM backlog_runs WHERE started_at >= ?1
-                 UNION ALL
-                 SELECT created_at FROM made_stories
-                 WHERE kind = 'shiplog' AND story_id IS NOT NULL AND created_at >= ?1
-                 ORDER BY 1",
-            )?;
-            let rows = statement.query_map([since], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await
@@ -618,6 +608,8 @@ mod tests {
             facts: vec!["Rendered 4 s of animation in 0.93 s.".to_owned()],
             not_before: None,
             source_post_id: None,
+            project: None,
+            thinking: String::new(),
             media: vec![MediaFile {
                 project: "Vider".to_owned(),
                 path: "C:\\coding\\vider\\samples\\flow.gif".to_owned(),
@@ -660,10 +652,6 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let runs = store
-            .series_runs_since(Utc::now() - chrono::TimeDelta::hours(1))
-            .await
-            .unwrap();
-        assert_eq!(runs.len(), 1, "a skip is not a run");
+        assert!(store.recent_made(5).await.unwrap()[0].story_id.is_none());
     }
 }

@@ -73,7 +73,7 @@ impl ShipLog {
         })
     }
 
-    fn maker(&self, evening_hour: u32) -> Maker<'_> {
+    pub(crate) fn maker(&self, evening_hour: u32) -> Maker<'_> {
         Maker {
             store: &self.store,
             own: &self.handle,

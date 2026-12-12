@@ -14,8 +14,9 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use tokio::process::Command;
 
+use crate::github::reads_through_github;
 use crate::privacy::{self, NeverMention};
-use crate::store::{MediaFile, Project};
+use crate::store::{Commit, MediaFile, Project};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const RECORD: char = '\u{1e}';
@@ -66,6 +67,7 @@ pub async fn work(
     for project in projects
         .iter()
         .filter(|project| project.may_post && project.read_repo && project.status == "active")
+        .filter(|project| !reads_through_github(project))
     {
         let Some(path) = project.repo_path.as_deref() else {
             continue;
@@ -81,6 +83,46 @@ pub async fn work(
         }
     }
     found
+}
+
+/// The work of a project read through GitHub: the commits stored for it between `from` and `to`.
+/// Their subjects were scrubbed when stored; numbers come from the subjects, and there are no
+/// pictures without a clone.
+#[must_use]
+pub fn stored_work(
+    project: &Project,
+    commits: &[Commit],
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    never: &NeverMention,
+) -> Work {
+    let mut changes = Vec::new();
+    let mut numbers = Vec::new();
+    for commit in commits
+        .iter()
+        .filter(|commit| commit.committed_at >= from && commit.committed_at < to)
+    {
+        let Some(subject) = clean_line(&commit.subject, never) else {
+            continue;
+        };
+        for line in numbers_in(&subject) {
+            if !numbers.contains(&line) && numbers.len() < MAX_NUMBERS {
+                numbers.push(line);
+            }
+        }
+        changes.push(Change {
+            subject,
+            added: commit.added,
+            removed: commit.removed,
+        });
+    }
+    Work {
+        project: project.name.clone(),
+        summary: project.summary.clone(),
+        changes,
+        numbers,
+        media: Vec::new(),
+    }
 }
 
 async fn project_work(

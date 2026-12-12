@@ -18,6 +18,7 @@ import { ShotPage } from "./screens/ShotPage";
 import { Shell } from "./shell/Shell";
 import { SkillsPage } from "./skills/SkillsPage";
 import { Automation } from "./x/Automation";
+import { BuildInPublic } from "./x/BuildInPublic";
 import { Setup } from "./x/Setup";
 import { Suggestions } from "./x/Suggestions";
 import { XLayout } from "./x/XLayout";
@@ -54,6 +55,7 @@ function Laptop() {
         <Route path="inbox" element={<Navigate to="/jobs" replace />} />
         <Route path="x" element={<XLayout />}>
           <Route index element={<Suggestions />} />
+          <Route path="build-in-public" element={<BuildInPublic />} />
           <Route path="automation" element={<Automation />} />
           <Route path="posts" element={<YourPosts />} />
           <Route path="setup" element={<Setup />} />

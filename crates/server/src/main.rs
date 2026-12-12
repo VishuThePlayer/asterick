@@ -3,6 +3,7 @@ mod abilities;
 mod app_tests;
 mod autopilot;
 mod bench;
+mod bip;
 mod calibrate;
 mod config;
 mod error;
@@ -154,6 +155,13 @@ async fn main() -> anyhow::Result<()> {
     if let Some(every) = config.projects.read_every() {
         tokio::spawn(scheduler::projects_loop(store.clone(), every));
     }
+    if let Some(every) = config.projects.github_every() {
+        tokio::spawn(scheduler::github_loop(
+            store.clone(),
+            every,
+            config.projects.clone_root.clone(),
+        ));
+    }
     let ship_log = Arc::new(shiplog::ShipLog::new(
         &config.ship_log,
         store.clone(),
@@ -224,7 +232,6 @@ async fn main() -> anyhow::Result<()> {
             agent: abilities.chat().clone(),
             abilities,
             skills,
-            series: config.build_in_public.series()?,
             runner,
             handle: own_handle.clone(),
             reply_schedule: schedule,
@@ -240,6 +247,7 @@ async fn main() -> anyhow::Result<()> {
             ship_log,
             voice_dir,
             x_search,
+            clone_root: Arc::new(config.projects.clone_root.clone()),
         },
         &config.web_dir,
     );

@@ -13,6 +13,7 @@ use super::collect::{self, Work};
 use super::pick::{self, Story};
 use super::shots::{self, ShotConfig};
 use super::timing::Timing;
+use crate::github::reads_through_github;
 use crate::store::{MediaFile, NewMade, OwnHandle, Project, Store, StoreError};
 
 /// Most encores a month.
@@ -81,6 +82,20 @@ impl Maker<'_> {
         Utc.from_utc_datetime(&date.and_time(time)) - self.zone()
     }
 
+    /// Each project's work so far today, with the verdict the day's pick would give it: what
+    /// the page shows as today's candidates.
+    ///
+    /// # Errors
+    /// The store failed.
+    pub async fn candidates_today(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<pick::Candidate>, StoreError> {
+        let today = self.local(now).date();
+        let (works, _) = self.works(today, today + TimeDelta::days(1)).await?;
+        Ok(pick::candidates(&works))
+    }
+
     async fn works(
         &self,
         from: NaiveDate,
@@ -88,9 +103,36 @@ impl Maker<'_> {
     ) -> Result<(Vec<Work>, Vec<Project>), StoreError> {
         let projects = self.store.projects().await?;
         let never = self.store.never_mention().await?;
-        let works = collect::work(&projects, self.midnight(from), self.midnight(to), &never).await;
+        let (from, to) = (self.midnight(from), self.midnight(to));
+        let mut works = collect::work(&projects, from, to, &never).await;
+        // Repos with no local clone are read through GitHub: their stored commits are the work.
+        for project in projects.iter().filter(|project| {
+            project.may_post && reads_through_github(project) && never.find(&project.name).is_none()
+        }) {
+            let commits = self.store.commits_since(project.id, from, 200).await?;
+            works.push(collect::stored_work(project, &commits, from, to, &never));
+        }
         Ok((works, projects))
     }
+}
+
+/// What the weekly post rests on, in plain words.
+fn week_thinking(works: &[Work]) -> String {
+    let parts: Vec<String> = works
+        .iter()
+        .map(|work| {
+            let real = work
+                .changes
+                .iter()
+                .filter(|change| !pick::is_chore(change))
+                .count();
+            format!("{}: {real} real changes", work.project)
+        })
+        .collect();
+    format!(
+        "A week with enough real changes to be worth one post. {}.",
+        parts.join("; ")
+    )
 }
 
 /// The week's facts across projects, and how many real changes they rest on.
@@ -190,6 +232,8 @@ pub async fn ship_log_for(
             not_before: None,
             source_post_id: None,
             media,
+            project: Some(story.project.clone()),
+            thinking: story.thinking.clone(),
         })
         .await?;
     tracing::info!(
@@ -285,6 +329,8 @@ async fn top_media(
         facts: facts.to_vec(),
         media: top.media.clone(),
         why: "the biggest project of the stretch".to_owned(),
+        thinking: "The post is about the project with the most real changes in the stretch."
+            .to_owned(),
     };
     media_for(maker, &story, projects, key).await
 }
@@ -352,6 +398,8 @@ pub async fn weekly_post(
             not_before: Some(weekly_slot(maker, monday, timing)),
             source_post_id: None,
             media,
+            project: None,
+            thinking: week_thinking(&works),
         })
         .await?;
     Ok(Some(id))
@@ -411,6 +459,11 @@ pub async fn week_plan(
                 not_before: Some(maker.at_hour(date, hour)),
                 source_post_id: None,
                 media: media.clone(),
+                project: None,
+                thinking: format!(
+                    "The week plan gives {} the angle \"{slug}\".",
+                    date.format("%A")
+                ),
             })
             .await?;
         made.push(id);
@@ -491,6 +544,11 @@ pub async fn encore(maker: &Maker<'_>, now: DateTime<Utc>) -> Result<Vec<i64>, S
                 not_before: None,
                 source_post_id: Some(post.id.clone()),
                 media: media.clone(),
+                project: None,
+                thinking: format!(
+                    "One of his best posts ({} views) is old enough to bring back with what is true now.",
+                    post.views
+                ),
             })
             .await?;
         made.push(id);

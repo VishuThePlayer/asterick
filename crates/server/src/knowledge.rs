@@ -1,13 +1,10 @@
 //! Routes for what Asterick knows about the user's work: skills, projects, the Now building
-//! line, the never-mention list and the build-in-public series. Nothing here posts or sends.
+//! line and the never-mention list. Nothing here posts or sends.
 
 use asterick_core::context::estimate_chars;
-use asterick_core::engine::backlog::{self, Episode};
 use asterick_core::projects::{self, Refreshed};
 use asterick_core::skills::{INDEX_LINES, SkillMeta};
-use asterick_core::store::{
-    Commit, EpisodeProgress, NeverTerm, NewProject, Project, ProjectPatch, StoreError,
-};
+use asterick_core::store::{Commit, NeverTerm, NewProject, Project, ProjectPatch};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
@@ -35,8 +32,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/now-building", get(get_note).put(put_note))
         .route("/api/never-mention", get(list_terms).post(add_term))
         .route("/api/never-mention/{id}", delete(delete_term))
-        .route("/api/backlog", get(backlog))
-        .route("/api/backlog/{seq}/posted", post(mark_posted))
 }
 
 #[derive(Serialize)]
@@ -241,89 +236,5 @@ async fn delete_term(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     state.agent.store.delete_never_term(id).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Serialize)]
-struct EpisodeView {
-    #[serde(flatten)]
-    episode: Episode,
-    /// `waiting`, `drafted`, `posted` or `stuck` (three tries produced no draft).
-    state: &'static str,
-    drafts: i64,
-}
-
-#[derive(Serialize)]
-struct Backlog {
-    /// Whether the schedule is switched on in `asterick.toml`.
-    on: bool,
-    per_day: Option<usize>,
-    gap_minutes: Option<i64>,
-    started_today: usize,
-    /// The episode the next slot will draft; `None` once the series has caught up.
-    next: Option<i64>,
-    episodes: Vec<EpisodeView>,
-}
-
-async fn backlog(State(state): State<AppState>) -> Result<Json<Backlog>, ApiError> {
-    let store = &state.agent.store;
-    let Some(series) = &state.series else {
-        return Ok(Json(Backlog {
-            on: false,
-            per_day: None,
-            gap_minutes: None,
-            started_today: 0,
-            next: None,
-            episodes: Vec::new(),
-        }));
-    };
-    let episodes =
-        backlog::load(&series.file).map_err(|error| StoreError::Invalid(error.to_string()))?;
-    let progress = store.backlog_progress().await?;
-    let started_today = store
-        .backlog_runs_since(series.plan.day_start(Utc::now()))
-        .await?
-        .len();
-    let next = backlog::next(&episodes, &progress).map(|episode| episode.seq);
-    let views = episodes
-        .into_iter()
-        .map(|episode| {
-            let row: Option<&EpisodeProgress> = progress.iter().find(|row| row.seq == episode.seq);
-            let state = match row {
-                Some(row) if row.posted => "posted",
-                Some(row) if row.drafts > 0 => "drafted",
-                Some(_) if Some(episode.seq) != next => "stuck",
-                _ => "waiting",
-            };
-            EpisodeView {
-                drafts: row.map_or(0, |row| row.drafts),
-                episode,
-                state,
-            }
-        })
-        .collect();
-    Ok(Json(Backlog {
-        on: true,
-        per_day: Some(series.plan.per_day()),
-        gap_minutes: Some(series.plan.gap().num_minutes()),
-        started_today,
-        next,
-        episodes: views,
-    }))
-}
-
-/// The user says this episode is already posted, so the schedule skips it.
-async fn mark_posted(
-    State(state): State<AppState>,
-    Path(seq): Path<i64>,
-) -> Result<StatusCode, ApiError> {
-    if let Some(series) = &state.series {
-        let episodes =
-            backlog::load(&series.file).map_err(|error| StoreError::Invalid(error.to_string()))?;
-        if episodes.iter().all(|episode| episode.seq != seq) {
-            return Err(StoreError::Missing("that episode does not exist".to_owned()).into());
-        }
-    }
-    state.agent.store.mark_episode_posted(seq).await?;
     Ok(StatusCode::NO_CONTENT)
 }

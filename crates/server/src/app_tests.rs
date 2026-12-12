@@ -149,7 +149,6 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             agent: abilities.chat().clone(),
             abilities,
             skills,
-            series: None,
             runner,
             handle,
             reply_schedule: schedule,
@@ -168,6 +167,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
                 settings: asterick_core::engine::search::Settings::default(),
                 xai_key_set: false,
             }),
+            clone_root: Arc::new(root.join("clones")),
         },
         &root.join("web/dist"),
     );

@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use asterick_core::engine::authors::Schedule;
-use asterick_core::engine::backlog::Plan;
 use asterick_core::engine::news::{Source, SourceKind};
 use asterick_core::providers::{Keys, ProvidersConfig, RoutingConfig};
 use chrono::{FixedOffset, NaiveTime, TimeDelta};
@@ -42,8 +41,6 @@ pub struct Config {
     pub skills: SkillsConfig,
     #[serde(default)]
     pub projects: ProjectsConfig,
-    #[serde(default)]
-    pub build_in_public: BuildInPublicConfig,
     /// Posts from his own work, the playbook and the remix beta.
     #[serde(default)]
     pub ship_log: ShipLogConfig,
@@ -109,6 +106,12 @@ impl Default for SkillsConfig {
 pub struct ProjectsConfig {
     /// Minutes between reads of each project's git log; 0 reads only on Refresh.
     pub read_every_minutes: u64,
+    /// Hours between syncs with GitHub (`gh repo list`, then the commits of active repos that
+    /// have no local clone); 0 switches the sync off.
+    pub github_every_hours: u64,
+    /// Where local clones live: a repo found here as `<folder>/<name>` is read with git instead of
+    /// through GitHub.
+    pub clone_root: PathBuf,
     /// Repos added as projects at start-up when they are not one yet, readable and postable.
     pub repos: Vec<RepoConfig>,
 }
@@ -117,6 +120,8 @@ impl Default for ProjectsConfig {
     fn default() -> Self {
         Self {
             read_every_minutes: 30,
+            github_every_hours: 3,
+            clone_root: PathBuf::from("C:\\coding"),
             repos: Vec::new(),
         }
     }
@@ -183,85 +188,9 @@ impl ProjectsConfig {
     pub fn read_every(&self) -> Option<Duration> {
         (self.read_every_minutes > 0).then(|| minutes(self.read_every_minutes))
     }
-}
 
-/// The build-in-public series: episodes drafted a few a day, in order, into the Queue.
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct BuildInPublicConfig {
-    /// The episodes file.
-    pub backlog: PathBuf,
-    /// Drafts started a day; 0 switches the series off.
-    pub per_day: usize,
-    /// The least time between two drafts. The gap is stretched to spread the day's drafts over
-    /// the window.
-    pub min_gap_hours: i64,
-    /// The hours drafts may start, `HH:MM` in the zone below.
-    pub window_start: String,
-    pub window_end: String,
-    /// The window's zone as minutes east of UTC; 330 is IST.
-    pub utc_offset_minutes: i32,
-}
-
-impl Default for BuildInPublicConfig {
-    fn default() -> Self {
-        Self {
-            backlog: "content/build-in-public/backlog.json".into(),
-            per_day: 3,
-            min_gap_hours: 3,
-            window_start: "10:00".into(),
-            window_end: "22:00".into(),
-            utc_offset_minutes: 330,
-        }
-    }
-}
-
-/// The series as the server runs it: when to draft and where the episodes are.
-#[derive(Debug, Clone)]
-pub struct Series {
-    pub plan: Plan,
-    pub file: PathBuf,
-}
-
-impl BuildInPublicConfig {
-    /// `None` when `per_day` is 0.
-    pub fn series(&self) -> anyhow::Result<Option<Series>> {
-        if self.per_day == 0 {
-            return Ok(None);
-        }
-        let time = |text: &str| {
-            NaiveTime::parse_from_str(text, "%H:%M")
-                .with_context(|| format!("[build_in_public] {text:?} is not an HH:MM time"))
-        };
-        let (opens, closes) = (time(&self.window_start)?, time(&self.window_end)?);
-        if opens >= closes {
-            bail!("[build_in_public] the window must open before it closes");
-        }
-        if self.min_gap_hours <= 0 {
-            bail!(
-                "[build_in_public] min_gap_hours must be above 0; set per_day to 0 to switch it off"
-            );
-        }
-        let zone = FixedOffset::east_opt(self.utc_offset_minutes.saturating_mul(60))
-            .context("[build_in_public] utc_offset_minutes is out of range")?;
-        let plan = Plan::new(
-            self.per_day,
-            TimeDelta::hours(self.min_gap_hours),
-            opens,
-            closes,
-            zone,
-        );
-        let last_start = plan.gap() * i32::try_from(self.per_day - 1).unwrap_or(i32::MAX);
-        if last_start >= closes - opens {
-            bail!(
-                "[build_in_public] {} drafts a day do not fit the window",
-                self.per_day
-            );
-        }
-        Ok(Some(Series {
-            plan,
-            file: self.backlog.clone(),
-        }))
+    pub fn github_every(&self) -> Option<Duration> {
+        (self.github_every_hours > 0).then(|| minutes(self.github_every_hours.saturating_mul(60)))
     }
 }
 

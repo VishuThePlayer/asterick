@@ -4,6 +4,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Serialize;
 
 use super::collect::{Change, Work};
 use crate::store::MediaFile;
@@ -24,6 +25,27 @@ pub struct Story {
     pub media: Vec<MediaFile>,
     /// Why this one won, for the timeline.
     pub why: String,
+    /// The same in plain words, with what was cut and why: what the page shows as Claude's
+    /// thinking about the pick.
+    pub thinking: String,
+}
+
+/// One project's stretch as it stood when the story was chosen.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Candidate {
+    pub project: String,
+    /// Changes that are more than chores.
+    pub real_changes: usize,
+    /// The subjects of the biggest real changes: what changed.
+    pub changes: Vec<String>,
+    /// Sentences with a number in them: the number.
+    pub numbers: Vec<String>,
+    /// The pictures he has for it.
+    pub media: Vec<MediaFile>,
+    pub score: Option<f64>,
+    /// `picked`, `cut` (real work, but another project's was stronger) or `nothing`.
+    pub verdict: &'static str,
+    pub note: String,
 }
 
 static CHORE: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -69,6 +91,89 @@ fn strength(work: &Work) -> Option<(f64, Vec<&Change>)> {
     let score =
         count + if numbered { 3.0 } else { 0.0 } + if visible { 2.0 } else { 0.0 } + lines.log10();
     Some((score, real))
+}
+
+/// Every project's stretch with its verdict: the strongest is picked, the others say why they
+/// were cut. Nothing here depends on a model.
+#[must_use]
+pub fn candidates(days: &[Work]) -> Vec<Candidate> {
+    let strengths: Vec<Option<(f64, Vec<&Change>)>> = days.iter().map(strength).collect();
+    let best = strengths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, found)| found.as_ref().map(|(score, _)| (index, *score)))
+        .max_by(|left, right| left.1.total_cmp(&right.1));
+    days.iter()
+        .zip(&strengths)
+        .enumerate()
+        .map(|(index, (work, found))| {
+            let mut changes: Vec<&Change> = found
+                .as_ref()
+                .map_or_else(Vec::new, |(_, real)| real.clone());
+            changes.sort_by_key(|change| std::cmp::Reverse(change.added + change.removed));
+            let (verdict, note) = match (found, best) {
+                (Some((score, _)), Some((winner, _))) if winner == index => {
+                    ("picked", format!("the strongest of the day, {score:.1}"))
+                }
+                (Some((score, _)), Some((_, top))) => (
+                    "cut",
+                    format!(
+                        "real work ({score:.1}), but another project's was stronger ({top:.1})"
+                    ),
+                ),
+                _ if work.changes.is_empty() => ("nothing", "no commits".to_owned()),
+                _ if work.changes.iter().all(is_chore) => ("nothing", "only chores".to_owned()),
+                _ => (
+                    "nothing",
+                    "no number and nothing to show for the changes".to_owned(),
+                ),
+            };
+            Candidate {
+                project: work.project.clone(),
+                real_changes: found.as_ref().map_or(0, |(_, real)| real.len()),
+                changes: changes
+                    .iter()
+                    .take(MAX_CHANGES)
+                    .map(|change| change.subject.clone())
+                    .collect(),
+                numbers: work.numbers.iter().take(MAX_NUMBERS).cloned().collect(),
+                media: work.media.iter().take(3).cloned().collect(),
+                score: found.as_ref().map(|(score, _)| *score),
+                verdict,
+                note,
+            }
+        })
+        .collect()
+}
+
+/// The comparison in plain words.
+fn thinking(candidates: &[Candidate], headline: &str) -> String {
+    let mut lines = Vec::new();
+    for candidate in candidates {
+        let numbers = if candidate.numbers.is_empty() {
+            "no number".to_owned()
+        } else {
+            format!("the number \"{}\"", candidate.numbers[0])
+        };
+        let picture = if candidate.media.is_empty() {
+            "no picture".to_owned()
+        } else {
+            format!("{} picture(s)", candidate.media.len())
+        };
+        let line = match candidate.verdict {
+            "picked" => format!(
+                "Picked {}: {}; {} real changes, {numbers}, {picture}. The headline is \"{headline}\".",
+                candidate.project, candidate.note, candidate.real_changes
+            ),
+            "cut" => format!(
+                "Cut {}: {}; {} real changes, {numbers}, {picture}.",
+                candidate.project, candidate.note, candidate.real_changes
+            ),
+            _ => format!("Left out {}: {}.", candidate.project, candidate.note),
+        };
+        lines.push(line);
+    }
+    lines.join("\n")
 }
 
 /// The day's one story, or why there is none.
@@ -118,7 +223,9 @@ pub fn pick(days: &[Work]) -> Result<Story, String> {
     for number in work.numbers.iter().take(MAX_NUMBERS) {
         facts.push(format!("Measured: {number}"));
     }
+    let compared = candidates(days);
     Ok(Story {
+        thinking: thinking(&compared, &headline),
         project: work.project.clone(),
         title: format!("{}: {headline}", work.project),
         summary: work.summary.clone(),
@@ -215,6 +322,25 @@ mod tests {
         );
         assert!(!story.facts.iter().any(|fact| fact.contains("typo")));
         assert_eq!(story.media.len(), 2);
+        assert!(story.thinking.contains("Picked Vider"));
+        assert!(story.thinking.contains("Cut Relay"));
+    }
+
+    #[test]
+    fn candidates_say_what_changed_and_why_each_was_picked_or_cut() {
+        let chores = work("Portfolio", vec![change("Fix typo", 2)], &[], 0);
+        let strong = work(
+            "Asterick",
+            vec![change("Cut the prompt to 1,155 tokens", 90)],
+            &["1,155 tokens"],
+            1,
+        );
+        let found = candidates(&[chores, strong]);
+        assert_eq!(found[0].verdict, "nothing");
+        assert_eq!(found[0].note, "only chores");
+        assert_eq!(found[1].verdict, "picked");
+        assert_eq!(found[1].changes, ["Cut the prompt to 1,155 tokens"]);
+        assert_eq!(found[1].numbers, ["1,155 tokens"]);
     }
 
     #[test]

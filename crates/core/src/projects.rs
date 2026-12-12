@@ -121,13 +121,13 @@ async fn git_log(path: &str, since: DateTime<Utc>) -> Result<String, ProjectErro
 
 /// A commit as git printed it, before scrubbing.
 #[derive(Debug, PartialEq, Eq)]
-struct Raw {
-    hash: String,
-    committed_at: DateTime<Utc>,
-    subject: String,
-    areas: Vec<String>,
-    added: i64,
-    removed: i64,
+pub(crate) struct Raw {
+    pub hash: String,
+    pub committed_at: DateTime<Utc>,
+    pub subject: String,
+    pub areas: Vec<String>,
+    pub added: i64,
+    pub removed: i64,
 }
 
 fn parse(log: &str) -> Vec<Raw> {
@@ -166,7 +166,7 @@ fn parse_record(record: &str) -> Option<Raw> {
 }
 
 /// The first two folders of a file's path; `root` for a file at the top.
-fn area(file: &str) -> String {
+pub(crate) fn area(file: &str) -> String {
     let folders: Vec<&str> = file.split('/').collect();
     let folders = &folders[..folders.len().saturating_sub(1)];
     if folders.is_empty() {
@@ -178,7 +178,7 @@ fn area(file: &str) -> String {
 
 /// Scrubs what is kept and drops commits whose subject holds a never-mention term. Returns how
 /// many were dropped.
-fn prepare(raw: Vec<Raw>, never: &NeverMention) -> (Vec<Commit>, usize) {
+pub(crate) fn prepare(raw: Vec<Raw>, never: &NeverMention) -> (Vec<Commit>, usize) {
     let mut dropped = 0;
     let commits = raw
         .into_iter()

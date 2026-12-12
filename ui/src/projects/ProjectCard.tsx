@@ -28,7 +28,7 @@ export function ProjectCard({ project }: { project: Project }) {
   });
   const remove = useMutation({ mutationFn: () => api.deleteProject(project.id), onSuccess: refresh });
   const [confirming, setConfirming] = useState(false);
-  const hasRepo = project.repo_path !== null;
+  const hasRepo = project.repo_path !== null || project.github_repo !== null;
 
   return (
     <section className="project">
@@ -42,6 +42,7 @@ export function ProjectCard({ project }: { project: Project }) {
             project.name
           )}
           <Chip tone={project.status === "active" ? "accent-soft" : "muted"}>{project.status}</Chip>
+          {project.is_private && <Chip tone="outline" title="Private repos are never posted about unless you switch May post on">private</Chip>}
         </h2>
         {confirming ? (
           <Button size="sm" variant="danger" loading={remove.isPending} onClick={() => remove.mutate()} onBlur={() => setConfirming(false)} autoFocus>
@@ -52,7 +53,12 @@ export function ProjectCard({ project }: { project: Project }) {
         )}
       </header>
       {project.summary && <p className="project-summary">{project.summary}</p>}
-      {hasRepo && <p className="mono muted">{project.repo_path}</p>}
+      {hasRepo && (
+        <p className="mono muted">
+          {project.github_repo ? `GitHub ${project.github_repo}${project.language ? ` · ${project.language}` : ""}` : project.repo_path}
+          {project.github_repo && project.repo_path ? " · local clone" : ""}
+        </p>
+      )}
 
       <div className="project-switches">
         {hasRepo && (

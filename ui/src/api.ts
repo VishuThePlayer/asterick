@@ -741,6 +741,12 @@ export type Project = {
   last_commit_at: string | null;
   /** Commits left out because their subject held a never-mention term. */
   dropped: number;
+  /** `owner/name` when the project came from GitHub. */
+  github_repo: string | null;
+  is_private: boolean;
+  pushed_at: string | null;
+  language: string | null;
+  synced_at: string | null;
 };
 
 export type NewProject = { name: string; summary: string; link?: string; repo_path?: string };
@@ -749,20 +755,65 @@ export type Commit = { hash: string; committed_at: string; subject: string; area
 
 export type NeverTerm = { id: number; term: string; note: string };
 
-export type EpisodeState = "waiting" | "drafted" | "posted" | "stuck";
-
-export type Episode = { seq: number; title: string; facts: string[]; angle: string; media_hint: string; state: EpisodeState; drafts: number };
-
-/** The build-in-public series: episodes drafted a few a day, in order, into the Queue. */
-export type Backlog = {
-  on: boolean;
-  per_day: number | null;
-  gap_minutes: number | null;
-  started_today: number;
-  /** The episode the next slot drafts; null once the series has caught up. */
-  next: number | null;
-  episodes: Episode[];
+/** A story made from a project's work, with everything Claude thought about it. */
+export type BipDraft = {
+  id: number;
+  text: string;
+  status: "proposed" | "approved" | "rejected" | "posted";
+  /** What the autopilot did with it: scheduled, sent, posted, failed. */
+  autopilot: string | null;
+  score: number | null;
+  created_at: string;
+  posted_at: string | null;
+  closed_reason: string | null;
+  reviewer_note: string | null;
+  media_kind: string | null;
+  media_query: string | null;
+  post_id: string | null;
+  views: number | null;
+  /** The writer: why this story, the angle, what it cut. */
+  reasoning: string;
+  /** The strict editor: why this one won. */
+  editor_reasoning: string;
+  /** The edits the editor asked for. */
+  editor_critique: string;
 };
+
+export type BipVerdict = { outcome: "picked" | "rejected"; reasoning: string; detail: string; created_at: string };
+
+export type BipStory = {
+  story_id: number | null;
+  kind: string;
+  key: string;
+  project: string | null;
+  title: string;
+  created_at: string;
+  skipped: string | null;
+  /** Why this story was picked and what it left out. */
+  thinking: string;
+  facts: string[];
+  media: MediaFile[];
+  engine_note: string | null;
+  verdicts: BipVerdict[];
+  drafts: BipDraft[];
+};
+
+export type BipCandidate = {
+  project: string;
+  real_changes: number;
+  changes: string[];
+  numbers: string[];
+  media: MediaFile[];
+  score: number | null;
+  verdict: "picked" | "cut" | "nothing";
+  note: string;
+};
+
+export type BipProject = Project & { posts: number; views: number; last_posted_at: string | null };
+
+export type BuildInPublicData = { projects: BipProject[]; candidates: BipCandidate[]; stories: BipStory[] };
+
+export type GithubSynced = { repos: number; added: number; commits: number };
 
 /** Fired when the server says this browser is not signed in (a phone without a valid pairing). */
 export const LOCKED_EVENT = "asterick:locked";
@@ -967,8 +1018,8 @@ export const api = {
   neverMention: () => request<NeverTerm[]>("/api/never-mention"),
   addNeverTerm: (term: string, note = "") => post<null>("/api/never-mention", { term, note }),
   deleteNeverTerm: (id: number) => request<null>(`/api/never-mention/${id}`, { method: "DELETE" }),
-  backlog: () => request<Backlog>("/api/backlog"),
-  markEpisodePosted: (seq: number) => post<null>(`/api/backlog/${seq}/posted`),
+  buildInPublic: () => request<BuildInPublicData>("/api/build-in-public"),
+  syncGithub: () => post<GithubSynced>("/api/github/sync"),
 };
 
 /** Sends a message and yields the agent's events as they stream in. */

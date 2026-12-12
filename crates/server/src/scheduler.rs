@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use asterick_core::bridge::{BridgeClient, BridgeError};
 use asterick_core::engine::authors::{self, Idle, Schedule, Step};
-use asterick_core::engine::backlog::{self, Plan};
 use asterick_core::engine::news::FetchError;
 use asterick_core::engine::news::{self, Source, SourceKind};
 use asterick_core::engine::search;
+use asterick_core::github;
 use asterick_core::model::Lane;
 use asterick_core::projects;
 use asterick_core::store::{DRAFT_SHELF_LIFE, OwnHandle, Store, StoreError};
@@ -130,64 +130,6 @@ pub async fn engine_loop(store: Store, every: Duration) {
                 tracing::debug!(task = task.id, deduped, "engine queued a story");
             }
             Err(error) => tracing::warn!(%error, "queueing the engine failed"),
-        }
-    }
-}
-
-/// Drafts the next build-in-public episode whenever the day's plan says one is due. It does not
-/// wait for the news engine's pause: the series goes ahead of news.
-pub async fn backlog_loop(store: Store, plan: Plan, file: PathBuf) {
-    let mut ticker = tokio::time::interval(TICK);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    loop {
-        ticker.tick().await;
-        let now = Utc::now();
-        // A day's ship log takes a slot of the series: fresh commits come before the fixed list.
-        let started = match store.series_runs_since(plan.day_start(now)).await {
-            Ok(started) => started,
-            Err(error) => {
-                tracing::warn!(%error, "reading the backlog schedule failed");
-                continue;
-            }
-        };
-        if !plan.due(now, &started) {
-            continue;
-        }
-        let episodes = match backlog::load(&file) {
-            Ok(episodes) => episodes,
-            Err(error) => {
-                tracing::warn!(%error, "build-in-public backlog unreadable");
-                continue;
-            }
-        };
-        let next = match store.backlog_progress().await {
-            Ok(progress) => backlog::next(&episodes, &progress).cloned(),
-            Err(error) => {
-                tracing::warn!(%error, "reading the backlog progress failed");
-                continue;
-            }
-        };
-        let Some(episode) = next else {
-            tracing::debug!("build-in-public backlog is caught up");
-            continue;
-        };
-        let id = match store
-            .start_episode(episode.seq, episode.title, episode.facts)
-            .await
-        {
-            Ok(id) => id,
-            Err(error) => {
-                tracing::warn!(%error, "starting an episode failed");
-                continue;
-            }
-        };
-        match store.enqueue(handlers::episode_task(id)).await {
-            Ok((task, _)) => {
-                tracing::info!(episode = episode.seq, task = task.id, "queued an episode");
-            }
-            Err(error) => {
-                tracing::warn!(episode = episode.seq, %error, "queueing an episode failed");
-            }
         }
     }
 }
@@ -329,6 +271,33 @@ pub async fn reply_loop(bridge: BridgeClient, store: Store, own: OwnHandle, sche
             }
             Ok(Step::Idle(_)) => {}
             Err(error) => tracing::warn!(%error, "the reply loop failed"),
+        }
+    }
+}
+
+/// Syncs the projects with GitHub on an interval: the repo list, then the commits of the active
+/// repos that have no local clone. A failure is warned about once until a sync works again.
+pub async fn github_loop(store: Store, every: Duration, clone_root: PathBuf) {
+    let mut ticker = tokio::time::interval(every);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut failing = false;
+    loop {
+        ticker.tick().await;
+        match github::sync(&store, &github::GhCli, Some(&clone_root)).await {
+            Ok(done) => {
+                failing = false;
+                tracing::debug!(
+                    repos = done.repos,
+                    added = done.added,
+                    commits = done.commits,
+                    "synced with GitHub"
+                );
+            }
+            Err(error) if !failing => {
+                failing = true;
+                tracing::warn!(%error, "syncing with GitHub failed");
+            }
+            Err(_) => {}
         }
     }
 }

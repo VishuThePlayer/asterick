@@ -20,6 +20,7 @@ export function XLayout() {
 
   const tabs: TabItem[] = [
     { to: "/x", label: "Suggestions", end: true, count: waiting || undefined },
+    { to: "/x/build-in-public", label: "Build in public" },
     { to: "/x/automation", label: "Automation" },
     { to: "/x/posts", label: "Your posts" },
     { to: "/x/setup", label: "Setup" },

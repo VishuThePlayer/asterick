@@ -5,6 +5,7 @@ mod analytics;
 mod attempts;
 mod authors;
 mod autopilot;
+mod bip;
 mod corpus;
 mod drafts;
 mod engine;
@@ -51,6 +52,7 @@ pub use authors::{
 pub use autopilot::{
     ChannelState, DraftAuto, LogRow, LowReach, NewEntryOwned, PostCandidate, Settled,
 };
+pub use bip::{BipDraft, BipStory, ProjectPosts, StoryVerdict};
 pub use corpus::{Collected, SampleLine, SourceView, VoiceCheck, VoicePanel};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
@@ -65,7 +67,7 @@ pub(crate) use outcomes::seed_replies;
 pub use outcomes::{Exemplar, Exemplars, GroupMedian, PostOutcome, Refreshed};
 pub use own::OwnHandle;
 pub use projects::{
-    Commit, EPISODE_URL_PREFIX, EpisodeProgress, MAX_NOTE_CHARS, NeverTerm, NewProject, Project,
+    Commit, EPISODE_URL_PREFIX, GithubRepo, MAX_NOTE_CHARS, NeverTerm, NewProject, Project,
     ProjectPatch,
 };
 pub use providers::{KeyTotals, ModelTotals, NewCall, Outcome, TaskTotals, Window};

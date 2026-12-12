@@ -30,7 +30,6 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::abilities::Abilities;
-use crate::config::Series;
 
 use crate::error::ApiError;
 use crate::learning_sync::LearningSync;
@@ -42,8 +41,6 @@ pub struct AppState {
     pub agent: Arc<Agent>,
     pub abilities: Arc<Abilities>,
     pub skills: Arc<SkillLibrary>,
-    /// The build-in-public series, when switched on.
-    pub series: Option<Series>,
     pub runner: Arc<Runner>,
     pub handle: OwnHandle,
     pub bridge: BridgeClient,
@@ -66,6 +63,8 @@ pub struct AppState {
     pub voice_dir: Arc<std::path::PathBuf>,
     /// How the search watch is set up.
     pub x_search: Arc<crate::searches::Info>,
+    /// Where local clones live, so a GitHub sync finds them.
+    pub clone_root: Arc<std::path::PathBuf>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -100,6 +99,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::voice::routes())
         .merge(crate::knowledge::routes())
         .merge(crate::shiplog::routes())
+        .merge(crate::bip::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),

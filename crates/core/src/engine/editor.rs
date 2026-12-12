@@ -11,15 +11,20 @@ use crate::model::{Message, ModelClient};
 
 const EDITOR: &str = include_str!("../../prompts/editor.md");
 const RULES: &str = include_str!("../../prompts/editor_rules.md");
-const EDITOR_TOKENS: u32 = 700;
+const EDITOR_TOKENS: u32 = 900;
 
 /// What the editor decided.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
     /// Candidate `index`, with the edits to make to it.
-    Pick { index: usize, critique: String },
-    /// None is good enough, and why.
-    Reject(String),
+    Pick {
+        index: usize,
+        critique: String,
+        /// Why it won, in plain words.
+        reasoning: String,
+    },
+    /// None is good enough: the reason for each, and the editor's plain-words summary.
+    Reject { why: String, reasoning: String },
 }
 
 #[derive(Deserialize)]
@@ -28,20 +33,27 @@ struct Reply {
     #[serde(default)]
     critique: String,
     #[serde(default)]
+    reasoning: String,
+    #[serde(default)]
     reasons: Vec<String>,
 }
 
 fn decision(reply: &Reply, candidates: usize) -> Decision {
+    let reasoning = reply.reasoning.trim().to_owned();
     match reply.choice.filter(|index| *index < candidates) {
         Some(index) => Decision::Pick {
             index,
             critique: reply.critique.trim().to_owned(),
+            reasoning,
         },
-        None => Decision::Reject(if reply.reasons.is_empty() {
-            "the editor found none good enough".to_owned()
-        } else {
-            reply.reasons.join("; ")
-        }),
+        None => Decision::Reject {
+            why: if reply.reasons.is_empty() {
+                "the editor found none good enough".to_owned()
+            } else {
+                reply.reasons.join("; ")
+            },
+            reasoning,
+        },
     }
 }
 
@@ -82,12 +94,15 @@ mod tests {
     fn the_editor_picks_one_with_edits_or_rejects_all_with_reasons() {
         assert_eq!(
             decision(
-                &reply(r#"{"choice": 1, "critique": "name Asterick first"}"#),
+                &reply(
+                    r#"{"choice": 1, "critique": "name Asterick first", "reasoning": "It has the number."}"#
+                ),
                 3
             ),
             Decision::Pick {
                 index: 1,
-                critique: "name Asterick first".to_owned()
+                critique: "name Asterick first".to_owned(),
+                reasoning: "It has the number.".to_owned()
             }
         );
         assert_eq!(
@@ -95,12 +110,15 @@ mod tests {
                 &reply(r#"{"choice": null, "reasons": ["bare number", "hype"]}"#),
                 2
             ),
-            Decision::Reject("bare number; hype".to_owned())
+            Decision::Reject {
+                why: "bare number; hype".to_owned(),
+                reasoning: String::new()
+            }
         );
         // A choice that is not a candidate is a rejection.
         assert!(matches!(
             decision(&reply(r#"{"choice": 7}"#), 2),
-            Decision::Reject(_)
+            Decision::Reject { .. }
         ));
     }
 }

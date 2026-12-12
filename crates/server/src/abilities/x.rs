@@ -19,7 +19,7 @@ use asterick_core::xlab::{self, X_MANAGER_PROMPT};
 use async_trait::async_trait;
 use tokio::sync::Notify;
 
-use crate::config::{Config, Series};
+use crate::config::Config;
 use crate::scheduler;
 
 pub struct XAbility {
@@ -28,8 +28,6 @@ pub struct XAbility {
     draft_every: Option<Duration>,
     sources: Vec<Source>,
     schedule: Schedule,
-    /// The build-in-public series: when to draft and where the episodes are, when switched on.
-    series: Option<Series>,
     /// Wakes the checker that looks for posts the user sent to X.
     checker: Arc<Notify>,
     /// What the autopilot may do, and how fast.
@@ -46,7 +44,6 @@ impl XAbility {
             draft_every: config.engine.draft_every(),
             sources: config.engine.sources(),
             schedule,
-            series: config.build_in_public.series()?,
             checker: Arc::new(Notify::new()),
             autopilot: config.autopilot.clone(),
         })
@@ -177,16 +174,6 @@ impl Ability for XAbility {
             loops.push(BackgroundLoop {
                 name: "drafting",
                 run: Box::pin(scheduler::engine_loop(store.clone(), every)),
-            });
-        }
-        if let Some(series) = &self.series {
-            loops.push(BackgroundLoop {
-                name: "build in public",
-                run: Box::pin(scheduler::backlog_loop(
-                    store.clone(),
-                    series.plan,
-                    series.file.clone(),
-                )),
             });
         }
         loops

@@ -1,0 +1,16 @@
+.bip-section { display: grid; gap: var(--s-3); padding-top: var(--s-4); border-top: 1px solid var(--line); }
+.bip-projects { list-style: none; margin: 0; padding: 0; display: grid; }
+.bip-project { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); padding: var(--s-2) 0; border-top: 1px solid var(--line); }
+.bip-project[data-inactive] { color: var(--text-3); }
+.bip-project-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); min-width: 0; }
+.bip-project-name { font: var(--t-ui); font-weight: 600; }
+.bip-switch { display: inline-flex; align-items: center; gap: var(--s-2); font: var(--t-ui); white-space: nowrap; }
+.bip-candidate, .bip-story, .bip-posted { display: grid; gap: var(--s-2); padding: var(--s-3) 0; border-top: 1px solid var(--line); }
+.bip-draft { display: grid; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-sm); }
+.bip-text { margin: 0; white-space: pre-wrap; }
+.bip-list { margin: 0; padding-left: var(--s-5); display: grid; gap: 2px; font: var(--t-ui); }
+.bip-shot { max-width: 20rem; max-height: 12rem; border-radius: var(--r-sm); border: 1px solid var(--line); }
+.bip-thinking { font: var(--t-ui); }
+.bip-thinking summary { cursor: pointer; color: var(--text-2); }
+.bip-prose { margin: var(--s-2) 0 0; white-space: pre-line; }
+.bip-label { margin: var(--s-2) 0 0; font: var(--t-meta); color: var(--text-3); text-transform: uppercase; }

@@ -291,6 +291,12 @@ dir = "skills"
 [projects]
 # Minutes between reads of each opted-in repo's commit subjects; 0 reads only on Refresh.
 read_every_minutes = 30
+# Projects come from GitHub: every few hours Asterick lists your repos with the gh CLI, makes each
+# a project (active when pushed in the last 30 days; private ones are never posted about unless you
+# switch "may post" on) and reads recent commits through gh, no cloning. A repo found under
+# clone_root is read with git instead. 0 switches the sync off.
+github_every_hours = 3
+clone_root = 'C:\coding'
 
 # Repos added as projects at start-up when they are not one yet, readable and postable (the user's
 # choice, 2026-12-12). Asterick and Portfolio came in with migration 0017; Comma lives inside Asterick.
@@ -326,18 +332,6 @@ remix = true
 remix_every_hours = 6
 # Read his home timeline for the format library, every 10 minutes, behind every other reader.
 home_feed = true
-
-[build_in_public]
-# The series about building Asterick: episodes drafted in order into the Queue, which you
-# approve and post. Each episode's facts are the only material its drafts may use.
-backlog = "content/build-in-public/backlog.json"
-# Drafts started a day (0 switches the series off), never closer than min_gap_hours, inside the
-# window. The gap is stretched to spread the day's drafts over the window: 10:00, 14:00, 18:00.
-per_day = 3
-min_gap_hours = 3
-window_start = "10:00"
-window_end = "22:00"
-utc_offset_minutes = 330
 
 # Autopilot, decided by the user on 2026-12-12: it starts on, without waiting for a track record,
 # and learns from its mistakes. Each channel has its own switch in X Manager (the "Autopilot" tab)
