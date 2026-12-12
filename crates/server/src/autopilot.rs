@@ -207,10 +207,21 @@ async fn switch(
     Path(channel): Path<String>,
     Json(body): Json<Switch>,
 ) -> Result<StatusCode, ApiError> {
+    let channel = channel_of(&channel)?;
+    let settings = autopilot::published_settings();
+    let configured = match channel {
+        Channel::Posts => settings.posts.enabled,
+        Channel::Replies => settings.replies.enabled,
+    };
+    if body.on && !configured {
+        return Err(ApiError::Conflict(
+            "this channel is disabled in asterick.toml".to_owned(),
+        ));
+    }
     state
         .agent
         .store
-        .set_autopilot_off(channel_of(&channel)?, !body.on)
+        .set_autopilot_off(channel, !body.on)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

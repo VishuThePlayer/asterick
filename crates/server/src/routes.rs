@@ -186,6 +186,12 @@ async fn approve_draft(
     Path(id): Path<DraftId>,
     Json(body): Json<Approval>,
 ) -> Result<(), ApiError> {
+    if body.text.trim().is_empty() {
+        return Err(
+            asterick_core::store::StoreError::Invalid("the post text is empty".to_owned()).into(),
+        );
+    }
+    publish::check_length(&body.text)?;
     Ok(state.agent.store.approve_draft(id, body.text).await?)
 }
 

@@ -627,7 +627,8 @@ function errorMessage(body: string): string | undefined {
     const parsed = JSON.parse(body) as { error?: string; message?: string };
     return parsed.error ?? parsed.message;
   } catch {
-    return undefined;
+    // axum's own rejections (400, 415, 422) are plain text.
+    return body.trim().slice(0, 200) || undefined;
   }
 }
 

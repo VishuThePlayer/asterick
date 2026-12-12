@@ -539,6 +539,10 @@ export function createApp(services: Services) {
       ? body.jobIds.filter((id): id is string => typeof id === "string")
       : [];
     if (!jobIds.length) return context.json(bad("jobIds required."), 400);
+    const unknown = await services.unknownJobIds(jobIds);
+    if (unknown.length) {
+      return context.json(bad(`unknown job id: ${unknown.join(", ")}`), 400);
+    }
     const mode =
       body.mode === "ASSISTED" ||
       body.mode === "SUPERVISED" ||

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use asterick_core::autopilot::{self, Press, gate, posts};
-use asterick_core::engine::reply::status_id as x_status_id;
+use asterick_core::engine::reply::{ReplyError, status_id as x_status_id};
 use asterick_core::store::{
     Analytics, Draft, DraftAuto, DraftId, LogRow, PostSummary, StoredStep, XAuthor, XPost,
 };
@@ -438,6 +438,8 @@ async fn press(
     body: PressBody,
     press: Press,
 ) -> Result<Response, ApiError> {
+    // A draft that is not there is the user's mistake, not a failure of the task.
+    state.agent.store.draft(id).await?;
     answer_when_done(state, handlers::press_task(id, body.text.as_deref(), press)).await
 }
 
@@ -460,7 +462,8 @@ async fn post_now(
 ) -> Result<Response, ApiError> {
     if autopilot::published_settings().posts.press != Press::Post {
         return Err(asterick_core::store::StoreError::Invalid(
-            "Post now is off: [autopilot.posts] press is \"schedule\"".to_owned(),
+            "Post now is switched off. Use Schedule, or set press = \"post\" in asterick.toml."
+                .to_owned(),
         )
         .into());
     }
@@ -495,6 +498,15 @@ async fn send_now(
     Path(id): Path<String>,
     Json(body): Json<SendBody>,
 ) -> Result<Response, ApiError> {
+    if state
+        .agent
+        .store
+        .candidate_post(id.clone())
+        .await?
+        .is_none()
+    {
+        return Err(ReplyError::PostMissing.into());
+    }
     answer_when_done(
         &state,
         handlers::send_task(&id, &body.text, body.suggestion_id),
