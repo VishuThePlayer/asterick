@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { featureValues, findBearer, findOperation, parseSearchResponse, scriptUrls, searchUrl, searchVariables } from './x-search';
+import { chunkRefs, featureValues, findBearer, findOperation, parseSearchResponse, scriptUrls, searchUrl, searchVariables } from './x-search';
 
 const BEARER = `AAAAAAAAAAAAAAAAAAAAA${'x'.repeat(24)}%2B${'y'.repeat(30)}`;
 const BUNDLE = `a.exports={queryId:"abc-123_X",operationName:"SearchTimeline",operationType:"query",metadata:{featureSwitches:["rweb_video_screen_enabled","longform_notetweets_consumption_enabled"],fieldToggles:["withArticleRichContentState"]}};` +
@@ -34,10 +34,26 @@ describe('discovery from the site scripts', () => {
   });
 
   it('reads the operation id and its feature switches, and the bearer, from a bundle', () => {
-    expect(findOperation(BUNDLE, 'SearchTimeline')).toEqual({ queryId: 'abc-123_X', features: ['rweb_video_screen_enabled', 'longform_notetweets_consumption_enabled'] });
+    expect(findOperation(BUNDLE, 'SearchTimeline')).toEqual({ queryId: 'abc-123_X', name: 'SearchTimeline', features: ['rweb_video_screen_enabled', 'longform_notetweets_consumption_enabled'], provided: [] });
     expect(findOperation(BUNDLE, 'Missing')).toBeNull();
     expect(findBearer(BUNDLE)).toBe(BEARER);
     expect(findBearer('nothing here')).toBeNull();
+  });
+
+  it('finds the entry the inline loader names, and the Relay form of the operation', () => {
+    const html = '<script>var entryHref="https://abs.twimg.com/x-web/x-web/entry-client-AbC.js";</script><link rel="modulepreload" href="https://abs.twimg.com/x-web/x-web/assets/p.js"/><link href="https://abs.twimg.com/x/a.png"/>';
+    expect(scriptUrls(html)).toEqual(['https://abs.twimg.com/x-web/x-web/entry-client-AbC.js', 'https://abs.twimg.com/x-web/x-web/assets/p.js']);
+    const relay = 'x={params:{id:`9gE3m_c-wU`,metadata:{},name:`SearchByRawQuery`,operationKind:`query`,text:null,providedVariables:{__relay_internal__pv__aisloggedinrelayprovider:m,__relay_internal__pv__otherrelayprovider:h}}}})();';
+    expect(findOperation(relay, 'SearchByRawQuery')).toEqual({ queryId: '9gE3m_c-wU', name: 'SearchByRawQuery', features: [], provided: ['__relay_internal__pv__aisloggedinrelayprovider', '__relay_internal__pv__otherrelayprovider'] });
+    const url = new URL(searchUrl(findOperation(relay, 'SearchByRawQuery')!, 'q', 'latest', 20, null));
+    expect(url.pathname).toBe('/i/api/graphql/9gE3m_c-wU/SearchByRawQuery');
+    expect(JSON.parse(url.searchParams.get('variables')!)).toMatchObject({ rawQuery: 'q', __relay_internal__pv__aisloggedinrelayprovider: true, __relay_internal__pv__otherrelayprovider: false });
+  });
+
+  it('follows imports, dynamic imports and the preload list, from the importing file', () => {
+    const js = 'import{a as b}from"./One.js";const m=["assets/Two.js","assets/Three-x.js"];x=()=>import(`./Four.js`);';
+    expect(chunkRefs(js, 'https://abs.twimg.com/x-web/x-web/entry-client-A.js').sort()).toEqual(['Four', 'One', 'Three-x', 'Two'].map(n => `https://abs.twimg.com/x-web/x-web/assets/${n}.js`));
+    expect(chunkRefs('from"./Z.js"', 'https://abs.twimg.com/x-web/x-web/assets/One.js')).toEqual(['https://abs.twimg.com/x-web/x-web/assets/Z.js']);
   });
 });
 
@@ -46,7 +62,7 @@ describe('the request', () => {
     expect(searchVariables('rust lang:en min_faves:20', 'latest', 20, null)).toEqual({ rawQuery: 'rust lang:en min_faves:20', count: 20, querySource: 'typed_query', product: 'Latest' });
     expect(searchVariables('q', 'top', 20, 'CUR')).toMatchObject({ product: 'Top', cursor: 'CUR' });
     expect(featureValues(['a', 'b'])).toEqual({ a: true, b: true });
-    const url = new URL(searchUrl({ queryId: 'abc', features: ['a'] }, 'a b', 'latest', 20, null));
+    const url = new URL(searchUrl({ queryId: 'abc', name: 'SearchTimeline', features: ['a'], provided: [] }, 'a b', 'latest', 20, null));
     expect(url.pathname).toBe('/i/api/graphql/abc/SearchTimeline');
     expect(JSON.parse(url.searchParams.get('variables')!).rawQuery).toBe('a b');
     expect(JSON.parse(url.searchParams.get('features')!)).toEqual({ a: true });
@@ -74,5 +90,27 @@ describe('the response', () => {
   it('answers with no posts for an error body', () => {
     expect(parseSearchResponse({ errors: [{ code: 88 }] })).toEqual({ posts: [], cursor: null });
     expect(parseSearchResponse(null)).toEqual({ posts: [], cursor: null });
+  });
+});
+
+describe('the grouped response X sends now', () => {
+  const grouped = (id: string, extra: object = {}) => ({
+    __typename: 'Tweet', rest_id: id, counts: { favorite_count: 40, reply_count: 3, retweet_count: 5, bookmark_count: 2, quote_count: 1 },
+    details: { created_at_ms: Date.UTC(2026, 11, 12, 9, 0, 0), full_text: 'Qwen &amp; llama locally' }, legacy: { lang: 'en' }, views: { count: '9000' },
+    core: { user_results: { result: { core: { name: 'Eve', screen_name: 'eve' }, relationship_counts: { followers: 31_000 }, verification: { is_blue_verified: true }, avatar: { image_url: 'https://pbs.twimg.com/a.jpg' } } } },
+    media_entities2: [{ type: 'photo', media_url_https: 'https://pbs.twimg.com/m.jpg' }], url_entities: [{ expanded_url: 'https://example.com/x' }], ...extra,
+  });
+  const body = { data: { search_by_raw_query: { search_timeline: { timeline: { instructions: [{ entries: [
+    { entry_id: 'tweet-1', content: { content: { tweet_results: { result: grouped('3000000000000000001', { reply_to_results: { rest_id: '9' }, reply_to_user_results: { result: { core: { screen_name: 'zed' } } } }) } } } },
+    { entry_id: 'cursor-bottom-1', content: { value: 'CUR2' } },
+  ] }] } } } } };
+
+  it('reads followers, counts, text, time, media and reply target from the groups', () => {
+    const page = parseSearchResponse(body);
+    expect(page.cursor).toBe('CUR2');
+    expect(page.posts[0]).toMatchObject({
+      handle: 'eve', author_followers: 31_000, likes: 40, replies: 3, text: 'Qwen & llama locally', created_at: '2026-12-12T09:00:00.000Z',
+      media_type: 'image', has_link: true, is_reply: true, replied_to_handle: 'zed', replied_to_id: '9', verified: true, views: 9000,
+    });
   });
 });
