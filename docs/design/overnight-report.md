@@ -146,3 +146,9 @@ None. No library site needed a sign-up, and no payments were made.
 - The live server still runs the old binary and the old UI, by design, until you switch over.
 - Old leftover worktree folders in C:\coding (asterick-comma, -extract, -fixes, -gemweb, -search, -xpages) are not deleted, because they may hold node_modules links into main. Delete them by hand if you like.
 - Relay's single-key change is on Relay's master (b2d9b02). The running Relay picks it up on its next restart.
+
+## Writing quality (13 Dec, after the night)
+- Test (Sonnet, overnight-tests-writing.md): replies averaged 3.0 of 5, usable as drafts, not as Auto. 30% of the options shown had failed the judge; corpus lines were copied word for word; catchphrases appeared in 10 of 30 options; JSON parse failed in 3 of 8 calls; the plan chose "account intro" for an account with 142 posts.
+- Fixed (Sonnet, merged from xpr/writing): judge-failed and noise options are dropped; options that repeat a corpus line (exact, or 8 words in a row) are rejected; one catchphrase per set; 2–3 options that differ in kind and length; tolerant JSON parsing; an account counts as introduced from 10 original posts.
+- Decision: accepted both thresholds (10 posts, noise drops an option). They match the owner's rule that the account intro is for the first time only.
+- Recommendation stands: replies on Draft, not Auto, until a retest scores higher.
