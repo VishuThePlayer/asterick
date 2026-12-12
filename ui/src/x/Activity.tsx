@@ -58,10 +58,10 @@ function skipReason(detail: string): string {
 }
 
 /** What each switch lets the autopilot do, from asterick.toml; shown on hover. */
-function settingsLine(channel: AutopilotChannel, { settings }: Autopilot): string {
+function settingsLine(channel: AutopilotChannel, { settings, posts_gate }: Autopilot): string {
   if (channel.channel === "posts") {
     const posts = settings.posts;
-    return `Schedules through X at least ${posts.lead_minutes} min ahead, ${posts.window_start}-${posts.window_end} IST, at most ${posts.per_day} a day and ${posts.min_gap_hours} h apart, for drafts scoring ${posts.min_score} or more.`;
+    return `Schedules through X at least ${posts.lead_minutes} min ahead, ${posts.window_start}-${posts.window_end} IST, ${posts.min_gap_hours} h apart. ${posts_gate.detail}`;
   }
   const replies = settings.replies;
   return `Replies to fresh posts under ${replies.max_age_minutes} min old, at most ${replies.per_hour} an hour and ${replies.min_gap_minutes} min apart, ${replies.window_start}-${replies.window_end} IST.`;

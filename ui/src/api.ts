@@ -63,6 +63,19 @@ export type Draft = {
   media_query?: string | null;
   story_title?: string | null;
   story_url?: string | null;
+  /** How the draft stood against known posts when the reviewer compared them; null until it has. */
+  reviewer?: Standing | null;
+};
+
+/** The reviewer's comparison of one draft with posts whose outcome is known. */
+export type Standing = {
+  /** The share of the known posts it beat, 0 to 1. */
+  score: number;
+  beat: number;
+  of: number;
+  /** The same per kind of post, in words: "beat 3 of 3 drafts you turned down". */
+  lines: string[];
+  judged_at: string;
 };
 
 export type Story = {
@@ -297,9 +310,11 @@ export type Autopilot = {
   posts: AutopilotChannel;
   replies: AutopilotChannel;
   settings: {
-    posts: { min_score: number; per_day: number; min_gap_hours: number; window_start: string; window_end: string; lead_minutes: number };
+    posts: { per_day: number; interim_per_day: number; min_gap_hours: number; window_start: string; window_end: string; lead_minutes: number };
     replies: { per_hour: number; min_gap_minutes: number; window_start: string; window_end: string; max_age_minutes: number };
   };
+  /** `interim`: pass/fail checks decide alone. `full`: the measured reviewer chooses the draft. */
+  posts_gate: { mode: "interim" | "full"; detail: string };
   scheduled: AutopilotRow[];
   log: AutopilotRow[];
   x_scheduled_url: string;
@@ -328,7 +343,7 @@ export type Rule = {
   because: { kind: string; draft: string; final: string | null; reason: string | null } | null;
 };
 
-/** One change to the rules, or one refused with its reason. `actor` is user, review, reflect, derive or eval. */
+/** One change to what the writer is taught, or one refused with its reason. `actor` is user, reflect, study, outcomes, derive, curator or reviewer. */
 export type LedgerRow = {
   id: number;
   at: string;
@@ -339,7 +354,67 @@ export type LedgerRow = {
   rule_id: number | null;
   before: string | null;
   after: string | null;
+  /** The change in one plain sentence, written by the server. */
+  summary: string;
 };
+
+/** One post on his account and what it earned. */
+export type Outcome = {
+  post_id: string;
+  writer: "him" | "edited" | "asterick";
+  /** It went out with no click of his. */
+  autopilot: boolean;
+  kind: "original" | "quote" | "reply";
+  topic: string;
+  text: string;
+  posted_at: string | null;
+  views_2h: number | null;
+  views_24h: number | null;
+  /** The highest reading so far. */
+  views: number | null;
+  parent_handle: string | null;
+  parent_text: string | null;
+  parent_views: number | null;
+  /** Its views for every 1,000 views of the post it answered. */
+  reach: number | null;
+  /** Where its views stand among his own posts of the kind, 0 to 100; null before it is a day old. */
+  pct: number | null;
+  reach_pct: number | null;
+  /** The two together: how well it did by his own standards. */
+  standing: number | null;
+};
+export type GroupMedian = { who: "him" | "asterick" | "autopilot"; kind: string; posts: number; median_views: number | null; median_standing: number | null };
+export type Outcomes = { medians: GroupMedian[]; posts: Outcome[] };
+
+/** One measurement of the reviewer on comparisons whose answer it was not shown. */
+export type ReviewerRun = {
+  id: number;
+  at: string;
+  judge: string;
+  pairs: number;
+  correct: number;
+  accuracy: number | null;
+  bar: number;
+  trusted: boolean;
+  /** The score a draft needs to go out. */
+  pass_score: number;
+  detail: {
+    sets?: { name: string; pairs: number; correct: number }[];
+    pass?: { score: number; took_passing: number; took: number; refused_passing: number; refused: number };
+    items?: { id: string; tier: "took" | "refused" | "top" | "low"; score: number }[];
+  };
+};
+export type Reviewer = {
+  /** Whether it may choose which draft goes out. */
+  ready: boolean;
+  /** Why, in plain words. */
+  detail: string;
+  bar: number;
+  min_pairs: number;
+  runs: ReviewerRun[];
+};
+export type VoiceProfile = { id: number; text: string; built_from: number; built_at: string };
+export type LearningOverview = { voice: VoiceProfile | null; medians: GroupMedian[]; sync: SyncStatus; reviewer: Reviewer };
 
 export type ServiceStatus = { model: boolean; bridge: boolean };
 
@@ -353,31 +428,32 @@ export type GateEntry = { id: number; label: string; lane: "background" | "user"
 /** Who holds the model, who waits and when the GPU's pause ends. */
 export type Gate = { running: GateEntry | null; cooling_until: string | null; waiting: GateEntry[] };
 
-type SyncState = "idle" | "stats" | "queued" | "cooling" | "reviewing";
+type SyncState = "idle" | "running";
 type SyncOutcome = "learned" | "no_changes" | "waiting" | "failed";
 
 export type SyncRun = {
   trigger: "auto" | "manual";
   started_at: string;
   finished_at: string;
+  /** `waiting` only in runs from before learner v3. */
   outcome: SyncOutcome;
+  /** Pairs of posts the study step compared. */
   reviewed: number;
-  pending: number;
   rules_added: number;
   rules_promoted: number;
   rules_retired: number;
-  stats_active: number;
+  /** What the run did, in a sentence or two; null for runs from before learner v3. */
+  summary: string | null;
   error: string | null;
 };
 
 export type SyncStatus = {
   auto: boolean;
   every_minutes: number;
-  min_events: number;
+  /** Outcomes and decisions that are new since posts were last compared. */
   pending: number;
   state: SyncState;
-  behind: string | null;
-  run: { trigger: "auto" | "manual"; started_at: string; reviewing: number | null } | null;
+  run: { trigger: "auto" | "manual"; started_at: string; step: string } | null;
   last: SyncRun | null;
   last_learned_at: string | null;
   next_run_at: string | null;
@@ -601,6 +677,11 @@ export const api = {
   /** "I deleted it on X": noted at once as a cancellation, which the learner reads as a strong no. */
   autopilotCancelled: (id: number) => post<null>(`/api/autopilot/log/${id}/cancelled`),
   learningSync: () => request<SyncStatus>("/api/learning/sync"),
+  learningOverview: () => request<LearningOverview>("/api/learning/overview"),
+  outcomes: () => request<Outcomes>("/api/learning/outcomes"),
+  reviewer: () => request<Reviewer>("/api/learning/reviewer"),
+  /** Queues a measurement of the reviewer; the result arrives as a ledger row. */
+  measureReviewer: () => post<null>("/api/learning/reviewer/measure"),
   learnNow: () => post<SyncStatus>("/api/learning/sync"),
   setLearningSchedule: (schedule: { auto: boolean; every_minutes: number }) =>
     request<SyncStatus>("/api/learning/sync/settings", { method: "PUT", body: JSON.stringify(schedule) }),

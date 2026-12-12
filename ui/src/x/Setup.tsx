@@ -3,7 +3,7 @@ import { Pin, PinOff, Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 
-import { api, type Author, type AuthorStatus, type LedgerRow, type ReplyLoop, type Rule, type RuleFile, type RuleStatus } from "../api";
+import { api, type Author, type AuthorStatus, type ReplyLoop, type Rule, type RuleFile, type RuleStatus } from "../api";
 import { LearningSync } from "../components/LearningSync";
 import { ScrollPage } from "../components/ScrollPage";
 import { ago, count, relativeTime } from "../format";
@@ -51,44 +51,6 @@ const GROUPS: { title: string; kind: string | null }[] = [
 ];
 
 const KIND_WORD: Record<string, string> = { reply: "replies", quote: "quotes", original: "posts" };
-
-const ruleText = (rules: Map<number, Rule>, id: number | null) => (id === null ? null : (rules.get(id)?.text ?? null));
-
-/** One ledger line in words: what changed, who changed it, and why when the rule says. */
-function describe(row: LedgerRow, rules: Map<number, Rule>): { title: string; detail?: string } {
-  const text = row.after ?? row.before ?? ruleText(rules, row.rule_id) ?? "a rule that is gone";
-  const ruleOnly = ruleText(rules, row.rule_id) ?? text;
-  if (row.outcome === "refused") return { title: `Tried to ${row.op === "add" ? "add" : "change"} "${text}" and was stopped`, detail: row.reason ?? undefined };
-  if (row.actor === "user") {
-    if (row.op === "add") return { title: `You added "${text}"` };
-    if (row.op === "update") return { title: `You rewrote "${row.before ?? ""}" as "${row.after ?? ""}"` };
-    if (row.op === "delete") return { title: `You deleted "${text}"` };
-    if (row.op === "status") {
-      const verb = row.after === "active" ? (row.before === "candidate" ? "kept" : "turned on") : row.before === "candidate" ? "dismissed" : "turned off";
-      return { title: `You ${verb} "${ruleOnly}"` };
-    }
-  }
-  switch (row.op) {
-    case "add":
-      return { title: `Learned "${text}"`, detail: row.actor === "derive" ? "from your own posts" : "from your decisions on drafts" };
-    case "update":
-      return { title: `Reworded a rule as "${text}"`, detail: "from your decisions on drafts" };
-    case "support":
-      return { title: `Another decision backed "${ruleOnly}"` };
-    case "contradict":
-      return { title: `A decision went against "${ruleOnly}"` };
-    case "archive":
-      return { title: `Dropped "${ruleOnly}"`, detail: "nothing backed it any more" };
-    case "voice profile":
-      return { title: "Measured how you write" };
-    case "voice profile live":
-      return { title: "Drafts now follow the measured voice", detail: "it beat the old prompts on a test" };
-    case "house rule live":
-      return { title: `Now checked on every draft: "${ruleOnly}"` };
-    default:
-      return { title: `${row.op}: ${text}` };
-  }
-}
 
 /** The voice profile as one paragraph: the model's lines become clauses; the counts stay below in small type. */
 function Voice({ text }: { text: string }) {
@@ -147,19 +109,17 @@ function Learned() {
         {ledger.data?.length === 0 && <p className="quiet">Nothing yet. It learns from the drafts you edit, reject or post, and from your own posts.</p>}
         <ul className="rule-list">
           {(ledger.data ?? []).map((row) => {
-            const { title, detail } = describe(row, byId);
             const rule = row.rule_id === null ? undefined : byId.get(row.rule_id);
             const because = row.op === "add" ? rule && becauseText(rule) : null;
             const scope = rule?.scope_kind ? `for ${KIND_WORD[rule.scope_kind] ?? rule.scope_kind}` : null;
             return (
               <li key={row.id} className={row.outcome === "refused" ? "rule refused" : "rule"}>
                 <div className="rule-main">
-                  <span>{title}</span>
+                  <span>{row.summary}</span>
                   {row.op === "voice profile" && row.after && <Voice text={row.after} />}
                   <span className="mono">
                     {relativeTime(row.at)}
                     {scope && ` · ${scope}`}
-                    {detail && ` · ${detail}`}
                     {because && ` · ${because}`}
                   </span>
                 </div>

@@ -4,13 +4,12 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { api, type SyncStatus } from "../api";
 import { ago, timeLeft } from "../format";
-import { useGate } from "../shell/serverEvents";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Field";
 import { StatusDot, type Status } from "../ui/Status";
 import { Switch } from "../ui/Switch";
 import { useToast } from "../ui/Toast";
-import { outcomeText, useLearnNow, useLearningSync, waitingText } from "./learning";
+import { outcomeText, useLearnNow, useLearningSync } from "./learning";
 import "./learning-sync.css";
 
 const INTERVALS = [
@@ -38,34 +37,16 @@ const Mono = ({ children }: { children: ReactNode }) => <span className="mono">{
 
 type Line = { status: Status; text: ReactNode };
 
-function describe(status: SyncStatus, now: number, coolingUntil: string | null): Line {
+function describe(status: SyncStatus, now: number): Line {
   const { run, last } = status;
-  switch (status.state) {
-    case "stats":
-      return { status: "running", text: "Refreshing stats lessons…" };
-    case "queued":
-      return { status: "queued", text: status.behind ? `Queued behind: ${status.behind}` : "Queued" };
-    case "cooling": {
-      const seconds = coolingUntil ? Math.max(Math.ceil((new Date(coolingUntil).getTime() - now) / 1000), 0) : 0;
-      return { status: "queued", text: <>Starts in <Mono>{seconds} s</Mono> · the GPU is cooling</> };
-    }
-    case "reviewing": {
-      const seconds = run ? Math.max(Math.round((now - new Date(run.started_at).getTime()) / 1000), 0) : 0;
-      return { status: "running", text: <>Reviewing {run?.reviewing ?? "new"} decisions… <Mono>{clock(seconds)}</Mono></> };
-    }
-    case "idle":
-      break;
+  if (run) {
+    const seconds = Math.max(Math.round((now - new Date(run.started_at).getTime()) / 1000), 0);
+    return { status: "running", text: <>{run.step}… <Mono>{clock(seconds)}</Mono></> };
   }
-
   const next = status.auto && status.next_run_at ? <>next in <Mono>{timeLeft(status.next_run_at, now)}</Mono></> : "automatic learning is off";
   if (!last) return { status: "queued", text: <>Not run yet · {next}</> };
-  if (last.outcome === "failed") return { status: "failed", text: <>{outcomeText(last, status)} · <Mono>{ago(last.finished_at, now)}</Mono></> };
-  if (last.outcome === "waiting" && status.pending < status.min_events && status.pending > 0) {
-    return { status: "queued", text: <>{waitingText(status)} · stats lessons refreshed <Mono>{ago(last.finished_at, now)}</Mono></> };
-  }
-  const dot: Status = last.outcome === "learned" ? "done" : last.outcome === "no_changes" ? "stopped" : "queued";
-  const finished = last.outcome === "waiting" ? null : <> · <Mono>{ago(last.finished_at, now)}</Mono></>;
-  return { status: dot, text: <>{outcomeText(last, status)}{finished} · {next}</> };
+  const dot: Status = last.outcome === "failed" ? "failed" : last.outcome === "learned" ? "done" : "stopped";
+  return { status: dot, text: <>{outcomeText(last)} · <Mono>{ago(last.finished_at, now)}</Mono> · {next}</> };
 }
 
 /** The learning controls: what the last run did, when the next one is, and a way to start one now. */
@@ -74,10 +55,9 @@ export function LearningSync() {
   const toast = useToast();
   const sync = useLearningSync();
   const learnNow = useLearnNow();
-  const gate = useGate();
   const status = sync.data;
   const busy = status === undefined || status.state !== "idle" || learnNow.isPending;
-  const now = useClock(status?.state === "cooling" || status?.state === "reviewing");
+  const now = useClock(status?.state === "running");
 
   const save = useMutation({
     mutationFn: api.setLearningSchedule,
@@ -95,7 +75,7 @@ export function LearningSync() {
   });
 
   if (!status) return <div className="sync-bar" aria-busy="true" />;
-  const line = describe(status, now, gate?.cooling_until ?? null);
+  const line = describe(status, now);
   const failed = status.state === "idle" && status.last?.outcome === "failed";
 
   return (
