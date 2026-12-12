@@ -136,7 +136,7 @@ function useRefreshPilot() {
 
 /**
  * Sets a channel's mode. Draft and Auto switch the channel on and Off is the off switch, all on the server.
- * On a server without modes, Off and Auto fall back to the old switch.
+ * On a server without modes only Off is sent, to the old switch; Draft and Auto are refused.
  */
 export function useSetMode(data: Autopilot | undefined) {
   const toast = useToast();
@@ -145,8 +145,9 @@ export function useSetMode(data: Autopilot | undefined) {
     mutationFn: async ({ channel, mode }: { channel: AutopilotChannelName; mode: AutopilotMode }) => {
       if (!data) return;
       if (!hasModes(data)) {
-        if (mode === "draft") throw new Error("This server has no Draft mode yet. It comes with the new build.");
-        return api.switchAutopilot(channel, mode === "auto");
+        // The old server has no caps or allow-list, so the UI never switches it on. Only Off is allowed.
+        if (mode !== "off") throw new Error("Update the server to use modes");
+        return api.switchAutopilot(channel, false);
       }
       await api.setAutopilotMode(channel, mode);
     },
