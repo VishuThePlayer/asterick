@@ -4,7 +4,7 @@ import { canActOn } from './allowed-sites';
 import { prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
 import { raise } from './requests';
 import { serial } from './serial';
-import { geminiAct, geminiFetchImages, geminiRead, geminiSample, geminiWaitDone, type GeminiActResult, type GeminiSample } from './gemini-page';
+import { geminiAct, geminiFetchImages, geminiRead, geminiWatch, type GeminiActResult, type GeminiSample } from './gemini-page';
 import { chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, modelMissing, newChatUrl, parseGeminiArgs, SlotPool, slotOwner, DEFAULT_POOL, type GeminiArgs } from './gemini-web-rules';
 
 /**
@@ -41,7 +41,7 @@ async function act(tabId: number, action: Parameters<typeof geminiAct>[0]): Prom
   return (result?.result as GeminiActResult | undefined) ?? { ok: false, text: 'page script returned nothing' };
 }
 async function sample(tabId: number): Promise<GeminiSample> {
-  const [result] = await browser.scripting.executeScript({ target: { tabId }, func: geminiSample });
+  const [result] = await browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => GeminiSample, args: [0, 0] });
   return result?.result as GeminiSample;
 }
 async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms: number, every = 300): Promise<T> {
@@ -85,19 +85,22 @@ async function newChat(tabId: number, user: number): Promise<GeminiSample> {
   const tab = await browser.tabs.get(tabId);
   if (!isNewChatUrl(tab.url ?? '', user)) { await browser.tabs.update(tabId, { url: newChatUrl(user) }); await sleep(400); await loaded(tabId); }
   await wakePage(tabId).catch(() => undefined);
-  const seen = await until(() => sample(tabId).catch(() => null), value => !!value && (value.composer || value.loginNeeded), 25_000);
+  const seen = await until(() => sample(tabId).catch(() => null), value => !!value && (value.composer || value.loginNeeded || value.blocked), 25_000);
   if (!seen) throw new GeminiError('no_composer', 'The Gemini page did not load.');
-  if (seen.loginNeeded) throw new GeminiError('not_logged_in', `Not logged in to Gemini (account /u/${user}). Sign in in the browser, then try again.`);
+  if (seen.blocked) throw new GeminiError('captcha', 'Google is asking for a CAPTCHA (unusual traffic). Solve it in the Gemini tab of the browser, wait a while, then try again.');
+  if (seen.loginNeeded && !seen.blocked) throw new GeminiError('not_logged_in', `Not logged in to Gemini (account /u/${user}). Sign in in the browser, then try again.`);
   if (!seen.composer) throw new GeminiError('no_composer', 'Gemini showed no prompt box (the page changed, or the account has no access).');
+  // A freshly opened tab shows the prompt box before the model picker: wait for the picker too.
+  await until(() => act(tabId, { op: 'picker-current' }), button => button.ok, 10_000);
   return seen;
 }
 
 // ---- models ----
-async function readPicker(tabId: number, log: string[]): Promise<{ names: string[]; current: string }> {
+async function readPicker(tabId: number, log: string[]): Promise<{ names: string[]; titles: string[]; current: string }> {
   const current = (await act(tabId, { op: 'picker-current' })).text;
   const opened = await press(tabId, 'picker', undefined, async () => (await act(tabId, { op: 'picker-names' })).ok, log);
-  const names = opened ? (await act(tabId, { op: 'picker-names' })).names ?? [] : [];
-  return { names, current };
+  const read = opened ? await act(tabId, { op: 'picker-names' }) : null;
+  return { names: read?.names ?? [], titles: read?.titles ?? [], current };
 }
 
 async function closePicker(tabId: number) {
@@ -108,9 +111,11 @@ async function closePicker(tabId: number) {
 }
 
 async function chooseModel(tabId: number, wanted: string, log: string[]): Promise<string> {
-  const { names, current } = await readPicker(tabId, log);
+  const { names, titles, current } = await readPicker(tabId, log);
   if (names.length) Object.assign(modelCache, { names, at: Date.now() });
-  const match = matchModel(names, wanted);
+  // A model can be asked for by its name ("Neon") or by the title the picker shows over it ("Deeper analysis").
+  const byTitle = matchModel(titles, wanted);
+  const match = matchModel(names, wanted) ?? (byTitle ? names[titles.indexOf(byTitle)] ?? null : null);
   if (!match) { await closePicker(tabId); throw modelMissing(wanted, names); }
   const ok = await press(tabId, 'option', match, async () => !(await act(tabId, { op: 'picker-names' })).ok || (await act(tabId, { op: 'picker-current' })).text.toLowerCase().includes(match.toLowerCase()), log);
   if (!ok) { await closePicker(tabId); throw new GeminiError('failed', `Could not select the model "${match}".`); }
@@ -172,10 +177,16 @@ async function sendPrompt(tabId: number, baseline: number, log: string[]) {
   if (clicked.ok && await until(started, Boolean, 3_000, 250)) { log.push('send:script'); return; }
   const point = await act(tabId, { op: 'point', kind: 'send' });
   await prepareTrustedInput(tabId);
-  if (point.ok && point.x !== undefined && point.y !== undefined) await trustedClick(tabId, point.x, point.y);
-  else await trustedKey(tabId, 'Enter');
+  if (point.ok && point.x !== undefined && point.y !== undefined) {
+    await trustedClick(tabId, point.x, point.y);
+    if (await until(started, Boolean, 3_000, 250)) { log.push('send:cdp-click'); return; }
+  }
+  // The proven manual path: focus the prompt box and press Enter.
+  const box = await act(tabId, { op: 'point', kind: 'composer' });
+  if (box.ok && box.x !== undefined && box.y !== undefined) await trustedClick(tabId, box.x, box.y);
+  await trustedKey(tabId, 'Enter');
   if (!await until(started, Boolean, 4_000, 250)) throw new GeminiError('failed', 'Gemini did not start answering after the prompt was sent.');
-  log.push('send:cdp');
+  log.push('send:cdp-enter');
 }
 
 // ---- deleting the chat this tool made ----
@@ -242,9 +253,7 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
     await sendPrompt(tabId, fresh.responses, log);
     const ids = await until(() => sample(tabId), value => value.chatId !== '', 8_000, 300);
     if (ids.chatId) { chat = { id: ids.chatId, owner, user: args.user }; await noteMade(chat); }
-    const [waited] = await browser.scripting.executeScript({ target: { tabId }, func: geminiWaitDone, args: [fresh.responses, args.mode === 'image' ? 200_000 : 170_000] });
-    const outcome = waited?.result as Awaited<ReturnType<typeof geminiWaitDone>> | undefined;
-    if (!outcome) throw new GeminiError('failed', 'The page stopped answering.');
+    const outcome = await watchAnswer(tabId, fresh.responses, args.mode === 'image' ? 200_000 : 170_000, args.mode === 'image');
     if (outcome.reason === 'login') throw new GeminiError('not_logged_in', 'Gemini asked to sign in.');
     if (outcome.reason === 'notice') throw classified(outcome.sample.notice, '') ?? new GeminiError('failed', outcome.sample.notice);
     if (outcome.reason === 'timeout') throw new GeminiError('timeout', `Gemini did not finish answering in time${outcome.sample.notice ? `: ${outcome.sample.notice}` : ''}.`);
@@ -265,9 +274,27 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
     chat = null;
     const shown = args.model ? model : (await act(tabId, { op: 'picker-current' }).catch(() => ({ text: '' }))).text;
     return { ok: true, text: JSON.stringify({ text: answer.text, model: shown || modelCache.current, chat_deleted: deleted, kept_chat_id: args.keepChat ? ids.chatId : '', image_failures: imageFailures, paths: log }), ...(images.length ? { images } : {}) };
+  } catch (error) {
+    if (chat && args.keepChat && error instanceof GeminiError) throw new GeminiError(error.code, `${error.message} (chat ${chat.id} kept)`);
+    throw error;
   } finally {
     // A failed request still removes its own chat, unless the caller keeps it.
     if (chat && !args.keepChat) await deleteChat(tabId, chat, log);
+  }
+}
+
+/**
+ * Waits for the answer in short page watches, so the debugger is refreshed and the page woken between them
+ * (the debugger detaches after 90 s idle, which would drop the focus emulation a background tab needs).
+ */
+async function watchAnswer(tabId: number, baseline: number, totalMs: number, wantPicture: boolean): Promise<{ done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample }> {
+  const stop = Date.now() + totalMs;
+  for (;;) {
+    await wakePage(tabId).catch(() => undefined);
+    const [watched] = await browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, 25_000, 1_500, wantPicture] });
+    const outcome = watched?.result as { done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample } | undefined;
+    if (!outcome) throw new GeminiError('failed', `The page stopped answering (${JSON.stringify(watched ?? null).slice(0, 300)}).`);
+    if (outcome.reason !== 'timeout' || Date.now() >= stop) return outcome;
   }
 }
 

@@ -1,11 +1,13 @@
 /// <reference types="vite/client" />
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
-import { geminiAct, geminiRead, geminiSample, geminiWaitDone } from './gemini-page';
+import { geminiAct, geminiFetchImages, geminiRead, geminiSample, geminiWatch } from './gemini-page';
 import { chatIdOf, classifyNotice, imagePrompt, matchModel, parseGeminiArgs, SlotPool, slotOwner } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
 import quota from './fixtures/gemini-quota.html?raw';
+import image from './fixtures/gemini-image.html?raw';
+import captcha from './fixtures/gemini-captcha.html?raw';
 import menu from './fixtures/gemini-menu.html?raw';
 import picker from './fixtures/gemini-picker.html?raw';
 
@@ -25,21 +27,21 @@ describe('answer-done detector', () => {
   });
   it('finishes once the stop button is gone and the text is stable', async () => {
     load(done, '/u/1/app/bbb222');
-    const result = await geminiWaitDone(0, 3_000, 50);
+    const result = await geminiWatch(0, 3_000, 50);
     expect(result.reason).toBe('done');
     expect(result.sample.streaming).toBe(false);
   });
   it('does not finish while streaming; times out', async () => {
     load(streaming);
-    expect((await geminiWaitDone(0, 600, 50)).reason).toBe('timeout');
+    expect((await geminiWatch(0, 600, 50)).reason).toBe('timeout');
   });
   it('does not take an old answer for the new one', async () => {
     load(done);
-    expect((await geminiWaitDone(1, 600, 50)).reason).toBe('timeout');
+    expect((await geminiWatch(1, 600, 50)).reason).toBe('timeout');
   });
   it('reports an error notice', async () => {
     load(quota);
-    const result = await geminiWaitDone(0, 4_000, 50);
+    const result = await geminiWatch(0, 4_000, 50);
     expect(result.reason).toBe('notice');
     expect(classifyNotice(result.sample.notice)?.code).toBe('quota');
   });
@@ -56,6 +58,24 @@ describe('answer extractor', () => {
     expect(text).toContain('| a | b |\n| --- | --- |\n| 1 | 2 |');
     expect(text).not.toContain('content_copy');
     expect(images).toEqual(['https://lh3.googleusercontent.com/gg/abc=s512']);
+  });
+});
+
+describe('Google CAPTCHA', () => {
+  it('is reported as blocked, and a normal page is not', () => {
+    load(captcha);
+    expect(geminiSample().blocked).toBe(true);
+    load(done);
+    expect(geminiSample().blocked).toBe(false);
+  });
+});
+
+describe('generated pictures', () => {
+  it('finds the picture inside its button and leaves the follow-up suggestions out of the text', () => {
+    load(image);
+    const read = geminiRead();
+    expect(read.images).toEqual(['blob:https://gemini.google.com/f559ed60']);
+    expect(read.text).toBe('');
   });
 });
 
@@ -87,7 +107,24 @@ describe('chat deletion targeting', () => {
   });
   it('reads picker names by their first line', () => {
     load(picker);
-    expect(geminiAct({ op: 'picker-names' }).names).toEqual(['Fast', 'Neon']);
+    const read = geminiAct({ op: 'picker-names' });
+    expect(read.names).toEqual(['Auto', 'Hydrogen', 'Neon']);
+    expect(read.titles).toEqual(['Auto', 'Everyday help', 'Deeper analysis']);
+    expect(geminiAct({ op: 'picker-current' }).text).toBe('Neon');
+    expect(geminiAct({ op: 'point', kind: 'option', name: 'Carbon' }).ok).toBe(false);
+    expect(geminiAct({ op: 'point', kind: 'option', name: 'Deeper analysis' }).ok).toBe(true);
+  });
+});
+
+describe('injected page functions', () => {
+  // chrome.scripting copies a function's source into the page, so it must work with nothing but the page's globals.
+  const alone = <T,>(fn: unknown) => (0, eval)(`(${String(fn)})`) as T;
+  it('run when rebuilt from their source alone', () => {
+    load(done, '/u/1/app/bbb222');
+    expect(alone<typeof geminiWatch>(geminiWatch)(0, 0).responses).toBe(1);
+    expect(alone<typeof geminiRead>(geminiRead)().text).toContain('## Ownership');
+    expect(alone<typeof geminiAct>(geminiAct)({ op: 'picker-names' }).ok).toBe(false);
+    expect(typeof alone<typeof geminiFetchImages>(geminiFetchImages)).toBe('function');
   });
 });
 

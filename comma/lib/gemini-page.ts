@@ -11,34 +11,40 @@ export type GeminiSample = {
   streaming: boolean; thinking: boolean;
   responses: number; textLength: number; text: string;
   attached: number; notice: string;
+  /** Pictures Gemini made in the last answer. */
+  pictures: number;
+  /** Google is asking for a CAPTCHA ("unusual traffic"): a person has to solve it in the tab. */
+  blocked: boolean;
 };
 
-/** What the page shows right now. */
-export function geminiSample(): GeminiSample {
-  // A page without layout (a test document) shows everything; a real one hides what has no size.
-  const laidOut = document.documentElement.getBoundingClientRect().width > 0;
-  const visible = (el: Element) => { const r = el.getBoundingClientRect(); return !laidOut || (r.width > 0 && r.height > 0); };
-  const norm = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
-  const composer = document.querySelector('div[role="textbox"][aria-label*="prompt" i], rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]');
-  const responses = [...document.querySelectorAll('model-response')];
-  const list = responses.length ? responses : [...document.querySelectorAll('message-content')];
-  const last = list.at(-1) ?? null;
-  const body = last?.querySelector('.markdown, .model-response-text') ?? last;
-  const text = norm(body?.textContent);
-  const streaming = [...document.querySelectorAll('button[aria-label*="Stop" i], button.stop')].some(visible);
-  const thinking = !!last?.querySelector('[aria-label*="thinking" i][aria-busy="true"], .thinking-indicator, [class*="loading-indicator"], [class*="progress-indicator"], mat-progress-bar, .avatar_spinner_animation');
-  const notice = norm([...document.querySelectorAll('[role="alert"], snack-bar-container, simple-snack-bar, .error-message, [data-test-id="error-message"]')].map(el => el.textContent).join(' '));
-  const loginNeeded = location.hostname === 'accounts.google.com' || (!composer && !!document.querySelector('a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/signin"]'));
-  const attached = document.querySelectorAll('uploader-file-preview, [data-test-id="file-preview"], .attachment-preview, button[aria-label*="Remove file" i]').length;
-  return { url: location.href, chatId: /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname)?.[1] ?? '', composer: !!composer, loginNeeded, streaming, thinking, responses: list.length, textLength: text.length, text: text.slice(0, 400), attached, notice };
-}
-
 /**
- * Resolves when an answer after `baseline` responses is finished: the stop button gone, nothing thinking and the
- * text unchanged for `quietMs` (or the page shows an error notice, or the page needs a login). Watches with a
- * MutationObserver and a slow tick, so it never needs screenshots.
+ * Without `timeoutMs` (0): what the page shows right now. With it: resolves when an answer after `baseline` responses
+ * is finished: the stop button gone, nothing thinking and the text unchanged for `quietMs` (or, with `wantPicture`, a picture is there; or the page shows an
+ * error notice, or needs a login). Watches with a MutationObserver and a slow tick, so it never needs screenshots.
+ * One self-contained function, because an injected function cannot call another one.
  */
-export function geminiWaitDone(baseline: number, timeoutMs: number, quietMs = 1_500): Promise<{ done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample }> {
+export function geminiWatch(baseline: number, timeoutMs: number, quietMs = 1_500, wantPicture = false): GeminiSample & Promise<{ done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample }> {
+  const geminiSample = (): GeminiSample => {
+    // A page without layout (a test document) shows everything; a real one hides what has no size.
+    const laidOut = document.documentElement.getBoundingClientRect().width > 0;
+    const visible = (el: Element) => { const r = el.getBoundingClientRect(); return !laidOut || (r.width > 0 && r.height > 0); };
+    const norm = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+    const composer = document.querySelector('div[role="textbox"][aria-label*="prompt" i], rich-textarea [contenteditable="true"], .ql-editor[contenteditable="true"]');
+    const responses = [...document.querySelectorAll('model-response')];
+    const list = responses.length ? responses : [...document.querySelectorAll('message-content')];
+    const last = list.at(-1) ?? null;
+    const body = last?.querySelector('.markdown, .model-response-text') ?? last;
+    const text = norm(body?.textContent);
+    const streaming = [...document.querySelectorAll('button[aria-label*="Stop" i], button.stop')].some(visible);
+    const thinking = !!last?.querySelector('[aria-label*="thinking" i][aria-busy="true"], .thinking-indicator, [class*="loading-indicator"], [class*="progress-indicator"], mat-progress-bar, .avatar_spinner_animation');
+    const notice = norm([...document.querySelectorAll('[role="alert"], snack-bar-container, simple-snack-bar, .error-message, [data-test-id="error-message"]')].map(el => el.textContent).join(' '));
+    const loginNeeded = location.hostname === 'accounts.google.com' || (!composer && !!document.querySelector('a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/signin"]'));
+    const attached = document.querySelectorAll('uploader-file-preview, [data-test-id="file-preview"], .attachment-preview, button[aria-label*="Remove file" i]').length;
+    const pictures = last ? last.querySelectorAll('generated-image img, single-image img').length : 0;
+    const blocked = /unusual traffic|not a robot/i.test(document.body?.innerText ?? document.body?.textContent ?? '') && !composer || !!document.querySelector('iframe[src*="recaptcha"], .g-recaptcha');
+    return { blocked, pictures, url: location.href, chatId: /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname)?.[1] ?? '', composer: !!composer, loginNeeded, streaming, thinking, responses: list.length, textLength: text.length, text: text.slice(0, 400), attached, notice };
+  };
+  if (timeoutMs <= 0) return geminiSample() as never;
   return new Promise(resolve => {
     const startedAt = Date.now();
     let lastLength = -1;
@@ -51,11 +57,12 @@ export function geminiWaitDone(baseline: number, timeoutMs: number, quietMs = 1_
       resolve({ done: reason === 'done', reason, sample });
     };
     const check = () => {
+      timer = null;
       const sample = geminiSample();
       if (sample.loginNeeded) return finish('login', sample);
       const answered = sample.responses > baseline;
       if (sample.textLength !== lastLength || sample.streaming || sample.thinking) { lastLength = sample.textLength; stableSince = Date.now(); }
-      if (answered && !sample.streaming && !sample.thinking && sample.textLength > 0 && Date.now() - stableSince >= quietMs) return finish('done', sample);
+      if (answered && !sample.streaming && !sample.thinking && (wantPicture ? sample.pictures > 0 : sample.textLength > 0) && Date.now() - stableSince >= quietMs) return finish('done', sample);
       if (!answered && !sample.streaming && sample.notice && Date.now() - startedAt > 1_500) return finish('notice', sample);
       if (Date.now() - startedAt > timeoutMs) return finish('timeout', sample);
       if (timer) clearTimeout(timer);
@@ -63,8 +70,11 @@ export function geminiWaitDone(baseline: number, timeoutMs: number, quietMs = 1_
     };
     if (typeof MutationObserver !== 'undefined') { observer = new MutationObserver(() => { if (!timer) check(); }); observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-busy'] }); }
     check();
-  });
+  }) as never;
 }
+
+/** The same, for tests and callers that only look. */
+export const geminiSample = (): GeminiSample => geminiWatch(0, 0);
 
 /** The last answer as markdown, and the addresses of the pictures in it. */
 export function geminiRead(): { text: string; images: string[] } {
@@ -78,7 +88,7 @@ export function geminiRead(): { text: string; images: string[] } {
     if (node.nodeType !== 1) return '';
     const el = node as Element;
     const tag = el.tagName.toLowerCase();
-    if (['script', 'style', 'button', 'mat-icon', 'svg', 'img', 'source-footnote', 'sources-carousel-inline'].includes(tag)) return '';
+    if (['script', 'style', 'button', 'mat-icon', 'svg', 'img', 'source-footnote', 'sources-carousel-inline', 'elicitations', 'generated-image'].includes(tag)) return '';
     const kids = () => [...el.childNodes].map(child => walk(child, listDepth)).join('');
     switch (tag) {
       case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': return `\n\n${'#'.repeat(Number(tag[1]))} ${kids().trim()}\n\n`;
@@ -109,7 +119,8 @@ export function geminiRead(): { text: string; images: string[] } {
   };
   const text = walk(body, 0).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   const images = [...last.querySelectorAll('img')]
-    .filter(img => !img.closest('button') && !/avatar|logo|icon/i.test(`${img.className} ${img.alt}`) && (img.naturalWidth || 256) >= 128 && /^(https?:|blob:|data:image)/.test(img.getAttribute('src') ?? ''))
+    // Gemini puts a made picture in <generated-image> (the picture is inside a button there); anything else must be a real picture, not a control.
+    .filter(img => /^(https?:|blob:|data:image)/.test(img.getAttribute('src') ?? '') && (img.closest('generated-image, single-image') || (!img.closest('button') && !/avatar|logo|icon/i.test(`${img.className} ${img.alt}`) && (img.naturalWidth || 256) >= 128)))
     .map(img => img.getAttribute('src') as string);
   return { text, images: [...new Set(images)] };
 }
@@ -138,7 +149,7 @@ export async function geminiFetchImages(srcs: string[]): Promise<{ images: strin
 }
 
 type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option'; name?: string } | { op: 'point'; kind: 'composer' | 'send' | 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'escape' };
-export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[] };
+export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[] };
 
 /** One small action on the page. `click` presses from script; `point` says where a real click would land. */
 export function geminiAct(action: Op): GeminiActResult {
@@ -157,6 +168,20 @@ export function geminiAct(action: Op): GeminiActResult {
     const lines = part ? [part] : ((item as HTMLElement).innerText ?? label(item)).split('\n');
     return norm(lines.find(line => norm(line)) ?? '');
   };
+  /**
+   * The models in the picker menu (its radio items only, never the upload or other menus). An item shows a title
+   * ("Deeper analysis"), a second line ("4 Neon": version and model name; or a description for Auto) and maybe a badge
+   * ("New") or a lock. The bare model name is the second line without its version number.
+   */
+  const models = () => all('gem-menu [role="menuitemradio"], [role="menu"] [role="menuitemradio"]').map(el => {
+    const leaves = [...el.querySelectorAll('*')].filter(child => !child.children.length);
+    const icon = (child: Element) => /^(mat-icon|svg)$/i.test(child.tagName) || /icon|symbol/i.test(child.className?.toString?.() ?? '');
+    const lines = leaves.filter(child => !icon(child)).map(child => norm(child.textContent)).filter(Boolean);
+    const [title = '', subtitle = ''] = lines.length ? lines : [titleOf(el)];
+    const name = /^\d+(\.\d+)*\s+(\S.*)$/.exec(subtitle)?.[2] ?? title;
+    const locked = leaves.some(child => icon(child) && /^lock/i.test(`${norm(child.textContent)} ${child.getAttribute('data-mat-icon-name') ?? ''}`.trim()));
+    return { el, title, subtitle, name, locked };
+  });
   const pickerButton = () => first(all('button'), el => /mode picker|model picker|choose.*model|select.*model|switch model/i.test(el.getAttribute('aria-label') ?? '') || el.getAttribute('data-test-id') === 'bard-mode-menu-button');
   const upload = () => first(all('button'), el => /upload|add files?|open upload/i.test(el.getAttribute('aria-label') ?? ''));
   const dialog = () => all('[role="dialog"], mat-dialog-container').find(el => /delete chat/i.test(el.textContent ?? '')) ?? null;
@@ -179,7 +204,7 @@ export function geminiAct(action: Op): GeminiActResult {
       case 'upload-menu': return upload();
       case 'upload-item': return first(menuItems(), el => /upload (files?|from computer)|^files?$/i.test(label(el)));
       case 'picker': return pickerButton();
-      case 'option': return first(menuItems(), el => titleOf(el).toLowerCase() === (name ?? '').toLowerCase());
+      case 'option': return models().find(m => !m.locked && [m.name, m.title, m.subtitle].some(text => text.toLowerCase() === (name ?? '').toLowerCase()))?.el ?? null;
       case 'more': return moreFor(chatId);
       case 'menu-delete': return first(menuItems(), el => /^delete$/i.test(label(el)));
       case 'dialog-delete': return first([...(dialog()?.querySelectorAll('button') ?? [])], el => /^delete$/i.test(label(el)));
@@ -220,12 +245,13 @@ export function geminiAct(action: Op): GeminiActResult {
       return { ok: true, text: 'found', x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
     }
     case 'picker-names': {
-      const names = [...new Set(menuItems().filter(item => !item.closest('[role="dialog"]')).map(titleOf).filter(Boolean))];
-      return { ok: names.length > 0, text: names.join(', '), names };
+      const open = models().filter(m => !m.locked);
+      return { ok: open.length > 0, text: open.map(m => m.name).join(', '), names: open.map(m => m.name), titles: open.map(m => m.title) };
     }
     case 'picker-current': {
       const button = pickerButton();
-      return { ok: !!button, text: button ? label(button) : '' };
+      const text = button ? named(button) : '';
+      return { ok: !!button, text: /currently (.+)$/i.exec(text)?.[1]?.trim() ?? text };
     }
     case 'chat-menu': return { ok: !!moreFor(action.chatId), text: moreFor(action.chatId)?.getAttribute('aria-label') ?? '' };
     case 'chat-listed': return { ok: !!chatLink(action.chatId), text: '' };

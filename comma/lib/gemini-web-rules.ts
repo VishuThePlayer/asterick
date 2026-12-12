@@ -8,7 +8,7 @@ export const MAX_POOL = 8;
 
 export type GeminiMode = 'text' | 'image';
 export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number };
-export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'failed';
+export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'failed';
 
 export class GeminiError extends Error {
   constructor(readonly code: GeminiCode, message: string) { super(message); }
