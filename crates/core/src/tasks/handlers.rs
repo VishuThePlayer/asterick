@@ -43,6 +43,7 @@ pub const PRESS: &str = "draft.press";
 pub const DESCRIBE: &str = "x.describe";
 pub const MADE: &str = "engine.made";
 pub const REMIX: &str = "engine.remix";
+pub const VERSION: &str = "engine.version";
 /// Remixes made a pass: a beta, for his approval, so a few at a time.
 const REMIXES_PER_PASS: usize = 2;
 
@@ -130,6 +131,14 @@ pub fn made_task(story_ids: &[i64], what: &str) -> NewTask {
             .collect::<Vec<_>>()
             .join(",")
     ))
+}
+
+/// Writes one version of a project story again, at his request.
+#[must_use]
+pub fn version_task(version_id: i64) -> NewTask {
+    NewTask::new(VERSION, "Writing a version again", Lane::User, Pool::User)
+        .payload(json!({ "version_id": version_id }))
+        .deduped_on(format!("version:{version_id}"))
 }
 
 /// Looks for outlier posts, breaks their formats down and drafts remixes for Suggestions.
@@ -260,6 +269,7 @@ pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
         Arc::new(PressNow(env.clone())),
         Arc::new(Describe(env.clone())),
         Arc::new(Made(env.clone())),
+        Arc::new(Rewrite(env.clone())),
         Arc::new(Remix(env.clone())),
     ]
 }
@@ -522,6 +532,37 @@ impl Handler for Made {
             .task(Purpose::ShipLog);
         ctx.progress("Writing and checking drafts").await;
         Done::of(&draft_made(env, &model, &ship, &story_ids).await?)
+    }
+}
+
+#[derive(Deserialize)]
+struct VersionPayload {
+    version_id: i64,
+}
+
+struct Rewrite(Env);
+
+#[async_trait]
+impl Handler for Rewrite {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: VERSION,
+            requeue: false,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let env = &self.0;
+        let VersionPayload { version_id } = ctx.payload()?;
+        // The same route as every post about his own projects.
+        let model = Labelled::new(&*env.model, ctx.task().lane, "Writing a version again")
+            .task(Purpose::ShipLog);
+        ctx.progress("Writing and checking one version").await;
+        let version =
+            pipeline::rewrite_version(&model, &env.http, &env.store, &env.skills, version_id)
+                .await?;
+        Done::of(&version)
     }
 }
 

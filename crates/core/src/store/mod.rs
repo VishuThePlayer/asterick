@@ -32,6 +32,7 @@ mod steps;
 mod study;
 mod sync;
 mod tasks;
+mod versions;
 mod voice;
 mod xcard;
 mod xlab;
@@ -84,6 +85,7 @@ pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};
 pub use tasks::{
     NewTask, Pool, RestartPolicy, STOPPED, Task, TaskEvent, TaskFilter, TaskState, Write,
 };
+pub use versions::{Carried, NewVersion, PictureCall, StoryPlan, StoryVersion, VersionVerdict};
 pub use voice::Voice;
 pub use xcard::{Counts, XAuthor, XMedia, XPost, XQuoted};
 pub use xlab::PostSummary;

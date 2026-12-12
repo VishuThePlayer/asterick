@@ -173,6 +173,8 @@ async fn main() -> anyhow::Result<()> {
             asterick_core::shiplog::shots::publish(shots.clone());
         }
         asterick_core::shiplog::playbook::publish(asterick_core::shiplog::playbook::PATH.into());
+        // A project post that needs a picture and has none asks Comma for a screenshot.
+        asterick_core::shiplog::capture::publish(Arc::new(bridge.clone()));
         tokio::spawn(shiplog::run((*ship_log).clone()));
     }
     if config.ship_log.home_feed {

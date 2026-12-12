@@ -118,16 +118,53 @@ pub async fn next_slot(
         .autopilot_busy_times(handle.clone(), now - TimeDelta::days(2))
         .await?;
     let timing = timing(store, handle, posts).await?;
-    Ok(match posts.press {
-        Press::Schedule => plan_slot(now, &busy, posts, per_day, &timing),
+    Ok(first_slot(now, &busy, posts, per_day, &timing))
+}
+
+/// The first minute a post may go out under the press in force, looking a day and a half ahead.
+fn first_slot(
+    now: DateTime<Utc>,
+    busy: &[DateTime<Utc>],
+    posts: &super::PostSettings,
+    per_day: u32,
+    timing: &Timing,
+) -> Option<DateTime<Utc>> {
+    match posts.press {
+        Press::Schedule => plan_slot(now, busy, posts, per_day, timing),
         Press::Post => {
             let mut at = now;
-            while at <= now + LOOK_AHEAD && !may_post_now(at, &busy, posts, per_day, &timing) {
+            while at <= now + LOOK_AHEAD && !may_post_now(at, busy, posts, per_day, timing) {
                 at += SLOT;
             }
             (at <= now + LOOK_AHEAD).then_some(at)
         }
-    })
+    }
+}
+
+/// When the next post about his own projects can go out: they have their own count a day and
+/// their own gap, apart from the other originals. `None` when nothing fits in the next day and
+/// a half.
+///
+/// # Errors
+/// The database failed.
+pub async fn next_project_slot(
+    store: &Store,
+    handle: &OwnHandle,
+    settings: &Settings,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let busy = store
+        .autopilot_project_times(now - TimeDelta::days(2))
+        .await?;
+    let timing = timing(store, handle, &settings.posts).await?;
+    let posts = settings.posts.for_projects();
+    Ok(first_slot(
+        now,
+        &busy,
+        &posts,
+        posts.project_per_day,
+        &timing,
+    ))
 }
 
 /// His best hours and days, from what his own posts earned.

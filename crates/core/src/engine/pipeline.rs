@@ -304,20 +304,21 @@ async fn write_story(
             .filter(|made| made.kind == "remix")
             .map(|_| "remix"),
         attach: made.as_ref().and_then(|made| made.media.first()),
-        needs_picture: made.as_ref().is_some_and(|made| made.kind != "remix"),
+        // A planned project story sets these per version; nothing else is held back for a picture.
+        needs_picture: false,
+        text_only: false,
         own_work: (material_episode && made.as_ref().is_none_or(|made| made.kind != "remix"))
             .then_some(items[0].title.as_str()),
     };
     let mut report = Report::empty(story_id);
+    // A story made from one of his projects is planned first, and every version is kept.
+    if project::took(model, store, &corpus, &writing, made.as_ref(), &mut report).await? {
+        return Ok(report);
+    }
 
     let mut feedback = String::new();
     let mut editor_note = None;
-    // A post about his own work gets fewer, slower, stricter rounds.
-    let rounds = if writing.own_work.is_some() {
-        2
-    } else {
-        ROUNDS
-    };
+    let rounds = rounds_for(&writing);
     for round in 1..=rounds {
         trace::round(round);
         let ranked = match attempt(model, &writing, &feedback, &mut report).await? {
@@ -361,11 +362,30 @@ async fn write_story(
     Ok(report)
 }
 
+/// Write rounds for a story: a post about his own work gets fewer, slower, stricter rounds.
+fn rounds_for(writing: &Writing<'_>) -> u32 {
+    if writing.own_work.is_some() {
+        2
+    } else {
+        ROUNDS
+    }
+}
+
 /// What the strict editor said about the post it picked, in plain words.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Editor {
     reasoning: String,
     critique: String,
+    /// A line on each candidate it read, in order.
+    reasons: Vec<String>,
+}
+
+/// The strict editor turned every candidate down.
+#[derive(Debug)]
+struct Refused {
+    why: String,
+    /// Why each candidate failed, in order, when the editor said.
+    reasons: Vec<String>,
 }
 
 /// Claude's thinking behind a draft, kept with it so the Build in public tab can show it.
@@ -447,7 +467,7 @@ async fn keep_ranked(
     .await?
     {
         Ok(chosen) => chosen,
-        Err(why) => return Ok(Some(why)),
+        Err(refused) => return Ok(Some(refused.why)),
     };
     let critique = said.critique.clone();
     thought.editor = said;
@@ -482,7 +502,7 @@ async fn ask_editor(
     source: &str,
     texts: &[&str],
     picture: Option<&str>,
-) -> Result<Result<(usize, Editor), String>, PipelineError> {
+) -> Result<Result<(usize, Editor), Refused>, PipelineError> {
     let step = trace::begin(Kind::Review).await;
     let decision = editor::decide(model, source, texts, picture).await;
     Ok(match decision {
@@ -490,6 +510,7 @@ async fn ask_editor(
             index,
             critique,
             reasoning,
+            reasons,
         }) => {
             store
                 .record_verdict(story_id, true, reasoning.clone(), critique.clone())
@@ -506,10 +527,15 @@ async fn ask_editor(
                 Editor {
                     reasoning,
                     critique,
+                    reasons,
                 },
             ))
         }
-        Ok(editor::Decision::Reject { why, reasoning }) => {
+        Ok(editor::Decision::Reject {
+            why,
+            reasoning,
+            reasons,
+        }) => {
             store
                 .record_verdict(story_id, false, reasoning, why.clone())
                 .await?;
@@ -520,7 +546,7 @@ async fn ask_editor(
                 vec![],
             )
             .await;
-            Err(why)
+            Err(Refused { why, reasons })
         }
         Err(error) => {
             step.end(
@@ -530,7 +556,10 @@ async fn ask_editor(
                 vec![],
             )
             .await;
-            Err(format!("the editor could not run: {error}"))
+            Err(Refused {
+                why: format!("the editor could not run: {error}"),
+                reasons: Vec::new(),
+            })
         }
     })
 }
@@ -622,6 +651,7 @@ async fn copies_original(writing: &Writing<'_>, text: &str) -> bool {
 }
 
 /// What one story's writing, checking and reviewing share.
+#[derive(Clone, Copy)]
 struct Writing<'a> {
     source: &'a str,
     /// The skills the writer follows.
@@ -642,8 +672,11 @@ struct Writing<'a> {
     attach: Option<&'a MediaFile>,
     /// A post about his own work: kept drafts go in the playbook, and its examples were shown.
     own_work: Option<&'a str>,
-    /// A post about his own work, which needs a picture unless it is a pure question.
+    /// The plan said this post's content has to be seen (a UI, a chart, a number on a screen):
+    /// without a picture it is not kept. A text-only post is fine otherwise.
     needs_picture: bool,
+    /// The plan said the words are enough: no picture is looked for.
+    text_only: bool,
 }
 
 enum Attempt {
@@ -910,9 +943,9 @@ async fn keep(
     let Some(media) = chosen_media(model, &version, review).await else {
         return Ok(None);
     };
-    // A measured post gets a picture that shows its number, when one exists. A post about his
-    // work needs a picture unless it is a pure question: without one it is not kept.
-    let proof = if writing.attach.is_none() && version.format == "measured" {
+    // A measured post gets a picture that shows its number, when one exists, unless the plan
+    // said its words are enough. A post whose content has to be seen is not kept without one.
+    let proof = if writing.attach.is_none() && !writing.text_only && version.format == "measured" {
         shiplog::proof::find(store, &format!("proof-{story_id}"), &version.text).await
     } else {
         None
@@ -922,7 +955,7 @@ async fn keep(
         && proof.is_none()
         && version.format != "question"
     {
-        tracing::info!("dropped a project post that has no picture to show");
+        tracing::info!("dropped a project post that needs a picture and has none");
         return Ok(None);
     }
     let (final_text, written_format) = (version.text.clone(), version.format.clone());
@@ -1202,6 +1235,10 @@ async fn revise_once(
         }
     }
 }
+
+mod project;
+
+pub use project::rewrite_version;
 
 #[cfg(test)]
 mod tests {

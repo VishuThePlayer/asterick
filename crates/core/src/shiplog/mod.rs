@@ -5,6 +5,7 @@
 //! Each made story is drafted like a build-in-public episode: its facts are the only material its
 //! drafts may use, so the claim check, the house rules, the copy guard and the posts gate apply.
 
+pub mod capture;
 pub mod collect;
 pub mod formats;
 pub mod guard;
