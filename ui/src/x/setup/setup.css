@@ -1,0 +1,50 @@
+/* X Manager › Setup. The rules of its four sections; the kit components under them carry their own. */
+
+/* Automation: what each channel is doing now, as sentences. */
+.setup-state { display: grid; gap: var(--s-1); color: var(--text-2); font: var(--t-ui); }
+.setup-state strong { color: var(--text); font-weight: 500; }
+.setup-pause { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); }
+
+/* The limits: a table of settings. One heading per column, a ruled row per limit: its name, the value in a number
+   field, and what asterick.toml allows, right-aligned so the figures stand under each other. */
+.limits { --fld-columns: minmax(0, 1fr) 172px 11.5rem; display: grid; gap: var(--s-5); min-width: 0; }
+.limits-cols { display: grid; grid-template-columns: var(--fld-columns); gap: 0 var(--s-4); align-items: center; height: 32px; margin-bottom: calc(-1 * var(--s-3)); border-bottom: 1px solid var(--line); color: var(--text-3); font: var(--t-meta); }
+.limits-cols > :nth-child(2) { text-align: center; }
+.limits-cols > :nth-child(3) { text-align: right; }
+.limit-group { display: grid; margin: 0; padding: 0; border: 0; min-width: 0; }
+.limit-group > legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-3); width: 100%; padding: 0 0 var(--s-2); border-bottom: 1px solid var(--line); }
+.limit-group-title { font: var(--t-ui); font-weight: 500; color: var(--text); }
+.limit-group-note { color: var(--text-3); font: var(--t-caption); }
+.limit-row { border-bottom: 1px solid var(--line); }
+.limit-row .ui-fld__label { color: var(--text-2); transition: color var(--dur-exit) var(--ease-out); }
+.limit-row:is(:hover, :focus-within, [data-changed], [data-invalid]) .ui-fld__label { color: var(--text); }
+.limit-row .ui-fld__aside { font-variant-numeric: tabular-nums; }
+.limit-row .ui-fld__control { justify-content: center; }
+.limit-row .ui-fld__foot { justify-content: flex-end; }
+.limit-row .ui-fld__message { flex: none; max-width: 100%; text-align: right; font: var(--t-caption); font-variant-numeric: tabular-nums; }
+/* A press or a typed value that leans on the ceiling lights the ceiling's own words, in the colour of "needs you". */
+.limit-row .ui-fld__message > span { transition: color var(--dur-enter) var(--ease-out); }
+.limit-row .ui-fld__message > [data-leaning] { color: var(--attention); transition-duration: 60ms; }
+.limit-row-kinds { --fld-columns: minmax(7rem, 1fr) auto 11.5rem; }
+.limit-kinds { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); padding: var(--s-2) 0; }
+.limit-fixed { width: 172px; text-align: center; color: var(--text); font: var(--t-ui); font-weight: 500; font-variant-numeric: tabular-nums; }
+.limit-unit { color: var(--text-3); font-weight: 400; }
+/* A time is the browser's own field in the number field's shell: same width, the digits in the middle. */
+.field.limit-time { width: 172px; padding: 0 var(--s-2); font-weight: 500; font-variant-numeric: tabular-nums; }
+.field.limit-time::-webkit-datetime-edit { flex: 1; text-align: center; padding-left: 20px; }
+.field.limit-time::-webkit-calendar-picker-indicator { margin: 0; opacity: 0.7; cursor: pointer; }
+.dark .field.limit-time::-webkit-calendar-picker-indicator { filter: invert(1); }
+.limits-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2); padding: var(--s-3) 0; background: var(--bg); }
+.limits-say { flex: 1 1 18rem; min-width: 0; margin-right: auto; font: var(--t-caption); }
+.limits-rule { color: var(--text-3); }
+.limits-refusal { color: var(--danger); }
+.limits-refusal:not(.is-shown) { position: absolute; }
+
+@media (max-width: 899px) {
+  .limits, .limit-row-kinds { --fld-columns: minmax(0, 1fr) 172px; }
+  .limits-cols > :nth-child(3) { display: none; }
+  .limit-row { padding: var(--s-1) 0; }
+  .limit-row .ui-fld__foot { grid-column: 1 / -1; justify-content: flex-start; }
+  .limit-row .ui-fld__message { text-align: left; }
+  .limit-row-kinds .ui-fld__control { grid-column: 1 / -1; justify-content: flex-start; }
+}

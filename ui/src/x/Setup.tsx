@@ -12,6 +12,7 @@ import { AccountsSection } from "./setup/AccountsSection";
 import { AutomationSection } from "./setup/AutomationSection";
 import { VoiceRulesSection } from "./setup/VoiceRulesSection";
 import { useBuildInPublic, useSyncGithub } from "./today/BuildInPublicSection";
+import "./setup/setup.css";
 
 type SectionId = "automation" | "accounts" | "voice" | "projects";
 const SECTIONS: { id: SectionId; title: string; about: string }[] = [

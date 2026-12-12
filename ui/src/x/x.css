@@ -373,33 +373,6 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .setup-rail button[aria-selected="true"] { background: var(--hover); color: var(--text); }
 .setup-panel { gap: var(--s-5); max-width: 46rem; }
 .setup-head { align-items: center; }
-/* What each channel is doing now, as sentences. */
-.setup-state { display: grid; gap: var(--s-1); color: var(--text-2); font: var(--t-ui); }
-.setup-state strong { color: var(--text); font-weight: 500; }
-.setup-state .btn { margin-left: var(--s-2); }
-.limits { display: grid; gap: var(--s-5); }
-.limit-group { display: grid; margin: 0; padding: 0; border: 0; min-width: 0; }
-.limit-group > legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-3); width: 100%; padding: 0 0 var(--s-2); border-bottom: 1px solid var(--line); }
-.limit-group-title { font: var(--t-ui); font-weight: 500; color: var(--text); }
-.limit-group > legend .quiet { color: var(--text-3); font: var(--t-caption); }
-.limit-row { display: grid; grid-template-columns: minmax(10rem, 16rem) 10rem minmax(0, 1fr); gap: var(--s-3); align-items: center; min-height: 44px; border-bottom: 1px solid var(--line); }
-.limit-label { font: var(--t-ui); color: var(--text-2); }
-.limit-input { display: inline-flex; align-items: center; gap: var(--s-2); }
-.limit-input .field { width: 6rem; font-variant-numeric: tabular-nums; }
-.limit-unit { color: var(--text-3); font: var(--t-caption); }
-.limit-input .field[readonly] { background: none; border-color: transparent; padding-left: 0; color: var(--text); font-weight: 500; }
-.limit-note { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-3); color: var(--text-3); font: var(--t-caption); }
-/* The ceiling is said when the row is being worked on, not on every row at once. */
-.limit-row:not(:hover, :focus-within) .limit-note:not(:has(.over)) { opacity: 0; }
-.limit-note { transition: opacity var(--dur-fast); }
-@media (hover: none) { .limit-row .limit-note { opacity: 1 !important; } }
-.limit-kinds { grid-column: 2 / span 1; display: inline-flex; flex-wrap: wrap; gap: var(--s-1); white-space: nowrap; }
-.limit-row:has(.limit-kinds) { grid-template-columns: minmax(10rem, 16rem) auto minmax(0, 1fr); }
-.limit-kind { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--s-3) 0 0; color: var(--text-2); font: var(--t-ui); cursor: pointer; }
-.limit-kind[data-on] { color: var(--text); }
-.limit-kind input { accent-color: var(--ink); margin: 0; }
-.limits-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2); padding: var(--s-3) 0; background: var(--bg); }
-.limits-foot > .quiet, .limits-foot > .error { flex: 1 1 18rem; margin-right: auto; font: var(--t-caption); }
 .auto-flag { display: inline-flex; align-items: center; margin-left: var(--s-3); }
 .author-list { gap: 0; }
 .voice-source-title { margin: 0; font: var(--t-ui); font-weight: 600; }
@@ -414,8 +387,6 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
   .log-line { grid-template-columns: 4.5rem auto minmax(0, 1fr); }
   .log-line > .log-text { grid-column: 1 / -1; padding-bottom: var(--s-1); }
   .sched-row { grid-template-columns: minmax(0, 1fr); gap: var(--s-1); }
-  .limit-row, .limit-row:has(.limit-kinds) { grid-template-columns: minmax(0, 1fr); gap: var(--s-1); padding: var(--s-2) 0; }
-  .limit-kinds { grid-column: 1; }
 }
 
 /* The one chart on Posts (Recharts, drawn with our tokens): thin ink bars, a dashed grid, no box around it. */

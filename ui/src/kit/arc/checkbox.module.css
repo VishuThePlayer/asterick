@@ -1,0 +1,17 @@
+/* Arc's Checkbox (MIT). The button is the hit area (28 px); the 16 px square inside it is the only part that moves. */
+.field { display: inline-flex; align-items: flex-start; gap: 0; min-width: 0; }
+.box { --check-len: 14; position: relative; flex: 0 0 auto; display: grid; place-items: center; width: 28px; height: 28px; margin-left: -6px; border: 0; border-radius: var(--r-sm); padding: 0; background: transparent; color: var(--on-solid); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.visual { position: relative; display: block; width: 16px; height: 16px; border: 1px solid var(--text-3); border-radius: 4px; background: var(--surface); transition: border-color var(--dur-exit) var(--ease-out), transform var(--dur-enter) var(--ease-out); }
+.fill { position: absolute; inset: -1px; border-radius: inherit; background: var(--ink); }
+.mark { position: absolute; inset: -1px; width: 16px; height: 16px; overflow: visible; }
+.box[aria-checked="true"] .visual { border-color: var(--ink); }
+@media (hover: hover) and (pointer: fine) { .box[aria-checked="false"]:hover:not(:disabled) .visual { border-color: var(--text); } }
+.box:active:not(:disabled) .visual { transform: scale(0.95); transition: border-color var(--dur-exit) var(--ease-out), transform 120ms var(--ease-out); }
+.box:disabled { cursor: not-allowed; }
+.field[data-disabled] { opacity: 0.5; }
+/* The label's line centres on the square: (28 px box - 20 px line) / 2. */
+.copy { display: grid; gap: 2px; min-width: 0; padding-top: 4px; }
+.copy label { color: var(--text); font: var(--t-ui); cursor: pointer; }
+.field[data-disabled] .copy label { cursor: not-allowed; }
+.copy span { color: var(--text-3); font: var(--t-meta); }
+@media (prefers-reduced-motion: reduce) { .visual, .box:active:not(:disabled) .visual { transition: none; transform: none; } }
