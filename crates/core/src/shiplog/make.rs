@@ -1,4 +1,4 @@
-//! Makes the stories: the day's ship log, the Monday thread, the Sunday week plan and the monthly
+//! Makes the stories: the day's ship log, the Monday post, the Sunday week plan and the monthly
 //! encore. Each is made once (its key), from facts collected from his repos, and handed back to be
 //! drafted.
 
@@ -19,8 +19,8 @@ use crate::store::{MediaFile, NewMade, OwnHandle, Project, Store, StoreError};
 const ENCORES: usize = 3;
 const ENCORE_MIN_AGE: TimeDelta = TimeDelta::days(30);
 const ENCORE_MAX_AGE: TimeDelta = TimeDelta::days(90);
-/// Real changes in a week before it is worth a thread.
-const THREAD_MIN_CHANGES: usize = 3;
+/// Real changes in a week before it is worth a post.
+const WEEKLY_MIN_CHANGES: usize = 3;
 
 /// The angles of the Sunday week plan, in the order the days take them.
 const ANGLES: [(&str, &str); 7] = [
@@ -207,7 +207,10 @@ fn ship_brief(story: &Story, media: Option<&MediaFile>) -> String {
     let mut brief = format!(
         "This is his own work, in first person. The first time {} is named, say in a few words what \
          it is ({what}), so a stranger understands the post without knowing the project. Use one \
-         concrete number or result from the facts. One story only.",
+         concrete number or result from the facts, and say what was measured and why it matters in \
+         plain words next to it (\"Asterick's system prompt, the text my local AI reads before every \
+         draft, is 1,155 tokens\"), never a bare number. Real line breaks, never \" / \". One story \
+         only.",
         story.project
     );
     if let Some(file) = media {
@@ -247,22 +250,48 @@ async fn media_for(
         && let Some(config) = maker.shots
     {
         let text = format!("{}\n{}", story.title, story.facts.join("\n"));
-        if let Some(screen) = shots::screen_for(&text) {
-            let never = maker.store.never_mention().await?;
-            let name = format!("{}-{}", key.replace(':', "-"), screen.name());
-            match shots::capture(config, screen, &name, &never).await {
-                Ok(file) => media.insert(0, file),
-                Err(error) => tracing::warn!(%error, "ship log: no screenshot"),
-            }
+        // Project posts almost always need a picture: the screen that shows the thing, else the
+        // autopilot's timeline.
+        let screen = shots::screen_for(&text).unwrap_or(shots::Screen::Automation);
+        let never = maker.store.never_mention().await?;
+        let name = format!("{}-{}", key.replace(':', "-"), screen.name());
+        match shots::capture(config, screen, &name, &never).await {
+            Ok(file) => media.insert(0, file),
+            Err(error) => tracing::warn!(%error, "ship log: no screenshot"),
         }
     }
     media.truncate(3);
     Ok(media)
 }
 
-/// The morning slot for the weekly thread: the best of Tuesday to Thursday, at his best morning
+/// The picture for a post about a stretch of work: from the project with the most real changes.
+async fn top_media(
+    maker: &Maker<'_>,
+    works: &[Work],
+    projects: &[Project],
+    facts: &[String],
+    key: &str,
+) -> Result<Vec<MediaFile>, StoreError> {
+    let Some(top) = works
+        .iter()
+        .max_by_key(|work| work.changes.iter().filter(|c| !pick::is_chore(c)).count())
+    else {
+        return Ok(Vec::new());
+    };
+    let story = Story {
+        project: top.project.clone(),
+        title: "What I built".to_owned(),
+        summary: top.summary.clone(),
+        facts: facts.to_vec(),
+        media: top.media.clone(),
+        why: "the biggest project of the stretch".to_owned(),
+    };
+    media_for(maker, &story, projects, key).await
+}
+
+/// The morning slot for the weekly post: the best of Tuesday to Thursday, at his best morning
 /// hour (10:00 until he has one).
-fn thread_slot(maker: &Maker<'_>, monday: NaiveDate, timing: &Timing) -> DateTime<Utc> {
+fn weekly_slot(maker: &Maker<'_>, monday: NaiveDate, timing: &Timing) -> DateTime<Utc> {
     let hour = timing
         .hours
         .iter()
@@ -278,11 +307,12 @@ fn thread_slot(maker: &Maker<'_>, monday: NaiveDate, timing: &Timing) -> DateTim
     maker.at_hour(monday + TimeDelta::days(i64::from(day)), hour)
 }
 
-/// The Monday thread about last week, drafted for a Tuesday-to-Thursday morning.
+/// The Monday post about last week: one strong post with one picture, not a thread (a thread's
+/// first post gets about half the views of a single post), for a Tuesday-to-Thursday morning.
 ///
 /// # Errors
 /// The store failed.
-pub async fn weekly_thread(
+pub async fn weekly_post(
     maker: &Maker<'_>,
     now: DateTime<Utc>,
     timing: &Timing,
@@ -294,30 +324,34 @@ pub async fn weekly_thread(
     let monday = local.date();
     let last = monday - TimeDelta::days(7);
     let week = last.iso_week();
-    let key = format!("thread:{}-W{:02}", week.year(), week.week());
+    let key = format!("weekly:{}-W{:02}", week.year(), week.week());
     if maker.store.made_exists(key.clone()).await? {
         return Ok(None);
     }
-    let (works, _) = maker.works(last, monday).await?;
+    let (works, projects) = maker.works(last, monday).await?;
     let (facts, real) = week_facts(&works);
-    if real < THREAD_MIN_CHANGES {
+    if real < WEEKLY_MIN_CHANGES {
         maker
             .store
-            .record_made_skip("thread", key, format!("{real} real changes last week"))
+            .record_made_skip("weekly", key, format!("{real} real changes last week"))
             .await?;
         return Ok(None);
     }
+    let media = top_media(maker, &works, &projects, &facts, &key).await?;
     let id = maker
         .store
         .record_made(NewMade {
-            kind: "thread",
+            kind: "weekly",
             key,
             title: "What I built this week".to_owned(),
-            brief: "A thread about what he built last week, one post per thing shipped.".to_owned(),
+            brief: "One single post about what he built last week, not a thread and not a list: \
+                    lead with the one result that has a number, name the project and say in a few \
+                    words what it is, and add at most one more thing. A picture goes with it."
+                .to_owned(),
             facts,
-            not_before: Some(thread_slot(maker, monday, timing)),
+            not_before: Some(weekly_slot(maker, monday, timing)),
             source_post_id: None,
-            media: Vec::new(),
+            media,
         })
         .await?;
     Ok(Some(id))
@@ -348,7 +382,7 @@ pub async fn week_plan(
     {
         return Ok(Vec::new());
     }
-    let (works, _) = maker.works(monday - TimeDelta::days(7), monday).await?;
+    let (works, projects) = maker.works(monday - TimeDelta::days(7), monday).await?;
     let (facts, real) = week_facts(&works);
     if real == 0 {
         maker
@@ -358,6 +392,7 @@ pub async fn week_plan(
         return Ok(Vec::new());
     }
     let hour = timing.hours.first().copied().unwrap_or(10);
+    let media = top_media(maker, &works, &projects, &facts, &prefix).await?;
     let mut made = Vec::new();
     for (day, (slug, angle)) in ANGLES.iter().enumerate().take((real + 2).min(ANGLES.len())) {
         let date = monday + TimeDelta::days(i64::try_from(day).unwrap_or(0));
@@ -375,7 +410,7 @@ pub async fn week_plan(
                 facts: facts.clone(),
                 not_before: Some(maker.at_hour(date, hour)),
                 source_post_id: None,
-                media: Vec::new(),
+                media: media.clone(),
             })
             .await?;
         made.push(id);
@@ -417,13 +452,14 @@ pub async fn encore(maker: &Maker<'_>, now: DateTime<Utc>) -> Result<Vec<i64>, S
         return Ok(Vec::new());
     }
     let today = local.date();
-    let (works, _) = maker
+    let (works, projects) = maker
         .works(today - TimeDelta::days(30), today + TimeDelta::days(1))
         .await?;
     let (fresh, real) = week_facts(&works);
     if real == 0 {
         return Ok(Vec::new());
     }
+    let media = top_media(maker, &works, &projects, &fresh, &format!("encore:{month}")).await?;
     let mut made = Vec::new();
     for post in top {
         if done + made.len() >= ENCORES {
@@ -454,7 +490,7 @@ pub async fn encore(maker: &Maker<'_>, now: DateTime<Utc>) -> Result<Vec<i64>, S
                 facts,
                 not_before: None,
                 source_post_id: Some(post.id.clone()),
-                media: Vec::new(),
+                media: media.clone(),
             })
             .await?;
         made.push(id);
@@ -497,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn the_thread_goes_to_a_tuesday_to_thursday_morning() {
+    fn the_weekly_post_goes_to_a_tuesday_to_thursday_morning() {
         let store = Store::open_in_memory().unwrap();
         let own = OwnHandle::from("me");
         let maker = Maker {
@@ -509,14 +545,14 @@ mod tests {
         };
         let monday = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
         let fallback = super::super::timing::learn(&[], 330);
-        let slot = thread_slot(&maker, monday, &fallback);
+        let slot = weekly_slot(&maker, monday, &fallback);
         assert_eq!(maker.local(slot).to_string(), "2026-12-15 09:00:00");
         let mut learned = fallback;
         learned.hours = vec![20, 11];
         learned.days = vec![5, 3];
         assert_eq!(
             maker
-                .local(thread_slot(&maker, monday, &learned))
+                .local(weekly_slot(&maker, monday, &learned))
                 .to_string(),
             "2026-12-17 11:00:00"
         );

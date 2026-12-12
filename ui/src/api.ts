@@ -69,14 +69,14 @@ export type Draft = {
   target?: XPost | null;
   /** What the autopilot will do with it; absent for drafts that are not waiting. */
   auto?: DraftAuto | null;
-  /** A story made from his own work: the ship log, the thread, the week plan, an encore or a remix. */
+  /** A story made from his own work: the ship log, the weekly post (a thread in older rows), the week plan, an encore or a remix. */
   made?: MadeView | null;
 };
 
 /** A file of his own a post can carry: a screenshot of his app, a Vider render. */
 export type MediaFile = { project: string; path: string; kind: "screenshot" | "gif" | "image" | "video" | string; why: string };
 
-export type MadeKind = "shiplog" | "thread" | "week" | "encore" | "remix";
+export type MadeKind = "shiplog" | "thread" | "weekly" | "week" | "encore" | "remix";
 
 export type MadeView = {
   kind: MadeKind;
@@ -258,6 +258,11 @@ export type Analytics = {
   top: { id: string; text: string; kind: ImpressionKind; views: number; posted_at: string }[];
   /** A sharp fall in his views pauses the posts autopilot. */
   reach: Reach;
+  /** The autopilot's originals of the last 7 days by content-mix bucket, against the target. */
+  mix: { bucket: "progress" | "tips" | "questions"; target_pct: number; count: number; pct: number }[];
+  /** Followers gained in the hours after his latest posts, where the stored reads show it. */
+  follows: { id: string; text: string; kind: ImpressionKind; posted_at: string; gained: number }[];
+  follows_note: string;
 };
 
 /** What one engine run did with a story; drafts land in the drafts list. */
@@ -480,6 +485,9 @@ export type Autopilot = {
       hold_minutes: number;
       interim_per_day: number;
       per_day: number;
+      /** Posts a day about his own projects, counted apart from the other originals. */
+      project_per_day: number;
+      project_gap_minutes: number;
       min_gap_hours: number;
       window_start: string;
       window_end: string;

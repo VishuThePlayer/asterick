@@ -187,7 +187,15 @@ fn outcome_side(outcome: &PostOutcome) -> Side {
             .as_deref()
             .zip(outcome.parent_text.as_deref())
             .map(|(handle, text)| format!("@{handle}: {}", clip(text))),
-        note: format!("{} views{parent}; {who}", with_commas(views)),
+        note: format!(
+            "{} views{parent}; {who}{}",
+            with_commas(views),
+            outcome
+                .follows
+                .filter(|gained| *gained != 0)
+                .map(|gained| format!("; {gained:+} followers in the hours after"))
+                .unwrap_or_default()
+        ),
         post_id: Some(outcome.post_id.clone()),
         event_id: None,
     }

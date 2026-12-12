@@ -18,6 +18,7 @@ use super::{
 use crate::engine::checks;
 use crate::engine::dedupe::Corpus;
 use crate::engine::material;
+use crate::engine::mix;
 use crate::engine::reviewer;
 use crate::engine::verify;
 use crate::model::{Labelled, Lane, ModelClient, Purpose};
@@ -205,6 +206,54 @@ async fn cheap_checks(
     Ok((kind, found))
 }
 
+/// The minute the next post of a class may go out, under the press in force.
+fn free_slot(
+    now: DateTime<Utc>,
+    busy: &[DateTime<Utc>],
+    settings: &super::PostSettings,
+    per_day: u32,
+    timing: &Timing,
+) -> Option<DateTime<Utc>> {
+    match settings.press {
+        Press::Schedule => plan_slot(now, busy, settings, per_day, timing),
+        Press::Post => may_post_now(now, busy, settings, per_day, timing).then_some(now),
+    }
+}
+
+/// The next free minute for an original that is not about his projects, and for one that is.
+/// Posts about his own projects have their own count and gap, so a news or remix original never
+/// takes their slots, and they never take the others'.
+async fn class_slots(
+    ctx: &Ctx<'_>,
+    now: DateTime<Utc>,
+    per_day: u32,
+) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>), StoreError> {
+    let settings = &ctx.settings.posts;
+    let mut busy = ctx
+        .store
+        .autopilot_busy_times(ctx.handle.clone(), now - TimeDelta::days(2))
+        .await?;
+    let project_busy = ctx
+        .store
+        .autopilot_project_times(now - TimeDelta::days(2))
+        .await?;
+    for time in &project_busy {
+        if let Some(at) = busy.iter().position(|other| other == time) {
+            busy.swap_remove(at);
+        }
+    }
+    let timing = timing(ctx.store, ctx.handle, settings).await?;
+    let slot = free_slot(now, &busy, settings, per_day, &timing);
+    let project_slot = free_slot(
+        now,
+        &project_busy,
+        &settings.for_projects(),
+        settings.project_per_day,
+        &timing,
+    );
+    Ok((slot, project_slot))
+}
+
 /// One pass: puts at most one post on X.
 ///
 /// # Errors
@@ -216,23 +265,15 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     }
     let gate = gate::current(ctx.store, settings).await?;
     let per_day = gate.per_day(settings);
-    let busy = ctx
-        .store
-        .autopilot_busy_times(ctx.handle.clone(), now - TimeDelta::days(2))
-        .await?;
-    let timing = timing(ctx.store, ctx.handle, settings).await?;
-    let slot = match settings.press {
-        Press::Schedule => match plan_slot(now, &busy, settings, per_day, &timing) {
-            Some(slot) => slot,
-            None => return Ok(Tick::Idle("no free slot in the next day and a half")),
-        },
-        Press::Post if may_post_now(now, &busy, settings, per_day, &timing) => now,
-        Press::Post => {
-            return Ok(Tick::Idle(
-                "not a minute to post: outside his best hours, too soon after the last, or the day is full",
-            ));
-        }
-    };
+    let (slot, project_slot) = class_slots(ctx, now, per_day).await?;
+    if slot.is_none() && project_slot.is_none() {
+        return Ok(Tick::Idle(match settings.press {
+            Press::Schedule => "no free slot in the next day and a half",
+            Press::Post => {
+                "not a minute to post: outside his best hours, too soon after the last, or the day is full"
+            }
+        }));
+    }
     let candidates = ctx.store.autopilot_post_candidates().await?;
     if candidates.is_empty() {
         return Ok(Tick::Idle("no draft is waiting"));
@@ -244,17 +285,31 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     // The cheap checks come first, for every draft; the best ones get the model checks.
     let mut ready = Vec::new();
     for candidate in candidates {
+        let project = kind_of(candidate.source_url.as_deref()) == SourceKind::Episode;
+        let Some(slot) = (if project { project_slot } else { slot }) else {
+            continue;
+        };
         let (kind, found) = cheap_checks(ctx, &candidate, &corpus, &never, slot, now).await?;
         if first_failed(&found).is_none() {
-            ready.push((candidate, kind, found));
+            ready.push((candidate, kind, found, slot));
         }
     }
-    // Newest story first, then the writer's own order; the editor's marks decide nothing here.
+    // The bucket of the week's content mix furthest under its share goes first, then the newest
+    // story, then the writer's own order; the editor's marks decide nothing here.
+    let mix = ctx
+        .store
+        .autopilot_mix_counts(now - TimeDelta::days(7))
+        .await?;
+    let wanted = |draft: &PostCandidate| {
+        draft
+            .mix_bucket
+            .as_deref()
+            .map_or(0.0, |bucket| mix::wanted(&mix, bucket))
+    };
     ready.sort_by(|left, right| {
-        right
-            .0
-            .story_started
-            .cmp(&left.0.story_started)
+        wanted(&right.0)
+            .total_cmp(&wanted(&left.0))
+            .then(right.0.story_started.cmp(&left.0.story_started))
             .then(left.0.id.0.cmp(&right.0.id.0))
     });
     if ready.is_empty() {
@@ -266,14 +321,14 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         match review_step(ctx, &passing).await? {
             Some((chosen, why)) => {
                 ready.retain(|(draft, ..)| draft.id == chosen);
-                for (.., found) in &mut ready {
+                for (_, _, found, _) in &mut ready {
                     found.push(Check::new("reviewer", true, why.clone()));
                 }
             }
             None => return Ok(Tick::Idle("the reviewer passed none of the waiting drafts")),
         }
     }
-    for (candidate, kind, found) in ready.into_iter().take(EXPENSIVE_PER_PASS) {
+    for (candidate, kind, found, slot) in ready.into_iter().take(EXPENSIVE_PER_PASS) {
         let trace_id = format!("draft:{}", candidate.id);
         let done = trace::scope(
             ctx.store,

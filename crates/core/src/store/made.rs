@@ -1,4 +1,4 @@
-//! Stories Asterick makes from his own work: the day's ship log, the weekly thread, the Sunday
+//! Stories Asterick makes from his own work: the day's ship log, the weekly post, the Sunday
 //! week plan, the monthly encore and the remix beta (`docs/design/todo-x-growth-voice.md`).
 //!
 //! Each is a story with one item, like a build-in-public episode: its facts are all its drafts may

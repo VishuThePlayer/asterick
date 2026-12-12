@@ -154,6 +154,11 @@ async fn main() -> anyhow::Result<()> {
         own_handle.clone(),
     )?);
     if config.ship_log.enabled {
+        // Proof pictures for measured posts, and the playbook of how project posts were written.
+        if let Some(shots) = &ship_log.shots {
+            asterick_core::shiplog::shots::publish(shots.clone());
+        }
+        asterick_core::shiplog::playbook::publish(asterick_core::shiplog::playbook::PATH.into());
         tokio::spawn(shiplog::run((*ship_log).clone()));
     }
     if config.ship_log.home_feed {

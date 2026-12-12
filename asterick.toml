@@ -105,6 +105,10 @@ chat = ["glm"]
 post = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
 learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
 # Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
+# Posts about his own projects (ship log, episodes, the weekly post, encores): Claude through Relay
+# only, for now. Haiku is Sonnet's own fallback. Relay's daily cap is 60 calls, so a story costs a
+# few. Back to the free models by listing them here instead.
+shiplog = ["relay:claude:sonnet", "relay:claude:haiku"]
 reply = ["gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 quote = ["gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 # Public posts only: the description of how he writes, built about once a week.
@@ -330,6 +334,10 @@ enabled = true
 press = "post"
 hold_minutes = 30
 interim_per_day = 1
+# Posts about his own projects (ship log, episodes, the weekly post) have their own count and gap,
+# spread over his best hours, so news and remix originals never take their slots.
+project_per_day = 5
+project_gap_minutes = 90
 per_day = 2
 min_gap_hours = 3
 window_start = "09:00"

@@ -125,7 +125,7 @@ pub fn episode_task(story_id: i64) -> NewTask {
     .deduped_on(EPISODE)
 }
 
-/// Drafts stories made from his own work: the ship log, the thread, the week plan, an encore.
+/// Drafts stories made from his own work: the ship log, the weekly post, the week plan, an encore.
 #[must_use]
 pub fn made_task(story_ids: &[i64], what: &str) -> NewTask {
     NewTask::new(
@@ -406,7 +406,7 @@ impl Handler for Quote {
         ctx.progress("Writing quote drafts").await;
         let work =
             pipeline::draft_candidate_quote(&model, &env.http, &env.store, &env.skills, &post_id);
-        let report = trace::scope(&env.store, format!("reply:{post_id}"), work).await?;
+        let report = Box::pin(trace::scope(&env.store, format!("reply:{post_id}"), work)).await?;
         Done::of(&report)
     }
 }
@@ -444,6 +444,9 @@ impl Handler for Engine {
         // Quoting someone's post may use the cloud; writing from a story, with the profile, may not.
         let task = if self.kind == STORY_QUOTE {
             Purpose::Quote
+        } else if self.kind == EPISODE {
+            // Build-in-public posts about his own projects have their own route.
+            Purpose::ShipLog
         } else {
             Purpose::Post
         };
@@ -472,20 +475,18 @@ struct MadePayload {
     story_ids: Vec<i64>,
 }
 
-/// Drafts one made story: a thread by the thread writer, the rest by the story pipeline. A story
-/// that cannot be drafted says why instead of failing the others.
-async fn draft_one(env: &Env, model: &dyn ModelClient, story_id: i64) -> Result<Value, TaskError> {
+/// Drafts one made story by the story pipeline. Posts about his own projects (the ship log, the
+/// week plan, the weekly post, an encore) use the `ship` model, which has its own route; a remix
+/// uses `model`. A story that cannot be drafted says why instead of failing the others.
+async fn draft_one(
+    env: &Env,
+    model: &dyn ModelClient,
+    ship: &dyn ModelClient,
+    story_id: i64,
+) -> Result<Value, TaskError> {
     let made = env.store.made_for_story(story_id).await?;
-    if made.is_some_and(|made| made.kind == "thread") {
-        return Ok(
-            match shiplog::thread::draft(model, &env.store, story_id).await {
-                Ok(draft) => {
-                    json!({ "story_id": story_id, "drafts": draft.into_iter().collect::<Vec<_>>() })
-                }
-                Err(error) => json!({ "story_id": story_id, "skipped": error.to_string() }),
-            },
-        );
-    }
+    let own_work = made.is_some_and(|made| made.kind != "remix");
+    let model = if own_work { ship } else { model };
     Ok(
         match pipeline::draft_story(model, &env.http, &env.store, &env.skills, story_id).await {
             Ok(report) => serde_json::to_value(report)?,
@@ -498,12 +499,13 @@ async fn draft_one(env: &Env, model: &dyn ModelClient, story_id: i64) -> Result<
 async fn draft_made(
     env: &Env,
     model: &dyn ModelClient,
+    ship: &dyn ModelClient,
     story_ids: &[i64],
 ) -> Result<Vec<Value>, TaskError> {
     let at_once = model.parallel(Purpose::Post).max(1);
     let drafting: Vec<_> = story_ids
         .iter()
-        .map(|&story_id| draft_one(env, model, story_id))
+        .map(|&story_id| draft_one(env, model, ship, story_id))
         .collect();
     let results: Vec<Result<Value, TaskError>> = futures_util::stream::iter(drafting)
         .buffer_unordered(at_once)
@@ -529,8 +531,10 @@ impl Handler for Made {
         let MadePayload { story_ids } = ctx.payload()?;
         let model = Labelled::new(&*env.model, ctx.task().lane, "Drafting from your own work")
             .task(Purpose::Post);
+        let ship = Labelled::new(&*env.model, ctx.task().lane, "Drafting from your own work")
+            .task(Purpose::ShipLog);
         ctx.progress("Writing and checking drafts").await;
-        Done::of(&draft_made(env, &model, &story_ids).await?)
+        Done::of(&draft_made(env, &model, &ship, &story_ids).await?)
     }
 }
 
@@ -561,7 +565,7 @@ impl Handler for Remix {
         )
         .await?;
         ctx.progress("Writing remixes").await;
-        Done::of(&draft_made(env, &model, &stories).await?)
+        Done::of(&draft_made(env, &model, &model, &stories).await?)
     }
 }
 

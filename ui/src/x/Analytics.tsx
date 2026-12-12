@@ -149,6 +149,44 @@ export function Analytics() {
 
       {data.heatmap && <HourMap cells={data.heatmap} />}
 
+      <div className="an-top">
+        <span className="mono">This week's mix of autopilot originals</span>
+        <ul>
+          {data.mix.map((share) => (
+            <li key={share.bucket}>
+              <span>{share.bucket}</span>
+              <span className="mono">
+                {count(share.count)} · {share.pct}% (target {share.target_pct}%)
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div className="an-top">
+        <span className="mono">Follows gained after a post</span>
+        {data.follows.length === 0 ? (
+          <p className="quiet">None measurable yet. {data.follows_note}</p>
+        ) : (
+          <>
+            <ol>
+              {data.follows.map((post) => (
+                <li key={post.id}>
+                  <a className="link truncate" href={`https://x.com/i/status/${post.id}`} target="_blank" rel="noreferrer">
+                    {post.text || "(media only)"}
+                  </a>
+                  <span className="mono">
+                    {post.gained > 0 ? "+" : ""}
+                    {post.gained} · {KIND[post.kind]}
+                  </span>
+                </li>
+              ))}
+            </ol>
+            <p className="quiet">{data.follows_note}</p>
+          </>
+        )}
+      </div>
+
       {data.top.length > 0 && (
         <div className="an-top">
           <span className="mono">Top posts, 28 days</span>

@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::checks::{self, Style};
 use super::dedupe::Corpus;
+use super::editor;
 use super::guidance::Guidance;
 use super::material;
 use super::media;
@@ -32,6 +33,8 @@ use futures_util::{StreamExt, stream};
 /// Drafts kept per story: the best (revised) version and the runner-up.
 const KEPT: usize = 2;
 /// A draft at or above this is left as written; below it the reviewer's fix is applied once.
+/// A post about his own work must score this to be considered at all; a day with none gets none.
+const PROJECT_MIN_SCORE: f64 = 8.0;
 const READY_SCORE: f64 = 8.5;
 /// Drafts below this are not worth the user's time and are not stored.
 const MIN_SCORE: f64 = 6.5;
@@ -269,7 +272,9 @@ async fn write_story(
     let standalone = !material.from_x;
     let (made, original) = made_context(store, story_id, &material).await?;
     let corpus = copy_corpus(store, &items, &material, original.clone()).await?;
-    let playbook = skills.playbooks(material.skills());
+    let material_episode = material.episode;
+    let mut playbook = skills.playbooks(material.skills());
+    playbook.push_str(&project_examples(material_episode, made.as_ref()));
     let source = material.text;
     // A story that is an X post is answered like one; any other starts a post of his own.
     let kind = if material.from_x { "quote" } else { "original" };
@@ -296,11 +301,21 @@ async fn write_story(
             .filter(|made| made.kind == "remix")
             .map(|_| "remix"),
         attach: made.as_ref().and_then(|made| made.media.first()),
+        needs_picture: made.as_ref().is_some_and(|made| made.kind != "remix"),
+        own_work: (material_episode && made.as_ref().is_none_or(|made| made.kind != "remix"))
+            .then_some(items[0].title.as_str()),
     };
     let mut report = Report::empty(story_id);
 
     let mut feedback = String::new();
-    for round in 1..=ROUNDS {
+    let mut editor_note = None;
+    // A post about his own work gets fewer, slower, stricter rounds.
+    let rounds = if writing.own_work.is_some() {
+        2
+    } else {
+        ROUNDS
+    };
+    for round in 1..=rounds {
         trace::round(round);
         let ranked = match attempt(model, &writing, &feedback, &mut report).await? {
             Attempt::Skipped(reason) => {
@@ -316,11 +331,49 @@ async fn write_story(
             .iter()
             .filter(|(_, _, total)| *total >= MIN_SCORE)
             .collect();
-        if good.is_empty() && round < ROUNDS {
+        if good.is_empty() && round < rounds {
             feedback = retry_feedback(&ranked, &report.rejected);
             continue;
         }
-        for (version, review, total) in good {
+        let refused = keep_ranked(model, store, &corpus, &writing, &good, &mut report).await?;
+        if let Some(why) = refused {
+            if report.drafts.is_empty() && round < rounds {
+                feedback = format!(
+                    "A strict editor turned down every candidate: {why}\n{}",
+                    retry_feedback(&ranked, &report.rejected)
+                );
+                continue;
+            }
+            editor_note = Some(why);
+        }
+        break;
+    }
+
+    let note = report.drafts.is_empty().then(|| {
+        editor_note
+            .unwrap_or_else(|| format!("nothing scored {MIN_SCORE} or more after {ROUNDS} rounds"))
+    });
+    report.skipped.clone_from(&note);
+    store.mark_story_processed(story_id, note).await?;
+    Ok(report)
+}
+
+/// Stores the drafts of a round. A news or X story keeps its best two. A post about his own work
+/// keeps one at most, and only when it clears the project bar and a strict editor, which picks
+/// one with edits or turns them all down; a day with nothing good gets no post. Returns why
+/// nothing was kept, when the editor or the bar refused.
+async fn keep_ranked(
+    model: &dyn ModelClient,
+    store: &Store,
+    corpus: &Corpus,
+    writing: &Writing<'_>,
+    good: &[&(Version, Review, f64)],
+    report: &mut Report,
+) -> Result<Option<String>, PipelineError> {
+    let story_id = report.story_id;
+    let angle = report.angle.clone();
+    if writing.own_work.is_none() {
+        for (version, review, total) in good.iter().map(|entry| &**entry) {
             if report.drafts.len() == KEPT {
                 break;
             }
@@ -329,29 +382,100 @@ async fn write_story(
             if let Some(id) = keep(
                 model,
                 store,
-                &corpus,
-                &writing,
-                story_id,
-                rank,
-                version.clone(),
-                review,
-                *total,
+                corpus,
+                writing,
+                (story_id, rank),
+                (version.clone(), review, *total),
+                angle.as_deref(),
             )
             .await?
             {
                 report.drafts.push(id);
             }
         }
-        break;
+        return Ok(None);
     }
+    let bar: Vec<&(Version, Review, f64)> = good
+        .iter()
+        .copied()
+        .filter(|(_, _, total)| *total >= PROJECT_MIN_SCORE)
+        .take(3)
+        .collect();
+    if bar.is_empty() {
+        return Ok(Some(format!(
+            "nothing scored {PROJECT_MIN_SCORE} or more: a project post has to be very good"
+        )));
+    }
+    let texts: Vec<&str> = bar
+        .iter()
+        .map(|(version, ..)| version.text.as_str())
+        .collect();
+    let picture = writing
+        .attach
+        .map(|file| format!("{}: {}", file.kind, file.why));
+    let step = trace::begin(Kind::Review).await;
+    let decision = editor::decide(model, writing.source, &texts, picture.as_deref()).await;
+    let (index, critique) = match decision {
+        Ok(editor::Decision::Pick { index, critique }) => {
+            step.end(
+                State::Ok,
+                format!("The strict editor picked candidate {index}"),
+                None,
+                vec![Line::new(None, "edits", critique.clone())],
+            )
+            .await;
+            (index, critique)
+        }
+        Ok(editor::Decision::Reject(why)) => {
+            step.end(
+                State::Failed,
+                format!("The strict editor turned them all down: {why}"),
+                Some("editor"),
+                vec![],
+            )
+            .await;
+            return Ok(Some(why));
+        }
+        Err(error) => {
+            step.end(
+                State::Failed,
+                "The strict editor could not run",
+                None,
+                vec![],
+            )
+            .await;
+            return Ok(Some(format!("the editor could not run: {error}")));
+        }
+    };
+    let (version, review, total) = bar[index];
+    let mut review = review.clone();
+    review.fix = critique;
+    if let Some(id) = keep(
+        model,
+        store,
+        corpus,
+        writing,
+        (story_id, 0),
+        (version.clone(), &review, *total),
+        angle.as_deref(),
+    )
+    .await?
+    {
+        report.drafts.push(id);
+        return Ok(None);
+    }
+    Ok(Some(
+        "the chosen post failed a final check or had no picture to show".to_owned(),
+    ))
+}
 
-    let note = report
-        .drafts
-        .is_empty()
-        .then(|| format!("nothing scored {MIN_SCORE} or more after {ROUNDS} rounds"));
-    report.skipped.clone_from(&note);
-    store.mark_story_processed(story_id, note).await?;
-    Ok(report)
+/// How his project posts were written before, as worked examples, for a story about his own work
+/// (never for a remix).
+fn project_examples(episode: bool, made: Option<&Made>) -> String {
+    if !episode || made.is_some_and(|made| made.kind == "remix") {
+        return String::new();
+    }
+    shiplog::playbook::published().map_or_else(String::new, shiplog::playbook::examples)
 }
 
 /// A story made from his own work, with the post it rewrites or borrows from. Its material is
@@ -450,6 +574,10 @@ struct Writing<'a> {
     tag: Option<&'static str>,
     /// A file of his own the drafts carry.
     attach: Option<&'a MediaFile>,
+    /// A post about his own work: kept drafts go in the playbook, and its examples were shown.
+    own_work: Option<&'a str>,
+    /// A post about his own work, which needs a picture unless it is a pure question.
+    needs_picture: bool,
 }
 
 enum Attempt {
@@ -487,6 +615,7 @@ async fn attempt(
         source,
         never,
         guidance.style,
+        standalone,
         &mut report.rejected,
     );
     let lines = report.rejected[dropped..]
@@ -530,6 +659,13 @@ async fn attempt(
             });
             continue;
         };
+        if !review.spelling.trim().is_empty() {
+            report.rejected.push(Rejected {
+                reason: format!("spelling: {}", review.spelling.trim()),
+                text: version.text,
+            });
+            continue;
+        }
         match review.scores.total(standalone) {
             Some(total) => ranked.push((version, review, total)),
             None => report.rejected.push(Rejected {
@@ -651,20 +787,14 @@ fn retry_feedback(ranked: &[(Version, Review, f64)], rejected: &[Rejected]) -> S
 
 /// Stores a draft that cleared the bar. The best one gets the reviewer's fix applied once unless
 /// it is already strong; media survives only when the reviewer called it a banger.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one call site; a struct would only rename the list"
-)]
 async fn keep(
     model: &dyn ModelClient,
     store: &Store,
     corpus: &Corpus,
     writing: &Writing<'_>,
-    story_id: i64,
-    rank: usize,
-    version: Version,
-    review: &Review,
-    total: f64,
+    (story_id, rank): (i64, usize),
+    (version, review, total): (Version, &Review, f64),
+    angle: Option<&str>,
 ) -> Result<Option<DraftId>, PipelineError> {
     let Writing {
         source,
@@ -673,7 +803,11 @@ async fn keep(
         context,
         ..
     } = *writing;
-    let (version, applied) = if rank == 0 && total < READY_SCORE && !review.fix.trim().is_empty() {
+    // A post about his own work is always revised once with the editor's critique.
+    let revise = rank == 0
+        && !review.fix.trim().is_empty()
+        && (writing.own_work.is_some() || total < READY_SCORE);
+    let (version, applied) = if revise {
         improve(model, source, never, guidance, version, &review.fix).await
     } else {
         (version, false)
@@ -691,64 +825,28 @@ async fn keep(
     } else {
         review.fix.clone()
     };
-    let step = trace::begin(Kind::Checks).await;
-    match verify::unsupported_claim(model, source, &version.text).await {
-        Ok(None) => {
-            step.end(
-                State::Ok,
-                "Every claim is backed by the source",
-                None,
-                vec![],
-            )
-            .await;
-        }
-        Ok(Some(claim)) => {
-            tracing::info!(
-                claim,
-                "dropped a draft whose claim the source does not support"
-            );
-            step.end(
-                State::Failed,
-                format!("Failed: \"{claim}\" is not in the source"),
-                Some("claims_verified"),
-                vec![Line::new(Some(false), "dropped", version.text.clone())],
-            )
-            .await;
-            return Ok(None);
-        }
-        Err(error) => {
-            // Unverifiable is not verified: never store a draft the check could not run on.
-            tracing::warn!(%error, "claim verification failed");
-            step.end(State::Failed, "The claim check could not run", None, vec![])
-                .await;
-            return Ok(None);
-        }
+    if !claims_hold(model, source, &version.text).await {
+        return Ok(None);
     }
-    let media = if gif_can_land(&version) {
-        if version.media.kind == MediaKind::Gif
-            && review.scores.media >= MEDIA_GATE
-            && write::known_gif(&version.media.query)
-        {
-            version.media.clone()
-        } else {
-            match media::choose_gif(model, &version.text).await {
-                Ok(Some(gif)) => gif,
-                // A setup ending in ":" is half a joke without its GIF.
-                Ok(None) => return Ok(None),
-                Err(error) => {
-                    tracing::debug!(%error, "media editor failed");
-                    return Ok(None);
-                }
-            }
-        }
-    } else {
-        match version.media.kind {
-            MediaKind::Image | MediaKind::Video if review.scores.media >= MEDIA_GATE => {
-                version.media.clone()
-            }
-            _ => Media::NONE,
-        }
+    let Some(media) = chosen_media(model, &version, review).await else {
+        return Ok(None);
     };
+    // A measured post gets a picture that shows its number, when one exists. A post about his
+    // work needs a picture unless it is a pure question: without one it is not kept.
+    let proof = if writing.attach.is_none() && version.format == "measured" {
+        shiplog::proof::find(store, &format!("proof-{story_id}"), &version.text).await
+    } else {
+        None
+    };
+    if writing.needs_picture
+        && writing.attach.is_none()
+        && proof.is_none()
+        && version.format != "question"
+    {
+        tracing::info!("dropped a project post that has no picture to show");
+        return Ok(None);
+    }
+    let (final_text, written_format) = (version.text.clone(), version.format.clone());
     let id = store
         .save_engine_draft(EngineDraft {
             story_id,
@@ -764,7 +862,132 @@ async fn keep(
     if let Some(file) = writing.attach {
         store.set_draft_file(id, Some(file.path.clone())).await?;
     }
+    if writing.attach.is_none()
+        && let Some(file) = &proof
+    {
+        store.set_draft_file(id, Some(file.path.clone())).await?;
+    }
+    if let Some(title) = writing.own_work {
+        record_in_playbook(
+            writing,
+            title,
+            (id, &final_text, &written_format),
+            proof.as_ref().or(writing.attach),
+            (angle.unwrap_or_default(), review, total),
+        );
+    }
     Ok(Some(id))
+}
+
+/// Verifies the draft's claims against the source again. A claim the source does not back, or a
+/// check that could not run, fails it: unverifiable is not verified.
+async fn claims_hold(model: &dyn ModelClient, source: &str, text: &str) -> bool {
+    let step = trace::begin(Kind::Checks).await;
+    match verify::unsupported_claim(model, source, text).await {
+        Ok(None) => {
+            step.end(
+                State::Ok,
+                "Every claim is backed by the source",
+                None,
+                vec![],
+            )
+            .await;
+            true
+        }
+        Ok(Some(claim)) => {
+            tracing::info!(
+                claim,
+                "dropped a draft whose claim the source does not support"
+            );
+            step.end(
+                State::Failed,
+                format!("Failed: \"{claim}\" is not in the source"),
+                Some("claims_verified"),
+                vec![Line::new(Some(false), "dropped", text.to_owned())],
+            )
+            .await;
+            false
+        }
+        Err(error) => {
+            tracing::warn!(%error, "claim verification failed");
+            step.end(State::Failed, "The claim check could not run", None, vec![])
+                .await;
+            false
+        }
+    }
+}
+
+/// The media a draft carries: a GIF for a setup that needs one, an image or video the reviewer
+/// rated, otherwise none. `None` when the draft needs a GIF and none fits: it is dropped.
+async fn chosen_media(
+    model: &dyn ModelClient,
+    version: &Version,
+    review: &Review,
+) -> Option<Media> {
+    if !gif_can_land(version) {
+        return Some(match version.media.kind {
+            MediaKind::Image | MediaKind::Video if review.scores.media >= MEDIA_GATE => {
+                version.media.clone()
+            }
+            _ => Media::NONE,
+        });
+    }
+    if version.media.kind == MediaKind::Gif
+        && review.scores.media >= MEDIA_GATE
+        && write::known_gif(&version.media.query)
+    {
+        return Some(version.media.clone());
+    }
+    match media::choose_gif(model, &version.text).await {
+        Ok(gif) => gif,
+        Err(error) => {
+            tracing::debug!(%error, "media editor failed");
+            None
+        }
+    }
+}
+
+/// Adds a kept post about his own work to the playbook of how Claude wrote them, once the
+/// playbook is on. A failed write is logged, never fatal.
+fn record_in_playbook(
+    writing: &Writing<'_>,
+    title: &str,
+    (draft, text, format): (DraftId, &str, &str),
+    picture: Option<&MediaFile>,
+    (angle, review, total): (&str, &Review, f64),
+) {
+    let Some(path) = shiplog::playbook::published() else {
+        return;
+    };
+    let facts: String = writing
+        .source
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let picture = picture.map(|file| format!("{}: {}", file.kind, file.why));
+    let checks = vec![
+        "house rules (no bait, link, self-promotion, \" / \" break)".to_owned(),
+        "spelling (word list, names as in the facts, the judge)".to_owned(),
+        "subject named in the first line".to_owned(),
+        "claims verified against the facts".to_owned(),
+        format!("reviewer scores {} (total {total:.1})", review.scores),
+    ];
+    let date = Utc::now().format("%Y-%m-%d").to_string();
+    let entry = shiplog::playbook::Entry {
+        draft: draft.0,
+        date: &date,
+        title,
+        material: &facts,
+        picture: picture.as_deref(),
+        format,
+        why: angle,
+        checks: &checks,
+        text,
+    };
+    if let Err(error) = shiplog::playbook::append(path, &entry) {
+        tracing::warn!(%error, "could not add the post to the playbook");
+    }
 }
 
 /// Reviewers often answer "fix" with replacement text, and often the draft already says it.
@@ -794,6 +1017,7 @@ fn keep_passing(
     source: &str,
     never: &NeverMention,
     style: Style,
+    standalone: bool,
     rejected: &mut Vec<Rejected>,
 ) -> Vec<Version> {
     versions
@@ -806,6 +1030,9 @@ fn keep_passing(
                 write::PROFILE,
                 &style,
             ) {
+                Ok(()) if standalone => checks::check_subject(&version.text)
+                    .map_err(|reason| reason.to_string())
+                    .and_then(|()| privacy::violation(&version.text, never).map_or(Ok(()), Err)),
                 Ok(()) => privacy::violation(&version.text, never).map_or(Ok(()), Err),
                 Err(reason) => Err(reason.to_string()),
             };
@@ -927,6 +1154,8 @@ mod tests {
                     "posts": [{"format": "take", "text": self.draft,
                                "specifics": [self.specific]}]
                 })
+            } else if system.starts_with("You are the strict final editor") {
+                serde_json::json!({"choice": 0, "critique": "", "reasons": []})
             } else if system.starts_with("You are a blunt X editor") {
                 serde_json::json!({"reviews": [{
                     "index": 0, "hook": 8, "specificity": 8, "context": 8, "voice": 8,
@@ -989,7 +1218,7 @@ mod tests {
         }
         let cloud = Cloud {
             script: Script::quoting(
-                "claude 6 has 1M token context window now and i still can't finish a login page",
+                "Claude 6 has 1M token context window now and i still can't finish a login page",
             ),
             at_once: 2,
             now: std::sync::atomic::AtomicUsize::new(0),
@@ -1001,7 +1230,7 @@ mod tests {
         assert_eq!(cloud.peak.load(std::sync::atomic::Ordering::SeqCst), 2);
         // The plain script is local: one story, the one left.
         let local = Script::quoting(
-            "claude 6 has 1M token context window now and i still can't finish a login page",
+            "Claude 6 has 1M token context window now and i still can't finish a login page",
         );
         let reports = draft_next(&local, &http, &store, &skills).await.unwrap();
         assert_eq!(reports.len(), 1);
@@ -1030,7 +1259,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let story_id = story_for(&store, "https://x.com/AnthropicAI/status/42").await;
         let model = Script::quoting(
-            "claude 6 has 1M token context window now and i still can't finish a login page",
+            "Claude 6 has 1M token context window now and i still can't finish a login page",
         );
         let report = draft_quote(
             &model,
@@ -1099,7 +1328,7 @@ mod tests {
             .await
             .unwrap();
         let model = Script::quoting(
-            "claude 6 has 1M token context window now and i still can't finish a login page",
+            "Claude 6 has 1M token context window now and i still can't finish a login page",
         );
         let report = draft_candidate_quote(
             &model,
@@ -1141,7 +1370,7 @@ mod tests {
                 .await
                 .unwrap();
             let model = Script {
-                draft: "my laptop gpu hits 98 C, so a watchdog stops the local model before it cooks",
+                draft: "My laptop gpu hits 98 C, so a watchdog stops the local model before it cooks",
                 specific: "stops the model at 98 C",
             };
             let skills = SkillLibrary::empty();

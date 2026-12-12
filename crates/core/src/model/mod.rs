@@ -78,6 +78,10 @@ pub enum Purpose {
     Chat,
     /// Drafting a post from a story, with the user's profile and what he taught it.
     Post,
+    /// Writing posts about his own projects (ship log, episodes, the weekly post, encores): the
+    /// same as [`Self::Post`] for privacy, with its own route so these can go to one model.
+    #[serde(rename = "shiplog")]
+    ShipLog,
     /// Reviewing his decisions to learn his style.
     Learn,
     /// Studying public X posts only: his posted posts and the posts he answered. Builds the voice
@@ -100,9 +104,10 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Chat,
         Self::Post,
+        Self::ShipLog,
         Self::Learn,
         Self::Study,
         Self::Reply,
@@ -128,7 +133,7 @@ impl Purpose {
     #[must_use]
     pub fn may_leave(self, privacy: PrivacyConfig) -> bool {
         self.is_public()
-            || (privacy.posts_to_cloud && self == Self::Post)
+            || (privacy.posts_to_cloud && matches!(self, Self::Post | Self::ShipLog))
             || (privacy.learning_to_cloud && self == Self::Learn)
     }
 
@@ -137,6 +142,7 @@ impl Purpose {
         match self {
             Self::Chat => "chat",
             Self::Post => "post",
+            Self::ShipLog => "shiplog",
             Self::Learn => "learn",
             Self::Study => "study",
             Self::Reply => "reply",

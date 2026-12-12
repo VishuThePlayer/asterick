@@ -107,6 +107,9 @@ pub struct Review {
     pub scores: Scores,
     #[serde(default)]
     pub fix: String,
+    /// Misspelt words, names or handles the reviewer found; empty when the draft is clean.
+    #[serde(default)]
+    pub spelling: String,
 }
 
 #[derive(Deserialize)]

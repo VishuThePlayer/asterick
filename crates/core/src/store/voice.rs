@@ -109,11 +109,15 @@ impl Store {
                  WHERE file = 'house' AND scope_kind = ?1 AND status = 'active' ORDER BY id",
             )?;
             let rows = statement
-                .query_map([kind], |row| {
+                .query_map([&kind], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut style = Style::STRICT;
+            // His own posts start with a capital unless his data clearly says otherwise.
+            if kind == "original" || kind == "quote" {
+                style.capital = Some((Mode::Block, true));
+            }
             // Later rows are newer, so they win.
             for (key, mode) in rows {
                 let Some(mode) = Mode::parse(&mode) else {
@@ -255,7 +259,11 @@ mod tests {
     #[tokio::test]
     async fn a_default_from_his_posts_is_used_at_once_and_replaces_the_one_before() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(store.style_for("original").await.unwrap(), Style::STRICT);
+        // His own originals start with a capital until his data says otherwise.
+        let mut strict = Style::STRICT;
+        strict.capital = Some((Mode::Block, true));
+        assert_eq!(store.style_for("original").await.unwrap(), strict);
+        assert_eq!(store.style_for("reply").await.unwrap(), Style::STRICT);
 
         let off = emoji(Mode::Off, "emoji are fine in originals (8 of 30)");
         assert_eq!(store.file_style_defaults(vec![off]).await.unwrap(), 1);

@@ -106,7 +106,8 @@ function channelTip(channel: AutopilotChannel, data: Autopilot): string {
   const perDay = data.posts_gate.mode === "interim" ? posts.interim_per_day : posts.per_day;
   const how = posts.press === "post" ? "then it goes out at once" : `then it is scheduled on X at least ${posts.lead_minutes} min ahead`;
   const next = data.posts_next_slot ? ` Next free slot: ${when(data.posts_next_slot)}.` : "";
-  return `Posts: at most ${perDay} a day, ${posts.min_gap_hours} h apart, ${posts.window_start}-${posts.window_end}. A draft waits ${posts.hold_minutes} min in Suggestions first, ${how}. ${data.posts_gate.detail}${next}`;
+  const projects = `Project posts: at most ${posts.project_per_day} a day, ${posts.project_gap_minutes} min apart, only what clears the strict editor. `;
+  return `${projects}Other posts: at most ${perDay} a day, ${posts.min_gap_hours} h apart, ${posts.window_start}-${posts.window_end}. A draft waits ${posts.hold_minutes} min in Suggestions first, ${how}. ${data.posts_gate.detail}${next}`;
 }
 
 /** "up to 12/h", "up to 1/day": the limit in force, for the chip itself. */

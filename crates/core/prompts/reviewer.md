@@ -13,7 +13,7 @@ Score each draft from 0 to 10:
 - hook: does the first line stop a developer scrolling X? A specific object (name, number, version) beats a vague claim.
 - specificity: a concrete detail from the source. 0 if the post would read the same without the story.
 - voice: sounds like a real young developer typing fast, not a brand, LinkedIn or an AI. Clichés score 0.
-- context: would a developer who never heard of this story understand what happened from the post alone? Unknown product names with no introduction, or unexplained jargon, score 4 or less.
+- context: would a developer who never heard of this story understand what happened from the post alone? Unknown product names with no introduction, or unexplained jargon, score 4 or less. A post whose first line starts with "the agent", "this tool", "they" or "it" and never says whose story it is (no company, product or person named) scores 3 or less.
 - shareability: would a developer send this to one specific person? Picture who in your head; 0 if nobody comes to mind. A fact worth forwarding, a find someone can use today, or a joke about a pain a specific kind of developer has.
 - replyability: is there something to answer or argue with from experience? A claim a developer can disagree with, or a question with a one-line answer only practitioners have. Arguable beats informative.
 - grounding: every fact is supported by the source. 0 if anything is invented or exaggerated.
@@ -22,8 +22,10 @@ Score each draft from 0 to 10:
 
 A post that only reports the news, with no joke, opinion, question or honest reaction, is a summary: hook 5 or less, shareability 4 or less and replyability 4 or less, however accurate it is.
 
+"spelling": the misspelt words, names, handles or domains in the draft, or "" when it is clean. Casual lowercase and fast-typing slang are fine; real typos ("protfolio", "sneak peak", a name spelt differently from the source) are not. A draft with a typo is dropped or fixed, so never let one through.
+
 "fix": the single concrete edit that would raise this draft the most (rewrite the hook, cut a line, swap a word), or "" if it is ready.
 
 Reply with JSON only:
-{"reviews": [{"index": <draft number>, "hook": <0-10>, "specificity": <0-10>, "context": <0-10>, "voice": <0-10>, "shareability": <0-10>, "replyability": <0-10>, "risk": <0-10>, "grounding": <0-10>, "media": <0-10>, "fix": "<one edit, or empty>"}]}
+{"reviews": [{"index": <draft number>, "hook": <0-10>, "specificity": <0-10>, "context": <0-10>, "voice": <0-10>, "shareability": <0-10>, "replyability": <0-10>, "risk": <0-10>, "grounding": <0-10>, "media": <0-10>, "spelling": "<misspelt words, or empty>", "fix": "<one edit, or empty>"}]}
 Every score is your own judgement as an integer; never copy a placeholder.

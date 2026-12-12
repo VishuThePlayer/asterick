@@ -1,5 +1,5 @@
 //! Posts made from his own work (`docs/design/todo-x-growth-voice.md` sections 2, 3 and 6): the
-//! day's ship log from his repos, the weekly thread, the Sunday week plan, the monthly encore,
+//! day's ship log from his repos, the weekly post, the Sunday week plan, the monthly encore,
 //! the remix beta, the format library from his home feed, and when to post.
 //!
 //! Each made story is drafted like a build-in-public episode: its facts are the only material its
@@ -10,9 +10,10 @@ pub mod formats;
 pub mod guard;
 pub mod make;
 pub mod pick;
+pub mod playbook;
+pub mod proof;
 pub mod remix;
 pub mod shots;
-pub mod thread;
 pub mod timing;
 
 use crate::store::MediaFile;

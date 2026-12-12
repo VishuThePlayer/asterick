@@ -104,6 +104,8 @@ pub struct PostCandidate {
     pub held: bool,
     /// How it stood against known posts, once the reviewer has compared them.
     pub reviewer: Option<Standing>,
+    /// The content-mix bucket it counts toward (`engine::mix`).
+    pub mix_bucket: Option<String>,
 }
 
 /// What the autopilot will do with a waiting draft, for its card.
@@ -131,7 +133,7 @@ type LastLog = (i64, String, Option<String>, Option<DateTime<Utc>>);
 const CANDIDATE_SELECT: &str = "SELECT d.id, d.text, d.score, d.scores, d.story_id, s.title,
         (SELECT url FROM news_items WHERE story_id = d.story_id ORDER BY id LIMIT 1),
         s.first_seen_at, d.media_kind, d.media_query, d.created_at, d.held_at IS NOT NULL,
-        d.reviewer, d.hook_type
+        d.reviewer, d.hook_type, d.mix_bucket
  FROM drafts d LEFT JOIN stories s ON s.id = d.story_id";
 
 fn candidate_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PostCandidate> {
@@ -154,6 +156,7 @@ fn candidate_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PostCandidate
         reviewer: row
             .get::<_, Option<String>>(12)?
             .and_then(|json| serde_json::from_str(&json).ok()),
+        mix_bucket: row.get(14)?,
     })
 }
 
@@ -251,7 +254,7 @@ impl Store {
                  WHERE d.status = 'proposed' AND d.expired_at IS NULL AND d.story_id IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM autopilot_log l
                                    WHERE l.draft_id = d.id AND l.status IN ('skipped', 'failed'))
-                   -- Remixes are a beta for his approval, and a thread is posted by him.
+                   -- Remixes are a beta for his approval; an old thread is posted by him.
                    AND NOT EXISTS (SELECT 1 FROM made_stories m WHERE m.story_id = d.story_id
                                    AND m.kind IN ('remix', 'thread'))
                  ORDER BY d.id DESC LIMIT 12"
@@ -392,6 +395,70 @@ impl Store {
                 params![story_id, draft.0],
                 |row| row.get(0),
             )?)
+        })
+        .await
+    }
+
+    /// The views a draft's post has earned at about 2 h and 24 h, once measured.
+    pub async fn autopilot_views(
+        &self,
+        draft: i64,
+    ) -> Result<Option<(Option<i64>, Option<i64>)>, StoreError> {
+        self.call(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT views_2h, views_24h FROM autopilot_log
+                     WHERE draft_id = ?1 AND channel = 'posts' ORDER BY id DESC LIMIT 1",
+                    [draft],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
+        })
+        .await
+    }
+
+    /// How many original posts of each mix bucket the autopilot scheduled or posted since `since`.
+    pub async fn autopilot_mix_counts(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<(String, i64)>, StoreError> {
+        self.call(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT d.mix_bucket, COUNT(*) FROM autopilot_log l
+                 JOIN drafts d ON d.id = l.draft_id
+                 WHERE l.channel = 'posts' AND l.status IN ('scheduling', 'scheduled', 'sent', 'posted')
+                   AND l.acted_at >= ?1 AND d.mix_bucket IS NOT NULL
+                 GROUP BY d.mix_bucket",
+            )?;
+            let counts = statement
+                .query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
+            Ok(counts)
+        })
+        .await
+    }
+
+    /// The part of [`Self::autopilot_busy_times`] that is posts about his own projects (a ship
+    /// log, the weekly post, a week plan, an encore, a build-in-public episode): they have their
+    /// own daily count and gap.
+    pub async fn autopilot_project_times(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<DateTime<Utc>>, StoreError> {
+        self.call(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT l.scheduled_for FROM autopilot_log l
+                 WHERE l.channel = 'posts' AND l.status IN ('scheduling', 'scheduled', 'sent', 'posted')
+                   AND l.scheduled_for >= ?1 AND l.story_id IS NOT NULL
+                   AND (EXISTS (SELECT 1 FROM made_stories m
+                                WHERE m.story_id = l.story_id AND m.kind <> 'remix')
+                        OR EXISTS (SELECT 1 FROM news_items n
+                                   WHERE n.story_id = l.story_id AND n.url LIKE 'backlog://build-in-public/%'))",
+            )?;
+            let times = statement
+                .query_map([since], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<DateTime<Utc>>>>()?;
+            Ok(times)
         })
         .await
     }
