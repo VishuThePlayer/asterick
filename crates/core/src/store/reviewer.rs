@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::lessons::TOOK;
 use super::outcomes::{FLOP_PCT, PostOutcome, outcomes};
 use super::{DraftId, Store, StoreError};
+use crate::engine::reviewer::MIN_PAIRS;
 use crate::engine::voice::TOP_PCT;
 
 /// Older posts are another voice and another account size.
@@ -108,6 +109,8 @@ pub struct ReviewerRun {
     pub at: DateTime<Utc>,
     /// The route or model that judged.
     pub judge: String,
+    /// Pairs of a draft he took and one he turned down that it gave a steady answer to, and how
+    /// many of those answers were right.
     pub pairs: i64,
     pub correct: i64,
     /// `correct / pairs`; none when there was nothing to compare.
@@ -246,20 +249,24 @@ impl Store {
         let fresh = Utc::now() - run.at <= FRESH_FOR;
         let measured = match run.accuracy {
             Some(accuracy) => format!(
-                "The reviewer chose the better of two known posts {:.0}% of the time ({} of {}; \
-                 it needs {:.0}%)",
+                "Between a draft you took and one you turned down, the reviewer chose yours \
+                 {:.0}% of the time ({} of {}; it needs {:.0}%)",
                 accuracy * 100.0,
                 run.correct,
                 run.pairs,
                 run.bar * 100.0
             ),
-            None => "There are too few known posts to measure the reviewer".to_owned(),
+            None => "There are too few decided drafts to measure the reviewer".to_owned(),
         };
         let detail = match (run.trusted, fresh) {
             (true, true) => format!("{measured}. It chooses which draft goes out."),
             (true, false) => format!(
                 "{measured}, but that was {} days ago. It decides nothing until it is measured again.",
                 (Utc::now() - run.at).num_days()
+            ),
+            (false, _) if run.accuracy.is_some_and(|accuracy| accuracy >= run.bar) => format!(
+                "{measured}. That is too few pairs to trust: it needs {MIN_PAIRS}. Until then it \
+                 decides nothing."
             ),
             (false, _) => format!("{measured}. Until it does better it decides nothing."),
         };
@@ -436,8 +443,8 @@ mod tests {
         assert!(!weak.ready);
         assert_eq!(
             weak.detail,
-            "The reviewer chose the better of two known posts 55% of the time (22 of 40; it \
-             needs 70%). Until it does better it decides nothing."
+            "Between a draft you took and one you turned down, the reviewer chose yours 55% of \
+             the time (22 of 40; it needs 70%). Until it does better it decides nothing."
         );
         // Measured a moment ago with nothing new since: not due.
         assert!(!store.reviewer_due().await.unwrap());

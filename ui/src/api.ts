@@ -397,7 +397,7 @@ export type ReviewerRun = {
   bar: number;
   trusted: boolean;
   /** The numbers per kind of comparison. */
-  detail: { sets?: { name: string; pairs: number; correct: number }[] };
+  detail: { sets?: { name: string; pairs: number; correct: number; /** Pairs where its answer changed when the two texts were swapped. */ unsure?: number }[] };
 };
 export type Reviewer = {
   /** Whether it may choose which draft goes out. */

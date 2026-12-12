@@ -4,10 +4,13 @@
 //! compared with, are texts whose outcome is known: drafts he took, drafts he turned down, and
 //! posts that stand high or low among his own.
 //!
+//! Every pair is asked twice, the second time with its two texts swapped, and an answer counts
+//! only when it is the same both times.
+//!
 //! It is measured before it is trusted. Pairs of known texts, one known to be better, are judged
 //! in the same batches a draft is judged in, with the outcome of both hidden; the reviewer is
-//! right when it prefers the better one. Only a recent measurement above [`BAR`] lets [`pick`]
-//! choose what goes out.
+//! right when it prefers the better one. Only a recent measurement above [`BAR`] on pairs of
+//! drafts lets [`pick`] choose what goes out.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -109,10 +112,10 @@ fn shown(text: &Side<'_>) -> String {
 }
 
 /// Whether the first text of a pair is shown as A: fixed for the two texts, and A as often as B
-/// over many pairs, so a lean toward one position cancels out.
-fn first_is_a(first: &str, second: &str) -> bool {
+/// over many pairs, so a lean toward one position cancels out. `swapped` turns it round.
+fn first_is_a(first: &str, second: &str, swapped: bool) -> bool {
     let hash = super::voice::hash(&[first, "|", second].concat());
-    hash.bytes().last().is_some_and(|byte| byte % 2 == 0)
+    hash.bytes().last().is_some_and(|byte| byte % 2 == 0) != swapped
 }
 
 /// The known texts the reviewer reads with their outcome: the newest of each tier that are not
@@ -161,6 +164,7 @@ fn render(
     examples: &[&Known],
     pairs: &[(Side<'_>, Side<'_>)],
     replies: bool,
+    swapped: bool,
 ) -> String {
     let mut input = String::from("WHAT IS KNOWN\n");
     for tier in Tier::ALL {
@@ -179,7 +183,7 @@ fn render(
     }
     input.push_str("\nPAIRS\n");
     for (index, (first, second)) in pairs.iter().enumerate() {
-        let (a, b) = if first_is_a(first.id, second.id) {
+        let (a, b) = if first_is_a(first.id, second.id, swapped) {
             (first, second)
         } else {
             (second, first)
@@ -202,25 +206,25 @@ fn capitalised(text: &str) -> String {
     })
 }
 
-/// Judges the pairs in one call. `Some(true)` where the first text of a pair was preferred; a
-/// pair the model did not answer is `None`. No answer at all is an error.
-async fn judge(
+/// One call about the pairs, with every pair's sides swapped when `swapped`. `Some(true)` where
+/// the first text of a pair was preferred; a pair the model did not answer is `None`.
+async fn ask(
     model: &dyn ModelClient,
     voice: &str,
     known: &[Known],
     pairs: &[(Side<'_>, Side<'_>)],
-    replies: bool,
+    (replies, swapped): (bool, bool),
 ) -> Result<Vec<Option<bool>>, ReviewerError> {
     let messages = [
         Message::System {
             content: PROMPT.replace("{{VOICE}}", voice),
         },
         Message::User {
-            content: render(known, &examples(known, pairs), pairs, replies),
+            content: render(known, &examples(known, pairs), pairs, replies, swapped),
         },
     ];
     let reply: Reply = complete_json(model, &messages, TOKENS).await?;
-    let answers: Vec<Option<bool>> = pairs
+    Ok(pairs
         .iter()
         .enumerate()
         .map(|(index, (first, second))| {
@@ -230,37 +234,55 @@ async fn judge(
                 "B" | "b" => false,
                 _ => return None,
             };
-            Some(chose_a == first_is_a(first.id, second.id))
+            Some(chose_a == first_is_a(first.id, second.id, swapped))
         })
+        .collect())
+}
+
+/// How long a judgement may wait for a judge that is at its own limit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// A draft about to go out does not wait.
+    No,
+    /// A measurement is in no hurry.
+    Yes,
+}
+
+/// Judges the pairs twice, the second time with the two texts of every pair swapped. An answer
+/// counts only when it is the same both times: a pick that follows the position is no pick, and
+/// is left out as `None`. No answer at all is an error.
+async fn judge(
+    model: &dyn ModelClient,
+    voice: &str,
+    known: &[Known],
+    pairs: &[(Side<'_>, Side<'_>)],
+    (replies, wait): (bool, Wait),
+) -> Result<Vec<Option<bool>>, ReviewerError> {
+    let mut asked = Vec::new();
+    for swapped in [false, true] {
+        let mut tries = 0;
+        asked.push(loop {
+            match ask(model, voice, known, pairs, (replies, swapped)).await {
+                // The judge cannot take a request this minute: its own limit, or no key is ready.
+                Err(ReviewerError::Write(WriteError::Model(CompleteError::Model(
+                    ModelError::Unavailable(_),
+                )))) if wait == Wait::Yes && tries < PATIENCE_TRIES => {
+                    tries += 1;
+                    tokio::time::sleep(PATIENCE).await;
+                }
+                other => break other?,
+            }
+        });
+    }
+    let answers: Vec<Option<bool>> = asked[0]
+        .iter()
+        .zip(&asked[1])
+        .map(|(plain, swapped)| plain.filter(|answer| Some(*answer) == *swapped))
         .collect();
     if answers.iter().all(Option::is_none) {
         return Err(ReviewerError::NoPicks);
     }
     Ok(answers)
-}
-
-/// The same, waiting for a judge that is at its own limit. For a measurement, which is in no
-/// hurry; a draft about to go out does not wait.
-async fn judge_patiently(
-    model: &dyn ModelClient,
-    voice: &str,
-    known: &[Known],
-    pairs: &[(Side<'_>, Side<'_>)],
-    replies: bool,
-) -> Result<Vec<Option<bool>>, ReviewerError> {
-    let mut tries = 0;
-    loop {
-        match judge(model, voice, known, pairs, replies).await {
-            // The judge cannot take a request this minute: its own limit, or no key is ready.
-            Err(ReviewerError::Write(WriteError::Model(CompleteError::Model(
-                ModelError::Unavailable(_),
-            )))) if tries < PATIENCE_TRIES => {
-                tries += 1;
-                tokio::time::sleep(PATIENCE).await;
-            }
-            other => return other,
-        }
-    }
 }
 
 /// Pairs of known texts with the better one first: each of the newest texts of a good tier
@@ -334,14 +356,17 @@ fn judge_model(model: &dyn ModelClient) -> Labelled<'_> {
 /// One kind of comparison in a measurement, and how often the reviewer was right.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Tally {
+    /// Pairs it gave the same answer to both ways round.
     pairs: usize,
     correct: usize,
+    /// Pairs where its answer changed when the two texts were swapped; these count for nothing.
+    unsure: usize,
 }
 
 /// Measures the reviewer and stores the result: pairs of known texts, the better one known,
-/// judged with both outcomes hidden. Whether it is trusted is decided on drafts and posts, the
-/// texts it chooses between; replies are measured and reported beside them. `judge_name` is the
-/// route or model, for the record.
+/// judged with both outcomes hidden. Whether it is trusted is decided on the pairs of drafts;
+/// posts and replies are measured and reported beside them. `judge_name` is the route or model,
+/// for the record.
 pub async fn calibrate(
     model: &dyn ModelClient,
     store: &Store,
@@ -378,7 +403,8 @@ pub async fn calibrate(
                 index + 1,
                 calls.len()
             ));
-            let answers = match judge_patiently(&model, &voice, &known, batch, of_replies).await {
+            let asked = judge(&model, &voice, &known, batch, (of_replies, Wait::Yes)).await;
+            let answers = match asked {
                 Ok(answers) => answers,
                 // The judge is unreachable: a half measurement is no measurement.
                 Err(error @ ReviewerError::Write(WriteError::Model(CompleteError::Model(_)))) => {
@@ -390,14 +416,18 @@ pub async fn calibrate(
                 }
             };
             for ((better, _), answer) in batch.iter().zip(answers) {
-                let Some(chose_better) = answer else { continue };
                 let tally = match (of_replies, tier_of(better.id)) {
                     (true, _) => &mut replies,
                     (false, Some(Tier::Took)) => &mut drafts,
                     (false, _) => &mut posts,
                 };
-                tally.pairs += 1;
-                tally.correct += usize::from(chose_better);
+                match answer {
+                    Some(chose_better) => {
+                        tally.pairs += 1;
+                        tally.correct += usize::from(chose_better);
+                    }
+                    None => tally.unsure += 1,
+                }
             }
         }
     }
@@ -406,15 +436,14 @@ pub async fn calibrate(
     Ok(run)
 }
 
-/// The measurement as a row: the totals the trust is decided on and the sentence the ledger
-/// shows.
+/// The measurement as a row. Trust is decided on the pairs of drafts alone: choosing between
+/// drafts is the reviewer's one job, and a draft is only ever compared with drafts. How well it
+/// tells posts and replies that did well from ones that did not is reported beside it.
 fn conclude(judge_name: &str, drafts: Tally, posts: Tally, replies: Tally) -> NewReviewerRun {
-    let pairs = drafts.pairs + posts.pairs;
-    let correct = drafts.correct + posts.correct;
-    let accuracy = share(correct, pairs);
-    let trusted = pairs >= MIN_PAIRS && accuracy >= BAR;
-    let verdict = if pairs < MIN_PAIRS {
-        format!("Too few to trust it: it needs {MIN_PAIRS} comparisons")
+    let accuracy = share(drafts.correct, drafts.pairs);
+    let trusted = drafts.pairs >= MIN_PAIRS && accuracy >= BAR;
+    let verdict = if drafts.pairs < MIN_PAIRS {
+        format!("Too few to trust it: it needs {MIN_PAIRS} pairs")
     } else if trusted {
         format!(
             "That clears its {:.0}% bar, so it now chooses which draft goes out",
@@ -427,22 +456,29 @@ fn conclude(judge_name: &str, drafts: Tally, posts: Tally, replies: Tally) -> Ne
         )
     };
     let summary = format!(
-        "Measured the reviewer on {pairs} pairs it was not shown the answer to: right on \
-         {correct} ({:.0}%). Drafts you took against ones you turned down: {} of {}. Your best \
-         posts against your weakest: {} of {}. Replies, measured beside them: {} of {}. {verdict}.",
-        accuracy * 100.0,
-        drafts.correct,
+        "Measured the reviewer on {} pairs of a draft you took and one you turned down, the \
+         answer hidden: right on {} ({:.0}%). On {} more its answer changed when the two drafts \
+         were swapped, so those count for nothing. {verdict}. Beside that, it told your best \
+         posts from your weakest {} times in {}, and the replies that did best from the ones \
+         that did worst {} times in {}.",
         drafts.pairs,
+        drafts.correct,
+        accuracy * 100.0,
+        drafts.unsure,
         posts.correct,
         posts.pairs,
         replies.correct,
         replies.pairs,
     );
-    let set = |name: &str, tally: Tally| json!({ "name": name, "pairs": tally.pairs, "correct": tally.correct });
+    let set = |name: &str, tally: Tally| {
+        json!({
+            "name": name, "pairs": tally.pairs, "correct": tally.correct, "unsure": tally.unsure,
+        })
+    };
     NewReviewerRun {
         judge: judge_name.to_owned(),
-        pairs,
-        correct,
+        pairs: drafts.pairs,
+        correct: drafts.correct,
         bar: BAR,
         trusted,
         detail: json!({
@@ -523,7 +559,7 @@ async fn give_standings(
                 .iter()
                 .map(|(better, worse)| (Side::from(*better), Side::from(*worse))),
         );
-        let answers = judge(model, &voice, &known, &pairs, false).await?;
+        let answers = judge(model, &voice, &known, &pairs, (false, Wait::No)).await?;
         let right = answers[new.len()..]
             .iter()
             .filter(|answer| **answer == Some(true))
@@ -729,10 +765,40 @@ mod tests {
             .map(|(better, worse)| (Side::from(*better), Side::from(*worse)))
             .collect();
         let call = batches(pairs).remove(0);
-        let answers = judge(&Taste, "plain", &texts, &call, false).await.unwrap();
+        let answers = judge(&Taste, "plain", &texts, &call, (false, Wait::No))
+            .await
+            .unwrap();
         assert!(answers.iter().all(|answer| *answer == Some(true)));
-        let input = render(&texts, &examples(&texts, &call), &call, false);
+        let input = render(&texts, &examples(&texts, &call), &call, false, false);
         assert!(input.starts_with("WHAT IS KNOWN\nDrafts you took:\n- (you took it) good one"));
+    }
+
+    /// Always prefers whatever is shown as A.
+    struct FirstSeen;
+
+    #[async_trait]
+    impl ModelClient for FirstSeen {
+        async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            let pairs = request.messages[1].text().matches("PAIR ").count();
+            let picks: Vec<serde_json::Value> = (1..=pairs)
+                .map(|pair| json!({"pair": pair, "better": "A"}))
+                .collect();
+            Ok(Box::pin(stream::iter([
+                Ok(ChatEvent::TextDelta(json!({ "picks": picks }).to_string())),
+                Ok(ChatEvent::Done {
+                    finish: FinishReason::Stop,
+                    usage: None,
+                }),
+            ])))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_judge_that_follows_the_position_has_no_say() {
+        let texts = texts();
+        let call = vec![(Side::from(&texts[0]), Side::from(&texts[1]))];
+        let asked = judge(&FirstSeen, "plain", &texts, &call, (false, Wait::No)).await;
+        assert!(matches!(asked, Err(ReviewerError::NoPicks)));
     }
 
     #[test]
@@ -761,21 +827,31 @@ mod tests {
     }
 
     #[test]
-    fn a_measurement_is_trusted_only_above_the_bar_with_enough_comparisons() {
-        let tally = |pairs, correct| Tally { pairs, correct };
-        let good = conclude("judge route", tally(20, 16), tally(10, 6), tally(8, 4));
+    fn a_measurement_is_trusted_only_above_the_bar_with_enough_pairs_of_drafts() {
+        let tally = |pairs, correct| Tally {
+            pairs,
+            correct,
+            unsure: 2,
+        };
+        // Posts and replies are reported, and do not decide.
+        let good = conclude("judge route", tally(30, 22), tally(10, 3), tally(8, 4));
         assert!(good.trusted);
         assert_eq!((good.pairs, good.correct), (30, 22));
         assert!(good.summary.starts_with(
-            "Measured the reviewer on 30 pairs it was not shown the answer to: right on 22 (73%)."
+            "Measured the reviewer on 30 pairs of a draft you took and one you turned down, the \
+             answer hidden: right on 22 (73%). On 2 more its answer changed"
         ));
         assert!(
             good.summary
-                .ends_with("so it now chooses which draft goes out.")
+                .contains("so it now chooses which draft goes out.")
         );
-        let weak = conclude("judge route", tally(20, 11), tally(10, 5), tally(0, 0));
+        assert!(
+            good.summary
+                .ends_with("the replies that did best from the ones that did worst 4 times in 8.")
+        );
+        let weak = conclude("judge route", tally(30, 19), tally(10, 10), tally(0, 0));
         assert!(!weak.trusted);
-        let few = conclude("judge route", tally(10, 10), tally(0, 0), tally(0, 0));
+        let few = conclude("judge route", tally(23, 23), tally(0, 0), tally(0, 0));
         assert!(!few.trusted);
         assert!(few.summary.contains("Too few to trust it"));
     }
