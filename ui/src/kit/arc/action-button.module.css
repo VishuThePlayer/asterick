@@ -1,0 +1,16 @@
+/* Arc's Action Button (MIT). The skin is our .btn; what is kept here is how it changes state: labels crossfade in
+   place and the width follows on a spring with no overshoot, so no state ever snaps the layout. */
+.button { overflow: hidden; }
+.button[data-state="pending"] { cursor: progress; }
+.content { display: inline-flex; min-height: 1.25rem; align-items: center; justify-content: center; gap: var(--s-2); white-space: nowrap; }
+.morph { position: relative; display: inline-grid; min-width: 0; justify-items: start; }
+.morph[data-morphing] { clip-path: inset(-0.6em 0 -0.6em -0.3em); }
+/* The sizer holds the current label's width; the visible labels stack in the same cell while one fades out. */
+.sizer { grid-area: 1 / 1; visibility: hidden; white-space: pre; }
+.label { grid-area: 1 / 1; white-space: pre; }
+.iconSlot { display: grid; width: 16px; height: 16px; flex: 0 0 16px; place-items: center; }
+.phase { grid-area: 1 / 1; display: grid; width: 16px; height: 16px; place-items: center; }
+.spinner { display: inline-block; width: 14px; height: 14px; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 999px; animation: spin 0.7s linear infinite; }
+.visuallyHidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.button.button:active:not(:disabled) { scale: 1; }

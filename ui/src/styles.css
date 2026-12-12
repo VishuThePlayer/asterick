@@ -1,12 +1,13 @@
 /*
  * Tokens (docs/design/ui-revamp-critique.md). Asterick reads like a well-edited page: words he will send are serif,
- * controls are sans, mono is for code and keys only. Ink does the work, at three strengths. Green means "on and
+ * controls are sans, mono is for code and keys only. Ink does the work, at three strengths, and all three pass
+ * WCAG AA as body text on every ground (--text-3 is 4.6:1 at its worst, on a hovered row). Green means "on and
  * working", amber "needs you", red "failed". Nothing else is coloured, and the primary button is ink.
  */
 :root {
   --ink: #1b1a17;
   --bg: #fbfaf7; --surface: #f5f3ee; --surface-2: #f3f1ec;
-  --text: var(--ink); --text-2: rgb(27 26 23 / 0.66); --text-3: rgb(27 26 23 / 0.47);
+  --text: var(--ink); --text-2: rgb(27 26 23 / 0.74); --text-3: rgb(27 26 23 / 0.62);
   --line: rgb(27 26 23 / 0.1); --hover: rgb(27 26 23 / 0.05);
 
   --accent: #0e7553; --accent-soft: rgb(14 117 83 / 0.11);
@@ -59,7 +60,7 @@
 .dark {
   --ink: #eceae4;
   --bg: #151413; --surface: #1d1c1a; --surface-2: #121110;
-  --text: var(--ink); --text-2: rgb(236 234 228 / 0.64); --text-3: rgb(236 234 228 / 0.44);
+  --text: var(--ink); --text-2: rgb(236 234 228 / 0.7); --text-3: rgb(236 234 228 / 0.54);
   --line: rgb(236 234 228 / 0.09); --hover: rgb(236 234 228 / 0.055);
 
   --accent: #5cc296; --accent-soft: rgb(92 194 150 / 0.13);

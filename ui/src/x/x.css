@@ -261,20 +261,26 @@ a.ap-chip:hover { color: var(--text); }
 /* ---------- X Manager in three tabs: Today, Posts, Setup ---------- */
 
 /* The header: the state of the whole pipeline as a line of words, and the one button that stops it. No pill, no boxes. */
-.pilot-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2) var(--s-4); min-width: 0; }
-.pilot-pill { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-4); font: var(--t-caption); }
-.pill-part { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); white-space: nowrap; border-radius: var(--r-xs); transition: color var(--dur-exit) var(--ease-out); }
-a.pill-part:hover, a.pill-part:hover strong { color: var(--text); }
-.pill-part strong { color: var(--text-2); font-weight: 500; transition: color var(--dur-exit) var(--ease-out); }
-/* A shape per state, so colour is never the only signal: a ring is off, a square waits for you, a dot runs, a diamond is paused. */
-.pill-part > i { flex: none; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--text-3); transition: background-color var(--dur-enter) var(--ease-out), border-radius var(--dur-enter) var(--ease-out); }
-.pill-part[data-state="draft"] > i { border-radius: 1.5px; background: var(--text-3); box-shadow: none; }
-.pill-part[data-state="auto"] > i { background: var(--accent); box-shadow: none; }
+.pilot-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2) var(--s-3); min-width: 0; }
+/* The readout: one hairline capsule the height of the button beside it. A filled track is kept for controls. */
+.pilot-pill { display: inline-flex; align-items: center; height: 32px; padding: 0 var(--s-1); border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--line); font: var(--t-caption); }
+.pill-part { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 var(--s-2); color: var(--text-2); white-space: nowrap; border-radius: var(--r-xs); transition: color var(--dur-exit) var(--ease-out), background-color var(--dur-exit) var(--ease-out); }
+a.pill-part:hover { background: var(--hover); color: var(--text); }
+.pill-word { color: var(--text); font-weight: 500; }
+/* Shape first, so colour is never the only signal: ring = off, square = waits for you, dot = runs by itself, diamond = paused. */
+.pill-part > i { flex: none; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--text-3); transition: background-color var(--dur-enter) var(--ease-out), border-radius var(--dur-enter) var(--ease-out), rotate var(--dur-enter) var(--ease-out); }
+.pill-part[data-state="off"] .pill-word { color: var(--text-2); font-weight: 400; }
+.pill-part[data-state="draft"] > i { border-radius: 1.5px; background: var(--text-2); box-shadow: none; }
+.pill-part[data-state="auto"] > i { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .pill-part[data-state="paused"] > i { border-radius: 1px; background: var(--attention); box-shadow: none; rotate: 45deg; }
-.pill-part[data-state="paused"], .pill-part[data-state="paused"] strong { color: var(--attention); }
-.pill-part[data-state="dry"] { color: var(--text-2); font-weight: 500; }
-.pill-reason { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--attention); }
+.pill-part[data-state="paused"], .pill-part[data-state="paused"] .pill-word { color: var(--attention); }
+/* Dashed, because nothing in a dry run is real. */
+.pill-dry { display: inline-flex; align-items: center; height: 24px; padding: 0 var(--s-2); border: 1px dashed var(--text-3); border-radius: var(--r-sm); color: var(--text-2); font: var(--t-meta); font-weight: 500; white-space: nowrap; transition: color var(--dur-exit) var(--ease-out), border-color var(--dur-exit) var(--ease-out); }
+.pill-dry:hover { border-color: var(--text-2); color: var(--text); }
+.pill-reason { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--attention); font: var(--t-caption); }
 .pill-reason > .btn { height: 24px; }
+/* With everything already off the button has nothing to stop: it stays, in ink, and turns red under the pointer. */
+.pilot-stop[data-idle]:not(:hover, :focus-visible, [data-state="pending"]) { color: var(--text-2); }
 
 /* A page is a run of sections; a section is a ruled head and what stands under it. */
 .x-page { display: grid; gap: var(--s-7); min-width: 0; }

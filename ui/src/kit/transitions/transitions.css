@@ -1,0 +1,42 @@
+/*
+ * Recipes from transitions.dev (its own licence: free to use, copy and modify in personal and commercial work; the
+ * library itself is not redistributed). Each block is the published snippet; the only edits are that the curve
+ * and the durations read our tokens, and colours come from the palette. Every recipe keeps its reduced-motion guard.
+ */
+:root {
+  --text-swap-dur: var(--dur-exit);
+  --text-swap-translate-y: 4px;
+  --text-swap-blur: 2px;
+  --text-swap-ease: ease-in-out;
+
+  --shake-distance: 6px;
+  --shake-overshoot: 4px;
+  --shake-dur-a: 80ms;
+  --shake-dur-b: 60ms;
+  --shake-ease: var(--ease-out);
+  --revert-dur: 280ms;
+}
+
+/* Text states swap: the old word leaves upward with a blur, the new one arrives from below. Driven by TextSwap.tsx. */
+.t-text-swap { display: inline-block; transform: translateY(0); filter: blur(0); opacity: 1; transition: transform var(--text-swap-dur) var(--text-swap-ease), filter var(--text-swap-dur) var(--text-swap-ease), opacity var(--text-swap-dur) var(--text-swap-ease); }
+.t-text-swap.is-exit { transform: translateY(calc(var(--text-swap-translate-y) * -1)); filter: blur(var(--text-swap-blur)); opacity: 0; }
+.t-text-swap.is-enter-start { transform: translateY(var(--text-swap-translate-y)); filter: blur(var(--text-swap-blur)); opacity: 0; transition: none; }
+
+/* Error state shake: four legs (80, 60, 80, 60 ms), each on its own curve. The border tween is the field's own. */
+.t-input.is-shaking { animation: t-input-shake calc(var(--shake-dur-a) * 2 + var(--shake-dur-b) * 2) linear; }
+@keyframes t-input-shake {
+  0% { transform: translateX(0); animation-timing-function: var(--shake-ease); }
+  28.57% { transform: translateX(var(--shake-distance)); animation-timing-function: var(--shake-ease); }
+  57.14% { transform: translateX(calc(var(--shake-distance) * -1)); animation-timing-function: var(--shake-ease); }
+  78.57% { transform: translateX(var(--shake-overshoot)); animation-timing-function: var(--shake-ease); }
+  100% { transform: translateX(0); }
+}
+/* The message under a field: visibility waits for the fade on the way out and not on the way in. */
+.t-error-msg { opacity: 0; visibility: hidden; transition: opacity var(--revert-dur) ease-out, visibility 0s linear var(--revert-dur); }
+.is-error > .t-error-msg, .t-error-msg.is-shown { opacity: 1; visibility: visible; transition: opacity var(--revert-dur) ease-out, visibility 0s linear 0s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .t-text-swap { transition: none !important; }
+  .t-input { animation: none !important; transform: none !important; }
+  .t-error-msg { transition: none !important; }
+}
