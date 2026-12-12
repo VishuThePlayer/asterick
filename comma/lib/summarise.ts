@@ -1,6 +1,6 @@
 /**
  * What the activity log may keep of a tool call. This is the only place arguments are read, and
- * only the keys named here: typed values are counted, never stored (see docs/design/comma-panel.md, 4.1).
+ * only the keys named here: typed values are counted, never stored (see docs/design/archive/comma-panel.md, 4.1).
  */
 type Args = Record<string, unknown>;
 export type Summary = { /** While it runs: "Reading". */ verb: string; /** Once it worked: "Read". */ done: string; target: string; host: string };

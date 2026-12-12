@@ -440,7 +440,7 @@ On a confirm the attempt links the posted reply, tracks its views with two follo
 
 ### Autopilot
 
-Decided by the user on 2026-12-12: no more approving each post, and no waiting for a track record ("don't wait, start it, learn by mistakes"). Both channels are on unless switched off. The design is `docs/design/todo-autopilot.md` and `learner-v2.md` section 5, without the 20/30-sample promotion gate and the first-week ramp; every quality check, the pacing, the 60-minute lead, the off switches and the auto-pause are kept. Code: `crates/core/src/autopilot/` (`mod.rs` settings, pacing and checks; `posts.rs`; `replies.rs`; `reader.rs` the second reader), `store/autopilot.rs`, `crates/server/src/autopilot.rs` (the timer and the routes), `ui/src/x/Autopilot.tsx`.
+Decided by the user on 2026-12-12: no more approving each post, and no waiting for a track record ("don't wait, start it, learn by mistakes"). Both channels are on unless switched off. The design is `docs/design/archive/todo-autopilot.md` and `learner-v2.md` section 5, without the 20/30-sample promotion gate and the first-week ramp; every quality check, the pacing, the 60-minute lead, the off switches and the auto-pause are kept. Code: `crates/core/src/autopilot/` (`mod.rs` settings, pacing and checks; `posts.rs`; `replies.rs`; `reader.rs` the second reader), `store/autopilot.rs`, `crates/server/src/autopilot.rs` (the timer and the routes), `ui/src/x/Autopilot.tsx`.
 
 **Posts.** Every 5 minutes (after a 30 s tick settles earlier items) `posts::tick` plans a slot, then looks at up to 12 proposed drafts.
 
@@ -469,7 +469,7 @@ Pacing: at most `per_day` (3) a day and `min_gap_hours` (3) apart, counting his 
 
 ### Durable tasks
 
-A long action is a task: a row in `tasks` that a runner works through, so the work outlives the page that asked for it and the process that ran it. A route validates, queues the task and answers `202 { task, deduped }`; it never runs the work. The design, and why it is a table rather than BullMQ, is in `docs/design/jobs.md`.
+A long action is a task: a row in `tasks` that a runner works through, so the work outlives the page that asked for it and the process that ran it. A route validates, queues the task and answers `202 { task, deduped }`; it never runs the work. The design, and why it is a table rather than BullMQ, is in `docs/design/archive/durable-tasks.md`.
 
 | Kind | Does | Pool | Owner | On restart | Cancel |
 |---|---|---|---|---|---|
@@ -1038,7 +1038,7 @@ comma/                   the Chrome MV3 extension (WXT)
   lib/                   tools, tabs, callers, requests, control, x-html
 docs/
   architecture.svg       the graphic at the top of this file
-  design/                ui-spec, comma-panel, comma-panel-polish, learning-and-system, jobs, architecture-review, and the rest
+  design/                README.md index; live designs at the top, built ones in archive/
 data/                    asterick.sqlite (git-ignored)
 web/dist/                the built UI (git-ignored)
 ```
@@ -1085,10 +1085,10 @@ These are open items visible in the code and the design docs, not promises.
 
 | Item | State today | Source |
 |---|---|---|
-| Route the job engine's model traffic through the gate | A job run can hold the model while a chat waits | `docs/design/learning-and-system.md` |
-| Watchdog without a process per tick | It starts `nvidia-smi` and PowerShell every 3 s | `docs/design/learning-and-system.md`, build step 9 |
+| Route the job engine's model traffic through the gate | A job run can hold the model while a chat waits | `docs/design/archive/learning-and-system.md` |
+| Watchdog without a process per tick | It starts `nvidia-smi` and PowerShell every 3 s | `docs/design/archive/learning-and-system.md`, build step 9 |
 | Job learning | `/jobs/learned` is an empty state | `ui/src/jobs/JobsLearned.tsx` |
-| Chat run survives its listener | A chat run ends when the page that streams it leaves; its messages so far are in the log | `docs/design/jobs.md`, build step 10 |
+| Chat run survives its listener | A chat run ends when the page that streams it leaves; its messages so far are in the log | `docs/design/archive/durable-tasks.md`, build step 10 |
 | Job engine chat, saved logins and email alerts | The routes exist (`/v1/chats`, `/v1/vault`, `/v1/alerts`) and nothing in Asterick's UI calls them since the old web app was removed | `jobs/apps/api/src/app.ts` |
 | Desktop shell | Core is already free of HTTP and config for this | `crates/core/src/lib.rs` |
 | A database for the job engine | A JSON file with atomic writes, written to be swapped without touching callers | `jobs/apps/api/src/store.ts` |

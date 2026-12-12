@@ -1,6 +1,6 @@
 # Learner v2: learn from his own posts, and earn autopilot
 
-Design only, written 2026-12-12. Nothing in the source was changed. It builds on `finding-own-posts-win.md` (the data), `todo-autopilot.md` (scheduling and reply guardrails), `todo-providers.md` and `platform.md` section 2.2 (the router and `Purpose`), `trend-engine.md` (reply-first, the read budget) and `harness-core.md` section 5 (skill drafts and approval).
+Design only, written 2026-12-12. Nothing in the source was changed. It builds on `archive/finding-own-posts-win.md` (the data), `archive/todo-autopilot.md` (scheduling and reply guardrails), `archive/todo-providers.md` and `platform.md` section 2.2 (the router and `Purpose`), `trend-engine.md` (reply-first, the read budget) and `harness-core.md` section 5 (skill drafts and approval).
 
 ## Contents
 
@@ -312,7 +312,7 @@ Below it is the ledger as a plain list: what changed, why, which decisions cause
 
 ## 5. The autopilot gate
 
-Two channels with separate state: **posts** (scheduled through X's "Schedule post") and **replies**. Each is in one of `suggest`, `eligible`, `autopilot` or `paused`, stored in `autopilot_state` (`channel`, `level`, `since`, `reason`, `sample`). The Comma mechanics and the off switch are in `todo-autopilot.md`; this section defines when it may act.
+Two channels with separate state: **posts** (scheduled through X's "Schedule post") and **replies**. Each is in one of `suggest`, `eligible`, `autopilot` or `paused`, stored in `autopilot_state` (`channel`, `level`, `since`, `reason`, `sample`). The Comma mechanics and the off switch are in `archive/todo-autopilot.md`; this section defines when it may act.
 
 ### 5.1 Earning it
 
@@ -337,7 +337,7 @@ Two channels with separate state: **posts** (scheduled through X's "Schedule pos
 - probability of superiority over the last 20 falls under 0.35; or
 - he cancels or deletes 2 autopilot posts in 7 days (each is also a `cancelled` decision for the learner).
 
-**Pause** (as `todo-autopilot.md`): an X wall, a scheduling failure, two failed verifications in a row, a post X removed. A pause needs the user to resume.
+**Pause** (as `archive/todo-autopilot.md`): an X wall, a scheduling failure, two failed verifications in a row, a post X removed. A pause needs the user to resume.
 
 After a demotion, promotion needs 10 new settled posts and the full test over the last 20. Every transition is a ledger row and a line in the X Manager.
 
@@ -430,7 +430,7 @@ Acceptance:
 
 ### Phase 4: the autopilot gate
 
-Needs `todo-autopilot.md`'s Comma work (`schedule_at`, reply mode). Build: migration `0023`, sections 5.1 to 5.4.
+Needs `archive/todo-autopilot.md`'s Comma work (`schedule_at`, reply mode). Build: migration `0023`, sections 5.1 to 5.4.
 
 Acceptance:
 

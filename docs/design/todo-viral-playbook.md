@@ -2,7 +2,7 @@
 
 Sources the user gave on 2026-12-12:
 - Parker (@DotComParker), "The 6 rules of going viral on X" (X article, 2026-12-09, read through Comma). He cites X's published ranking code, github.com/xai-org/x-algorithm at commit b69f594. The weights below are his reading of that code; check the files before relying on a number.
-- The viral-X scanner setup (damkit) and the densancar post, already summarised as "scanner scoring" in `todo-more-providers.md`.
+- The viral-X scanner setup (damkit) and the densancar post, already summarised as "scanner scoring" in `backlog.md`.
 
 ## What the ranking rewards (per Parker's reading of the code)
 - Positive weights on predicted actions: copy-link share 20; reply on an original post when viewer and author follow each other 20 (5 + 15); DM share 5; reply 5; quote 5; follow from the post 4; open a link 0.2; like 0.708. Bookmarks carry no weight.
