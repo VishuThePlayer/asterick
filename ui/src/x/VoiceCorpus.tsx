@@ -3,7 +3,7 @@ import { Trash2, X } from "lucide-react";
 import { useState } from "react";
 
 import { api, type ImportScan, type VoiceSource, type VoiceSourceName } from "../api";
-import { ago } from "../format";
+import { ago, count } from "../format";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
@@ -43,7 +43,7 @@ export function ToneProfiles() {
   const TONE: Record<string, string> = { x_public: "On X, in public", x_dm: "In X chats", work: "On LinkedIn", casual: "In WhatsApp" };
   return (
     <section className="learned-section">
-      <h2 className="section-title">How you talk</h2>
+      <h3 className="x-sub-title">How you talk</h3>
       <ul className="rule-list">
         {profiles.map((profile) => (
           <li key={profile.tone} className="rule">
@@ -76,20 +76,20 @@ export function VoiceReview() {
     onSettled: refresh,
   });
   const reread = useMutation({ mutationFn: api.scanVoiceFolder, onSuccess: setScan, onSettled: refresh });
-  const check = useMutation({ mutationFn: api.checkVoice, onSettled: refresh });
-  const failure = change.error ?? upload.error ?? reread.error ?? check.error ?? voice.error;
+  const failure = change.error ?? upload.error ?? reread.error ?? voice.error;
   const data = voice.data;
 
   return (
     <>
       <section className="learned-section">
-        <h2 className="section-title">How you talk</h2>
+        <h3 className="x-sub-title">Voice sources</h3>
         <p className="quiet">{LEARNED}</p>
+        <p className="quiet">The writers are shown your X lines first. Once there are {X_LINES_FIRST} of them, lines from chats are kept but not used.</p>
         {voice.isLoading && <SkeletonList />}
         {data && (
           <>
             <p className="quiet">
-              Import folder: <span className="mono">{data.folder}</span>. A file dropped there is read within ten minutes, and never twice.
+              Import folder: <span className="mono">{data.folder}</span>. Drop a file there and press Read the folder now; a file is never read twice.
             </p>
             <div className="reply-form">
               <input
@@ -119,35 +119,36 @@ export function VoiceReview() {
         {failure && <p className="error">{failure.message}</p>}
       </section>
 
-      {data?.sources.map((source) => <SourceCard key={source.source} source={source} act={act} />)}
-
-      <section className="learned-section">
-        <h2 className="section-title">Can a judge tell your lines from its drafts?</h2>
-        <p className="quiet">A model is shown a line you wrote beside a line Asterick wrote and picks the one a person typed. Near 50% means the drafts sound like you.</p>
-        <Button loading={check.isPending} onClick={() => check.mutate()}>
-          Run the check
-        </Button>
-        {check.data && <p className="mono">{check.data.note}</p>}
-        {!check.data && data?.check?.note && (
-          <p className="mono">
-            {ago(data.check.at)}: {data.check.note}
-          </p>
-        )}
-      </section>
+      {data?.sources.map((source) => <SourceCard key={source.source} source={source} inUse={linesInUse(source, data.sources)} act={act} />)}
     </>
   );
 }
 
-function SourceCard({ source, act }: { source: VoiceSource; act: (action: () => Promise<unknown>) => void }) {
+/** From this many X lines up, the writers are shown X lines only. */
+const X_LINES_FIRST = 12;
+const X_SOURCES: VoiceSourceName[] = ["x_post", "x_reply"];
+
+/** How many of a source's lines the writers are shown: the server's count, or the X-lines-first rule worked out here. */
+function linesInUse(source: VoiceSource, all: VoiceSource[]): { lines: number; why: string } {
+  if (source.in_use !== undefined) return { lines: source.in_use, why: "Counted by the server" };
+  if (!source.enabled) return { lines: 0, why: "This source is switched off" };
+  if (X_SOURCES.includes(source.source)) return { lines: source.lines, why: "X lines are always used" };
+  const xLines = all.filter((one) => one.enabled && X_SOURCES.includes(one.source)).reduce((sum, one) => sum + one.lines, 0);
+  return xLines >= X_LINES_FIRST
+    ? { lines: 0, why: `Not used while there are ${X_LINES_FIRST} or more X lines (there are ${xLines})` }
+    : { lines: source.lines, why: `Used until there are ${X_LINES_FIRST} X lines (there are ${xLines})` };
+}
+
+function SourceCard({ source, inUse, act }: { source: VoiceSource; inUse: { lines: number; why: string }; act: (action: () => Promise<unknown>) => void }) {
   const [name, setName] = useState(source.own_name ?? "");
   const nameLabel = NAME_LABEL[source.source];
   return (
     <section className="learned-section">
       <div className="loop-line">
         <Switch checked={source.enabled} label={`Use ${TITLE[source.source]}`} onChange={(on) => act(() => api.setVoiceSource(source.source, on))} />
-        <h2 className="section-title">{TITLE[source.source]}</h2>
-        <span className="mono">
-          {source.lines} line{source.lines === 1 ? "" : "s"}
+        <h4 className="voice-source-title">{TITLE[source.source]}</h4>
+        <span className="mono" title={inUse.why}>
+          {count(source.lines)} line{source.lines === 1 ? "" : "s"} · <strong className={inUse.lines > 0 ? "in-use" : undefined}>{inUse.lines > 0 ? `${count(inUse.lines)} in use` : "none in use"}</strong>
           {source.last_run_at ? ` · last read ${ago(source.last_run_at)}${source.last_added === null ? "" : `, +${source.last_added}`}` : ""}
         </span>
         {source.lines > 0 && (

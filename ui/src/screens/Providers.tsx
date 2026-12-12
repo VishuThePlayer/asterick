@@ -35,14 +35,14 @@ function modelName(step: string): string {
   return model || step;
 }
 
-/** Whether a model can take work now, and if not, why; the same tests the router makes. */
+/** Why a model cannot take work now, by the same tests the router makes. A model that is ready gets no label: the normal state is not printed. */
 function modelState(row: ModelUsage, now: number): { label: string; tone: ChipTone } {
   if (!row.key_set) return { label: "No key", tone: "attention" };
   const limit = row.limit;
   if (limit && limit.rpd > 0 && row.requests >= limit.rpd) return { label: "Used up for today", tone: "danger" };
   if (row.last_rate_limit && now - new Date(row.last_rate_limit).getTime() < COOLDOWN_MS) return { label: "Cooling down after a 429", tone: "attention" };
   if (limit && limit.rpm > 0 && row.requests_minute >= limit.rpm) return { label: "Minute limit reached", tone: "attention" };
-  return { label: "Ready", tone: "muted" };
+  return { label: "", tone: "muted" };
 }
 
 const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -51,7 +51,7 @@ const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 
 function KeyState({ row, now }: { row: KeyUsage; now: number }) {
   if (row.refused) return <Chip tone="danger" title={row.refused}>Refused</Chip>;
   const resting = row.cooling.filter((cooling) => new Date(cooling.until).getTime() > now);
-  if (resting.length === 0) return <Chip tone="muted">Ready</Chip>;
+  if (resting.length === 0) return null;
   const until = resting.reduce((latest, cooling) => (cooling.until > latest ? cooling.until : latest), resting[0]?.until ?? "");
   return (
     <Chip tone="attention" title={resting.map((cooling) => `${cooling.model} until ${clockTime(cooling.until)}`).join(", ")}>
@@ -111,6 +111,7 @@ export function Providers({ withKeys = true }: { withKeys?: boolean } = {}) {
       header: "Now",
       cell: (row) => {
         const state = modelState(row, now);
+        if (!state.label) return null;
         return (
           <Chip tone={state.tone} title={row.last_rate_limit ? `Last 429 ${ago(row.last_rate_limit, now)}` : undefined}>
             {state.label}
@@ -128,7 +129,7 @@ export function Providers({ withKeys = true }: { withKeys?: boolean } = {}) {
       <RouteRows routes={routes.filter((route) => route.task in MAIN_WORK)} names={MAIN_WORK} served={data?.by_task ?? []} />
       {routes.some((route) => !(route.task in MAIN_WORK)) && (
         <details>
-          <summary className="mono">Other work</summary>
+          <summary>Other work</summary>
           <RouteRows routes={routes.filter((route) => !(route.task in MAIN_WORK))} names={OTHER_WORK} served={data?.by_task ?? []} />
         </details>
       )}
@@ -150,7 +151,7 @@ export function Providers({ withKeys = true }: { withKeys?: boolean } = {}) {
         <DataTable
           label="Keys today"
           columns={[
-            { key: "key", header: "Key", grow: true, cell: (row) => <span className="mono">{row.key}</span> },
+            { key: "key", header: "Key", grow: true, cell: (row) => <code>{row.key}</code> },
             { key: "used", header: "Asked today", numeric: true, cell: (row) => count(row.requests) },
             { key: "errors", header: "Failed", numeric: true, cell: (row) => (row.errors > 0 ? count(row.errors) : "–") },
             { key: "state", header: "Now", cell: (row) => <KeyState row={row} now={now} /> },

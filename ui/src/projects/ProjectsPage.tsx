@@ -23,7 +23,7 @@ export function ProjectsPage() {
       {projects.data?.length === 0 && <p className="quiet">No projects yet. Add one below.</p>}
       <AddProject />
       <p className="quiet">
-        Projects sync from GitHub every few hours. What Claude wrote about them, and why, is in <Link className="link" to="/x/build-in-public">X Manager, Build in public</Link>.
+        Projects sync from GitHub every few hours. What Claude wrote about them, and why, is in <Link className="link" to="/x">X Manager, Today</Link>.
       </p>
     </ScrollPage>
   );

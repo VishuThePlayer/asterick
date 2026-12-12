@@ -1,0 +1,70 @@
+/* Approval card: one proposal and its decision. The one kind of bordered card kept: a thing that waits for a yes.
+   Who and what they said, the words that would go out (serif), then one primary button. Everything else is quiet
+   until the card is hovered or holds the focus. */
+.approval { position: relative; display: grid; gap: var(--s-3); padding: var(--s-4); border-radius: var(--r-md); background: var(--surface); transition: box-shadow var(--dur-exit) var(--ease-out); }
+.approval:focus-visible { outline: none; box-shadow: 0 0 0 1.5px var(--text-3); }
+.approval-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2); min-width: 0; font: var(--t-caption); color: var(--text-3); }
+.approval-eyebrow { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2); margin-right: auto; font: var(--t-caption); color: var(--text-3); }
+.approval-eyebrow strong { color: var(--text); font-weight: 500; }
+.approval-subject { min-width: 0; color: var(--text-2); font: var(--t-caption); }
+.approval-subject p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval:hover .approval-subject p, .approval:focus-within .approval-subject p { -webkit-line-clamp: 6; }
+.approval-subject .mono { display: block; margin-bottom: 2px; }
+.approval-proposal { min-width: 0; font: var(--t-draft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); color: var(--text-3); font: var(--t-caption); }
+.approval-evidence > span { display: inline-flex; align-items: center; gap: var(--s-1); }
+.approval-evidence svg { width: 14px; height: 14px; }
+.approval-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); }
+/* The quiet actions wait for the pointer or the keyboard; on a touch screen they are always there. */
+.approval-quiet { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); opacity: 0; transition: opacity var(--dur-fast); }
+.approval:hover .approval-quiet, .approval:focus-within .approval-quiet, .approval:focus .approval-quiet { opacity: 1; }
+@media (hover: none) { .approval-quiet { opacity: 1; } }
+.approval-actions > .approval-spacer { flex: 1; }
+.approval-actions kbd { margin-left: 6px; border-color: currentColor; color: inherit; opacity: 0.6; }
+.approval-footer { display: grid; gap: var(--s-2); font: var(--t-caption); }
+.approval-reasons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); width: 100%; }
+.approval-reasons > .mono { margin-right: var(--s-1); }
+
+/* Agent card: a worker, its mode and its count for the day. No box: a line of text and one control. */
+.agent { display: grid; gap: var(--s-2); }
+.agent-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-3); }
+.agent-name { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-2); min-width: 0; font: var(--t-ui); color: var(--text-2); }
+.agent-name strong { color: var(--text); font-weight: 500; }
+.agent-state { color: var(--text-2); }
+.agent-body { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); color: var(--text-3); font: var(--t-caption); }
+.agent-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); min-width: 0; }
+.agent-facts strong { color: var(--text-2); font-weight: 400; }
+.agent-control { display: inline-flex; align-items: center; gap: var(--s-3); }
+/* The first fact is always there; the others wait for the pointer or the keyboard. */
+.agent-facts > * + * { opacity: 0; transition: opacity var(--dur-fast); }
+.agent:hover .agent-facts > *, .agent:focus-within .agent-facts > * { opacity: 1; }
+@media (hover: none) { .agent-facts > * + * { opacity: 1; } }
+.agent-alert { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); color: var(--attention); font: var(--t-caption); }
+.agent-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-3); border-radius: var(--r-md); background: var(--surface); font: var(--t-caption); }
+.agent-confirm > span { flex: 1 1 16rem; min-width: 0; color: var(--text-2); }
+
+.cap-meter { display: inline-flex; align-items: baseline; gap: var(--s-2); color: var(--text-3); font: var(--t-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cap-meter-text strong { color: var(--text); font-weight: 500; }
+.cap-meter[data-full] .cap-meter-text strong { color: var(--attention); }
+
+/* Mode switch: the pill slides under the mode in force (250 ms, the shared curve). Auto is the one green face. */
+.mode-switch { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--hover); }
+.mode-switch[aria-busy] { opacity: 0.7; }
+.mode-switch button { position: relative; height: 26px; min-width: 3.25rem; padding: 0 var(--s-3); border: 0; border-radius: 6px; background: none; color: var(--text-2); font: var(--t-caption); transition: color var(--dur-exit) var(--ease-out); }
+.mode-switch button:hover { color: var(--text); }
+.mode-switch button[aria-disabled] { color: var(--text-3); cursor: default; }
+.mode-switch button[aria-checked="true"] { color: var(--text); font-weight: 500; }
+.mode-pill { position: absolute; inset: 0; border-radius: 6px; background: var(--pill-face); box-shadow: var(--pill-shadow); }
+.mode-switch button[data-tone="accent"][aria-checked="true"] { color: var(--accent); }
+.mode-label { position: relative; }
+
+/* Fold: detail that opens by growing its row. */
+.fold { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--dur-enter) var(--ease-out), opacity var(--dur-exit) var(--ease-out); }
+.fold[data-open] { grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows var(--dur-enter) var(--ease-out), opacity var(--dur-enter) var(--ease-out) 60ms; }
+.fold-inner { min-height: 0; overflow: hidden; }
+.fold[data-open] > .fold-inner { overflow: visible; }
+/* A text button that opens a fold: a quiet word and a chevron that turns. */
+.fold-toggle { display: inline-flex; align-items: center; gap: var(--s-1); height: 28px; padding: 0 var(--s-2) 0 var(--s-1); margin-left: calc(-1 * var(--s-1)); border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-caption); }
+.fold-toggle:hover { background: var(--hover); color: var(--text); }
+.fold-toggle svg { width: 14px; height: 14px; color: var(--text-3); transition: rotate var(--dur-enter) var(--ease-out); }
+.fold-toggle[aria-expanded="true"] svg { rotate: 90deg; }

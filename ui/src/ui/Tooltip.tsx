@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-const SHOW_DELAY_MS = 350;
+const SHOW_DELAY_MS = 300;
 /** Too close to the top edge for a tooltip above the element. */
 const FLIP_BELOW_PX = 40;
 
@@ -34,7 +34,7 @@ export function Tooltip({ label, children }: Props) {
             id={id}
             role="tooltip"
             className="tooltip"
-            style={{ left: rect.left + rect.width / 2, top: below ? rect.bottom + 6 : rect.top - 6, translate: below ? "-50% 0" : "-50% -100%" }}
+            style={{ left: Math.min(Math.max(rect.left + rect.width / 2, 136), window.innerWidth - 136), top: below ? rect.bottom + 6 : rect.top - 6, translate: below ? "-50% 0" : "-50% -100%" }}
           >
             {label}
           </span>,

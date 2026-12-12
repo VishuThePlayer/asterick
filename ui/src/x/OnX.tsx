@@ -170,7 +170,7 @@ function Posted({ row, onDone }: { row: OnX; onDone: () => void }) {
       actions={
         <>
           {url && (
-            <a className={buttonClass({ size: "sm" })} href={url} target="_blank" rel="noreferrer">
+            <a className={buttonClass({ size: "sm", variant: "ghost" })} href={url} target="_blank" rel="noreferrer">
               View on X <ArrowUpRight aria-hidden="true" />
             </a>
           )}
@@ -190,7 +190,7 @@ export function OnXStrip({ rows }: { rows: OnX[] }) {
   if (shown.length === 0) return null;
   return (
     <section className="onx" aria-label="On X">
-      <h2 className="mono onx-label">On X</h2>
+      <h2 className="sr-only">On X</h2>
       <ul>
         {shown.map((row) => {
           const { draft } = row;

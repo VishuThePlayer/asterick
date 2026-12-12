@@ -1,7 +1,7 @@
 .gauge { display: grid; gap: var(--s-1); min-width: 0; }
 .gauge-label { font: var(--t-meta); color: var(--text-3); }
 .gauge-reading { display: flex; align-items: baseline; gap: var(--s-1); min-width: 0; }
-.gauge-number { font: var(--t-stat); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.gauge-number { font: var(--t-stat); font-variant-numeric: tabular-nums; }
 .gauge-unit { font: var(--t-meta); color: var(--text-2); }
 .gauge-word { margin-left: var(--s-1); font: var(--t-caption); color: var(--text-2); }
 .gauge-track { position: relative; height: 4px; border-radius: 2px; background: var(--hover); }

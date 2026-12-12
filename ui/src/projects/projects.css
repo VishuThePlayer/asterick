@@ -1,17 +1,22 @@
 .now-building { display: grid; gap: var(--s-2); margin-bottom: var(--s-5); }
-.project { display: grid; gap: var(--s-3); padding: var(--s-4) 0; border-top: 1px solid var(--line); }
+.project { display: grid; gap: var(--s-2); padding: var(--s-5) 0; border-top: 1px solid var(--line); }
 .project-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
-.project-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font: var(--t-ui); font-weight: 600; }
+/* Remove and Refresh wait for the pointer or the keyboard. */
+.project-head .icon-btn, .project-read .btn { opacity: 0; transition: opacity var(--dur-fast); }
+.project:hover .project-head .icon-btn, .project:focus-within .project-head .icon-btn, .project:hover .project-read .btn, .project:focus-within .project-read .btn, .project-read .btn[data-loading] { opacity: 1; }
+@media (hover: none) { .project-head .icon-btn, .project-read .btn { opacity: 1; } }
+.project-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2); font: var(--t-body); font-weight: 500; }
 .project-summary { color: var(--text-2); }
 .project-switches { display: grid; gap: var(--s-2); }
 .project-switch { display: flex; align-items: center; gap: var(--s-3); font: var(--t-ui); }
 .project-read { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-3); }
-.activity { display: grid; gap: var(--s-2); }
+.activity[open] { display: grid; gap: var(--s-2); }
+.activity > summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-day { display: grid; gap: var(--s-1); }
 .activity-day ul { display: grid; gap: 2px; }
-.activity-day li { display: grid; gap: 1px; font: var(--t-ui); }
+.activity-day li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 var(--s-3); font: var(--t-ui); color: var(--text-2); }
 .project-add { display: grid; gap: var(--s-2); padding: var(--s-4) 0; border-top: 1px solid var(--line); }
 .project-add-actions { display: flex; align-items: center; gap: var(--s-3); }
 .never-form { display: grid; gap: var(--s-3); }
 .never-list { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-.never-term { display: inline-flex; align-items: center; gap: var(--s-1); padding-left: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-sm); font: var(--t-ui); }
+.never-term { display: inline-flex; align-items: center; gap: var(--s-1); padding-left: 10px; border-radius: var(--r-sm); background: var(--hover); font: var(--t-ui); }

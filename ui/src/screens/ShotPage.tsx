@@ -2,9 +2,10 @@ import { useEffect } from "react";
 import { useParams } from "react-router";
 import { useTheme } from "next-themes";
 
-import { Analytics } from "../x/Analytics";
-import { Automation } from "../x/Automation";
+import { Log } from "../x/posts/Log";
+import { Numbers } from "../x/posts/Numbers";
 import { Setup } from "../x/Setup";
+import "../x/x.css";
 import { Providers } from "./Providers";
 
 /**
@@ -17,7 +18,7 @@ export function ShotPage() {
   const { setTheme } = useTheme();
   useEffect(() => setTheme("dark"), [setTheme]);
   const screen =
-    name === "routing" ? <Providers withKeys={false} /> : name === "automation" ? <Automation /> : name === "learned" ? <Setup /> : name === "analytics" ? <Analytics /> : null;
+    name === "routing" ? <Providers withKeys={false} /> : name === "automation" ? <Log /> : name === "learned" ? <Setup section="voice" /> : name === "analytics" ? <Numbers /> : null;
   return (
     <main className="shot" data-screen={name}>
       {screen ?? <p className="quiet">No such screen.</p>}

@@ -25,3 +25,22 @@ None looked dubious; all loaded. Nothing was signed up for or installed.
 4. **Dashboard density (boardui):** borrow its token taxonomy and data-table and chart layout conventions, not code, since it needs Tailwind.
 
 Avoid pulling in Tailwind, shadcn or Base UI for any of this.
+
+## Checked again, 2026-12-13 (before the whole-app revamp)
+
+Each site's licence file, registry and source were read this time, not only its home page. This corrects the table above where they differ; `ui-revamp-critique.md` has the decision that followed.
+
+| Site | Licence, as stated | Needs | What changed from the table above |
+|---|---|---|---|
+| affectui.com | MIT for the 75 free items (repo `flohoeller/affectui`, LICENSE: MIT) | Nothing: plain CSS, `"dependencies": []` | **Approval Card, Agent Activity Log and Reasoning Summary are Pro** (their registry files answer 401). Free and relevant: Tool Call Card, Decision Inbox, Email Draft, Empty State, Segmented Control |
+| uiarc.dev (Arc) | MIT for the free tier (`uiarc.dev/license`; repo `kuratlielia/uiarc`, LICENSE: MIT) | `motion`, lucide, Radix for dialog and select. **No Tailwind**: each item is a `.tsx` and a CSS module | The table said "Tailwind ?" and "probably not". It fits our stack as it is. Sidebar, settings page and agent approvals are Pro |
+| boardui.com | MIT for the free tier (`boardui.com/license`; repo `BoardUI/boardui`) | Tailwind 4, React Aria, TanStack Table, Remix icons, a theme of 578 custom properties | Unchanged: the calmest kit, and a second design system |
+| beui.dev | MIT (repo `starc007/ui-components`) | Tailwind 4, `motion`, clsx, tailwind-merge | Its calm pieces are large: the approval card is 35 files and brings a sound engine; the bar chart is 45 files |
+| evilcharts.com | MIT (repo `legions-developer/evilcharts`) | Recharts, `motion`, Tailwind classes, shadcn's `cn` | Unchanged |
+| transitions.dev | **Its own licence, not MIT**: free to use, copy and modify in personal and commercial work; the library itself may not be redistributed | Nothing: CSS | The table said "Core MIT" |
+| kobra.systems | Free tier: 11 components, "Personal use only"; the terms forbid publishing the source | Tailwind 4, Base UI, `motion` | The owner has said personal use fits this project. Tabs, accordion, switch, button and tooltip are paid, so only its measured values were of use |
+| horizonx.so | Paid | Not stated | Looked at for its visual language only |
+| libraries.dev | MIT for the nine libraries; its models are non-commercial | React 18+ | Effects only (beam, orb, liquid metal) |
+| bencho.dev | MIT for the free blocks (`bencho.dev/licence`) | Not verified | The table said the licence page was empty. Mostly playful micro-interactions |
+
+Nothing was signed up for, bought or installed. No file was downloaded from any of them into this repository.

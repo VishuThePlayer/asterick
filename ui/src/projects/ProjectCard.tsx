@@ -41,7 +41,8 @@ export function ProjectCard({ project }: { project: Project }) {
           ) : (
             project.name
           )}
-          <Chip tone={project.status === "active" ? "accent-soft" : "muted"}>{project.status}</Chip>
+          {/* An active project is the normal case and gets no label. */}
+          {project.status !== "active" && <Chip tone="muted">{project.status}</Chip>}
           {project.is_private && <Chip tone="outline" title="Private repos are never posted about unless you switch May post on">private</Chip>}
         </h2>
         {confirming ? (
@@ -80,7 +81,7 @@ export function ProjectCard({ project }: { project: Project }) {
             {project.last_commit_at && ` · last commit ${day(project.last_commit_at)}`}
             {project.dropped > 0 && ` · ${project.dropped} left out: matched your never-mention list`}
           </span>
-          <Button size="sm" icon={RefreshCw} loading={read.isPending} onClick={() => read.mutate()}>
+          <Button size="sm" variant="ghost" icon={RefreshCw} loading={read.isPending} onClick={() => read.mutate()}>
             Refresh
           </Button>
         </div>
@@ -102,9 +103,12 @@ function Activity({ id }: { id: number }) {
 
   if (commits.isLoading) return null;
   if (rows.length === 0) return <p className="quiet">No commits in the last 14 days.</p>;
+  const latest = rows[0];
   return (
-    <div className="activity">
-      <h3 className="author-subtitle">Recent build log</h3>
+    <details className="activity">
+      <summary>
+        Build log, {rows.length} {rows.length === 1 ? "commit" : "commits"} in 14 days{latest ? `. Latest: ${latest.subject}` : ""}
+      </summary>
       {[...byDay].map(([date, list]) => (
         <div key={date} className="activity-day">
           <span className="mono">{date}</span>
@@ -125,6 +129,6 @@ function Activity({ id }: { id: number }) {
           {all ? "Show fewer" : `Show all ${rows.length}`}
         </Button>
       )}
-    </div>
+    </details>
   );
 }

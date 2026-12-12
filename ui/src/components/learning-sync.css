@@ -3,5 +3,3 @@
 .sync-status { display: flex; align-items: center; gap: var(--s-2); min-width: 0; font: var(--t-ui); }
 .sync-line .mono { color: var(--text-2); }
 .sync-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
-.sync-auto { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--text-2); font: var(--t-ui); }
-.sync-interval .field { height: 28px; padding-block: 0; }

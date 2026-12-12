@@ -35,7 +35,7 @@ function storyLine(story: StoryGroup, draft: Draft): string {
 /** What happens to the draft next, in one line, from what the server says and the posts switch. */
 function stateLine(draft: Draft, autopilot: Autopilot | undefined): { text: string; attention?: boolean } | null {
   const auto = draft.auto;
-  if (draft.made?.kind === "remix") return { text: "Remix (beta): Suggestions only. Autopilot never posts it; the source is shown below." };
+  if (draft.made?.kind === "remix") return { text: "Remix (beta): never posted by itself; the source is shown below." };
   if (draft.made?.kind === "thread") {
     const when = draft.made.not_before ? ` Best slot: ${slotTime(draft.made.not_before)}.` : "";
     return { text: `A thread: post it yourself on X.${when}` };

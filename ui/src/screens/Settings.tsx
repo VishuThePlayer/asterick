@@ -1,4 +1,4 @@
-import { NavLink, useLocation } from "react-router";
+import { Link, useLocation } from "react-router";
 
 import { NeverMention } from "../components/NeverMention";
 import { ScrollPage } from "../components/ScrollPage";
@@ -26,9 +26,10 @@ export function Settings() {
       <div className="settings">
         <nav className="settings-nav" aria-label="Settings sections">
           {SECTIONS.map((section) => (
-            <NavLink key={section.label} to={{ hash: section.hash }} className="settings-link" aria-current={section.hash === current ? "page" : undefined}>
+            // A plain link: NavLink would mark all four as the current page, since they share one path.
+            <Link key={section.label} to={{ hash: section.hash }} className="settings-link" aria-current={section.hash === current ? "page" : undefined}>
               {section.label}
-            </NavLink>
+            </Link>
           ))}
         </nav>
         <div className="settings-body">

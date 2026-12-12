@@ -73,10 +73,10 @@ export function History({ stories, auto, posting }: { stories: BipStory[]; auto:
     .sort((a, b) => (b.draft.posted_at ?? "").localeCompare(a.draft.posted_at ?? ""));
   const views = posted.reduce((sum, { draft }) => sum + (draft.views ?? 0), 0);
   return (
-    <section className="bip-section" aria-labelledby="bip-history">
+    <section className="x-sub" aria-labelledby="bip-history">
       <div className="section-head">
-        <h3 id="bip-history" className="section-title">
-          History
+        <h3 id="bip-history" className="x-sub-title">
+          Project posts and earlier stories
         </h3>
         <SegmentedControl
           label="History view"

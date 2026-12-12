@@ -36,10 +36,7 @@ function Row({ project, onChange }: { project: BipProject; onChange: (may_post: 
           {project.views > 0 && ` · ${count(project.views)} views on its posts`}
         </span>
       </div>
-      <label className="bip-switch">
-        <Switch checked={project.may_post} label={`May post about ${project.name}`} onChange={onChange} />
-        May post
-      </label>
+      <Switch checked={project.may_post} label={`May post about ${project.name}`} onChange={onChange} />
     </li>
   );
 }
@@ -61,13 +58,13 @@ export function Projects({ projects }: { projects: BipProject[] }) {
   const postable = active.filter((project) => project.may_post).length;
   const row = (project: BipProject) => <Row key={project.id} project={project} onChange={(may_post) => change.mutate({ id: project.id, may_post })} />;
   return (
-    <section className="bip-section" aria-labelledby="bip-projects">
+    <section className="x-sub" aria-labelledby="bip-projects">
       <div className="section-head">
-        <h3 id="bip-projects" className="section-title">
-          Projects
+        <h3 id="bip-projects" className="x-sub-title">
+          Repos from GitHub
         </h3>
-        <span className="mono">
-          {active.length} active · {postable} may be posted about
+        <span className="x-sub-note" title={`${active.length} active, ${postable} may be posted about`}>
+          May post
         </span>
       </div>
       {change.error && (

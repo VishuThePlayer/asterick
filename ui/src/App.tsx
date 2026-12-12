@@ -17,12 +17,10 @@ import { Settings } from "./screens/Settings";
 import { ShotPage } from "./screens/ShotPage";
 import { Shell } from "./shell/Shell";
 import { SkillsPage } from "./skills/SkillsPage";
-import { Automation } from "./x/Automation";
-import { BuildInPublic } from "./x/BuildInPublic";
+import { Posts } from "./x/Posts";
 import { Setup } from "./x/Setup";
-import { Suggestions } from "./x/Suggestions";
+import { Today } from "./x/Today";
 import { XLayout } from "./x/XLayout";
-import { YourPosts } from "./x/YourPosts";
 
 const SESSION_KEY = ["auth-session"];
 
@@ -45,6 +43,24 @@ export function App() {
   return <Laptop />;
 }
 
+/** Where each old X Manager tab went when it became Today, Posts and Setup. */
+const X_MOVED: [string, string][] = [
+  ["build-in-public", "/x"],
+  ["suggestions", "/x"],
+  ["replies", "/x"],
+  ["queue", "/x"],
+  ["automation", "/x/posts"],
+  ["activity", "/x/posts"],
+  ["autopilot", "/x/posts"],
+  ["performance", "/x/posts"],
+  ["drafts", "/x/posts"],
+  ["history", "/x/posts"],
+  ["learned", "/x/setup#voice"],
+  ["voice", "/x/setup#voice"],
+  ["accounts", "/x/setup#accounts"],
+  ["projects", "/x/setup#projects"],
+];
+
 function Laptop() {
   return (
     <Routes>
@@ -54,18 +70,14 @@ function Laptop() {
         <Route path="c/:id" element={<ChatPage />} />
         <Route path="inbox" element={<Navigate to="/jobs" replace />} />
         <Route path="x" element={<XLayout />}>
-          <Route index element={<Suggestions />} />
-          <Route path="build-in-public" element={<BuildInPublic />} />
-          <Route path="automation" element={<Automation />} />
-          <Route path="posts" element={<YourPosts />} />
+          <Route index element={<Today />} />
+          <Route path="posts" element={<Posts />} />
           <Route path="setup" element={<Setup />} />
-          <Route path="replies" element={<Navigate to="/x" replace />} />
-          <Route path="drafts" element={<Navigate to="/x" replace />} />
-          <Route path="queue" element={<Navigate to="/x" replace />} />
-          <Route path="activity" element={<Navigate to="/x/automation" replace />} />
-          <Route path="autopilot" element={<Navigate to="/x/automation" replace />} />
-          <Route path="performance" element={<Navigate to="/x/posts" replace />} />
-          <Route path="learned" element={<Navigate to="/x/setup" replace />} />
+          {/* Every older X Manager path goes to where its controls now live. */}
+          {X_MOVED.map(([from, to]) => (
+            <Route key={from} path={from} element={<Navigate to={to} replace />} />
+          ))}
+          <Route path="*" element={<Navigate to="/x" replace />} />
         </Route>
         <Route path="jobs" element={<JobsLayout />}>
           <Route index element={<QueuePage />} />
