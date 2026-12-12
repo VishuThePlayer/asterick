@@ -24,6 +24,7 @@ mod providers;
 mod reads;
 mod reflect;
 mod report;
+mod retries;
 mod reviewer;
 mod searches;
 mod sessions;
@@ -75,6 +76,7 @@ pub use providers::{KeyTotals, ModelTotals, NewCall, Outcome, TaskTotals, Window
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, Verdict};
 pub use report::{DraftOutcome, KindReport, Report};
+pub use retries::{ScheduledOnX, StoryRetry, XStage};
 pub use reviewer::{Calibration, Known, NewReviewerRun, ReviewerRun, Standing, Tier, about_draft};
 pub use searches::{Search, SearchRead};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};

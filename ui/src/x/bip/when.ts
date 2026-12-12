@@ -15,10 +15,26 @@ export function liveDraft(story: BipStory): BipDraft | null {
   return story.drafts.find(isPosted) ?? [...story.drafts].reverse().find(isOpen) ?? null;
 }
 
+const placeOf = (version: BipVersion) => version.retry * 100 + version.round;
+
 /** The newest write round's versions, and the rounds before it. */
 export function rounds(story: BipStory): { latest: BipVersion[]; earlier: BipVersion[] } {
-  const last = Math.max(0, ...story.versions.map((version) => version.round));
-  return { latest: story.versions.filter((version) => version.round === last), earlier: story.versions.filter((version) => version.round !== last) };
+  const last = Math.max(0, ...story.versions.map(placeOf));
+  return { latest: story.versions.filter((version) => placeOf(version) === last), earlier: story.versions.filter((version) => placeOf(version) !== last) };
+}
+
+/** The versions each retry wrote that are no longer the current ones, oldest first; retry 0 is the first writing. */
+export function oldVersionsByRetry(earlier: BipVersion[]): { retry: number; versions: BipVersion[] }[] {
+  const groups = new Map<number, BipVersion[]>();
+  for (const version of earlier) groups.set(version.retry, [...(groups.get(version.retry) ?? []), version]);
+  return [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([retry, versions]) => ({ retry, versions }));
+}
+
+/** The chip a post's mode earns, when it is an introduction. */
+export function modeChip(story: BipStory): { label: string; title: string } | null {
+  if (story.plan?.mode === "account") return { label: "Intro post (suggest pinning)", title: "Nothing had been posted yet, so this introduces the account itself: who you are and what you build. Pin it once it is up." };
+  if (story.plan?.mode === "project") return { label: "Project intro", title: "The first post about this project: what it is, why you built it, what it does now." };
+  return null;
 }
 
 export function isToday(iso: string, now = new Date()): boolean {

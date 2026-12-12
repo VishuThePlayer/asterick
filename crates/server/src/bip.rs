@@ -1,7 +1,8 @@
 //! The Build in public tab of X Manager: projects synced from GitHub, today's candidate stories,
 //! each story's plan and every version written for it, the draft that will post and when, and
 //! the posts made with their views. He can choose another version than the strict editor did,
-//! change a version's words, have one written again, or reject the story.
+//! change a version's words, have one written again, retry the story with his reason, or reject
+//! it.
 
 use std::collections::HashMap;
 
@@ -40,6 +41,7 @@ pub fn routes() -> Router<AppState> {
             "/api/build-in-public/versions/{id}/rewrite",
             post(rewrite_version),
         )
+        .route("/api/build-in-public/stories/{id}/retry", post(retry_story))
         .route(
             "/api/build-in-public/stories/{id}/reject",
             post(reject_story),
@@ -167,6 +169,23 @@ async fn rewrite_version(
     // A version that is not there is his mistake, not a failure of the task.
     state.agent.store.story_version(id).await?;
     answer_when_done(&state, handlers::version_task(id)).await
+}
+
+#[derive(Deserialize)]
+struct RetryReason {
+    reason: String,
+}
+
+/// He asked for the story again and said why. The reason is kept at once (a posted story is
+/// refused here), and the plan and every version are written again as a task. The answer waits
+/// for the writer; a slow one answers with the task, and the card refreshes when it is done.
+async fn retry_story(
+    State(state): State<AppState>,
+    Path(story_id): Path<i64>,
+    Json(body): Json<RetryReason>,
+) -> Result<Response, ApiError> {
+    let retry = state.agent.store.begin_retry(story_id, body.reason).await?;
+    answer_when_done(&state, handlers::retry_task(story_id, retry.id)).await
 }
 
 #[derive(Deserialize, Default)]

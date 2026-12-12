@@ -98,3 +98,10 @@ a.bip-thumb:hover { border-color: var(--text-3); }
   .bip-story-head > .mono, .bip-past-head > .mono { margin-left: 0; }
   .bip-past-head { flex-wrap: wrap; }
 }
+
+.bip-retry { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line, currentColor); border-radius: var(--r-2, 8px); }
+.bip-retry-chips { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.bip-retry-chips button { cursor: pointer; background: none; border: none; padding: 0; font: inherit; }
+.bip-retry-chips button[aria-pressed="true"] .chip { outline: 2px solid currentColor; }
+.bip-retries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-2); }
+.bip-hint { color: var(--muted, inherit); font-size: 0.9em; }

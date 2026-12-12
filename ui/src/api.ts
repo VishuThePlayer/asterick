@@ -782,7 +782,35 @@ export type BipDraft = {
 };
 
 /** What was decided before any version was written. */
-export type BipPlan = { changed: string; why_care: string; number: string; picture: string };
+export type BipPlan = {
+  changed: string;
+  why_care: string;
+  number: string;
+  picture: string;
+  /** What the project is in plain words, when the post had to introduce it. */
+  intro: string;
+  /** account: the account's own intro. project: the project's first post. normal: every later one. */
+  mode: "account" | "project" | "normal" | "";
+};
+
+/** The scheduled post X still holds for a story. */
+export type BipScheduledOnX = { log_id: number; scheduled_for: string | null };
+
+/** One time he asked for a story again, and why. */
+export type BipRetry = {
+  id: number;
+  story_id: number;
+  /** 1 for the first retry. */
+  round: number;
+  reason: string;
+  created_at: string;
+  /** Empty while it is still being written. */
+  finished_at: string | null;
+  plan: BipPlan | null;
+  note: string;
+  /** The old post still scheduled on X, when the story already was. */
+  held_for_x: BipScheduledOnX | null;
+};
 
 /** One version written for a story, with its marks and the reason behind its verdict. */
 export type BipVersion = {
@@ -811,6 +839,8 @@ export type BipVersion = {
   picture_why: string;
   /** The file found for it, when it needs one. */
   picture: string | null;
+  /** Which retry wrote it; 0 is the first writing. */
+  retry: number;
   created_at: string;
   updated_at: string;
 };
@@ -845,6 +875,11 @@ export type BipStory = {
   plan: BipPlan | null;
   /** Every version written, oldest round first. */
   versions: BipVersion[];
+  retries: BipRetry[];
+  /** The post X still holds scheduled for this story, which a retry leaves alone. */
+  scheduled_on_x: BipScheduledOnX | null;
+  /** Why it cannot be retried, when it cannot. */
+  retry_blocked: string | null;
 };
 
 export type BipCandidate = {
@@ -1081,6 +1116,7 @@ export const api = {
   editVersion: (id: number, text: string) => request<null>(`/api/build-in-public/versions/${id}`, { method: "PUT", body: JSON.stringify({ text }) }),
   /** Writes one version again; answers with the new version, or the task when the writer is slow. */
   rewriteVersion: (id: number) => post<BipVersion | Queued<BipVersion>>(`/api/build-in-public/versions/${id}/rewrite`),
+  retryStory: (storyId: number, reason: string) => post<unknown>(`/api/build-in-public/stories/${storyId}/retry`, { reason }),
   rejectStory: (storyId: number, reason?: string) => post<null>(`/api/build-in-public/stories/${storyId}/reject`, reason ? { reason } : undefined),
 };
 

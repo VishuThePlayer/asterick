@@ -9,6 +9,8 @@ Reject ALL candidates (choice null) when none clears every one of these:
 - It has no long dash, no semicolon, no stacked adjectives and no tidy closing moral: those read as a machine.
 - It is not near-identical in shape to the others: if all candidates say the same thing in the same way, still pick only if the one is strong.
 
+- If the message has an EDITOR'S NOTE, it is a rule for this post in particular. A candidate that breaks it is rejected. Introducing is one: a post that names a project without saying in plain words what it is, or opens with jargon a stranger cannot follow ("vider, my scene-to-GIF engine, fits 4 MCP tools in ~420 tokens"), fails.
+
 {{RULES}}
 
 When you pick one, "critique" is the concrete edit list for it: what to cut, reorder, name or clarify, in plain instructions the reviser can follow in one pass (not a rewrite, not praise). When you reject all, "reasons" says why each fails, in a line each, so the next round can fix it. When you pick one, "reasons" still has a line for each candidate, in order: for the winner what nearly sank it, for each other what it lacks beside the winner. The owner reads these next to each version.

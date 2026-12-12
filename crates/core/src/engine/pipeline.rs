@@ -18,6 +18,7 @@ use super::seen;
 use super::verify;
 use super::voice;
 use super::write::{self, Media, MediaKind, Version, WriteError, Written};
+use crate::engine::project::Ask;
 use crate::model::{CompleteError, ModelClient, Purpose};
 use crate::privacy::{self, NeverMention};
 use crate::shiplog;
@@ -212,7 +213,7 @@ pub async fn draft_story(
     skills: &SkillLibrary,
     story_id: i64,
 ) -> Result<Report, PipelineError> {
-    let result = run(model, http, store, skills, story_id).await;
+    let result = run(model, http, store, skills, story_id, None).await;
     if let Err(error) = &result
         && error.is_bad_output()
     {
@@ -245,8 +246,9 @@ async fn run(
     store: &Store,
     skills: &SkillLibrary,
     story_id: i64,
+    retry: Option<&project::RetryRun>,
 ) -> Result<Report, PipelineError> {
-    let work = write_story(model, http, store, skills, story_id);
+    let work = write_story(model, http, store, skills, story_id, retry);
     trace::scope(store, format!("story:{story_id}"), work).await
 }
 
@@ -256,6 +258,7 @@ async fn write_story(
     store: &Store,
     skills: &SkillLibrary,
     story_id: i64,
+    retry: Option<&project::RetryRun>,
 ) -> Result<Report, PipelineError> {
     let items = store.story_items(story_id).await?;
     if items.is_empty() {
@@ -290,7 +293,10 @@ async fn write_story(
         .await?;
     let never = store.never_mention().await?;
     let context = guidance.context(learned.rule_ids.clone(), &write::writer_prompt(&guidance));
+    let asked = project::ask_data(store, made.as_ref(), retry).await?;
     let writing = Writing {
+        ask: asked.ask(),
+        retry: retry.map(|run| (run.id, run.round)),
         source: &source,
         playbook: &playbook,
         learned: &learned.text,
@@ -315,13 +321,28 @@ async fn write_story(
     if project::took(model, store, &corpus, &writing, made.as_ref(), &mut report).await? {
         return Ok(report);
     }
+    if retry.is_some() {
+        // Only a story made from one of his projects is planned, so only one can be retried.
+        return Err(PipelineError::NothingToDo);
+    }
+    news_rounds(model, store, &corpus, &writing, report).await
+}
 
+/// The rounds for a story that is not planned: write, check and review, then keep the best.
+async fn news_rounds(
+    model: &dyn ModelClient,
+    store: &Store,
+    corpus: &Corpus,
+    writing: &Writing<'_>,
+    mut report: Report,
+) -> Result<Report, PipelineError> {
+    let story_id = report.story_id;
     let mut feedback = String::new();
     let mut editor_note = None;
-    let rounds = rounds_for(&writing);
+    let rounds = rounds_for(writing);
     for round in 1..=rounds {
         trace::round(round);
-        let ranked = match attempt(model, &writing, &feedback, &mut report).await? {
+        let ranked = match attempt(model, writing, &feedback, &mut report).await? {
             Attempt::Skipped(reason) => {
                 store
                     .mark_story_processed(story_id, Some(reason.clone()))
@@ -339,7 +360,7 @@ async fn write_story(
             feedback = retry_feedback(&ranked, &report.rejected);
             continue;
         }
-        let refused = keep_ranked(model, store, &corpus, &writing, &good, &mut report).await?;
+        let refused = keep_ranked(model, store, corpus, writing, &good, &mut report).await?;
         if let Some(why) = refused {
             if report.drafts.is_empty() && round < rounds {
                 feedback = format!(
@@ -462,7 +483,7 @@ async fn keep_ranked(
         story_id,
         writing.source,
         &texts,
-        picture.as_deref(),
+        (picture.as_deref(), ""),
     )
     .await?
     {
@@ -501,10 +522,10 @@ async fn ask_editor(
     story_id: i64,
     source: &str,
     texts: &[&str],
-    picture: Option<&str>,
+    (picture, note): (Option<&str>, &str),
 ) -> Result<Result<(usize, Editor), Refused>, PipelineError> {
     let step = trace::begin(Kind::Review).await;
-    let decision = editor::decide(model, source, texts, picture).await;
+    let decision = editor::decide(model, source, texts, picture, note).await;
     Ok(match decision {
         Ok(editor::Decision::Pick {
             index,
@@ -677,6 +698,10 @@ struct Writing<'a> {
     needs_picture: bool,
     /// The plan said the words are enough: no picture is looked for.
     text_only: bool,
+    /// How the post introduces itself, and his note when he asked for a retry.
+    ask: Ask<'a>,
+    /// The retry this writing is, by id and round.
+    retry: Option<(i64, u32)>,
 }
 
 enum Attempt {
@@ -1238,7 +1263,7 @@ async fn revise_once(
 
 mod project;
 
-pub use project::rewrite_version;
+pub use project::{retry_story, rewrite_version};
 
 #[cfg(test)]
 mod tests {

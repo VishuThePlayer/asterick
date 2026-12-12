@@ -274,10 +274,14 @@ pub fn check(
     if !quoted && !shares_detail(&post, &source) {
         return Err(Rejection::NoSpecifics);
     }
+    // "local-first" is what kind of software it is, not a claim of being first.
+    let claimed = post
+        .replace("local-first", "local")
+        .replace("local first", "local");
     if let Some(word) = SUPERLATIVES
         .iter()
         .copied()
-        .find(|word| has_phrase(&post, word) && !has_phrase(&source, word))
+        .find(|word| has_phrase(&claimed, word) && !has_phrase(&source, word))
     {
         return Err(Rejection::UnsourcedSuperlative(word));
     }

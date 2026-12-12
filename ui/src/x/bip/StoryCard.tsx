@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, Pencil, RefreshCw } from "lucide-react";
+import { Check, Pencil, RefreshCw, RotateCcw } from "lucide-react";
 import { useRef, useState, type KeyboardEvent } from "react";
 
 import { api, mediaUrl, type BipPosting, type BipStory, type BipVersion, type DraftAuto } from "../../api";
@@ -10,9 +10,13 @@ import { Textarea } from "../../ui/Field";
 import { useToast } from "../../ui/Toast";
 import { useNow } from "../hooks";
 import { Work } from "../ReplyItem";
-import { KIND, liveDraft, rounds, standing } from "./when";
+import { KIND, liveDraft, modeChip, oldVersionsByRetry, rounds, slotTime, standing } from "./when";
 
 const MAX_CHARS = 280;
+const MIN_REASON_WORDS = 3;
+const REASON_CHIPS = ["Nobody knows what this project is", "Too generic", "Wrong angle", "Doesn't sound like me", "Needs a number/proof", "Picture is wrong/unneeded"];
+
+const wordCount = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 
 const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
@@ -174,6 +178,53 @@ function VersionCard({ version, number, locked, busy, editing, setEditing, onFoc
   );
 }
 
+/** Why retry? The reason goes to the writer as the top-priority instruction. Ctrl+Enter sends it, Escape cancels. */
+function RetryBox({ pending, onSend, onCancel }: { pending: boolean; onSend: (reason: string) => void; onCancel: () => void }) {
+  const [text, setText] = useState("");
+  const ready = wordCount(text) >= MIN_REASON_WORDS;
+  const toggle = (chip: string) =>
+    setText((now) => (now.includes(chip) ? now.replace(chip, "").replace(/^[\s.]+|[\s.]+$/g, "").replace(/\.\s*\./g, ".") : now.trim() ? `${now.trim().replace(/\.$/, "")}. ${chip}` : chip));
+  return (
+    <section className="bip-retry" aria-label="Retry this story">
+      <label className="bip-label" htmlFor="retry-reason">
+        Why retry? What should be better?
+      </label>
+      <div className="bip-retry-chips">
+        {REASON_CHIPS.map((chip) => (
+          <button key={chip} type="button" aria-pressed={text.includes(chip)} onClick={() => toggle(chip)}>
+            <Chip tone={text.includes(chip) ? "accent" : "outline"}>{chip}</Chip>
+          </button>
+        ))}
+      </div>
+      <Textarea
+        id="retry-reason"
+        value={text}
+        autoFocus
+        aria-label="Why retry? What should be better?"
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            onCancel();
+          } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && ready && !pending) {
+            event.preventDefault();
+            onSend(text.trim());
+          }
+        }}
+      />
+      <div className="bip-actions">
+        <span className="bip-hint">{ready ? "Ctrl+Enter to send, Esc to cancel" : `Say it in at least ${MIN_REASON_WORDS} words`}</span>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button size="sm" variant="primary" icon={RotateCcw} loading={pending} disabled={!ready} onClick={() => onSend(text.trim())}>
+          Rewrite with this note
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 type Props = { story: BipStory; auto: DraftAuto | undefined; posting: BipPosting; open?: boolean };
 
 /** One story: its status and when it posts, the thinking behind it, and every version side by side. */
@@ -185,12 +236,18 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
   const [editing, setEditing] = useState<number | null>(null);
   const [focused, setFocused] = useState<number | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const draft = liveDraft(story);
   const stand = standing(story, draft, auto, posting, now);
   const { latest, earlier } = rounds(story);
   const picture = pictureOf(story);
   const locked = stand.label === "Posted" || stand.label === "Scheduled";
   const label = KIND[story.kind] ?? story.kind;
+  const intro = modeChip(story);
+  const lastRetry = story.retries[story.retries.length - 1];
+  const rewriting = lastRetry !== undefined && lastRetry.finished_at === null;
+  const canRetry = story.story_id !== null && story.retry_blocked === null && stand.label !== "Posted" && !rewriting;
+  const stillOnX = lastRetry?.held_for_x && story.scheduled_on_x ? story.scheduled_on_x : null;
 
   const refresh = () =>
     Promise.all([
@@ -228,6 +285,24 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
     onError: fail,
     onSettled: settle,
   });
+  const retry = useMutation({
+    mutationFn: (reason: string) => api.retryStory(story.story_id ?? 0, reason),
+    onSuccess: () => {
+      setRetrying(false);
+      toast.show({ message: "Rewriting with your note. The new plan and versions show here when they are done.", duration: 6000 });
+    },
+    onError: fail,
+    onSettled: refresh,
+  });
+  const cancelled = useMutation({
+    mutationFn: (log: number) => api.autopilotCancelled(log),
+    onSuccess: () => {
+      toast.show({ message: "Noted. Release the new draft when you are ready.", duration: 5000 });
+      void queryClient.invalidateQueries({ queryKey: ["autopilot-feed"] });
+      return refresh();
+    },
+    onError: fail,
+  });
   const hold = useMutation({ mutationFn: (held: boolean) => api.holdDraft(draft?.id ?? 0, held), onSuccess: refresh, onError: fail });
   const press = useMutation({
     mutationFn: (kind: "schedule" | "post") => (kind === "post" ? api.postDraft(draft?.id ?? 0) : api.scheduleDraft(draft?.id ?? 0)),
@@ -251,7 +326,7 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
   const canAct = stand.open && draft !== null && draft.status === "proposed";
   const pressing = press.isPending || hold.isPending || reject.isPending;
 
-  /** 1 to 3 choose a version, E edits, R writes again, H holds or releases, S approves and schedules; arrows move between versions. */
+  /** 1 to 3 choose a version, E edits, R writes again, T retries the story with a reason, H holds or releases, S approves and schedules; arrows move between versions. */
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
     const key = event.key.toLowerCase();
@@ -275,6 +350,9 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
     } else if (key === "r" && target && !locked && busy === null) {
       event.preventDefault();
       rewrite.mutate(target);
+    } else if (key === "t" && canRetry) {
+      event.preventDefault();
+      setRetrying(true);
     } else if (key === "h" && canAct && !pressing) {
       event.preventDefault();
       hold.mutate(!stand.held);
@@ -289,6 +367,11 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
       <header className="bip-story-head">
         <h4 className="bip-story-title">{story.skipped ? `${label}: nothing to post` : story.title}</h4>
         <Chip tone={stand.tone}>{stand.label}</Chip>
+        {intro && (
+          <Chip tone="info" title={intro.title}>
+            {intro.label}
+          </Chip>
+        )}
         <span className="mono">
           {[story.project, label, ago(story.created_at, now)].filter(Boolean).join(" · ")}
         </span>
@@ -296,6 +379,11 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
 
       <div className="bip-when" data-tone={stand.attention ? "attention" : undefined} role="status">
         <span className="bip-when-line">{stand.line}</span>
+        {canRetry && !retrying && (
+          <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => setRetrying(true)} title="Say why, and have it planned and written again (T)">
+            Retry
+          </Button>
+        )}
         {stand.open && draft && (
           <span className="bip-when-actions">
             {draft.status === "proposed" && (
@@ -318,8 +406,62 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
         )}
       </div>
 
+      {rewriting && (
+        <p className="bip-when" role="status">
+          <RefreshCw className="spin" aria-hidden="true" /> Rewriting with your note…
+        </p>
+      )}
+      {stillOnX && (
+        <div className="bip-when" data-tone="attention" role="status">
+          <span className="bip-when-line">
+            The old one is still scheduled on X for {stillOnX.scheduled_for ? slotTime(stillOnX.scheduled_for) : "its time"}. Cancel it in X's scheduled posts, then release this one.
+          </span>
+          <Button size="sm" loading={cancelled.isPending} onClick={() => cancelled.mutate(stillOnX.log_id)}>
+            I cancelled it
+          </Button>
+        </div>
+      )}
+      {retrying && <RetryBox pending={retry.isPending} onSend={(reason) => retry.mutate(reason)} onCancel={() => setRetrying(false)} />}
+
       {open && (
         <>
+          {story.retries.length > 0 && (
+            <ul className="bip-retries" aria-label="Retries">
+              {story.retries.map((one) => (
+                <li key={one.id}>
+                  <details className="bip-thinking" open={one === lastRetry}>
+                    <summary>
+                      Retry {one.round}: {one.reason}
+                      {one.finished_at === null ? " (writing…)" : one.note ? ` (${one.note})` : ""}
+                    </summary>
+                    {one.plan && (
+                      <dl className="bip-plan-list">
+                        <div>
+                          <dt>What changed</dt>
+                          <dd>{one.plan.changed || "–"}</dd>
+                        </div>
+                        <div>
+                          <dt>Why a stranger cares</dt>
+                          <dd>{one.plan.why_care || "–"}</dd>
+                        </div>
+                        <div>
+                          <dt>The one number</dt>
+                          <dd>{one.plan.number || "–"}</dd>
+                        </div>
+                      </dl>
+                    )}
+                    <ul className="bip-list">
+                      {story.versions
+                        .filter((version) => version.retry === one.round)
+                        .map((version) => (
+                          <li key={version.id}>{version.text}</li>
+                        ))}
+                    </ul>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          )}
           {(story.plan || picture) && (
             <section className="bip-plan" aria-label="The thinking before writing">
               {story.plan && (
@@ -374,18 +516,24 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
                 {verdict.detail && <p className="bip-prose muted">{verdict.outcome === "picked" ? `Edits asked for: ${verdict.detail}` : `Why each failed: ${verdict.detail}`}</p>}
               </details>
             ))}
-            {earlier.length > 0 && (
-              <details className="bip-thinking">
-                <summary>Earlier round: {earlier.length} versions that did not make it</summary>
+            {oldVersionsByRetry(earlier).map((group) => (
+              <details key={group.retry} className="bip-thinking">
+                <summary>
+                  {group.retry === 0 ? (story.retries.length > 0 ? "Before any retry" : "Earlier round") : `Retry ${group.retry}, earlier round`}: {group.versions.length} versions that did not make it
+                </summary>
                 <ul className="bip-versions">
-                  {earlier.map((version) => (
+                  {group.versions.map((version) => (
                     <li key={version.id} className="bip-version bip-version-old">
                       <div className="bip-version-head">
                         <Chip tone="outline">{version.format || "post"}</Chip>
                         {version.score !== null && <span className="mono bip-score">{version.score.toFixed(1)}</span>}
                       </div>
                       <p className="bip-version-text">{version.text}</p>
-                      {version.reason && <p className="bip-reason" data-tone="out">{version.reason}</p>}
+                      {version.reason && (
+                        <p className="bip-reason" data-tone="out">
+                          {version.reason}
+                        </p>
+                      )}
                       {!locked && (
                         <div className="bip-actions">
                           <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => choose.mutate(version)}>
@@ -397,7 +545,7 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
                   ))}
                 </ul>
               </details>
-            )}
+            ))}
             {story.thinking && (
               <details className="bip-thinking">
                 <summary>Why this story, and what was cut</summary>

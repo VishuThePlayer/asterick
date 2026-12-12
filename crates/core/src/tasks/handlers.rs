@@ -44,6 +44,7 @@ pub const DESCRIBE: &str = "x.describe";
 pub const MADE: &str = "engine.made";
 pub const REMIX: &str = "engine.remix";
 pub const VERSION: &str = "engine.version";
+pub const RETRY: &str = "engine.retry";
 /// Remixes made a pass: a beta, for his approval, so a few at a time.
 const REMIXES_PER_PASS: usize = 2;
 
@@ -139,6 +140,20 @@ pub fn version_task(version_id: i64) -> NewTask {
     NewTask::new(VERSION, "Writing a version again", Lane::User, Pool::User)
         .payload(json!({ "version_id": version_id }))
         .deduped_on(format!("version:{version_id}"))
+}
+
+/// Writes a project story again with his reason first: the plan and every version.
+#[must_use]
+pub fn retry_task(story_id: i64, retry_id: i64) -> NewTask {
+    NewTask::new(
+        RETRY,
+        "Rewriting a story with your note",
+        Lane::User,
+        Pool::User,
+    )
+    .payload(json!({ "story_id": story_id, "retry_id": retry_id }))
+    .owned_by(format!("story:{story_id}"))
+    .deduped_on(format!("retry:{story_id}"))
 }
 
 /// Looks for outlier posts, breaks their formats down and drafts remixes for Suggestions.
@@ -270,6 +285,7 @@ pub fn all(env: &Env, publisher: Arc<dyn Publisher>) -> Vec<Arc<dyn Handler>> {
         Arc::new(Describe(env.clone())),
         Arc::new(Made(env.clone())),
         Arc::new(Rewrite(env.clone())),
+        Arc::new(Retry(env.clone())),
         Arc::new(Remix(env.clone())),
     ]
 }
@@ -563,6 +579,40 @@ impl Handler for Rewrite {
             pipeline::rewrite_version(&model, &env.http, &env.store, &env.skills, version_id)
                 .await?;
         Done::of(&version)
+    }
+}
+
+#[derive(Deserialize)]
+struct RetryPayload {
+    retry_id: i64,
+}
+
+struct Retry(Env);
+
+#[async_trait]
+impl Handler for Retry {
+    fn spec(&self) -> Spec {
+        Spec {
+            kind: RETRY,
+            requeue: false,
+            cancellable: true,
+        }
+    }
+
+    async fn run(&self, ctx: &TaskCtx) -> Result<Done, TaskError> {
+        let env = &self.0;
+        let RetryPayload { retry_id } = ctx.payload()?;
+        let model = Labelled::new(
+            &*env.model,
+            ctx.task().lane,
+            "Rewriting a story with your note",
+        )
+        .task(Purpose::ShipLog);
+        ctx.progress("Planning and writing it again with your note")
+            .await;
+        let report =
+            pipeline::retry_story(&model, &env.http, &env.store, &env.skills, retry_id).await?;
+        Done::of(&report)
     }
 }
 

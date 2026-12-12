@@ -72,7 +72,7 @@ fn decision(reply: &Reply, candidates: usize) -> Decision {
 }
 
 /// Asks the editor to pick among `candidates` (their texts) of the story `facts`. `picture` says
-/// what goes with the post, if anything.
+/// what goes with the post, if anything. `note` is what this post in particular has to do.
 ///
 /// # Errors
 /// The model could not answer.
@@ -81,8 +81,12 @@ pub async fn decide(
     facts: &str,
     candidates: &[&str],
     picture: Option<&str>,
+    note: &str,
 ) -> Result<Decision, WriteError> {
     let mut prompt = format!("FACTS\n{facts}\nPICTURE: {}\n", picture.unwrap_or("none"));
+    if !note.is_empty() {
+        let _ = write!(prompt, "\nEDITOR'S NOTE\n{note}\n");
+    }
     for (index, text) in candidates.iter().enumerate() {
         let _ = write!(prompt, "\nCANDIDATE {index}\n{text}\n");
     }
