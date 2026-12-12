@@ -223,7 +223,6 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let voice_dir = Arc::new(config.voice_imports_dir());
-    tokio::spawn(voice::import_loop(store.clone(), voice_dir.clone()));
     let sync = LearningSync::new(store.clone(), model.clone(), own_handle.clone()).await?;
     let runner = start_tasks(&abilities, &sync, &store).await?;
     let app = routes::router(

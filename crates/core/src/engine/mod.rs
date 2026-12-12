@@ -25,6 +25,5 @@ pub mod spelling;
 pub mod substance;
 pub mod verify;
 pub mod voice;
-pub mod voice_check;
 pub mod whatsapp;
 pub mod write;

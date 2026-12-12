@@ -48,6 +48,9 @@ pub struct ShipLog {
     pub offset_minutes: i32,
     pub evening_hour: u32,
     pub shots: Option<ShotConfig>,
+    pub weekly_post: bool,
+    pub week_plan: bool,
+    pub encore: bool,
 }
 
 impl ShipLog {
@@ -63,6 +66,9 @@ impl ShipLog {
             offset_minutes: config.utc_offset_minutes,
             evening_hour: config.evening_hour()?,
             shots,
+            weekly_post: config.weekly_post,
+            week_plan: config.week_plan,
+            encore: config.encore,
         })
     }
 
@@ -146,16 +152,22 @@ async fn pass(ship: &ShipLog, now: DateTime<Utc>) -> Result<(), StoreError> {
     }
     let settings = autopilot::published_settings();
     let timing = posts::timing(store, &ship.handle, &settings.posts).await?;
-    if let Some(id) = make::weekly_post(&maker, now, &timing).await? {
+    if ship.weekly_post
+        && let Some(id) = make::weekly_post(&maker, now, &timing).await?
+    {
         enqueue(store, &[id], "the weekly post").await;
     }
-    enqueue(
-        store,
-        &make::week_plan(&maker, now, &timing).await?,
-        "the week plan",
-    )
-    .await;
-    enqueue(store, &make::encore(&maker, now).await?, "an encore").await;
+    if ship.week_plan {
+        enqueue(
+            store,
+            &make::week_plan(&maker, now, &timing).await?,
+            "the week plan",
+        )
+        .await;
+    }
+    if ship.encore {
+        enqueue(store, &make::encore(&maker, now).await?, "an encore").await;
+    }
     Ok(())
 }
 

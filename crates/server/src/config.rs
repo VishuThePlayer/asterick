@@ -139,6 +139,10 @@ pub struct RepoConfig {
 /// `[ship_log]`: posts from his own work (`docs/design/todo-x-growth-voice.md`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "a flat file section of on/off switches"
+)]
 pub struct ShipLogConfig {
     pub enabled: bool,
     /// From this local time the day's own ship log is made; before it, yesterday's.
@@ -149,6 +153,12 @@ pub struct ShipLogConfig {
     /// The app the screenshots are taken of.
     pub app_url: String,
     pub shots_dir: PathBuf,
+    /// The Monday post about last week. Off while the safety layer settles.
+    pub weekly_post: bool,
+    /// The Sunday week plan of up to seven angles. Off, as above.
+    pub week_plan: bool,
+    /// The monthly encore of his best posts of 30 to 90 days ago. Off, as above.
+    pub encore: bool,
 }
 
 impl Default for ShipLogConfig {
@@ -160,6 +170,9 @@ impl Default for ShipLogConfig {
             chrome: String::new(),
             app_url: "http://127.0.0.1:8790".into(),
             shots_dir: "data/shots".into(),
+            weekly_post: false,
+            week_plan: false,
+            encore: false,
         }
     }
 }

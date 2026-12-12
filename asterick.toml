@@ -214,9 +214,8 @@ summary = "My local OpenAI-compatible endpoint that lets my projects use Claude.
 
 # Posts from his own work (docs/design/todo-x-growth-voice.md): each evening the day's commits,
 # numbers from commit messages and design notes, and media (Vider renders, screenshots of this
-# app) become one ship-log story, drafted in his voice through the normal gate. Mondays a "what I
-# built" thread for a Tue-Thu morning (Suggestions only: Comma posts one post at a time), Sundays a
-# week plan of up to 7 angles, monthly an encore of his best posts of 30-90 days ago. A sharp fall
+# app) become one ship-log story, drafted in his voice through the normal gate. Switches below bring back the Monday post, the
+# Sunday week plan of up to 7 angles and the monthly encore. A sharp fall
 # in his 7-day median views pauses the posts autopilot and says why.
 [ship_log]
 enabled = true
@@ -228,6 +227,12 @@ utc_offset_minutes = 330
 chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 app_url = "http://127.0.0.1:8790"
 shots_dir = "data/shots"
+# The Monday post about last week, the Sunday week plan and the monthly encore are off (2026-12-13,
+# with the safety layer): only the day's ship log and the episodes are made. Set to true to bring
+# one back.
+weekly_post = false
+week_plan = false
+encore = false
 
 # The safety layer (docs/design/x-pipeline-plan-fable-review.md, a.2). Each channel has a mode in
 # X Manager: Off, Draft or Auto. Draft, the default, runs the whole pipeline and stops before the
