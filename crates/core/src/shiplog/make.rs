@@ -260,8 +260,9 @@ fn ship_brief(story: &Story, media: Option<&MediaFile>) -> String {
     if let Some(file) = media {
         let _ = write!(
             brief,
-            " A {} goes with the post ({}): write text the picture pays off, and do not describe \
-             what it shows beyond the facts.",
+            " A {} is there to use ({}), only when the post's content has to be seen: then the \
+             picture is the proof, and the text does not describe what it shows beyond the facts. A \
+             post whose words carry it goes out as text alone.",
             file.kind, file.why
         );
     }
@@ -392,7 +393,7 @@ pub async fn weekly_post(
             title: "What I built this week".to_owned(),
             brief: "One single post about what he built last week, not a thread and not a list: \
                     lead with the one result that has a number, name the project and say in a few \
-                    words what it is, and add at most one more thing. A picture goes with it."
+                    words what it is, and add at most one more thing."
                 .to_owned(),
             facts,
             not_before: Some(weekly_slot(maker, monday, timing)),

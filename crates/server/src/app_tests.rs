@@ -53,6 +53,7 @@ impl ModelClient for Replier {
 struct App {
     base: String,
     model: Arc<Replier>,
+    store: Store,
 }
 
 /// An in-memory store with one fresh post by `xenovacom` that has 2 replies, so no thread is read.
@@ -73,6 +74,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = Config::load(&root.join("asterick.toml")).unwrap();
     let store = Store::open_in_memory().unwrap();
+    let kept = store.clone();
     let handle = OwnHandle::from("me");
     store
         .seed_authors(vec![("xenovacom", true)], handle.clone())
@@ -174,7 +176,11 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
-    App { base, model }
+    App {
+        base,
+        model,
+        store: kept,
+    }
 }
 
 async fn until(mut done: impl AsyncFnMut() -> bool) {
@@ -508,4 +514,121 @@ async fn phone_access_is_closed_when_the_job_engine_is_down() {
         Some("paired-phone"),
     );
     assert_eq!(phone.send().await.unwrap().status(), 503);
+}
+
+/// A project story with a plan and two versions: one that cleared the bar, one that did not.
+async fn planned_story(store: &Store) -> (i64, Vec<i64>) {
+    use asterick_core::store::{NewMade, NewVersion, StoryPlan, VersionVerdict};
+
+    let story_id = store
+        .record_made(NewMade {
+            kind: "shiplog",
+            key: "shiplog:2026-12-12".into(),
+            title: "Asterick: cut the prompt".into(),
+            brief: "Write it.".into(),
+            facts: vec!["Shipped: cut the prompt to 1,155 tokens".into()],
+            not_before: None,
+            source_post_id: None,
+            media: Vec::new(),
+            project: Some("Asterick".into()),
+            thinking: String::new(),
+        })
+        .await
+        .unwrap();
+    store
+        .save_story_plan(
+            story_id,
+            StoryPlan {
+                number: "1,155 tokens".into(),
+                ..StoryPlan::default()
+            },
+        )
+        .await
+        .unwrap();
+    let version = |text: &str, verdict| NewVersion {
+        angle: "the number first".into(),
+        format: "measured".into(),
+        text: text.into(),
+        why: String::new(),
+        score: Some(9.0),
+        scores: None,
+        verdict,
+        reason: String::new(),
+        picture: asterick_core::store::PictureCall::default(),
+    };
+    let ids = store
+        .save_versions(
+            story_id,
+            1,
+            vec![
+                version(
+                    "Asterick's prompt is 1,155 tokens now",
+                    VersionVerdict::Cleared,
+                ),
+                version(
+                    "Cut Asterick's prompt to 1,155 tokens",
+                    VersionVerdict::Failed,
+                ),
+            ],
+        )
+        .await
+        .unwrap();
+    (story_id, ids)
+}
+
+#[tokio::test]
+async fn the_build_in_public_tab_shows_a_storys_versions_and_takes_his_choice() {
+    let app = test_app().await;
+    let (story_id, ids) = planned_story(&app.store).await;
+
+    // A version that cleared the bar becomes a waiting draft; the tab says when it is looked at.
+    let (status, carried) = post_json(
+        &app,
+        &format!("/api/build-in-public/versions/{}/choose", ids[0]),
+        json!({}),
+    )
+    .await;
+    assert_eq!((status, &carried["held"]), (200, &json!(false)));
+    let tab = get(&app, "/api/build-in-public").await;
+    let shown = &tab["stories"][0];
+    assert_eq!(shown["plan"]["number"], "1,155 tokens");
+    assert_eq!(shown["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(shown["versions"][0]["chosen_by"], "you");
+    let draft = carried["draft"].to_string();
+    assert_eq!(tab["auto"][&draft]["state"], "waiting");
+    assert!(tab["posting"]["hold_minutes"].is_number());
+
+    // One under the bar is held. Text that does not fit on X is refused. Rejecting clears it all.
+    let (_, carried) = post_json(
+        &app,
+        &format!("/api/build-in-public/versions/{}/choose", ids[1]),
+        json!({}),
+    )
+    .await;
+    assert_eq!(carried["held"], true);
+    let client = reqwest::Client::new();
+    let long = client
+        .put(format!(
+            "{}/api/build-in-public/versions/{}",
+            app.base, ids[1]
+        ))
+        .json(&json!({ "text": "a".repeat(281) }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(long.status().as_u16(), 422);
+    let rejected = client
+        .post(format!(
+            "{}/api/build-in-public/stories/{story_id}/reject",
+            app.base
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status().as_u16(), 204);
+    let tab = get(&app, "/api/build-in-public").await;
+    assert!(tab["auto"].as_object().unwrap().is_empty());
+    assert!(tab["stories"][0]["versions"][1]["chosen_by"].is_null());
+    let (status, _) = post_json(&app, "/api/build-in-public/versions/999/choose", json!({})).await;
+    assert_eq!(status, 404);
 }

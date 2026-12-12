@@ -777,6 +777,52 @@ export type BipDraft = {
   editor_reasoning: string;
   /** The edits the editor asked for. */
   editor_critique: string;
+  /** He held it or changed its words: the autopilot leaves it alone. */
+  held: boolean;
+};
+
+/** What was decided before any version was written. */
+export type BipPlan = { changed: string; why_care: string; number: string; picture: string };
+
+/** One version written for a story, with its marks and the reason behind its verdict. */
+export type BipVersion = {
+  id: number;
+  story_id: number;
+  round: number;
+  slot: number;
+  /** How this version tells the story. */
+  angle: string;
+  format: string;
+  text: string;
+  /** As first written, before the editor's edits or his own. */
+  written: string;
+  /** The writer's note on what this version bets on. */
+  why: string;
+  score: number | null;
+  scores: Record<string, number> | null;
+  /** picked: the strict editor's choice. cleared: passed everything, not chosen. failed: out. */
+  verdict: "picked" | "cleared" | "failed";
+  reason: string;
+  /** Set on the one version the story's draft carries. */
+  chosen_by: "editor" | "you" | null;
+  edited: boolean;
+  /** The plan's call: a picture only when the content has to be seen, and why. */
+  needs_picture: boolean;
+  picture_why: string;
+  /** The file found for it, when it needs one. */
+  picture: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** When a waiting project post goes out, and what decides it. */
+export type BipPosting = {
+  running: boolean;
+  why: string | null;
+  next_slot: string | null;
+  hold_minutes: number;
+  per_day: number;
+  can_post_now: boolean;
 };
 
 export type BipVerdict = { outcome: "picked" | "rejected"; reasoning: string; detail: string; created_at: string };
@@ -796,6 +842,9 @@ export type BipStory = {
   engine_note: string | null;
   verdicts: BipVerdict[];
   drafts: BipDraft[];
+  plan: BipPlan | null;
+  /** Every version written, oldest round first. */
+  versions: BipVersion[];
 };
 
 export type BipCandidate = {
@@ -811,7 +860,14 @@ export type BipCandidate = {
 
 export type BipProject = Project & { posts: number; views: number; last_posted_at: string | null };
 
-export type BuildInPublicData = { projects: BipProject[]; candidates: BipCandidate[]; stories: BipStory[] };
+export type BuildInPublicData = {
+  projects: BipProject[];
+  candidates: BipCandidate[];
+  stories: BipStory[];
+  /** What the autopilot will do with each waiting draft, by draft id. */
+  auto: Record<string, DraftAuto>;
+  posting: BipPosting;
+};
 
 export type GithubSynced = { repos: number; added: number; commits: number };
 
@@ -1020,6 +1076,12 @@ export const api = {
   deleteNeverTerm: (id: number) => request<null>(`/api/never-mention/${id}`, { method: "DELETE" }),
   buildInPublic: () => request<BuildInPublicData>("/api/build-in-public"),
   syncGithub: () => post<GithubSynced>("/api/github/sync"),
+  /** Makes this version the story's draft. One that did not clear the bar is held. */
+  chooseVersion: (id: number) => post<{ draft: number; held: boolean }>(`/api/build-in-public/versions/${id}/choose`),
+  editVersion: (id: number, text: string) => request<null>(`/api/build-in-public/versions/${id}`, { method: "PUT", body: JSON.stringify({ text }) }),
+  /** Writes one version again; answers with the new version, or the task when the writer is slow. */
+  rewriteVersion: (id: number) => post<BipVersion | Queued<BipVersion>>(`/api/build-in-public/versions/${id}/rewrite`),
+  rejectStory: (storyId: number, reason?: string) => post<null>(`/api/build-in-public/stories/${storyId}/reject`, reason ? { reason } : undefined),
 };
 
 /** Sends a message and yields the agent's events as they stream in. */

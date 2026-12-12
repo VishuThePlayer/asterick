@@ -1,0 +1,423 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Check, Pencil, RefreshCw } from "lucide-react";
+import { useRef, useState, type KeyboardEvent } from "react";
+
+import { api, mediaUrl, type BipPosting, type BipStory, type BipVersion, type DraftAuto } from "../../api";
+import { ago } from "../../format";
+import { Button } from "../../ui/Button";
+import { Chip, type ChipTone } from "../../ui/Chip";
+import { Textarea } from "../../ui/Field";
+import { useToast } from "../../ui/Toast";
+import { useNow } from "../hooks";
+import { Work } from "../ReplyItem";
+import { KIND, liveDraft, rounds, standing } from "./when";
+
+const MAX_CHARS = 280;
+
+const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+
+/** The picture the post goes out with: the file its draft carries. A text-only post has none. */
+function pictureOf(story: BipStory): { path: string; why: string } | null {
+  const draft = liveDraft(story);
+  if (draft?.media_kind !== "file" || !draft.media_query) return null;
+  return { path: draft.media_query, why: story.media.find((file) => file.path === draft.media_query)?.why ?? "The picture this post carries" };
+}
+
+/** A small picture that opens full size. */
+export function Thumb({ path, why, large = false }: { path: string; why: string; large?: boolean }) {
+  return (
+    <a className={large ? "bip-thumb bip-thumb-lg" : "bip-thumb"} href={mediaUrl(path)} target="_blank" rel="noreferrer" title={why}>
+      <img src={mediaUrl(path)} alt={why} loading="lazy" />
+    </a>
+  );
+}
+
+function verdictChip(version: BipVersion): { label: string; tone: ChipTone; title: string } {
+  if (version.chosen_by === "you") return { label: "Your choice", tone: "accent", title: "You chose this version. It is the one in the draft." };
+  if (version.verdict === "picked") return { label: "Editor's pick", tone: version.chosen_by ? "accent" : "accent-soft", title: "The strict editor picked this one." };
+  if (version.verdict === "cleared") return { label: "Cleared", tone: "info", title: "Passed every check and the 8.5 bar. The editor preferred another, or has not read it." };
+  return { label: "Did not pass", tone: "muted", title: "Broke a rule, scored under 8.5, or was turned down by the editor." };
+}
+
+type Actions = { choose: (version: BipVersion) => void; save: (version: BipVersion, text: string) => void; rewrite: (version: BipVersion) => void };
+
+type VersionProps = {
+  version: BipVersion;
+  number: number;
+  locked: boolean;
+  busy: number | null;
+  editing: boolean;
+  setEditing: (id: number | null) => void;
+  onFocus: () => void;
+  actions: Actions;
+};
+
+/** The edit box of one version. Ctrl+Enter saves, Escape cancels. */
+function VersionEditor({ version, number, saving, onSave, onCancel }: { version: BipVersion; number: number; saving: boolean; onSave: (text: string) => void; onCancel: () => void }) {
+  const [text, setText] = useState(version.text);
+  const length = [...text].length;
+  const over = length > MAX_CHARS;
+  const ready = !over && text.trim().length > 0;
+  return (
+    <>
+      <Textarea
+        className="draft-edit"
+        value={text}
+        autoFocus
+        aria-label={`Edit version ${number}`}
+        invalid={over}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            onCancel();
+          } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && ready) {
+            event.preventDefault();
+            onSave(text);
+          }
+        }}
+      />
+      <div className="bip-actions">
+        <span className={over ? "mono over" : "mono"}>
+          {length}/{MAX_CHARS}
+        </span>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button size="sm" variant="primary" icon={Check} loading={saving} disabled={!ready} onClick={() => onSave(text)}>
+          Save
+        </Button>
+      </div>
+    </>
+  );
+}
+
+/** One version: how it tells the story, its words, its marks, why it stood where it did, and what he can do with it. */
+function VersionCard({ version, number, locked, busy, editing, setEditing, onFocus, actions }: VersionProps) {
+  const chip = verdictChip(version);
+  const length = [...version.text].length;
+  const working = busy === version.id;
+  return (
+    <li
+      className="bip-version"
+      data-chosen={version.chosen_by ? "true" : undefined}
+      tabIndex={0}
+      aria-label={`Version ${number}, ${version.format}, ${chip.label}${version.score === null ? "" : `, score ${version.score.toFixed(1)}`}`}
+      onFocus={onFocus}
+    >
+      <div className="bip-version-head">
+        <kbd>{number}</kbd>
+        <Chip tone="outline">{version.format || "post"}</Chip>
+        <Chip tone={chip.tone} title={chip.title}>
+          {chip.label}
+        </Chip>
+        {version.edited && <Chip tone="outline">edited</Chip>}
+        {version.score !== null && (
+          <span className="mono bip-score" title={version.scores ? Object.entries(version.scores).map(([name, value]) => `${name} ${value}`).join(", ") : "The reviewer's total out of 10"}>
+            {version.score.toFixed(1)}
+          </span>
+        )}
+      </div>
+      {version.angle && <p className="bip-angle">{version.angle}</p>}
+      {editing ? (
+        <VersionEditor version={version} number={number} saving={working} onSave={(text) => actions.save(version, text)} onCancel={() => setEditing(null)} />
+      ) : (
+        <p className="bip-version-text">{version.text}</p>
+      )}
+      <div className="bip-picture" data-missing={version.needs_picture && !version.picture ? "true" : undefined}>
+        {version.picture && <Thumb path={version.picture} why={version.picture_why || "The picture this version goes out with"} />}
+        <p>
+          <strong>{version.needs_picture ? (version.picture ? "Needs a picture: yes" : "Needs a picture: yes, none found") : "Needs a picture: no, text only"}</strong>
+          {version.picture_why && ` · ${version.picture_why}`}
+        </p>
+      </div>
+      {version.reason && (
+        <p className="bip-reason" data-tone={version.verdict === "failed" ? "out" : undefined}>
+          {version.reason}
+        </p>
+      )}
+      {(version.why || version.written !== version.text) && (
+        <details className="bip-thinking">
+          <summary>Writer's note</summary>
+          {version.why && <p className="bip-prose">{version.why}</p>}
+          {version.written !== version.text && (
+            <>
+              <h4 className="bip-label">As first written</h4>
+              <p className="bip-prose">{version.written}</p>
+            </>
+          )}
+        </details>
+      )}
+      {!editing && (
+        <div className="bip-actions">
+          <span className="mono">
+            {length}/{MAX_CHARS}
+          </span>
+          {version.chosen_by ? (
+            <span className="bip-in-draft">
+              <Check aria-hidden="true" /> In the draft
+            </span>
+          ) : (
+            <Button size="sm" variant="primary" loading={working} disabled={locked || busy !== null} onClick={() => actions.choose(version)} title={version.verdict === "failed" ? "It did not pass, so it will be held: posting it is your call" : "Make this the post"}>
+              Use this one
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" icon={Pencil} disabled={locked || busy !== null} onClick={() => setEditing(version.id)}>
+            Edit
+          </Button>
+          <Button size="sm" variant="ghost" icon={RefreshCw} loading={working} disabled={locked || busy !== null} onClick={() => actions.rewrite(version)} title="Have this angle written again">
+            Write again
+          </Button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+type Props = { story: BipStory; auto: DraftAuto | undefined; posting: BipPosting; open?: boolean };
+
+/** One story: its status and when it posts, the thinking behind it, and every version side by side. */
+export function StoryCard({ story, auto, posting, open = true }: Props) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const now = useNow(30_000);
+  const card = useRef<HTMLElement>(null);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [focused, setFocused] = useState<number | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+  const draft = liveDraft(story);
+  const stand = standing(story, draft, auto, posting, now);
+  const { latest, earlier } = rounds(story);
+  const picture = pictureOf(story);
+  const locked = stand.label === "Posted" || stand.label === "Scheduled";
+  const label = KIND[story.kind] ?? story.kind;
+
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["build-in-public"] }),
+      queryClient.invalidateQueries({ queryKey: ["drafts"] }),
+      queryClient.invalidateQueries({ queryKey: ["autopilot"] }),
+    ]);
+  const fail = (error: Error) => toast.show({ message: error.message, tone: "error" });
+  const settle = () => {
+    setBusy(null);
+    return refresh();
+  };
+
+  const choose = useMutation({
+    mutationFn: (version: BipVersion) => api.chooseVersion(version.id),
+    onMutate: (version) => setBusy(version.id),
+    onSuccess: (done) => toast.show({ message: done.held ? "It is the draft now, and held: it did not pass, so posting it is your call." : "It is the draft now. The rest before posting starts again.", duration: 6000 }),
+    onError: fail,
+    onSettled: settle,
+  });
+  const save = useMutation({
+    mutationFn: ({ version, text }: { version: BipVersion; text: string }) => api.editVersion(version.id, text.trim()),
+    onMutate: ({ version }) => setBusy(version.id),
+    onSuccess: (_, { version }) => {
+      setEditing(null);
+      toast.show({ message: version.chosen_by ? "Saved. The draft has your words and is held until you release it." : "Saved.", duration: 5000 });
+    },
+    onError: fail,
+    onSettled: settle,
+  });
+  const rewrite = useMutation({
+    mutationFn: (version: BipVersion) => api.rewriteVersion(version.id),
+    onMutate: (version) => setBusy(version.id),
+    onSuccess: (answer) => toast.show({ message: "task" in answer ? "Still writing. The new version shows here when it is done." : "Written again and checked.", duration: 5000 }),
+    onError: fail,
+    onSettled: settle,
+  });
+  const hold = useMutation({ mutationFn: (held: boolean) => api.holdDraft(draft?.id ?? 0, held), onSuccess: refresh, onError: fail });
+  const press = useMutation({
+    mutationFn: (kind: "schedule" | "post") => (kind === "post" ? api.postDraft(draft?.id ?? 0) : api.scheduleDraft(draft?.id ?? 0)),
+    onSuccess: (answer, kind) => {
+      const done = !("task" in answer);
+      toast.show({ message: kind === "post" ? (done ? "Posted." : "Posting on X…") : done ? "Approved and scheduled on X." : "Scheduling on X…", duration: 6000 });
+      void queryClient.invalidateQueries({ queryKey: ["autopilot-feed"] });
+      return refresh();
+    },
+    onError: fail,
+  });
+  const reject = useMutation({
+    mutationFn: () => api.rejectStory(story.story_id ?? 0),
+    onSuccess: () => {
+      toast.show({ message: "Story rejected. Nothing of it will post.", duration: 5000 });
+      return refresh();
+    },
+    onError: fail,
+  });
+  const actions: Actions = { choose: choose.mutate, save: (version, text) => save.mutate({ version, text }), rewrite: rewrite.mutate };
+  const canAct = stand.open && draft !== null && draft.status === "proposed";
+  const pressing = press.isPending || hold.isPending || reject.isPending;
+
+  /** 1 to 3 choose a version, E edits, R writes again, H holds or releases, S approves and schedules; arrows move between versions. */
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
+    const key = event.key.toLowerCase();
+    const cards = [...(card.current?.querySelectorAll<HTMLElement>(".bip-versions-now > .bip-version") ?? [])];
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      const at = cards.findIndex((one) => one === document.activeElement || one.contains(document.activeElement));
+      if (at < 0) return;
+      event.preventDefault();
+      cards[(at + (event.key === "ArrowRight" ? 1 : -1) + cards.length) % cards.length]?.focus();
+      return;
+    }
+    const target = latest.find((version) => version.id === focused) ?? latest.find((version) => version.chosen_by) ?? latest[0];
+    const numbered = /^[1-9]$/.test(key) ? latest[Number(key) - 1] : undefined;
+    if (numbered) {
+      event.preventDefault();
+      cards[Number(key) - 1]?.focus();
+      if (!numbered.chosen_by && !locked && busy === null) choose.mutate(numbered);
+    } else if (key === "e" && target && !locked) {
+      event.preventDefault();
+      setEditing(target.id);
+    } else if (key === "r" && target && !locked && busy === null) {
+      event.preventDefault();
+      rewrite.mutate(target);
+    } else if (key === "h" && canAct && !pressing) {
+      event.preventDefault();
+      hold.mutate(!stand.held);
+    } else if (key === "s" && canAct && !pressing) {
+      event.preventDefault();
+      press.mutate("schedule");
+    }
+  };
+
+  return (
+    <article ref={card} className="bip-story" tabIndex={0} aria-label={`${story.title}: ${stand.label}`} onKeyDown={onKeyDown}>
+      <header className="bip-story-head">
+        <h4 className="bip-story-title">{story.skipped ? `${label}: nothing to post` : story.title}</h4>
+        <Chip tone={stand.tone}>{stand.label}</Chip>
+        <span className="mono">
+          {[story.project, label, ago(story.created_at, now)].filter(Boolean).join(" · ")}
+        </span>
+      </header>
+
+      <div className="bip-when" data-tone={stand.attention ? "attention" : undefined} role="status">
+        <span className="bip-when-line">{stand.line}</span>
+        {stand.open && draft && (
+          <span className="bip-when-actions">
+            {draft.status === "proposed" && (
+              <Button size="sm" loading={hold.isPending} disabled={pressing} onClick={() => hold.mutate(!stand.held)}>
+                {stand.held ? "Release" : "Hold"}
+              </Button>
+            )}
+            {posting.can_post_now && (
+              <Button size="sm" loading={press.isPending && press.variables === "post"} disabled={pressing} onClick={() => press.mutate("post")}>
+                Post now
+              </Button>
+            )}
+            <Button size="sm" variant="primary" loading={press.isPending && press.variables === "schedule"} disabled={pressing} onClick={() => press.mutate("schedule")} title="Approves this text and schedules it on X at the next free slot">
+              Approve and schedule
+            </Button>
+            <Button size="sm" variant="ghost" loading={reject.isPending} disabled={pressing} onClick={() => reject.mutate()}>
+              Reject story
+            </Button>
+          </span>
+        )}
+      </div>
+
+      {open && (
+        <>
+          {(story.plan || picture) && (
+            <section className="bip-plan" aria-label="The thinking before writing">
+              {story.plan && (
+                <dl className="bip-plan-list">
+                  <div>
+                    <dt>What changed</dt>
+                    <dd>{story.plan.changed || "–"}</dd>
+                  </div>
+                  <div>
+                    <dt>Why a stranger cares</dt>
+                    <dd>{story.plan.why_care || "–"}</dd>
+                  </div>
+                  <div>
+                    <dt>The one number</dt>
+                    <dd>{story.plan.number || "–"}</dd>
+                  </div>
+                  <div>
+                    <dt>The picture</dt>
+                    <dd>{story.plan.picture || "–"}</dd>
+                  </div>
+                </dl>
+              )}
+              {picture && <Thumb path={picture.path} why={picture.why} large />}
+            </section>
+          )}
+
+          {latest.length > 0 ? (
+            <ul className="bip-versions bip-versions-now" aria-label="Versions, side by side">
+              {latest.map((version, index) => (
+                <VersionCard
+                  key={version.id}
+                  version={version}
+                  number={index + 1}
+                  locked={locked}
+                  busy={busy}
+                  editing={editing === version.id}
+                  setEditing={setEditing}
+                  onFocus={() => setFocused(version.id)}
+                  actions={actions}
+                />
+              ))}
+            </ul>
+          ) : (
+            draft && <p className="bip-version-text bip-legacy">{draft.text}</p>
+          )}
+
+          <div className="bip-more">
+            {story.verdicts.map((verdict) => (
+              <details key={verdict.created_at} className="bip-thinking">
+                <summary>Strict editor: {verdict.outcome === "picked" ? "let one through" : "turned them all down"}</summary>
+                {verdict.reasoning && <p className="bip-prose">{verdict.reasoning}</p>}
+                {verdict.detail && <p className="bip-prose muted">{verdict.outcome === "picked" ? `Edits asked for: ${verdict.detail}` : `Why each failed: ${verdict.detail}`}</p>}
+              </details>
+            ))}
+            {earlier.length > 0 && (
+              <details className="bip-thinking">
+                <summary>Earlier round: {earlier.length} versions that did not make it</summary>
+                <ul className="bip-versions">
+                  {earlier.map((version) => (
+                    <li key={version.id} className="bip-version bip-version-old">
+                      <div className="bip-version-head">
+                        <Chip tone="outline">{version.format || "post"}</Chip>
+                        {version.score !== null && <span className="mono bip-score">{version.score.toFixed(1)}</span>}
+                      </div>
+                      <p className="bip-version-text">{version.text}</p>
+                      {version.reason && <p className="bip-reason" data-tone="out">{version.reason}</p>}
+                      {!locked && (
+                        <div className="bip-actions">
+                          <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => choose.mutate(version)}>
+                            Use this one
+                          </Button>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            {story.thinking && (
+              <details className="bip-thinking">
+                <summary>Why this story, and what was cut</summary>
+                <p className="bip-prose">{story.thinking}</p>
+              </details>
+            )}
+            {story.facts.length > 0 && (
+              <details className="bip-thinking">
+                <summary>The facts it may use ({story.facts.length})</summary>
+                <ul className="bip-list">
+                  {story.facts.map((fact) => (
+                    <li key={fact}>{fact}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            {story.story_id !== null && <Work trace={`story:${story.story_id}`} />}
+          </div>
+        </>
+      )}
+    </article>
+  );
+}

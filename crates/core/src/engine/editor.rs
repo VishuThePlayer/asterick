@@ -22,9 +22,16 @@ pub enum Decision {
         critique: String,
         /// Why it won, in plain words.
         reasoning: String,
+        /// A line on each candidate, in order, when the editor gave them.
+        reasons: Vec<String>,
     },
     /// None is good enough: the reason for each, and the editor's plain-words summary.
-    Reject { why: String, reasoning: String },
+    Reject {
+        why: String,
+        reasoning: String,
+        /// Why each candidate fails, in order.
+        reasons: Vec<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -40,11 +47,17 @@ struct Reply {
 
 fn decision(reply: &Reply, candidates: usize) -> Decision {
     let reasoning = reply.reasoning.trim().to_owned();
+    let reasons: Vec<String> = reply
+        .reasons
+        .iter()
+        .map(|reason| reason.trim().to_owned())
+        .collect();
     match reply.choice.filter(|index| *index < candidates) {
         Some(index) => Decision::Pick {
             index,
             critique: reply.critique.trim().to_owned(),
             reasoning,
+            reasons,
         },
         None => Decision::Reject {
             why: if reply.reasons.is_empty() {
@@ -53,6 +66,7 @@ fn decision(reply: &Reply, candidates: usize) -> Decision {
                 reply.reasons.join("; ")
             },
             reasoning,
+            reasons,
         },
     }
 }
@@ -95,14 +109,15 @@ mod tests {
         assert_eq!(
             decision(
                 &reply(
-                    r#"{"choice": 1, "critique": "name Asterick first", "reasoning": "It has the number."}"#
+                    r#"{"choice": 1, "critique": "name Asterick first", "reasoning": "It has the number.", "reasons": ["no number", " nearly too long "]}"#
                 ),
                 3
             ),
             Decision::Pick {
                 index: 1,
                 critique: "name Asterick first".to_owned(),
-                reasoning: "It has the number.".to_owned()
+                reasoning: "It has the number.".to_owned(),
+                reasons: vec!["no number".to_owned(), "nearly too long".to_owned()]
             }
         );
         assert_eq!(
@@ -112,7 +127,8 @@ mod tests {
             ),
             Decision::Reject {
                 why: "bare number; hype".to_owned(),
-                reasoning: String::new()
+                reasoning: String::new(),
+                reasons: vec!["bare number".to_owned(), "hype".to_owned()]
             }
         );
         // A choice that is not a candidate is a rejection.

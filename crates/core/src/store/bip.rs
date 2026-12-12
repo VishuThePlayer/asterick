@@ -8,7 +8,8 @@ use chrono::{DateTime, Utc};
 use rusqlite::params;
 use serde::Serialize;
 
-use super::{DraftId, MediaFile, Store, StoreError};
+use super::versions::{plan_of, versions_of};
+use super::{DraftId, MediaFile, Store, StoreError, StoryPlan, StoryVersion};
 
 /// One decision of the strict editor on a story.
 #[derive(Debug, Clone, Serialize)]
@@ -24,7 +25,7 @@ pub struct StoryVerdict {
 /// A draft written for a story, with its fate and its views.
 #[derive(Debug, Clone, Serialize)]
 pub struct BipDraft {
-    pub id: i64,
+    pub id: DraftId,
     pub text: String,
     /// `proposed`, `approved`, `rejected` or `posted`.
     pub status: String,
@@ -43,6 +44,8 @@ pub struct BipDraft {
     pub reasoning: String,
     pub editor_reasoning: String,
     pub editor_critique: String,
+    /// He held it, or changed its words: the autopilot leaves it alone.
+    pub held: bool,
 }
 
 /// A story made from a project's work, everything about it in one place.
@@ -64,6 +67,10 @@ pub struct BipStory {
     pub engine_note: Option<String>,
     pub verdicts: Vec<StoryVerdict>,
     pub drafts: Vec<BipDraft>,
+    /// What was decided before writing: the story's thinking.
+    pub plan: Option<StoryPlan>,
+    /// Every version written, oldest round first.
+    pub versions: Vec<StoryVersion>,
 }
 
 /// What a project's posts came to.
@@ -77,7 +84,8 @@ pub struct ProjectPosts {
 const DRAFTS_OF_STORY: &str = "SELECT d.id, d.text, d.status, l.status, d.score, d.created_at,
         d.posted_at, d.closed_reason, d.review_note, d.media_kind, d.media_query,
         COALESCE(d.post_id, l.post_id), d.reasoning, d.editor_reasoning, d.editor_critique,
-        (SELECT MAX(views) FROM metric_snapshots WHERE post_id = COALESCE(d.post_id, l.post_id))
+        (SELECT MAX(views) FROM metric_snapshots WHERE post_id = COALESCE(d.post_id, l.post_id)),
+        d.held_at IS NOT NULL
      FROM drafts d
      LEFT JOIN autopilot_log l ON l.id =
         (SELECT MAX(id) FROM autopilot_log WHERE draft_id = d.id AND channel = 'posts')
@@ -167,6 +175,8 @@ impl Store {
                         .collect(),
                     verdicts: Vec::new(),
                     drafts: Vec::new(),
+                    plan: None,
+                    versions: Vec::new(),
                 })
             })?;
             let mut stories = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -192,7 +202,7 @@ impl Store {
                 story.drafts = drafts
                     .query_map([id], |row| {
                         Ok(BipDraft {
-                            id: row.get(0)?,
+                            id: DraftId(row.get(0)?),
                             text: row.get(1)?,
                             status: row.get(2)?,
                             autopilot: row.get(3)?,
@@ -208,9 +218,12 @@ impl Store {
                             editor_reasoning: row.get(13)?,
                             editor_critique: row.get(14)?,
                             views: row.get(15)?,
+                            held: row.get(16)?,
                         })
                     })?
                     .collect::<rusqlite::Result<_>>()?;
+                story.plan = plan_of(conn, id)?;
+                story.versions = versions_of(conn, id)?;
             }
             Ok(stories)
         })
