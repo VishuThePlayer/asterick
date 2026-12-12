@@ -39,3 +39,15 @@ Work in progress. This file is the log of decisions as they are made.
 - Relay: the fallback reads only `GEMINI_API_KEY` (relay commit b2d9b02, on Relay's master: Relay has no remote and no branch flow, and this is outside the review).
 - Deleted `GEMINI_API_KEY_2` and `GEMINI_API_KEY_3` from the Windows user environment. `GEMINI_API_KEY` stays.
 - Effect: the Gemini free-tier daily budget is now one key's worth, so expect more falls to the next model in each route. Already-running processes keep the old variables until they restart.
+
+## Safety layer (step 1, merged as bd22809)
+- Migration 0038: `auto_reply` on `niche_authors` and `x_searches`, set by default for the 14 AI and dev accounts and the 5 dev searches. Off for sama, OpenAI, AnthropicAI, Kalshi, WatcherGuru, Ledger, DiscussingFilm, xQc, xQc_dailyy, NakavtKO and the crypto search, which still give drafts. Also `reply_candidates.via_search`. No table drops.
+- Modes Off, Draft and Auto per channel, Draft by default. The off switch wins over the mode. In Draft, replies wait for Send, with at most 5 waiting.
+- Auto ceilings (asterick.toml): 2 an hour, 8 a day, 1 per author a day, a 20–40 minute random gap, sends 09:30–22:30 IST, reading 09:00–23:00, only add, take and question kinds (a reaction is draft-only), post age 30 min for auto and 120 for drafts. The UI can only tighten these.
+- Kill switch `POST /api/autopilot/stop`. Auto falls back to Draft on low reach (3 of the last 5 under 5 views) or after 18 h without `/seen`.
+- Dry run: `[autopilot] dry_run` plus `DryHands` at all four press sites, which writes a `dry_run` log row.
+- Auto backup: the new binary runs VACUUM INTO and an integrity check before any pending migration, and refuses to migrate if that fails.
+- Decisions the Sonnet agent made (I accept them): choosing Draft or Auto switches the channel on and Off switches it off; in Auto a post without the flag or a repeat author becomes a draft; a "ceiling" means no looser for every limit; new toml keys `per_day`, `per_author_per_day`, `auto_kinds`, `draft_max_age_minutes` and `auto_min_score`.
+
+## Morning notes (must read)
+- asterick.toml and the binary must move together: the old binary will not start on the new toml (`deny_unknown_fields`). The running server is the OLD binary, kept alive with both channels switched off.
