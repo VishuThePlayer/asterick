@@ -461,6 +461,9 @@ function Searches() {
       </p>
       {searches.isLoading && <SkeletonList rows={2} height={48} />}
       {data?.watch.off_reason && <p className="error">{data.watch.off_reason}</p>}
+      {data?.searches.some((search) => search.last_error?.startsWith("X now requires a request header")) && (
+        <p className="error">X now requires a request header we don't forge. Web search is off; add an xAI key (XAI_API_KEY) to use the xAI backend.</p>
+      )}
       {data && !data.watch.off_reason && data.watch.backend === "xai" && (
         <span className="mono">
           xAI X Search: {count(data.xai.posts_today)} of {count(data.xai.daily_post_cap)} posts fetched in the last 24 h

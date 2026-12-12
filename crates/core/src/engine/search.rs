@@ -85,6 +85,21 @@ pub fn off_reason(settings: &Settings, xai_key_set: bool) -> Option<String> {
     }
 }
 
+/// Shown in Setup when X refuses the web search for a reason we will not work around.
+pub const X_BLOCKED: &str = "X now requires a request header we don't forge. Web search is off; add an xAI key (XAI_API_KEY) to use the xAI backend.";
+
+/// Whether a web-search failure from Comma means X demands something we do not send: it names
+/// the `x-client-transaction-id` header, or answered 400, 403 or 404 to the search itself (Comma
+/// has already read X's scripts again and retried once by then). A login wall is not this.
+#[must_use]
+pub fn blocked_by_x(error: &str) -> Option<&'static str> {
+    let error = error.to_ascii_lowercase();
+    let refused = ["400", "403", "404"]
+        .iter()
+        .any(|code| error.contains(&format!("x answered {code} to the search")));
+    (error.contains("x-client-transaction-id") || refused).then_some(X_BLOCKED)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Idle {
     /// The reply loop is switched off, so nothing it would feed is made.
@@ -230,7 +245,10 @@ impl Watch {
             }
             Ok(timeline) => Ok(timeline),
             Err(BridgeError::OverBudget(_)) => Err(Failure::OverBudget),
-            Err(error) => Err(Failure::Failed(error.to_string())),
+            Err(error) => Err(Failure::Failed(
+                blocked_by_x(&error.to_string())
+                    .map_or_else(|| error.to_string(), |_| X_BLOCKED.to_owned()),
+            )),
         }
     }
 
@@ -488,6 +506,50 @@ mod tests {
         assert!(why.contains("XAI_API_KEY"), "{why}");
         assert_eq!(off_reason(&settings(Backend::Xai, 1_500), true), None);
         assert_eq!(off_reason(&settings(Backend::Web, 1_500), false), None);
+    }
+
+    #[test]
+    fn x_demanding_a_header_is_told_apart_from_a_wall() {
+        for blocked in [
+            "browser tool failed: X answered 404 to the search",
+            "browser tool failed: X answered 403 to the search",
+            "browser tool failed: X answered 400 to the search",
+            "X says: missing x-Client-Transaction-Id header",
+        ] {
+            assert_eq!(blocked_by_x(blocked), Some(X_BLOCKED), "{blocked}");
+        }
+        for other in [
+            "X showed a wall",
+            "X refused the session (403): login wall",
+            "X rate limit exceeded (429)",
+            "X answered 500 to the search",
+            "browser bridge unreachable: connection refused",
+        ] {
+            assert_eq!(blocked_by_x(other), None, "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_blocked_web_search_stores_the_plain_message() {
+        let now = Utc::now() + TimeDelta::minutes(10);
+        let comma = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "text": "X answered 404 to the search", "isError": true
+            })))
+            .mount(&comma)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        store
+            .seed_searches(vec!["rust".to_owned()], 20)
+            .await
+            .unwrap();
+        let bridge = BridgeClient::new(reqwest::Client::new(), comma.uri());
+        let mut watch = Watch::new(settings(Backend::Web, 1_500), bridge, None);
+        let step = watch.run_next(&store, &"me".into(), now).await.unwrap();
+        assert!(matches!(step, Step::Failed { ref reason, .. } if reason == X_BLOCKED));
+        let search = &store.searches().await.unwrap()[0];
+        assert_eq!(search.last_error.as_deref(), Some(X_BLOCKED));
     }
 
     #[tokio::test]
