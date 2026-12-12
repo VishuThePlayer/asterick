@@ -112,14 +112,9 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         )
         .await;
     }
-    let (thread_replied, author_replied) = ctx
+    let thread_replied = ctx
         .store
-        .replied_to(
-            ctx.handle.clone(),
-            post.id.clone(),
-            post.handle.clone(),
-            now,
-        )
+        .replied_under(ctx.handle.clone(), post.id.clone())
         .await?;
 
     let writer = Labelled::new(ctx.model, Lane::Background, "Autopilot: writing a reply")
@@ -145,7 +140,7 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
             .await;
         }
     };
-    judge(ctx, &post, &suggestions, thread_replied, author_replied).await
+    judge(ctx, &post, &suggestions, thread_replied).await
 }
 
 async fn bridge_trouble(ctx: &Ctx<'_>, error: &BridgeError) -> Result<Tick, StoreError> {
@@ -166,7 +161,6 @@ async fn judge(
     post: &FreshPost,
     suggestions: &Suggestions,
     thread_replied: bool,
-    author_replied: bool,
 ) -> Result<Tick, StoreError> {
     let never = ctx.store.never_mention().await?;
     let recent = ctx.store.autopilot_recent_reply_texts(20).await?;
@@ -185,7 +179,6 @@ async fn judge(
                 post_text: &post.text,
                 notes: &suggestions.notes,
                 age,
-                author_replied_recently: author_replied,
                 thread_replied,
                 copied_from: None,
                 house_rules,
@@ -489,7 +482,7 @@ mod tests {
         }
 
         async fn judge(&self, post: &FreshPost, suggestions: &Suggestions) -> Tick {
-            judge(&self.ctx(), post, suggestions, false, false)
+            judge(&self.ctx(), post, suggestions, false)
                 .await
                 .unwrap()
         }
@@ -528,7 +521,7 @@ mod tests {
                 .iter()
                 .any(|check| check.name == "reader_adds")
         );
-        // The same post is never looked at twice, and the author is spared for a day.
+        // The same post is never looked at twice, and a reply under it is remembered.
         assert!(
             setup
                 .store
@@ -536,17 +529,20 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let (thread, author) = setup
-            .store
-            .replied_to(
-                setup.handle.clone(),
-                "501".into(),
-                "xenovacom".into(),
-                Utc::now(),
-            )
-            .await
-            .unwrap();
-        assert!(!thread && author);
+        assert!(
+            setup
+                .store
+                .replied_under(setup.handle.clone(), "500".into())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !setup
+                .store
+                .replied_under(setup.handle.clone(), "501".into())
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

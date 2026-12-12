@@ -489,7 +489,6 @@ pub struct ReplyInput<'a> {
     /// The image and quote notes: what the writer could not see.
     pub notes: &'a [String],
     pub age: TimeDelta,
-    pub author_replied_recently: bool,
     pub thread_replied: bool,
     pub copied_from: Option<&'a str>,
     pub house_rules: Option<String>,
@@ -610,15 +609,6 @@ pub fn reply_checks(input: &ReplyInput<'_>, settings: &ReplySettings) -> Vec<Che
             "there is already a reply under this post"
         } else {
             "first reply under this post"
-        },
-    ));
-    checks.push(Check::new(
-        "one_per_author",
-        !input.author_replied_recently,
-        if input.author_replied_recently {
-            "a reply to this author went out in the last 24 hours"
-        } else {
-            "no reply to this author in 24 hours"
         },
     ));
     checks
@@ -926,7 +916,6 @@ mod tests {
             post_text: post,
             notes: &[],
             age: TimeDelta::minutes(20),
-            author_replied_recently: false,
             thread_replied: false,
             copied_from: None,
             house_rules: None,
@@ -995,9 +984,6 @@ mod tests {
         let mut thread = reply(text, post);
         thread.thread_replied = true;
         assert_eq!(fails(&thread), "one_per_thread");
-        let mut author = reply(text, post);
-        author.author_replied_recently = true;
-        assert_eq!(fails(&author), "one_per_author");
         let mut joke = reply(text, post);
         joke.kind = "reaction";
         assert_eq!(fails(&joke), "adds_something");

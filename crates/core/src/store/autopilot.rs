@@ -528,33 +528,17 @@ impl Store {
         .await
     }
 
-    /// Whether the user, or Asterick for the user, has replied under the post or to the author in
-    /// the last day: `(under the post, to the author)`.
-    pub async fn replied_to(
-        &self,
-        own: OwnHandle,
-        post_id: String,
-        author: String,
-        now: DateTime<Utc>,
-    ) -> Result<(bool, bool), StoreError> {
+    /// Whether the user, or Asterick for the user, has already replied under the post. The user
+    /// dropped the once-a-day-per-author limit on 2026-12-12; one reply per post stays.
+    pub async fn replied_under(&self, own: OwnHandle, post_id: String) -> Result<bool, StoreError> {
         self.call(move |conn| {
-            let thread: bool = conn.query_row(
+            Ok(conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE handle = ?1 COLLATE NOCASE AND reply_to_id = ?2)
                      OR EXISTS (SELECT 1 FROM post_attempts WHERE draft_id IS NULL AND target_id = ?2
                                 AND state IN ('watching', 'unseen', 'matched', 'manual'))",
                 params![own.as_str(), post_id],
                 |row| row.get(0),
-            )?;
-            let author: bool = conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM posts WHERE handle = ?1 COLLATE NOCASE
-                                AND reply_to_handle = ?2 COLLATE NOCASE AND created_at >= ?3)
-                     OR EXISTS (SELECT 1 FROM autopilot_log WHERE channel = 'replies'
-                                AND parent_handle = ?2 COLLATE NOCASE AND acted_at >= ?3
-                                AND status IN ('sending', 'sent', 'posted', 'unverified'))",
-                params![own.as_str(), author, now - TimeDelta::hours(24)],
-                |row| row.get(0),
-            )?;
-            Ok((thread, author))
+            )?)
         })
         .await
     }
