@@ -3,6 +3,8 @@ import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
 import { focusRunTab, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
+import { pageJob } from './page-job';
+import { looksLikeJobPage } from './job-page';
 import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions } from './page-scripts-extra';
 import { parseClickSequence, SEQUENCE_BUDGET_MS, sequenceApprovalLabel } from './click-sequence';
 import { fastOnlyFailure, fastPathMiss, readTimelineViaHtml } from './x-html';
@@ -621,9 +623,15 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
           await waitForLoad(tabId);
           await touchTab(tabId);
         }
-        result = await inPage(context, pageArticle, [Math.min(20_000, Math.max(1_000, num('max_chars') ?? 6_000))]);
+        const limit = Math.min(20_000, Math.max(1_000, num('max_chars') ?? 6_000));
+        // A posting on a known ATS host is not an article: the article reader would pick one block ("Logistics",
+        // a cookie notice). Read it as a job; fall back to the article reader if no posting is found.
+        const here = (await browser.tabs.get(await ensureTab(context))).url ?? '';
+        const job = looksLikeJobPage(here) ? await inPage(context, pageJob, [limit]) : null;
+        result = job?.ok ? job : await inPage(context, pageArticle, [limit]);
         break;
       }
+      case 'read_job': result = await inPage(context, pageJob, [Math.min(12_000, Math.max(1_000, num('max_chars') ?? 4_000))]); break;
       case 'screenshot': result = await screenshot(context, a.passive === true, str('runId')); break;
       case 'click': {
         const x = num('x'); const y = num('y');

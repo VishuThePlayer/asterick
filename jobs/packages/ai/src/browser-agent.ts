@@ -198,6 +198,10 @@ export function browserTools(deps: Pick<BrowserAgentDeps, 'bridge' | 'skills' | 
       },
     },
     browserTool(bridge, 'find', 'Find elements by text/label.', obj({ query: { type: 'string' } }, ['query'])),
+    {
+      ...browserTool(bridge, 'read_job', 'A job posting as short structured text: title, company, location, pay, description by section and the Apply ref. Use it instead of read_page + get_page_text to read a posting (no screenshot needed).', obj({ max_chars: { type: 'integer', description: 'default 4000' } })),
+      run: async args => addPlaybook(await bridge('read_job', args)),
+    },
     browserTool(bridge, 'get_page_text', 'Readable page text.', obj({})),
     browserTool(bridge, 'screenshot', 'Viewport screenshot (~1500 tokens). Use only if read_page is unclear.', obj({})),
     browserTool(bridge, 'click', 'Click ref or x/y. Waits for the page to settle and reports what changed.', obj({ ref, x: { type: 'number' }, y: { type: 'number' }, intent, description: { type: 'string' }, replace: { type: 'boolean', description: 'Replace a resume that is already selected' } }, ['intent']), { needsApproval: submitGate }),

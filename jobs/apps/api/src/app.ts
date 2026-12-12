@@ -201,6 +201,7 @@ export function createApp(services: Services) {
     const readOnly = [
       "read_page",
       "read_article",
+      "read_job",
       "find",
       "get_page_text",
       "inspect_design",

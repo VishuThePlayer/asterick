@@ -55,3 +55,10 @@ describe('click_sequence in the activity log', () => {
     expect(outcomeOf('click_sequence', {}, true, result)).toBe('1 round, 3 clicks, 0 left');
   });
 });
+
+describe('read_job', () => {
+  it('is logged as reading a job posting, with the posting title as its outcome', () => {
+    expect(summarise('read_job', {}, 'https://jobs.lever.co/acme/1')).toMatchObject({ verb: 'Reading job posting', done: 'Read job posting', host: 'jobs.lever.co' });
+    expect(outcomeOf('read_job', {}, true, 'Title: Engineer at Acme\nURL: https://jobs.lever.co/acme/1')).toBe('Engineer at Acme');
+  });
+});

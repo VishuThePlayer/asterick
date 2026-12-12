@@ -134,7 +134,7 @@ export async function runToolLoop(options: LoopOptions): Promise<LoopResult> {
   let lastFailed = '';
   let repeatCount = 0;
   // Stuck detection: only looking (read/scroll/screenshot) without acting, or saying the same thing again.
-  const OBSERVE = new Set(['read_page', 'screenshot', 'scroll', 'find', 'get_page_text', 'wait', 'tabs_list']);
+  const OBSERVE = new Set(['read_page', 'screenshot', 'scroll', 'find', 'get_page_text', 'read_job', 'wait', 'tabs_list']);
   let idleSteps = 0;
   let nudged = false;
   const recentTexts: string[] = [];
