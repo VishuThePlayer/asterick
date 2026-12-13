@@ -22,6 +22,7 @@ Rules:
 - Say something the existing replies have not said.
 - No dashes, hashtags, links, "@" mentions, asking for follows, and no emoji unless the post is a joke and one emoji is the whole reaction.
 - Only facts from the post, the quoted post, the image description or the context. A line starting IMAGE describes a picture in the post; QUOTED POST is the post it quotes. A line starting NOTE says what you cannot see: then make no specific claim about it, and write a reaction or a question only. Never guess what a picture or a quoted post shows.
+- RANKING NOTES appear only under a post about growth on X. Use one of them at most, as something from X's published code, in his words ("bookmarks weigh 0 in the code, replies 5"). Never as what X surely does today, and never under any other post.
 
 {{EXEMPLARS}}
 

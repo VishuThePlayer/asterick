@@ -1552,6 +1552,23 @@ mod tests {
     }
 
     #[test]
+    fn a_number_from_the_notes_counts_as_in_the_source() {
+        let settings = ReplySettings::default();
+        let post = "Everyone chases bookmarks to beat the algorithm";
+        let text = "Bookmarks weigh 0 in the code, a copy-link share 20";
+        let bare = reply(text, post);
+        let source = crate::engine::reply::user_prompt("a", post, "", &[], &[]);
+        let grounded = ReplyInput {
+            source: &source,
+            ..reply(text, post)
+        };
+        let names =
+            |input: &ReplyInput<'_>| failed_names(&reply_checks(input, &settings)).join(",");
+        assert!(names(&bare).contains("numbers_in_source"));
+        assert!(!names(&grounded).contains("numbers_in_source"));
+    }
+
+    #[test]
     fn replies_stop_at_each_risk() {
         let settings = ReplySettings::default();
         let text = "The 7B size is what makes it usable on a laptop GPU";
