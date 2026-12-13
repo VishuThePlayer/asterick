@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { api, type Autopilot, type AutopilotChannelName, type AutopilotMode } from "../api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Meter } from "../kit/arc/Meter";
+import { useModelDown } from "../shell/useModelDown";
 import { AgentCard } from "../ui/AgentCard";
 import { Button } from "../ui/Button";
 import { ModeSwitch } from "../ui/ModeSwitch";
@@ -47,6 +48,7 @@ type Props = {
 /** The head of a channel's section on Today: the heading, what went out today against the cap, the mode (Off, Draft, Auto), and a pause with Resume. */
 export function ChannelCard({ channel, title, titleId, status, sentFallback = null, capFallback = null, children }: Props) {
   const { data, error } = useAutopilot();
+  const modelDown = useModelDown();
   const setMode = useSetMode(data);
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -133,7 +135,12 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
         )
       }
       alert={
-        state.paused ? (
+        modelDown && !state.paused ? (
+          <span className="model-down">
+            <i className="model-down-mark" aria-hidden="true" />
+            The model is not connected: nothing new is written. What is ready can still be sent.
+          </span>
+        ) : state.paused ? (
           <>
             <span>Paused itself: {state.paused}</span>
             <Button size="sm" loading={resume.isPending} onClick={() => resume.mutate()}>

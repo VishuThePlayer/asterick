@@ -8,6 +8,7 @@ import { DraftCard } from "../../kit/affect/DraftCard";
 import { ActionButton } from "../../kit/arc/ActionButton";
 import "../../kit/transitions/transitions.css";
 import { isOpen } from "../../shell/tasks";
+import { MODEL_DOWN_REASON, useModelDown } from "../../shell/useModelDown";
 import { buttonClass } from "../../ui/Button";
 import { Blindness, KIND_LABEL, TaskLine } from "../ReplyItem";
 import { XPostCard } from "../XPostCard";
@@ -29,6 +30,7 @@ export function PasteLink() {
   const links = useQuery({ queryKey: ["suggested-links"], queryFn: api.suggestedLinks });
   const suggest = useMutation({ mutationFn: (link: string) => api.suggestReplies(link) });
   const link = url.trim();
+  const modelDown = useModelDown();
 
   useEffect(() => {
     if (!shaking) return;
@@ -80,6 +82,8 @@ export function PasteLink() {
           size="sm"
           variant={link ? "primary" : "ghost"}
           disabled={!link}
+          aria-disabled={modelDown || undefined}
+          title={modelDown ? MODEL_DOWN_REASON : undefined}
           label="Suggest replies"
           pendingLabel="Reading the post"
           successLabel="Options below"

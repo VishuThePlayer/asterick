@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Made } from "../api";
 import { ago } from "../format";
 import { ActionButton } from "../kit/arc/ActionButton";
+import { MODEL_DOWN_REASON, useModelDown } from "../shell/useModelDown";
 import { useToast } from "../ui/Toast";
 
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -28,10 +29,13 @@ export function ShipLogButton() {
     },
     onError: (error: Error) => toast.show({ message: error.message, tone: "error" }),
   });
+  const modelDown = useModelDown();
   return (
     <ActionButton
       size="sm"
       variant="secondary"
+      aria-disabled={modelDown || undefined}
+      title={modelDown ? MODEL_DOWN_REASON : undefined}
       label="Make today's ship log"
       pendingLabel="Reading today's commits"
       successLabel="Story below"

@@ -123,7 +123,8 @@ export function ActionButton({ label, successLabel = "Saved", pendingLabel = "Sa
   );
 
   async function run() {
-    if (state === "pending") return;
+    // Refused with its reason showing (aria-disabled and a title, set by the caller): the click does nothing.
+    if (state === "pending" || props["aria-disabled"] === true || props["aria-disabled"] === "true") return;
     if (resetTimer.current) clearTimeout(resetTimer.current);
     setState("pending");
     try {

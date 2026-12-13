@@ -221,3 +221,11 @@ a.stat-item:hover, a.stat-item:hover b { color: var(--text); }
 .swipe-hint.left { right: var(--s-5); color: var(--text-2); }
 .dialog-wide { width: min(92vw, 64rem); }
 .feed-row-attention .feed-actions { opacity: 1; }
+
+/* Needs the model while it is down: the control stays focusable and says why on hover and focus (U3). */
+.btn[aria-disabled="true"]:not([aria-busy="true"]), .icon-btn[aria-disabled="true"], .draft-card__tool[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.btn[aria-disabled="true"]:not([aria-busy="true"]):active { scale: 1; }
+.model-down { display: flex; align-items: center; gap: var(--s-2); min-height: 18px; color: var(--attention); font: var(--t-caption); animation: notice-in var(--dur-enter) var(--ease-out); }
+.model-down .link { color: inherit; }
+.model-down-mark { flex: none; width: 7px; height: 7px; rotate: 45deg; border-radius: 1px; background: currentColor; }
+@keyframes notice-in { from { opacity: 0; translate: 0 -4px; } }

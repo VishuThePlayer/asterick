@@ -7,6 +7,7 @@ import { count } from "../format";
 import { DecisionRow } from "../kit/affect/DecisionInbox";
 import { Accordion, type AccordionItem } from "../kit/arc/Accordion";
 import { isOpen } from "../shell/tasks";
+import { useWriterGate } from "../shell/useModelDown";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { IconButton } from "../ui/IconButton";
@@ -84,6 +85,7 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
   const notes = post.suggest?.state === "done" ? post.suggest.result?.notes : undefined;
   const needsHim = post.reply !== null || writing || quoting || failure !== undefined;
   const [chosen, setChosen] = useState<boolean | null>(null);
+  const gate = useWriterGate();
   const [dismissed, setDismissed] = useState(false);
   const open = chosen ?? needsHim;
   const facts = [
@@ -124,10 +126,10 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
             <Button
               size="sm"
               loading={writing}
-              onClick={() => {
+              {...gate(() => {
                 setChosen(true);
                 write.mutate();
-              }}
+              })}
             >
               Write options
             </Button>
@@ -157,11 +159,11 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
             <div className="sg-state" data-tone={post.held ? "attention" : undefined}>
               <StateLine post={post} />
               {post.options.length > 0 && (
-                <Button size="sm" variant="ghost" loading={writing} onClick={() => write.mutate()}>
+                <Button size="sm" variant="ghost" loading={writing} {...gate(() => write.mutate())}>
                   Write again
                 </Button>
               )}
-              <Button size="sm" variant="ghost" loading={quoting} onClick={() => quote.mutate()}>
+              <Button size="sm" variant="ghost" loading={quoting} {...gate(() => quote.mutate())}>
                 Draft a quote
               </Button>
             </div>

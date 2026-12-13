@@ -157,6 +157,10 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .dock-fade::before { content: ""; position: absolute; inset: -24px 0 100% 0; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
 .chat-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s-5); padding: var(--s-4) var(--s-4) 12vh; }
 .chat-empty .composer, .dock-fade .composer { width: 100%; max-width: var(--col); margin: 0 auto; }
+/* The model-down line stands just above the composer, on its left edge. Under the greeting its height is kept. */
+.composer-notice { width: 100%; max-width: var(--col); min-height: 18px; margin: calc(-1 * var(--s-3)) auto 0; padding: 0 var(--s-2); }
+.composer-notice-dock { min-height: 0; margin: 0 auto var(--s-2); }
+.composer-notice-dock:empty { display: none; }
 .greeting { font: var(--t-greeting); text-align: center; text-wrap: balance; }
 .chat-empty-note { min-height: 18px; margin-top: calc(-1 * var(--s-3)); color: var(--text-3); font: var(--t-meta); text-align: center; }
 .chat-empty-note.error { color: var(--danger); }
