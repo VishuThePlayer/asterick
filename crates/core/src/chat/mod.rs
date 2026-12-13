@@ -1,6 +1,7 @@
 //! What a chat may do with files and commands: its mode, the paths it compares, the paths that
 //! always ask, and the gate every read, edit and command goes through.
 
+pub mod commands;
 pub mod gate;
 pub mod paths;
 pub mod protected;
