@@ -120,7 +120,17 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 
 /* chat */
 .chat-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.chat-page .column { gap: var(--s-5); }
+/* The thread: the reading column and its rhythm. A question and its reply are 24 apart; the next question starts
+   16 under the reply's line of actions, so an exchange ends 48 above the next; two questions in a row close up. */
+.thread { width: 100%; max-width: var(--col); margin: 0 auto; padding: var(--s-6) var(--s-4); }
+.thread > * + * { margin-top: var(--s-5); }
+.thread > [data-align="end"] + [data-align="end"] { margin-top: 6px; }
+.thread > .reply + * { margin-top: var(--s-4); }
+/* A day's name sits level between what ended and what begins. */
+.thread > .reply + :not([data-slot]) { margin-top: 0; }
+.thread > :not([data-slot]) + * { margin-top: var(--s-6); }
+.thread-loading { display: grid; gap: var(--s-3); }
+.thread-loading-said { justify-self: end; margin-bottom: var(--s-3); border-radius: var(--r-lg); }
 .dock-fade { position: relative; padding: 0 var(--s-4) var(--s-4); }
 .dock-fade::before { content: ""; position: absolute; inset: -24px 0 100% 0; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
 .chat-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s-5); padding: var(--s-4) var(--s-4) 12vh; }
@@ -136,19 +146,22 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .send:disabled { opacity: 0.25; }
 .send.stop svg { fill: currentColor; }
 
-.turn.user { display: flex; justify-content: flex-end; }
-.bubble { max-width: 80%; padding: var(--s-2) 14px; border-radius: var(--r-lg); background: var(--surface); font: var(--t-body); white-space: pre-wrap; overflow-wrap: anywhere; }
-.turn.assistant { position: relative; display: flex; flex-direction: column; gap: var(--s-3); }
-.reply-actions { display: flex; gap: var(--s-1); margin-top: calc(-1 * var(--s-1)); margin-left: calc(-1 * var(--s-2)); opacity: 0; transition: opacity var(--dur-fast); }
-.turn.assistant:hover .reply-actions, .reply-actions:focus-within { opacity: 1; }
+/* A reply's parts are 12 apart. Its actions hang 8 under the last line, their first icon on the text's left edge;
+   a question's time and Copy sit beside its bubble, level with its last line. */
+.reply { gap: var(--s-3); }
+.reply-actions { margin: calc(-1 * var(--s-1)) 0 0 -6px; }
+.said-actions { position: absolute; right: 100%; bottom: 5px; padding-right: var(--s-1); }
+.reply-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
 .chat-wait { color: var(--text-2); font: var(--t-ui); animation: wait-fade var(--dur-fast) var(--ease); }
 @keyframes wait-fade { from { opacity: 0; } }
-.reply-meta { margin-top: calc(-1 * var(--s-2)); }
 
 /* serif markdown */
 .prose { font: var(--t-serif); overflow-wrap: anywhere; }
 .prose > * + * { margin-top: 0.9em; }
-.prose h1, .prose h2, .prose h3 { font: 600 17px/24px var(--sans); margin-top: 1.4em; }
+.prose h1, .prose h2 { font: var(--t-section); margin-top: 1.5em; }
+.prose h3, .prose h4 { font: 600 16px/26px var(--serif); margin-top: 1.4em; }
+.prose > :first-child { margin-top: 0; }
+.prose hr { margin: 1.5em 0; border: 0; border-top: 1px solid var(--line); }
 .prose strong { font-weight: 600; }
 .prose a { text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 3px; }
 .prose ul, .prose ol { padding-left: 1.4rem; }
@@ -159,8 +172,14 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .prose blockquote { margin-left: 0; border-left: 2px solid var(--line); padding-left: 14px; color: var(--text-2); }
 .prose :not(pre) > code { border-radius: var(--r-xs); background: var(--surface); padding: 0.1em 0.35em; font: 0.85em var(--mono); color: inherit; }
 .prose pre { overflow-x: auto; border-radius: var(--r-md); background: var(--surface-2); padding: 14px var(--s-4); font: 13px/1.6 var(--mono); }
-.prose table { border-collapse: collapse; font: var(--t-ui); }
-.prose th, .prose td { padding: 6px var(--s-3); border: 1px solid var(--line); text-align: left; }
+/* A table is rows on hairlines: no box, no column rules; the heading row is quieter than the cells. */
+.prose table { width: 100%; border-collapse: collapse; font: var(--t-ui); }
+.prose th, .prose td { padding: var(--s-2) var(--s-4) var(--s-2) 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.prose th { color: var(--text-2); font: var(--t-caption); font-weight: 500; }
+.prose tr > :last-child { padding-right: 0; }
+.prose tbody tr:last-child > td { border-bottom: 0; }
+/* In a reply the words keep a reading measure; tables and code may use the whole column. */
+.reply .prose > :is(p, ul, ol, blockquote, h1, h2, h3, h4) { max-width: 39rem; }
 
 /* tool calls: the line and its detail are kit/affect/tool-call.css; these are the parts the chat adds to it */
 .tool-count { color: var(--text-3); }

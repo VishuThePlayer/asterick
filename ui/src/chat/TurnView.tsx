@@ -1,32 +1,98 @@
-import { Check, Copy } from "lucide-react";
-import { useState } from "react";
-
 import { Markdown } from "../components/Markdown";
-import { IconButton } from "../ui/IconButton";
+import { MessageActions, type MessageActionKey } from "../kit/affect/MessageActions";
+import { ConversationBubble, ConversationContent } from "../kit/kobra/Conversation";
+import { Button } from "../ui/Button";
 import { ChatWait } from "./ChatWait";
+import type { ReplyStats } from "./runs";
 import { ToolCalls } from "./ToolRow";
 import type { Part, ToolPart, Turn } from "./turns";
 
-export function UserBubble({ text }: { text: string }) {
+const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const fullTime = (iso: string) => new Date(iso).toLocaleString([], { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+/** When a message was said: the clock time, with the whole date on hover. */
+function Said({ at }: { at: string }) {
   return (
-    <div className="turn user">
-      <p className="bubble">{text}</p>
-    </div>
+    <time dateTime={at} title={fullTime(at)}>
+      {clockTime(at)}
+    </time>
   );
 }
 
-/** An assistant reply: tool rows and serif markdown in the order they happened. */
-export function AssistantReply({ parts, pending = false, error }: { parts: Part[]; pending?: boolean; error?: string | null }) {
-  const text = parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
+type UserProps = { text: string; at?: string | null; /** Just sent: it comes in. */ live?: boolean };
+
+/** What he said, on his side. Its time and Copy are beside it on hover or focus. */
+export function UserBubble({ text, at, live = false }: UserProps) {
   return (
-    <div className="turn assistant">
-      {blocksOf(parts).map((block, index) =>
-        block.kind === "text" ? <Markdown key={index}>{block.text}</Markdown> : <ToolCalls key={block.tools[0]?.id ?? index} tools={block.tools} />,
+    <ConversationBubble align="end" animated={live} data-ui-message="">
+      <ConversationContent>{text}</ConversationContent>
+      <MessageActions className="said-actions" text={text} actions={["copy"]} align="end" label="Your message">
+        {at ? <Said at={at} /> : null}
+      </MessageActions>
+    </ConversationBubble>
+  );
+}
+
+type ReplyProps = {
+  parts: Part[];
+  at?: string | null;
+  /** Still arriving. */
+  pending?: boolean;
+  error?: string | null;
+  /** Part of the run in flight, not of the stored log: it comes in. */
+  live?: boolean;
+  /** The newest reply keeps its actions on show; older ones show them on hover or focus. */
+  last?: boolean;
+  /** How the reply went, for the newest one. */
+  stats?: ReplyStats;
+  /** Sends the question again. */
+  onAgain?: () => void;
+};
+
+/** An assistant reply: tool calls and serif markdown in the order they happened, then what can be done with it. */
+export function AssistantReply({ parts, at, pending = false, error, live = false, last = false, stats, onAgain }: ReplyProps) {
+  const blocks = blocksOf(parts);
+  const text = parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
+  const actions: MessageActionKey[] = [...(text ? (["copy"] as const) : []), ...(onAgain ? (["regenerate"] as const) : [])];
+  return (
+    <ConversationBubble variant="ghost" className="reply" animated={live} data-ui-message="">
+      {blocks.map((block, index) =>
+        block.kind === "text" ? (
+          <Markdown key={index} streaming={pending && !error && index === blocks.length - 1}>
+            {block.text}
+          </Markdown>
+        ) : (
+          <ToolCalls key={block.tools[0]?.id ?? index} tools={block.tools} />
+        ),
       )}
       {pending && !error && awaitingModel(parts) && <ChatWait />}
-      {error && <p className="error">{error}</p>}
-      {text && !pending && <CopyAction text={text} />}
-    </div>
+      {error && (
+        <p className="error reply-error" role="alert">
+          <span>{error}</span>
+          {onAgain && (
+            <Button size="sm" variant="ghost" onClick={onAgain}>
+              Try again
+            </Button>
+          )}
+        </p>
+      )}
+      {!pending && (
+        <MessageActions className="reply-actions" text={text || undefined} actions={actions} regenerateLabel="Ask again" onRegenerate={onAgain} quiet={!last} label="Reply">
+          {at || stats ? (
+            <>
+              {at && <Said at={at} />}
+              {at && stats && <span aria-hidden="true">·</span>}
+              {stats && (
+                <span>
+                  {stats.tokensPerSecond !== null && `${stats.tokensPerSecond} tok/s · `}
+                  {stats.seconds} s
+                </span>
+              )}
+            </>
+          ) : null}
+        </MessageActions>
+      )}
+    </ConversationBubble>
   );
 }
 
@@ -50,20 +116,12 @@ function awaitingModel(parts: Part[]): boolean {
   return last === undefined || (last.kind === "tool" && last.state !== "running");
 }
 
-export function TurnView({ turn }: { turn: Turn }) {
-  return turn.role === "user" ? <UserBubble text={turn.text} /> : <AssistantReply parts={turn.parts} />;
-}
+type TurnProps = { turn: Turn; last?: boolean; stats?: ReplyStats; onAgain?: () => void };
 
-function CopyAction({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
-  return (
-    <div className="reply-actions">
-      <IconButton icon={copied ? Check : Copy} label={copied ? "Copied" : "Copy reply"} onClick={() => void copy()} />
-    </div>
+export function TurnView({ turn, last, stats, onAgain }: TurnProps) {
+  return turn.role === "user" ? (
+    <UserBubble text={turn.text} at={turn.at} />
+  ) : (
+    <AssistantReply parts={turn.parts} at={turn.at} last={last} stats={stats} onAgain={onAgain} />
   );
 }

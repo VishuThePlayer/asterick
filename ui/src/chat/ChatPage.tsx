@@ -1,7 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Fragment } from "react";
 import { useNavigate, useParams } from "react-router";
 
 import { api } from "../api";
+import { dayKey, ThreadDay, ThreadScroller } from "../kit/arc/ChatThread";
+import { Conversation } from "../kit/kobra/Conversation";
+import { Button } from "../ui/Button";
+import { Skeleton } from "../ui/Skeleton";
 import { Composer } from "./Composer";
 import { useRuns } from "./runs";
 import { AssistantReply, TurnView, UserBubble } from "./TurnView";
@@ -41,35 +46,69 @@ export function NewChat() {
   );
 }
 
-/** `/c/:id`: the transcript with the composer pinned underneath. */
+/** Lines in the shape of a short exchange, while the log is read. */
+function ThreadSkeleton() {
+  return (
+    <div className="thread-loading" aria-busy="true" aria-label="Loading the conversation">
+      <Skeleton className="thread-loading-said" width="38%" height={38} />
+      <Skeleton width="92%" height={14} />
+      <Skeleton width="84%" height={14} />
+      <Skeleton width="56%" height={14} />
+    </div>
+  );
+}
+
+/** `/c/:id`: the transcript, pinned to its newest line, with the composer underneath. */
 export function ChatPage() {
   const { id } = useParams();
   const session = id && /^\d+$/.test(id) ? Number(id) : null;
   const chat = useSessionChat(session);
+  const { turns, run } = chat;
+  const running = Boolean(run && !run.error);
+  // Only the newest reply can be asked again, and only while nothing is being written.
+  const lastReply = run ? -1 : turns.map((turn) => turn.role).lastIndexOf("assistant");
+  const asked = turns.slice(0, Math.max(lastReply, 0)).filter((turn) => turn.role === "user").at(-1);
+  const said = turns.filter((turn) => turn.role === "user").length;
 
   return (
     <div className="chat-page">
-      <div className="scroll" ref={chat.scroller} onScroll={chat.onScroll}>
-        <div className="column">
-          {chat.turns.map((turn, index) => (
-            <TurnView key={index} turn={turn} />
-          ))}
-          {chat.stats && !chat.run && (
-            <p className="mono reply-meta">
-              {chat.stats.tokensPerSecond !== null && `${chat.stats.tokensPerSecond} tok/s · `}
-              {chat.stats.seconds} s
+      <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (run ? 1 : 0)} following={running}>
+        <Conversation className="thread">
+          {chat.loading && <ThreadSkeleton />}
+          {chat.error && (
+            <p className="error reply-error" role="alert">
+              <span>Could not read this conversation: {chat.error.message}</span>
+              <Button size="sm" variant="ghost" onClick={chat.reload}>
+                Try again
+              </Button>
             </p>
           )}
-          {chat.run && (
+          {turns.map((turn, index) => {
+            const day = turn.at ? new Date(turn.at) : null;
+            const before = turns[index - 1]?.at;
+            const newDay = day !== null && (!before || dayKey(new Date(before)) !== dayKey(day));
+            return (
+              <Fragment key={index}>
+                {newDay && <ThreadDay date={day} />}
+                <TurnView
+                  turn={turn}
+                  last={index === lastReply}
+                  stats={index === lastReply ? chat.stats : undefined}
+                  onAgain={index === lastReply && asked?.role === "user" ? () => chat.send(asked.text) : undefined}
+                />
+              </Fragment>
+            );
+          })}
+          {run && (
             <>
-              <UserBubble text={chat.run.user} />
-              <AssistantReply parts={chat.run.parts} pending error={chat.run.error} />
+              <UserBubble text={run.user} live />
+              <AssistantReply parts={run.parts} pending live error={run.error} onAgain={run.error ? () => chat.send(run.user) : undefined} />
             </>
           )}
-        </div>
-      </div>
+        </Conversation>
+      </ThreadScroller>
       <div className="dock-fade">
-        <Composer running={Boolean(chat.run && !chat.run.error)} onSend={chat.send} onStop={chat.stop} />
+        <Composer running={running} onSend={chat.send} onStop={chat.stop} />
       </div>
     </div>
   );

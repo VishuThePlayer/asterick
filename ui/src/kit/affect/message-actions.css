@@ -1,0 +1,61 @@
+/*
+ * affectUI Message Actions (clean), MIT, (c) 2026 Florian Höller. The library's rules on our tokens. A quiet bar
+ * is hidden until its message is hot (the library dims it to 60%); the tip wears the app's tooltip.
+ */
+.ui-mac { display: block; min-width: 0; font: var(--t-meta); color: var(--text-3); }
+.ui-mac button { margin: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.ui-mac button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ui-mac svg { display: block; flex: none; }
+.ui-mac__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The bar: quiet until the message is hovered, something inside is focused or busy. */
+.ui-mac__bar { display: flex; align-items: center; gap: 2px; min-height: 28px; transition: opacity var(--dur-enter) ease; }
+.ui-mac[data-align="end"] .ui-mac__bar { flex-direction: row-reverse; }
+.ui-mac[data-quiet] .ui-mac__bar { opacity: 0; }
+.ui-mac[data-quiet]:hover .ui-mac__bar,
+.ui-mac[data-quiet]:focus-within .ui-mac__bar,
+.ui-mac[data-quiet][data-active] .ui-mac__bar,
+.ui-mac[data-quiet][data-hot] .ui-mac__bar { opacity: 1; }
+.ui-mac__meta { display: inline-flex; align-items: center; gap: var(--s-1); padding: 0 var(--s-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Ghost icon buttons. */
+.ui-mac__item { position: relative; display: inline-flex; flex: none; }
+.ui-mac__btn { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-sm); color: var(--text-3); transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
+.ui-mac__btn:hover { background: var(--hover); color: var(--text); }
+.ui-mac__btn:active .ui-mac__icon { transform: scale(0.9); }
+.ui-mac__btn[data-done] { color: var(--text); }
+.ui-mac__icon { position: relative; display: grid; place-items: center; width: 16px; height: 16px; transition: transform var(--dur-exit) var(--ease-out); }
+.ui-mac__icon svg { width: 15px; height: 15px; }
+.ui-mac__tick { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* Two icons on top of each other: one blurs away while the other comes in. */
+.ui-mac__morph { display: grid; }
+.ui-mac__layer { grid-area: 1 / 1; display: grid; place-items: center; opacity: 0; transform: scale(0.6); filter: blur(2px); transition: opacity var(--dur-exit) ease, transform var(--dur-resize) var(--ease-out), filter var(--dur-exit) ease; }
+.ui-mac__layer[data-on] { opacity: 1; transform: none; filter: none; }
+/* Regenerate turns once per press. */
+.ui-mac__spin { display: grid; place-items: center; }
+.ui-mac__spin[data-spin] { animation: ui-mac-spin 640ms var(--ease-out); }
+
+/* Tips: above the button, on hover after a beat, on keyboard focus, and briefly after Copy. */
+.ui-mac__tip { position: absolute; bottom: calc(100% + 6px); left: 50%; z-index: 3; display: block; width: max-content; padding: 3px var(--s-2); border-radius: var(--r-sm); background: var(--ink); color: var(--on-solid); font: var(--t-meta); font-weight: 500; white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 3px); transition: opacity var(--dur-exit) ease, transform var(--dur-enter) var(--ease-out); }
+.ui-mac__btn:focus-visible + .ui-mac__tip,
+.ui-mac__item[data-flash] .ui-mac__tip { opacity: 1; transform: translate(-50%, 0); transition-delay: 0ms; }
+@media (hover: hover) {
+  .ui-mac__item:hover .ui-mac__tip { opacity: 1; transform: translate(-50%, 0); transition-delay: 380ms; }
+}
+
+/* Swapping text. */
+.ui-mac__swap { display: inline-grid; min-width: 0; }
+.ui-mac__swap-item { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; min-width: 0; animation: ui-mac-in 300ms ease backwards; }
+.ui-mac__swap-item[data-out] { animation: ui-mac-out 220ms ease both; }
+
+@keyframes ui-mac-in { from { opacity: 0; filter: blur(2px); } }
+@keyframes ui-mac-out { from { opacity: 1; } to { opacity: 0; filter: blur(2px); } }
+@keyframes ui-mac-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+@media (pointer: coarse) {
+  .ui-mac[data-quiet] .ui-mac__bar { opacity: 1; }
+  .ui-mac__btn { width: 36px; height: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-mac *, .ui-mac *::before, .ui-mac *::after { animation: none !important; transition: none !important; }
+}
