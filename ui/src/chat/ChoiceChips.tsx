@@ -8,6 +8,7 @@ import { api, type CapLine, type ChatChoice, type ChatModel, type Thinking } fro
 import { Popover, popoverRow } from "../kit/arc/Popover";
 import { SegmentedControl } from "../kit/arc/SegmentedControl";
 import { Switch } from "../kit/arc/Switch";
+import { modelName } from "../modelNames";
 
 export const AUTO_CHOICE: ChatChoice = { model: "auto", thinking: "off", private: false };
 
@@ -25,6 +26,21 @@ export function capText(cap: CapLine | null): string | null {
   return `${cap.used} of ${cap.limit} ${cap.window === "day" ? "today" : "this hour"}`;
 }
 
+/** The row's state in a few words: "Available", "Rate limited, back soon". The server's own reason stays in the tooltip. */
+export function modelStatus(row: ChatModel): string {
+  if (row.available) return capText(row.cap) ?? "Available";
+  const why = row.why_not ?? "";
+  if (/at its limit|resting/i.test(why)) return "Rate limited, back soon";
+  if (/no API key/i.test(why)) return "No API key set";
+  if (/may not leave/i.test(why)) return "Off: chats stay on this machine";
+  if (/cap of/i.test(why)) return "Your cap is used up";
+  if (/no route/i.test(why)) return "Not set up";
+  if (/not running|down|start/i.test(why)) return "Not running";
+  return why ? why.charAt(0).toUpperCase() + why.slice(1) : "Not available";
+}
+
+const OFF_LEVELS: Thinking[] = ["off", "low", "high"];
+
 function thinkingLabel(level: Thinking, levels: Thinking[]): string {
   // A model that only turns thinking off and on (the local one) shows On for its one level.
   if (level === "high" && !levels.includes("low")) return "On";
@@ -40,7 +56,9 @@ export function ChoiceChips({ choice, onChange, hasMessages = false, disabled = 
   const picked = rows.find((row) => row.id === choice.model);
   const levels = choice.private || !picked ? [] : picked.thinking;
   const thinking = levels.includes(choice.thinking) ? choice.thinking : (levels[0] ?? "off");
-  const name = choice.private ? "GLM (this machine)" : choice.model === "auto" ? "Auto" : (picked?.label ?? choice.model);
+  const name = choice.private ? "GLM (this machine)" : choice.model === "auto" ? "Auto" : modelName(choice.model);
+  // Without a model that takes it, the control stays in place but greyed, and says why.
+  const noThinking = choice.private ? null : choice.model === "auto" ? "Pick a model to set thinking; Auto uses each model's default" : levels.length === 0 ? `${name} has no thinking setting` : null;
 
   const lock = (on: boolean) => {
     if (!on && hasMessages && !window.confirm("Unlock this chat? Its earlier messages will be sent to the model you pick, which may be a cloud model.")) return;
@@ -57,7 +75,7 @@ export function ChoiceChips({ choice, onChange, hasMessages = false, disabled = 
         aria-expanded={open}
         aria-label={`Model: ${name}`}
         disabled={disabled || choice.private}
-        title={choice.private ? "Locked to this machine: only GLM answers" : picked && !picked.available ? (picked.why_not ?? undefined) : undefined}
+        title={choice.private ? "Locked to this machine: only GLM answers" : picked && !picked.available ? modelStatus(picked) : undefined}
         onClick={() => setOpen((was) => !was)}
       >
         {choice.private && <Lock aria-hidden />}
@@ -77,15 +95,24 @@ export function ChoiceChips({ choice, onChange, hasMessages = false, disabled = 
           }}
         />
       </Popover>
-      {levels.length > 0 && (
-        <SegmentedControl<Thinking>
-          size="sm"
-          label="Thinking"
-          className="choice-thinking"
-          value={thinking}
-          options={levels.map((level) => ({ value: level, label: thinkingLabel(level, levels) }))}
-          onValueChange={(level) => onChange({ thinking: level })}
-        />
+      {!choice.private && (
+        <span className="choice-thinking-wrap" title={noThinking ?? undefined} data-off={noThinking ? true : undefined}>
+          <span className="choice-label" aria-hidden="true">
+            Thinking
+          </span>
+          {noThinking ? (
+            <SegmentedControl<Thinking> size="sm" label="Thinking" className="choice-thinking" value="off" options={OFF_LEVELS.map((level) => ({ value: level, label: thinkingLabel(level, OFF_LEVELS), disabled: noThinking }))} onValueChange={() => undefined} />
+          ) : (
+            <SegmentedControl<Thinking>
+              size="sm"
+              label="Thinking"
+              className="choice-thinking"
+              value={thinking}
+              options={levels.map((level) => ({ value: level, label: thinkingLabel(level, levels) }))}
+              onValueChange={(level) => onChange({ thinking: level })}
+            />
+          )}
+        </span>
       )}
       <Switch className="choice-lock" label="Private" checked={choice.private} disabled={disabled} onCheckedChange={lock} title="Lock this chat to the local model: nothing in it leaves this machine" />
     </div>
@@ -101,13 +128,15 @@ function ModelRows({ rows, loading, error, current, onPick }: { rows: ChatModel[
     <div className="choice-rows">
       <motion.button variants={popoverRow} type="button" className="choice-row" aria-pressed={current === "auto"} onClick={() => onPick("auto")}>
         <span className="choice-row-name">Auto</span>
-        <span className="choice-row-line">Walks the chat route; a model that is down or full hands over to the next</span>
+        <span className="choice-row-line">Picks for you; when one model is busy, the next takes over</span>
       </motion.button>
       {groups.map((group) => (
         <section key={group} className="choice-group" aria-label={group}>
           <h3 className="choice-group-name">{group}</h3>
           {rows
             .filter((row) => row.group === group)
+            // Models that cannot answer now sink to the end of their group, greyed.
+            .sort((a, b) => Number(b.available) - Number(a.available))
             .map((row) => (
               <div key={row.id} className="choice-row-wrap">
                 <motion.button
@@ -116,16 +145,16 @@ function ModelRows({ rows, loading, error, current, onPick }: { rows: ChatModel[
                   className="choice-row"
                   aria-pressed={current === row.id}
                   disabled={!row.available}
+                  title={[row.why_not, row.hint].filter(Boolean).join(". ") || undefined}
                   onClick={() => onPick(row.id)}
                 >
-                  <span className="choice-row-name">{row.label}</span>
+                  <span className="choice-row-name">{modelName(row.id)}</span>
                   <span className="choice-row-line">
-                    {row.available ? (capText(row.cap) ?? "No cap") : row.why_not}
-                    {row.tools === "none" ? " · without tools" : ""}
+                    {modelStatus(row)}
+                    {row.tools === "none" ? " · cannot use tools" : ""}
                   </span>
-                  {row.hint && <span className="choice-row-line">{row.hint}</span>}
                 </motion.button>
-                <button type="button" className="choice-cap-edit" aria-expanded={capping === row.id} aria-label={`Cap for ${row.label}`} onClick={() => setCapping((was) => (was === row.id ? null : row.id))}>
+                <button type="button" className="choice-cap-edit" aria-expanded={capping === row.id} aria-label={`Cap for ${modelName(row.id)}`} onClick={() => setCapping((was) => (was === row.id ? null : row.id))}>
                   Cap
                 </button>
                 {capping === row.id && <CapForm step={row.id} onDone={() => setCapping(null)} />}
