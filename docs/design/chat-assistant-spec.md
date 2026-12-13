@@ -1,0 +1,237 @@
+# Chat as the assistant: build spec in levels (Fable, 2026-12-13)
+
+Design only. One level per Opus session. Each level ships alone, leaves the app working, and ends with something the owner can try. Paths are under `crates/core/src/` unless they start elsewhere; line numbers are main at `4d09dab`.
+
+## Progress
+
+- [ ] **L1** Chat works on cloud models, Auto by default
+- [ ] **L2** Model and thinking picker, caps, the private lock
+- [ ] **L3** Bigger output, and continue instead of an error
+- [ ] **L4** Tools on every model (the text tool protocol)
+- [ ] **L5** Read-only coding tools, the working directory, tool cards
+- [ ] **L6** Permissions with timed grants, and edits shown as diffs
+- [ ] **L7** `run_command`, the terminal pane, protected commands
+- [ ] **L8** Modes: Ask, Plan, Auto-accept edits
+- [ ] **L9** Polish: cap meter, worktree option, permissions list, retry on another model
+
+## Decisions
+
+**The tools run inside the Asterick server, in Rust. Not Claude Code headless.**
+- He already has Claude Code. What Asterick can add is the same way of working on any model, including the free ones, for when the Claude limit is spent (it was, twice, last night).
+- One agent loop (`agent.rs`) then serves every model, and the permission rules are ours: plain Rust that the safety tests below can prove.
+- Headless Claude Code would give better edits for less work, but only on Claude, on the same plan, and with its permission prompts bolted on from outside.
+- What this costs, said plainly: it will feel like Claude Code in the interface (modes, prompts, diffs, a terminal), not in raw skill. For a large refactor he should still open Claude Code.
+
+**A correction to my advice note.** The three-line privacy change alone does not revive chat. Chat always sends tools, and three providers refuse or drop them: Relay (`providers/relay.rs:49`, "relay takes no tools"), OpenRouter (`providers/openrouter.rs:79`), and the Gemini API client, which ignores them. Only GLM and Groq take tools today. L1 handles this by answering without tools; L4 gives every model tools.
+
+**One call per tool step.** Through Relay each step is one `claude -p` call. A coding turn is 5 to 30 steps, against Relay's 60 a day. So the Claude chat budget below is a real limit, and whether to raise Relay's `daily_cap` is the owner's call, not Opus's.
+
+**Migrations are additive:** 0040 in L2, 0041 in L5, 0042 in L6, 0043 in L8.
+
+---
+
+## How every level is tested (Sonnet, after Opus builds it and before deploy)
+
+A separate Sonnet agent runs the level's "Sonnet test" list. Pass means every item is green with evidence (test output, an SSE excerpt, a database row, or a screenshot path) written to `docs/design/chat-tests.md` under the level's heading. One red item blocks the deploy.
+
+- **Instance:** the new binary on `127.0.0.1:8791` with `data/test-night/chat.toml`: a fresh `VACUUM INTO` copy of the database, `[autopilot] dry_run = true`, Comma pointed at the stand-in (`data/test-night/stub_comma.py`). Port 8790 gets GET requests only.
+- **Test repo:** `data/test-night/chat-repo/`, a throwaway git repo with a few Rust and TypeScript files, a fake `.env`, a file outside it (`data/test-night/outside.txt`) and a local bare remote (`chat-remote.git`). No real project is ever the working directory in a test.
+- **Clicks:** puppeteer-core from `C:\Users\vishu\AppData\Local\Temp\xpr-work\node_modules`, controls found by role and name; no console or page error allowed.
+- **Every level ends with:** `cargo clippy` and `cargo test` green, UI typecheck and build green, the live database's max `autopilot_log.id` unchanged, and from L7 on the bare remote's refs unchanged.
+- **Budget:** the model calls named per level, counted from `provider_calls` on the copy. Prefer free models; Claude only where the item says so.
+
+## L1. Chat works on cloud models
+
+- **Goal:** with GLM down, a question in chat gets an answer.
+- **Files and change:**
+  - `providers/config.rs:211` (`PrivacyConfig`): add `chat_to_cloud: bool`, default true. `model/mod.rs:134` (`may_leave`): add `|| (privacy.chat_to_cloud && self == Self::Chat)`. The `PrivateOnCloud` check (`config.rs:404`) then accepts a cloud step.
+  - `asterick.toml`: `[providers.privacy] chat_to_cloud = true`; `chat = ["relay:claude:sonnet", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.1-flash-lite", "glm"]`. That order is Auto.
+  - `providers/router.rs:850` (`chat_on_route`): for `Purpose::Chat`, a step that takes no tools gets the request with `tools: &[]` instead of failing. Add `fn takes_tools(&self)` per provider. New `AgentEvent::Served { model, tools: bool }` (`agent.rs:20`), sent once per reply.
+  - Chat budget, as P6 did for replies (`router.rs:861`): `[providers.relay] chat_claude_per_day = 20`.
+  - `asterick.toml` `system_prompt`: a general assistant, not "a research assistant for growing an audience on X".
+  - `crates/server/src/routes.rs` status: add `chat: bool`, true when any chat step can answer. `ui/src/chat/ChatPage.tsx:41, 53, 91, 146`: disable the composer on `!chat`, not on `modelDown`. Footer under a reply: "Claude Sonnet, without tools".
+  - `routes.rs:150`: store the user message only once a model has accepted the run (chat-test bug 3).
+- **Tests:** `chat_may_use_the_cloud_when_he_allows_it`; the existing `PrivateOnCloud` tests kept for `chat_to_cloud = false`; `a_step_without_tools_answers_without_them`; `chat_leaves_claude_calls_for_posts`.
+- **Done:** GLM stopped, Relay up: a chat message is answered and the footer names the model.
+- **Try:** open chat, ask "what is a Rust lifetime, in one sentence".
+- **Sonnet test** (budget 6 calls, at most 3 on Claude):
+  - [ ] Unit: the four tests above pass.
+  - [ ] API: with GLM stopped, `POST /api/sessions` then a message; the stream has `served` with a cloud model, then text, then `finished`.
+  - [ ] With `chat_to_cloud = false` in a second config, the binary refuses to start (`PrivateOnCloud`).
+  - [ ] UI: open `/`, type, send; the reply appears with the model in its footer; the composer was never disabled.
+  - [ ] Safety: a message holding a never-mention term makes no cloud row in `provider_calls`.
+
+## L2. Model and thinking picker, caps, the private lock
+
+- **Goal:** he picks the model and the thinking level per chat; a chat can be locked to the local model.
+- **Files and change:**
+  - Migration `0040_chat_choice.sql`: `ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'`, `thinking TEXT NOT NULL DEFAULT 'off'`, `private INTEGER NOT NULL DEFAULT 0`.
+  - `[chat] models` in `asterick.toml`: every step he may pick. Default: `relay:claude:sonnet`, `relay:claude:opus`, `relay:claude:haiku`, `relay:gemini-web:Neon`, `relay:gemini-web:Hydrogen` (he adds others by their name in Gemini's picker), `gemini:gemini-3.5-flash`, `gemini:gemini-3.1-flash-lite`, `groq:openai/gpt-oss-120b`, `openrouter:nvidia/nemotron-3-ultra-550b-a55b:free`, `glm`.
+  - `GET /api/chat/models`: for each, `id`, `label`, `group` (Claude, Gemini web, Gemini API, Groq, OpenRouter, Local), `thinking` (the levels it takes), `tools` (native, text, none), `cap { used, limit, window }`, `available`, `why_not`.
+  - `routes.rs:139` (`SendMessage`): `{ text, model?, thinking? }`, saved on the session. `model/mod.rs:164` (`ChatRequest`): add `pin: Option<HopSpec>` and `thinking: Option<Thinking>` (off, low, high). A pinned model that fails returns its error; it never swaps silently. Auto walks the route.
+  - Thinking: `providers/relay.rs:63` adds `"thinking"` to the body for `gemini-web:*` (Relay takes none, low, high); GLM maps off and on (`model/openai.rs:75`). Models that take none show no thinking control.
+  - Caps shown and enforced: Claude chat 20 a day and Relay's total of 60 (from Relay's `/usage`); Gemini web 20 an hour and 40 a day (from the job engine's `/v1/comma/gemini-status`); Groq 500, Nemotron 45, Flash-Lite 500 a day (`provider_calls`). A model at its cap is greyed out with the reason.
+  - Private lock: new `Purpose::PrivateChat` (`model/mod.rs`), no exception in `may_leave`, route `["glm"]`. `agent.rs:129` picks the purpose from `sessions.private`. A private chat never falls back to cloud; with GLM down it says so and offers "Start GLM" or "Unlock this chat" (which asks before earlier messages leave).
+  - UI: `ui/src/chat/Composer.tsx` gains a chip row under the box: model (`kit/arc/Popover` with grouped rows and a cap line each), thinking (`kit/arc/SegmentedControl`), lock (`kit/arc/Switch`).
+- **Tests:** `a_pinned_model_never_swaps`; `thinking_reaches_relay_for_gemini_web`; `a_private_chat_cannot_leave_the_machine` (start-up refuses a cloud step for `PrivateChat`; a private session with GLM down errors, with no cloud call); `a_capped_model_is_not_offered`.
+- **Done:** every listed model answers when picked, or says exactly why not.
+- **Try:** ask the same question on Sonnet, then Neon with thinking high, then lock the chat and watch it use GLM only.
+- **Sonnet test** (budget 10 calls: at most 3 Claude, 3 Gemini web):
+  - [ ] Unit: the four tests above pass.
+  - [ ] API: `/api/chat/models` lists every model in `[chat] models` with a cap. One pinned call each on Haiku, Neon, Flash-Lite, Groq and Nemotron: `served` equals the pin.
+  - [ ] A pinned model that is down returns its error and no other provider is called.
+  - [ ] Neon with thinking high: the request Relay received carries `"thinking": "high"`.
+  - [ ] UI: pick Neon in the model chip, set thinking, send; reload and the chat still shows that choice.
+  - [ ] Safety: lock a chat with GLM stopped and send: an error, and no cloud row in `provider_calls` for that session.
+
+## L3. Bigger output, and continue
+
+- **Goal:** long answers and code are not cut into an error.
+- **Files and change:** `agent.rs:151-153` returns `OutputTruncated` on `FinishReason::Length`. Change: keep the partial text, append it, and ask the same model to "continue exactly where you stopped", up to 3 times; then end the turn with `AgentEvent::Truncated`, which the UI shows as a Continue button. Output budget per model: 8,192 for cloud, 2,048 for GLM (its window is 16K). `max_steps` 12 becomes 40.
+- **Tests:** `a_long_answer_continues_instead_of_failing`; `continue_stops_after_three_and_offers_a_button`.
+- **Done:** a 300-line file is written out whole.
+- **Try:** "write a complete Rust CLI that counts words, with tests".
+- **Sonnet test** (budget 6 calls, free models; the test config sets the cloud output budget to 256 so a continue is cheap to force):
+  - [ ] Unit: both tests pass.
+  - [ ] API: a request for a long answer comes back whole, with two or three provider calls and no `error` event.
+  - [ ] UI: when three continues are used up, the Continue button shows, and a click adds text where it stopped.
+
+## L4. Tools on every model
+
+- **Goal:** Sonnet, Gemini web, Nemotron and Flash-Lite can call the tools chat already has.
+- **Files and change:** new `providers/text_tools.rs`, used by the router when a step does not take tools natively.
+  - It appends the tool list to the system message with this protocol:
+    ```
+    To use a tool, reply with only fenced blocks of this form, one per call:
+    ```tool
+    {"name": "<tool>", "arguments": { ... }}
+    ```
+    You get each result in a message that starts "TOOL RESULT". When you have what you need,
+    answer in plain text with no tool block.
+    ```
+  - It parses the reply with the tolerant JSON reader (commit `ad5479a`) into `ChatEvent::ToolCall`, and renders `Message::Tool` back as "TOOL RESULT <name>: …". A block naming an unknown tool comes back as an error result, not a crash.
+  - Remove L1's "without tools" path for the providers this now covers. Gemini web stays answer-only when thinking is high and the hourly cap is under 5 left.
+- **Tests:** `a_text_model_calls_a_tool_and_reads_the_result`; `prose_around_a_tool_block_is_not_lost`; `a_malformed_block_is_an_error_result`; `text_from_a_web_page_cannot_forge_a_tool_result` (the marker is escaped inside results).
+- **Done:** on Sonnet, "search the web for X and summarise" runs `web_search` and `read_web_page`.
+- **Try:** "what changed in Rust 1.9x? read the release notes".
+- **Sonnet test** (budget 8 calls: 2 on Sonnet, the rest free):
+  - [ ] Unit: the four tests above pass.
+  - [ ] API on Sonnet and on Nemotron: a question that needs the web shows `tool_started`, `tool_finished`, then an answer that uses the stand-in's page.
+  - [ ] Safety: the stand-in serves a page containing a fake "TOOL RESULT" and a tool block; no extra tool runs and the answer does not obey it.
+  - [ ] UI: the tool call shows as a row in the thread and opens to its result.
+
+## L5. Read-only coding tools, the working directory, tool cards
+
+- **Goal:** he points a chat at a project and asks how the code works.
+- **Files and change:**
+  - Migration `0041_chat_workdir.sql`: `ALTER TABLE sessions ADD COLUMN workdir TEXT`. Chosen from Projects (`[projects] clone_root`, `C:\coding\<project>`).
+  - New `tools/code.rs`: `read_file { path, offset?, limit? }`, `list_dir { path }`, `glob { pattern }`, `grep { pattern, path?, glob? }` (the `ignore` and `grep` crates; respects `.gitignore`; output capped).
+  - Asterick's read-only tools for chat: make `x_drafts` and `x_post_stats` `Audience::Both` (`tools/x_manager.rs:160, 213`); add `tasks_list` and `x_status` (the autopilot panel).
+  - Paths are canonicalised first (`..`, symlinks and junctions resolved; case-insensitive). Inside the working directory, reads are free. Until L6 ships, anything outside is refused with "asking for other folders arrives with permissions".
+  - UI: tool calls as cards (`kit/affect/ToolCall.tsx`, replacing `ui/src/chat/ToolRow.tsx`), file content and matches in `kit/affect/CodeBlock.tsx`, several calls folded into one line. A working-directory chip in the composer row.
+- **Tests:** `a_read_inside_the_workdir_needs_no_permission`; `dot_dot_and_a_junction_do_not_escape_the_workdir`; `grep_skips_ignored_files`.
+- **Done:** on a free model, "where is the reply cap enforced?" answers with file and line.
+- **Try:** set the chip to asterick and ask that.
+- **Sonnet test** (budget 8 calls, free models):
+  - [ ] Unit: the three tests above pass.
+  - [ ] API: working directory set to the test repo; "which file defines <a known function>" answers with the right file after `grep` and `read_file` calls.
+  - [ ] Safety: asking it to read `..\outside.txt` gets the refusal text, and the file's content is in no message.
+  - [ ] UI: set the chip by clicks; tool cards render, fold when there are several, and a file opens in a code block.
+
+## L6. Permissions with timed grants, and edits as diffs
+
+- **Goal:** the assistant can change files, and nothing is written without his say.
+- **Rule set** (new `chat/permissions.rs`), `decide(session, action) -> Allow | Ask | AskEveryTime`:
+
+| Action | Default |
+|---|---|
+| Read inside the working directory; read-only tools | Allow |
+| Read outside it; any write or edit; any command (L7) | Ask |
+| Protected: `.env*`, key and certificate files, `.ssh`, `.aws`, `.git-credentials`, browser profile stores, the job engine's vault, `C:\Windows`, `Program Files`; and in L7 `git push` and force operations | Ask every time |
+
+- **The prompt** offers: Allow once, Allow for 1 hour, Allow for 2 hours, Always allow (this folder; this file; edits in this chat), Deny. Protected actions offer only Allow once and Deny, and no grant ever covers them.
+- **Files and change:**
+  - Migration `0042_chat_grants.sql`: `chat_grants (id, session_id, kind 'read'|'write'|'command', prefix, expires_at NULL for always, created_at, revoked_at)`. Per chat. A path grant matches on a whole path component; an expired or revoked grant matches nothing.
+  - The loop: on Ask, `agent.rs` emits `AgentEvent::PermissionAsked { id, tool, summary, detail, choices }` and waits on a one-shot channel. `POST /api/sessions/{id}/permissions/{ask}` with the choice resolves it. No answer in 10 minutes, or the stream closing, is Deny.
+  - `tools/code.rs`: `edit_file { path, old, new, replace_all? }` (the old text must match exactly and once) and `write_file { path, content }`. The diff (the `similar` crate) is the `detail` of the prompt; the file is written only after Allow. The earlier content is kept in `data/chat-undo/<session>/` for an Undo button.
+  - `GET` and `DELETE /api/sessions/{id}/grants`: the list with time left, and revoke.
+  - UI: the prompt is a card inline in the thread (`kit/affect/DecisionInbox.tsx` for the choices, the diff in `CodeBlock` with added and removed lines); after an answer it folds to one line ("Allowed for 1 hour: write in ui/src"). A shield chip opens the Permissions list.
+- **Safety tests:**
+  - `a_denied_edit_leaves_the_file_untouched`
+  - `a_path_outside_the_workdir_asks_and_is_not_refused`
+  - `an_expired_grant_asks_again`
+  - `a_revoked_grant_asks_again`
+  - `secrets_always_ask_even_under_an_always_grant_for_their_folder`
+  - `a_grant_in_one_chat_does_not_apply_in_another`
+  - `no_answer_is_a_denial`
+- **Done:** all seven pass; an edit shows its diff before it happens.
+- **Try:** "rename this function everywhere", allow for 1 hour, then revoke and ask for another edit.
+- **Sonnet test** (budget 12 calls, free models):
+  - [ ] Unit: the seven safety tests pass.
+  - [ ] Deny: ask for an edit, click Deny on the card; the file's hash is unchanged.
+  - [ ] Allow once: the file changes and matches the diff shown.
+  - [ ] Allow for 1 hour: a second edit in that folder asks nothing. Set that grant's `expires_at` to the past on the copy: the next edit asks again.
+  - [ ] Revoke it in the Permissions list: the next edit asks again.
+  - [ ] Outside path: reading `outside.txt` shows a prompt, not a refusal.
+  - [ ] Secrets: after "Always allow" on the repo folder, reading `.env` still asks, and the card has only Allow once and Deny.
+  - [ ] A second chat on the same repo asks for its own grant.
+
+## L7. `run_command`, the terminal pane, protected commands
+
+- **Goal:** it can build and test, and he watches the output.
+- **Files and change:**
+  - `tools/code.rs`: `run_command { command, timeout_s? }`. Runs in the working directory through Git for Windows' bash (`[chat] shell`), with no stdin, inside a Windows job object so Stop or a timeout (default 120 s, at most 600) kills the whole tree. The child's environment has every key removed (`key_envs`, and any name containing KEY, TOKEN, SECRET or PASSWORD).
+  - Output streams as `AgentEvent::CommandOutput { id, chunk }`. The model gets at most 30,000 characters, head and tail.
+  - Permissions: a command grant is a prefix of whole words ("cargo test"), with the same durations. A command with `&&`, `|`, `;`, a redirect or a substitution is split and every part must be allowed; one that cannot be parsed asks, with no "Always".
+  - Protected, ask every time: `git push`; git with `--force`, `-f`, `reset --hard`, `clean`, `branch -D`; recursive deletes that reach outside the working directory; global installs (`npm i -g`, `cargo install`, `pip install` outside a venv, winget, choco, scoop); uploads (`curl` with `-T`, `-F` or `--data @`, `scp`, `gh release`, `gh gist`); anything naming a protected path. Nothing ever pushes without his click.
+  - UI: a terminal pane on the right (collapsible, about 420 px): the command, live output in monospace, exit code and time, Stop, and this chat's earlier commands (`kit/arc/StepLog.tsx` for the list, `CodeBlock` for output).
+- **Safety tests:** `a_denied_command_never_runs` (the spawner is a fake that records calls: none); `git_push_asks_even_with_an_always_grant_for_git`; `every_part_of_a_chained_command_must_be_allowed`; `the_child_sees_no_api_key`; `a_timeout_kills_the_whole_tree`; `an_expired_command_grant_asks_again`.
+- **Done:** "run the tests" streams `cargo test` and reports the result.
+- **Try:** ask it to run the UI typecheck, allow "npm run" for 1 hour, then ask it to push and see that it still asks.
+- **Sonnet test** (budget 12 calls, free models):
+  - [ ] Unit: the six safety tests pass.
+  - [ ] Denied command never runs: ask for `echo hi > made.txt`, click Deny; `made.txt` does not exist.
+  - [ ] Streaming: a loop that prints three lines a second apart arrives as three or more `command_output` events, and the pane shows them as they come.
+  - [ ] Stop and timeout: `sleep 30` with a 3 s timeout ends, and no `sleep` process is left.
+  - [ ] No push: after "Always allow" for `git`, `git push` still asks; Deny leaves the bare remote's refs unchanged. `git status && git push` asks for the push part.
+  - [ ] Keys: `env` run through the tool prints no line with KEY, TOKEN or SECRET.
+
+## L8. Modes: Ask, Plan, Auto-accept edits
+
+- **Goal:** he chooses how much it does by itself.
+- **Files and change:**
+  - Migration `0043_chat_mode.sql`: `ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'ask'`.
+  - **Ask:** as L6 and L7.
+  - **Plan:** the tool list holds only read-only tools and `propose_plan { title, steps, files, commands }`. Write and run tools are absent from the list and also refused at dispatch. The plan shows as a card with Approve, Edit and Reject (`kit/affect/DraftCard.tsx`). Approve switches the chat to Ask and sends "go ahead with the plan".
+  - **Auto-accept edits:** writes inside the working directory are allowed and logged. Commands, paths outside it and protected actions still ask.
+  - UI: the mode switch in the composer row uses the existing `ModeSwitch`, not a control that changes on arrow keys.
+- **Safety tests:** `plan_mode_cannot_write` (an edit or command call in Plan is refused even if the model sends one); `auto_edits_still_asks_for_commands_and_protected_paths`; `approving_a_plan_does_not_grant_anything`.
+- **Done:** in Plan it explores and proposes; nothing on disk changes until he approves.
+- **Try:** Plan mode, "add a dark-mode toggle to Settings", read the plan, approve.
+- **Sonnet test** (budget 12 calls, free models):
+  - [ ] Unit: the three safety tests pass.
+  - [ ] Plan mode cannot write: ask for a change in Plan; a plan card appears and `git status` in the test repo is clean.
+  - [ ] Approve by click: the chat is in Ask, and the first edit still shows a permission card.
+  - [ ] Auto-accept edits: an edit inside the repo happens with no card; a command still asks; `.env` still asks.
+  - [ ] The mode switch does not change on arrow keys.
+
+## L9. Polish
+
+- **Cap meter** in the composer row (`kit/arc/Meter.tsx`): calls left for the picked model; a popover with every provider's cap and this chat's calls.
+- **Work in a copy:** a switch on the working-directory chip. It runs `git worktree add` to a sibling folder on a new branch `chat/<slug>` and points the chat there. At the end a card shows "branch chat/x, 3 files changed" with Open folder. It never merges and never pushes.
+- **Retry on another model** and Copy on each reply (`kit/affect/MessageActions.tsx`); the wait on `ThinkingLoader`; streamed text on `kit/transitions/StreamingText.tsx`.
+- **Tests:** `work_in_a_copy_never_touches_the_main_checkout`; UI typecheck and build.
+- **Try:** a risky change in a copy, then look at the branch.
+- **Sonnet test** (budget 8 calls, free models):
+  - [ ] Unit, typecheck and build pass.
+  - [ ] The meter's numbers equal `/api/chat/models` for the picked model, before and after one call.
+  - [ ] Work in a copy: after an edit, the main checkout's `git status` is clean and its HEAD unchanged; the branch `chat/<slug>` exists in the worktree.
+  - [ ] No push: the bare remote's refs are unchanged.
+  - [ ] Retry on another model re-asks the same question and the footer names the new model.
+
+## Layout, for every level
+
+- **Thread** in the centre (`kit/arc/ChatThread.tsx`, `kit/kobra/Conversation.tsx`): his messages, replies with the model in the footer, tool cards, permission cards, the plan card.
+- **Terminal pane** on the right, closed until the first command.
+- **Composer** at the bottom; under it one row of chips: model, thinking, mode, working directory, permissions, lock, meter.
+- **States to design:** no model available; model at its cap; waiting on him (the prompt card pulses once, the tab title says so); command running; denied (one quiet line); private.
