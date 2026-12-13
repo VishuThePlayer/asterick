@@ -77,6 +77,8 @@
 /* Resets live in the `base` layer, under Tailwind's utilities (kit/tailwind.css); everything after them is unlayered. */
 @layer base {
   * { box-sizing: border-box; }
+  /* The document never scrolls: only .scroll does. */
+  html, body { height: 100%; overflow: hidden; }
   body { margin: 0; background: var(--bg); color: var(--text); font: var(--t-body); -webkit-font-smoothing: antialiased; }
   h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
   ul, ol { padding: 0; list-style: none; }
@@ -110,7 +112,8 @@ details > summary:not(.log-line, .step-head)::before { content: ""; display: inl
 details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 
 /* page scaffolding */
-.scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
+/* Positioned, so what is visually hidden inside scrolls with the page instead of hanging under .main (U1). */
+.scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
 .column { display: flex; flex-direction: column; gap: var(--s-4); width: 100%; max-width: var(--col); margin: 0 auto; padding: var(--s-6) var(--s-4) var(--s-7); }
 .column.wide { max-width: var(--col-wide); }
 .page-title { font: var(--t-page); }

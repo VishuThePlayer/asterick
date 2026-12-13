@@ -60,7 +60,14 @@ export function JumpNav({ label, items }: { label: string; items: Item[] }) {
     const section = document.getElementById(id);
     if (!section) return;
     setActive(id);
-    section.scrollIntoView({ behavior: "smooth", block: "start" });
+    // Scroll the page's own scroller only: scrollIntoView would scroll every ancestor, the shell included (U1).
+    const scroller = section.closest<HTMLElement>(".scroll");
+    if (scroller) {
+      const sticky = bar.current?.offsetHeight ?? 44;
+      const top = section.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - sticky;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      scroller.scrollTo({ top, behavior: reduced ? "auto" : "smooth" });
+    }
     section.focus({ preventScroll: true });
   };
   return (

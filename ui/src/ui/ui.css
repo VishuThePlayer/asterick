@@ -120,7 +120,7 @@
 .modal::backdrop { background: var(--scrim); }
 .modal-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-3); padding: var(--s-4) var(--s-4) var(--s-3); }
 .modal-header .quiet { margin-top: var(--s-1); }
-.modal-body { padding: 0 var(--s-4) var(--s-4); overflow-y: auto; }
+.modal-body { position: relative; padding: 0 var(--s-4) var(--s-4); overflow-y: auto; }
 .modal-footer { display: flex; justify-content: flex-end; gap: var(--s-2); padding: var(--s-3) var(--s-4); border-top: 1px solid var(--line); }
 
 .dialog { width: min(92vw, 30rem); max-height: 85dvh; border-radius: var(--r-lg); }
@@ -196,7 +196,7 @@ a.stat-item:hover, a.stat-item:hover b { color: var(--text); }
 .context-panel-inner { display: flex; flex-direction: column; width: var(--panel); height: 100%; }
 .context-panel-header { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); flex: none; min-height: 56px; padding: var(--s-2) var(--s-3) var(--s-2) var(--s-4); border-bottom: 1px solid var(--line); }
 .context-panel-heading { min-width: 0; }
-.context-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s-4); }
+.context-panel-body { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: var(--s-4); }
 .panel-scrim { display: none; }
 @media (max-width: 1279px) {
   .context-panel { position: fixed; inset: 0 0 0 auto; z-index: 35; width: 30rem; max-width: 100vw; border-left: 1px solid var(--line); box-shadow: var(--shadow-dialog); translate: 100% 0; transition: translate var(--dur-dialog) var(--ease); }

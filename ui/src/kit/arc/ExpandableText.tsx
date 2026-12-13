@@ -137,7 +137,13 @@ export function ExpandableText({ children, lines = 3, expanded: expandedProp, de
     if (next === expanded) return;
     // Closing from far down the page would leave the reader below the text; bring its start back into view as it closes.
     const node = root.current;
-    if (!next && node && node.getBoundingClientRect().top < 0) node.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
+    if (!next && node) {
+      // Only the nearest scroller moves: scrollIntoView would scroll every ancestor, the app shell included.
+      const scroller = node.parentElement?.closest<HTMLElement>(".scroll");
+      const edge = scroller ? scroller.getBoundingClientRect().top : 0;
+      const gap = node.getBoundingClientRect().top - edge;
+      if (gap < 0) (scroller ?? document.scrollingElement)?.scrollBy({ top: gap, behavior: reduced ? "auto" : "smooth" });
+    }
     if (expandedProp === undefined) setUncontrolled(next);
     onExpandedChange?.(next);
   };

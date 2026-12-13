@@ -1,6 +1,6 @@
 /* Arc's Chat Thread (MIT): the scrolling half, on our tokens. The scroller also carries the app's .scroll (its gutter and thin bar). */
 .viewport { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
-.scroller { overflow-x: hidden; overscroll-behavior: contain; }
+.scroller { position: relative; overflow-x: hidden; overscroll-behavior: contain; }
 /* The content springs up from where it was when the thread grows; the clip keeps that travel out of the scroll range. */
 .track { overflow: clip; }
 .content { will-change: transform; }
