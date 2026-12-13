@@ -366,6 +366,14 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** transitions.dev "Modal" (`.t-modal`, `.is-open`, `.is-closing` in `kit/transitions/transitions.css`), driven from `ui/Modal.tsx`; the old `@starting-style` and `translate` rules of `.dialog` and `.sheet` are gone.
 - **Kept.** Props of `Modal`, `Dialog` and `Sheet`; focus trap; `data-autofocus`; the click on the scrim closes.
 
+## 8. Shortcut sheet
+
+- **Job.** List every key the app answers to.
+- **Space.** Group titles in `--t-ui` 500 sans (no mono, no uppercase), 24 px between groups; rows 32 px with no rules; labels on one left edge, keys in a right-aligned column.
+- **Colour.** Titles `--text`, labels `--text-2`, keys drawn by `Kbd`.
+- **Library.** `kit/affect/Kbd.tsx` (affectUI kbd, MIT), inside the `Sheet`.
+- **Kept.** Every row it had, plus the keys the shell gained: Ctrl Enter in search (ask in a new chat), Alt T (to the notifications), and the old-draft card's Ctrl Enter and E.
+
 ## Shell: where this pass stopped
 
 - **Done (7 commits):** sidebar and rail, command palette, toast stack, empty and loading states, route tabs, tooltip.

@@ -70,10 +70,13 @@ a.working-title:hover { text-decoration: underline; text-underline-offset: 3px; 
 .shell[data-sidebar="false"]:not([data-rail]) .workspace-header { padding-left: calc(var(--s-6) + 32px); }
 
 /* shortcut sheet */
-.shortcut-group + .shortcut-group { margin-top: var(--s-5); }
-.shortcut-group h3 { padding-bottom: var(--s-2); }
-.shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-height: 36px; border-top: 1px solid var(--line); font: var(--t-ui); }
-.shortcut-row dd { display: flex; gap: var(--s-1); margin: 0; }
+/* The shortcut sheet: labels on one left edge, keys (kit/affect/Kbd) in a right-aligned column, no rules. */
+.keys { margin: 0; }
+.keys > div { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); min-height: 32px; }
+.keys dt { color: var(--text-2); font: var(--t-ui); }
+.keys dd { flex: none; margin: 0; }
+.keys-title { margin: var(--s-5) 0 var(--s-1); color: var(--text); font: var(--t-ui); font-weight: 500; }
+section:first-child > .keys-title { margin-top: 0; }
 
 /* command palette */
 /* Arc's palette (kit/arc/CommandPalette) in a native dialog: the dialog brings the focus trap and the top layer, the
