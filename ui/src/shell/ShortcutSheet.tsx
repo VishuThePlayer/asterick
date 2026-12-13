@@ -31,10 +31,10 @@ const GROUPS: { title: string; rows: { keys: string[]; label: string }[] }[] = [
   {
     title: "X Manager: a reply draft on Today, when it has the focus",
     rows: [
-      { keys: ["Ctrl", "Enter"], label: "Send the reply (or save while editing)" },
+      { keys: ["Ctrl", "Enter"], label: "Send the reply, also while editing it" },
       { keys: ["E"], label: "Edit" },
       { keys: ["R"], label: "Write again" },
-      { keys: ["Esc"], label: "Cancel an edit" },
+      { keys: ["Esc"], label: "Leave the editor (what you typed stays)" },
     ],
   },
   {

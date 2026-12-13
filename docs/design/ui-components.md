@@ -448,4 +448,8 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 
 # Left over, and sign-ups not made
 
-<!-- end -->
+This pass stopped before every tab was finished. What is done and verified, and the direction for each component still open (with the library piece and a code sketch), is in `ui-direction.md`.
+
+- **Sign-up not made:** bencho.dev (free, needed for its code pane). Wanted from it: Context meter, Confirm send, Rolling counter.
+- **Paid, nothing copied:** horizonx.so.
+- **Dependencies:** added `tailwindcss` and `@tailwindcss/vite` (dev); removed `cmdk` (the palette runs on Arc's code now).
