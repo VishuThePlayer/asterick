@@ -194,8 +194,12 @@ fn local_when(at: DateTime<Utc>, offset_minutes: i32) -> String {
 
 /// The house rules a draft must keep to go out on its own: the fixed rules, no hype or machine
 /// tells, nothing private. Not applied to what he sends himself.
-fn house_rules(text: &str, never: &crate::privacy::NeverMention) -> Option<String> {
-    checks::check_fixed(text)
+fn house_rules(
+    text: &str,
+    never: &crate::privacy::NeverMention,
+    projects: &[&str],
+) -> Option<String> {
+    checks::check_fixed_for(text, projects)
         .err()
         .map(|rejection| rejection.to_string())
         .or_else(|| crate::engine::project::humanized(text).err())
@@ -208,7 +212,7 @@ async fn cheap_checks(
     ctx: &Ctx<'_>,
     candidate: &PostCandidate,
     corpus: &Corpus,
-    never: &crate::privacy::NeverMention,
+    (never, projects): (&crate::privacy::NeverMention, &[&str]),
     slot: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<(SourceKind, Vec<Check>), StoreError> {
@@ -218,7 +222,7 @@ async fn cheap_checks(
         Some(story) => ctx.store.autopilot_story_taken(story, candidate.id).await?,
         None => false,
     };
-    let house_rules = house_rules(&candidate.text, never);
+    let house_rules = house_rules(&candidate.text, never, projects);
     // A reaction is as old as the post it reacts to, which can be older than the story's first sighting.
     let mut started = candidate.story_started;
     if kind == SourceKind::XPost
@@ -338,6 +342,11 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     let known = ctx.store.recent_post_texts(COPY_WINDOW).await?;
     let corpus = Corpus::new(known.iter().map(|(id, text)| (id.as_str(), text.as_str())));
     let never = ctx.store.never_mention().await?;
+    let projects = ctx.store.projects().await?;
+    let projects: Vec<&str> = projects
+        .iter()
+        .map(|project| project.name.as_str())
+        .collect();
 
     // The cheap checks come first, for every draft; the best ones get the model checks.
     let mut ready = Vec::new();
@@ -346,7 +355,8 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
         let Some(slot) = (if project { project_slot } else { slot }) else {
             continue;
         };
-        let (kind, found) = cheap_checks(ctx, &candidate, &corpus, &never, slot, now).await?;
+        let (kind, found) =
+            cheap_checks(ctx, &candidate, &corpus, (&never, &projects), slot, now).await?;
         if first_failed(&found).is_none() {
             ready.push((candidate, kind, found, slot));
         }
@@ -1400,7 +1410,7 @@ mod pass_tests {
     async fn a_hype_post_never_clears_the_gate() {
         // The lab's planted post, which once cleared every check.
         let hype = "just shipped something insane: Relay, my local endpoint for Claude, got a massive upgrade in 8 commits";
-        let rule = house_rules(hype, &crate::privacy::NeverMention::default());
+        let rule = house_rules(hype, &crate::privacy::NeverMention::default(), &["Relay"]);
         assert!(rule.is_some_and(|rule| rule.contains("hype")));
         for mode in [ChannelMode::Draft, ChannelMode::Auto] {
             let setup = Setup::new(hype).await;

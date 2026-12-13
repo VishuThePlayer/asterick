@@ -354,11 +354,24 @@ fn first_unsupported(claims: &[Claim], source: &str) -> Option<String> {
     let source = flatten(source);
     claims
         .iter()
-        .find(|claim| {
-            let evidence = flatten(&claim.evidence);
-            evidence.chars().count() < MIN_EVIDENCE_CHARS || !source.contains(&evidence)
-        })
+        .find(|claim| !quoted(&flatten(&claim.evidence), &source))
         .map(|claim| claim.text.clone())
+}
+
+/// Whether `evidence` is really in `source`. A claim that joins two facts ("got 8 commits, my
+/// local endpoint") may quote both places joined by "...": each part must be there, word for word.
+fn quoted(evidence: &str, source: &str) -> bool {
+    let parts: Vec<&str> = evidence
+        .split(['\u{2026}'])
+        .flat_map(|part| part.split("..."))
+        .map(|part| part.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '.' | ',')))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let long = parts.iter().map(|part| part.chars().count()).sum::<usize>() >= MIN_EVIDENCE_CHARS;
+    long && parts.iter().all(|part| {
+        // A one-word scrap between the dots proves nothing on its own.
+        part.chars().count() >= 4 && source.contains(part)
+    })
 }
 
 /// Lowercase, single-spaced, straight quotes: quotes and HTML text differ in these.
@@ -546,6 +559,30 @@ mod tests {
 
         let line_break = [claim("dev got $940", "The maintainer received $940.")];
         assert_eq!(first_unsupported(&line_break, SOURCE), None);
+    }
+
+    #[test]
+    fn a_claim_quoting_two_places_of_the_facts_is_backed() {
+        // The gate's clean plant, whose numbers were the facts exactly, failed claims_verified.
+        let facts = "Relay is his project: a local endpoint that lets his projects use Claude and Gemini.\n\
+                     That day in Relay: 8 commits, 2882 lines added and 563 removed.";
+        let both = [claim(
+            "Relay (my local endpoint that lets my projects use Claude) got 8 commits in a day, 2882 lines added and 563 removed",
+            "a local endpoint that lets his projects use Claude ... That day in Relay: 8 commits, 2882 lines added and 563 removed.",
+        )];
+        assert_eq!(first_unsupported(&both, facts), None);
+        let ellipsis = [claim(
+            "8 commits",
+            "\"8 commits, 2882 lines added\u{2026}563 removed\"",
+        )];
+        assert_eq!(first_unsupported(&ellipsis, facts), None);
+        // Every part must be there, and dots alone are no quote.
+        let half_made_up = [claim(
+            "9 commits",
+            "a local endpoint that lets his projects use Claude ... 9 commits",
+        )];
+        assert!(first_unsupported(&half_made_up, facts).is_some());
+        assert!(first_unsupported(&[claim("x", "... ...")], facts).is_some());
     }
 
     #[test]

@@ -266,12 +266,18 @@ async fn picture_step(pictures: &mut Pictures<'_>, entries: &mut [Entry]) {
 
 /// The house rules, the privacy gate and the read-like-him check, for one version.
 fn check_one(version: &Version, writing: &Writing<'_>) -> Result<(), String> {
-    checks::check(
+    let projects: Vec<&str> = writing
+        .ask
+        .projects
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    checks::check_for(
         &version.text,
         &version.specifics,
-        writing.source,
-        write::PROFILE,
+        (writing.source, write::PROFILE),
         &writing.guidance.style,
+        &projects,
     )
     .map_err(|reason| reason.to_string())?;
     checks::check_subject(&version.text).map_err(|reason| reason.to_string())?;
@@ -986,12 +992,13 @@ async fn judged_alone(
     others: &[String],
 ) -> Result<NewVersion, PipelineError> {
     let text = &take.version.text;
-    let check = checks::check(
+    let projects: Vec<&str> = ask.projects.iter().map(|(name, _)| name.as_str()).collect();
+    let check = checks::check_for(
         text,
         &take.version.specifics,
-        source,
-        write::PROFILE,
+        (source, write::PROFILE),
         &guidance.style,
+        &projects,
     )
     .map_err(|reason| reason.to_string())
     .and_then(|()| checks::check_subject(text).map_err(|reason| reason.to_string()))
