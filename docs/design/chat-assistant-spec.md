@@ -4,7 +4,7 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 
 ## Progress
 
-- [ ] **L1** Chat works on cloud models, Auto by default
+- [x] **L1** Chat works on cloud models, Auto by default (built; Sonnet test pending)
 - [ ] **L2** Model and thinking picker, caps, the private lock
 - [ ] **L3** Bigger output, and continue instead of an error
 - [ ] **L4** Tools on every model (the text tool protocol)
@@ -47,15 +47,15 @@ A separate Sonnet agent runs the level's "Sonnet test" list. Pass means every it
   - `providers/config.rs:211` (`PrivacyConfig`): add `chat_to_cloud: bool`, default true. `model/mod.rs:134` (`may_leave`): add `|| (privacy.chat_to_cloud && self == Self::Chat)`. The `PrivateOnCloud` check (`config.rs:404`) then accepts a cloud step.
   - `asterick.toml`: `[providers.privacy] chat_to_cloud = true`; `chat = ["relay:claude:sonnet", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.1-flash-lite", "glm"]`. That order is Auto.
   - `providers/router.rs:850` (`chat_on_route`): for `Purpose::Chat`, a step that takes no tools gets the request with `tools: &[]` instead of failing. Add `fn takes_tools(&self)` per provider. New `AgentEvent::Served { model, tools: bool }` (`agent.rs:20`), sent once per reply.
-  - Chat budget, as P6 did for replies (`router.rs:861`): `[providers.relay] chat_claude_per_day = 20`.
+  - ~~Chat budget: `[providers.relay] chat_claude_per_day = 20`.~~ **Changed by the owner (2026-12-13):** caps are generic and optional, not Relay-specific. `[[providers.caps]]` entries (`step`, optional `per_day` / `per_hour`, optional `tasks` that count and are held to it) apply to any route step, counted from `provider_calls`. No cap configured means unlimited; a provider's own 429/503 still moves Auto to the next step. P6's `reply_claude_per_day` is folded into the same mechanism and removed from `RelayConfig` and the default `asterick.toml` (so replies are no longer held to 25 Claude calls unless a cap is added). Relay's `/usage` is not read.
   - `asterick.toml` `system_prompt`: a general assistant, not "a research assistant for growing an audience on X".
   - `crates/server/src/routes.rs` status: add `chat: bool`, true when any chat step can answer. `ui/src/chat/ChatPage.tsx:41, 53, 91, 146`: disable the composer on `!chat`, not on `modelDown`. Footer under a reply: "Claude Sonnet, without tools".
   - `routes.rs:150`: store the user message only once a model has accepted the run (chat-test bug 3).
-- **Tests:** `chat_may_use_the_cloud_when_he_allows_it`; the existing `PrivateOnCloud` tests kept for `chat_to_cloud = false`; `a_step_without_tools_answers_without_them`; `chat_leaves_claude_calls_for_posts`.
+- **Tests:** `chat_may_use_the_cloud_when_he_allows_it`; the existing `PrivateOnCloud` tests kept for `chat_to_cloud = false`; `a_step_without_tools_answers_without_them`; `chat_leaves_claude_calls_for_posts` (with a configured chat cap); plus `a_step_with_no_cap_is_unlimited_and_a_set_cap_is_kept` and `the_message_is_kept_only_once_a_model_takes_it_and_served_goes_out_once`.
 - **Done:** GLM stopped, Relay up: a chat message is answered and the footer names the model.
 - **Try:** open chat, ask "what is a Rust lifetime, in one sentence".
 - **Sonnet test** (budget 6 calls, at most 3 on Claude):
-  - [ ] Unit: the four tests above pass.
+  - [x] Unit: the four tests above pass (Opus, at build time).
   - [ ] API: with GLM stopped, `POST /api/sessions` then a message; the stream has `served` with a cloud model, then text, then `finished`.
   - [ ] With `chat_to_cloud = false` in a second config, the binary refuses to start (`PrivateOnCloud`).
   - [ ] UI: open `/`, type, send; the reply appears with the model in its footer; the composer was never disabled.
@@ -70,7 +70,7 @@ A separate Sonnet agent runs the level's "Sonnet test" list. Pass means every it
   - `GET /api/chat/models`: for each, `id`, `label`, `group` (Claude, Gemini web, Gemini API, Groq, OpenRouter, Local), `thinking` (the levels it takes), `tools` (native, text, none), `cap { used, limit, window }`, `available`, `why_not`.
   - `routes.rs:139` (`SendMessage`): `{ text, model?, thinking? }`, saved on the session. `model/mod.rs:164` (`ChatRequest`): add `pin: Option<HopSpec>` and `thinking: Option<Thinking>` (off, low, high). A pinned model that fails returns its error; it never swaps silently. Auto walks the route.
   - Thinking: `providers/relay.rs:63` adds `"thinking"` to the body for `gemini-web:*` (Relay takes none, low, high); GLM maps off and on (`model/openai.rs:75`). Models that take none show no thinking control.
-  - Caps shown and enforced: Claude chat 20 a day and Relay's total of 60 (from Relay's `/usage`); Gemini web 20 an hour and 40 a day (from the job engine's `/v1/comma/gemini-status`); Groq 500, Nemotron 45, Flash-Lite 500 a day (`provider_calls`). A model at its cap is greyed out with the reason.
+  - Caps shown and enforced: **changed by the owner (2026-12-13):** only the generic, optional `[[providers.caps]]` from L1 (per step, per day and/or per hour, counted from `provider_calls`), plus each cloud key's own `limits` that already exist. No cap is hard-coded and none is read from Relay's `/usage` or Comma; a model with no cap shows none and is unlimited here, and a provider's refusal is shown as its error. A model at a configured cap is greyed out with the reason.
   - Private lock: new `Purpose::PrivateChat` (`model/mod.rs`), no exception in `may_leave`, route `["glm"]`. `agent.rs:129` picks the purpose from `sessions.private`. A private chat never falls back to cloud; with GLM down it says so and offers "Start GLM" or "Unlock this chat" (which asks before earlier messages leave).
   - UI: `ui/src/chat/Composer.tsx` gains a chip row under the box: model (`kit/arc/Popover` with grouped rows and a cap line each), thinking (`kit/arc/SegmentedControl`), lock (`kit/arc/Switch`).
 - **Tests:** `a_pinned_model_never_swaps`; `thinking_reaches_relay_for_gemini_web`; `a_private_chat_cannot_leave_the_machine` (start-up refuses a cloud step for `PrivateChat`; a private session with GLM down errors, with no cloud call); `a_capped_model_is_not_offered`.
