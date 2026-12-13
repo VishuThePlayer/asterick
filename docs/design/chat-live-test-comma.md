@@ -31,4 +31,4 @@ To run this test, one of these has to change. Either the owner allows an `asteri
 
 ## Cleanup
 
-Comma tab closed. `C:\coding\_scratch` (tally repo and helper scripts) deleted. No worktree was created and no Desktop test file exists.
+Comma tab closed. `C:\coding\_scratch\tally` and my helper folder deleted (the rest of `_scratch` was already there and was left alone). No worktree was created and no Desktop test file exists.
