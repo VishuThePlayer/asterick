@@ -126,6 +126,7 @@
 @starting-style { .t-tt.is-open { opacity: 0; scale: var(--tt-scale); } }
 @media (prefers-reduced-motion: reduce) {
   .t-tt { transition: none !important; }
+}
 
 /* Checkbox check: the box fills first, then the tick draws itself along its stroke; unticking takes it back fast, with
    no draw. --check-len is the tick's path length, rounded up, set by the component that owns the path. */
@@ -142,6 +143,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .t-check, .t-check svg path { transition: none !important; }
+}
 
 /* Streaming text (chat): each word resolves through opacity and a small blur. The published recipe wipes a finished
    paragraph and replays it with a transition and an .is-in class; a reply here really streams, so the same fade is
