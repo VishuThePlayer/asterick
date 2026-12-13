@@ -152,8 +152,6 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .reply-actions { margin: calc(-1 * var(--s-1)) 0 0 -6px; }
 .said-actions { position: absolute; right: 100%; bottom: 5px; padding-right: var(--s-1); }
 .reply-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
-.chat-wait { color: var(--text-2); font: var(--t-ui); animation: wait-fade var(--dur-fast) var(--ease); }
-@keyframes wait-fade { from { opacity: 0; } }
 
 /* serif markdown */
 .prose { font: var(--t-serif); overflow-wrap: anywhere; }

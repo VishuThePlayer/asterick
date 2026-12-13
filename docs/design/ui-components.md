@@ -117,6 +117,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** Copy a reply; the speed and the time a reply took, under the newest reply; staying at the end while a reply arrives and not being pulled back after scrolling up; the reply's error; markdown with tables.
 - **Changed place.** Copy and the speed line were two rows; they are one line under the reply, with the time it was said. New: Copy and the time for his own messages (beside the bubble, on hover or focus), "Ask again" under the newest reply and "Try again" after a failure (both send the same question again, as he did by hand), a copy button on every code block, the day names, the pill. Not taken from the libraries: thumbs, versions and read aloud (the server keeps none of them), reactions, avatars, typing dots.
 
+## 3. Waiting for the first word
+
+- **Job.** Between sending and the first word, and between two tool steps: say what the reply is waiting for, truthfully.
+- **Seen first.** One line where the reply will start: the thinking beam, the reason, and a count in quieter ink.
+- **Space.** 28 px, the height of a tool line, so a call that starts next takes its place without a jump. The beam is 14 px wide, the width of a tool's icon, and the words start on the same edge as a tool's name.
+- **Colour.** The reason in `--text-2` (7.2:1), the count in `--text-3` (4.8:1). The beam is the only green, and it means what green means here: something is working.
+- **States.** "Waiting for the model" (nothing known yet); "Reading the conversation" with the time so far; "Waiting for the reply drafts to finish" with how long he has waited; "The GPU is cooling" with "starts in 42 s". The words come from the server's queue, not from a timer that invents phases.
+- **Motion.** A new reason rolls in from below through a 3 px blur while the old one rolls out above (460 ms in, 320 ms out). The beam is the app's one looping mark; the library's spinner and the band that swept over its label were not taken, so there is still one kind. Reduced motion: no roll, the beam stands still.
+- **Library.** `kit/affect/ThinkingLoader.tsx`: affectUI's Thinking Loader, clean, in its plain form (MIT). transitions.dev's thinking-states and reasoning-stream were read and not taken: both add a shimmer over the text, a second looping mark, and the model sends no reasoning to stream.
+- **Kept.** All four reasons, the elapsed clock and the countdown, the live status for screen readers.
+
 ---
 
 # Projects, Skills, Settings, Job Manager
