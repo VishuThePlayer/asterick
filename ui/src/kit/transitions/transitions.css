@@ -1,0 +1,185 @@
+/*
+ * Recipes from transitions.dev (its own licence: free to use, copy and modify in personal and commercial work; the
+ * library itself is not redistributed). Each block is the published snippet; the only edits are that the curve
+ * and the durations read our tokens, and colours come from the palette. Every recipe keeps its reduced-motion guard.
+ */
+:root {
+  --text-swap-dur: var(--dur-exit);
+  --text-swap-translate-y: 4px;
+  --text-swap-blur: 2px;
+  --text-swap-ease: ease-in-out;
+
+  --shake-distance: 6px;
+  --shake-overshoot: 4px;
+  --shake-dur-a: 80ms;
+  --shake-dur-b: 60ms;
+  --shake-ease: var(--ease-out);
+  --revert-dur: 280ms;
+}
+
+/* Text states swap: the old word leaves upward with a blur, the new one arrives from below. Driven by TextSwap.tsx. */
+.t-text-swap { display: inline-block; transform: translateY(0); filter: blur(0); opacity: 1; transition: transform var(--text-swap-dur) var(--text-swap-ease), filter var(--text-swap-dur) var(--text-swap-ease), opacity var(--text-swap-dur) var(--text-swap-ease); }
+.t-text-swap.is-exit { transform: translateY(calc(var(--text-swap-translate-y) * -1)); filter: blur(var(--text-swap-blur)); opacity: 0; }
+.t-text-swap.is-enter-start { transform: translateY(var(--text-swap-translate-y)); filter: blur(var(--text-swap-blur)); opacity: 0; transition: none; }
+
+/* Error state shake: four legs (80, 60, 80, 60 ms), each on its own curve. The border tween is the field's own. */
+.t-input.is-shaking { animation: t-input-shake calc(var(--shake-dur-a) * 2 + var(--shake-dur-b) * 2) linear; }
+@keyframes t-input-shake {
+  0% { transform: translateX(0); animation-timing-function: var(--shake-ease); }
+  28.57% { transform: translateX(var(--shake-distance)); animation-timing-function: var(--shake-ease); }
+  57.14% { transform: translateX(calc(var(--shake-distance) * -1)); animation-timing-function: var(--shake-ease); }
+  78.57% { transform: translateX(var(--shake-overshoot)); animation-timing-function: var(--shake-ease); }
+  100% { transform: translateX(0); }
+}
+/* The message under a field: visibility waits for the fade on the way out and not on the way in. */
+.t-error-msg { opacity: 0; visibility: hidden; transition: opacity var(--revert-dur) ease-out, visibility 0s linear var(--revert-dur); }
+.is-error > .t-error-msg, .t-error-msg.is-shown { opacity: 1; visibility: visible; transition: opacity var(--revert-dur) ease-out, visibility 0s linear 0s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .t-text-swap { transition: none !important; }
+  .t-input { animation: none !important; transform: none !important; }
+  .t-error-msg { transition: none !important; }
+}
+
+/* ---- Shell (appended) ---- */
+
+/* Notification badge: the wrapper slides in on a diagonal and the dot pops by itself, so what it sits on never moves.
+   The published pop curve overshoots; ours does not (nothing in this app bounces), the rest is as published. */
+:root {
+  --badge-slide-dur: 260ms;
+  --badge-pop-dur: 500ms;
+  --badge-pop-close-dur: 180ms;
+  --badge-fade-dur: 400ms;
+  --badge-fade-close-dur: 180ms;
+  --badge-blur: 2px;
+  --badge-offset-x: -8.2px;
+  --badge-offset-y: 12.4px;
+  --badge-slide-ease: var(--ease-out);
+  --badge-pop-ease: var(--ease-out);
+  --badge-close-ease: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@keyframes t-badge-slide-in {
+  from { transform: translate(var(--badge-offset-x), var(--badge-offset-y)); }
+  to { transform: translate(0, 0); }
+}
+.t-badge { position: absolute; top: -6px; right: -8px; pointer-events: none; will-change: transform; }
+.t-badge[data-open="true"] { animation: t-badge-slide-in var(--badge-slide-dur) var(--badge-slide-ease); }
+.t-badge-dot { display: block; transform-origin: center; transform: scale(1); opacity: 1; filter: blur(0); transition: transform var(--badge-pop-dur) var(--badge-pop-ease), opacity var(--badge-fade-dur) var(--badge-pop-ease), filter var(--badge-pop-dur) var(--badge-pop-ease); will-change: transform, opacity, filter; }
+.t-badge[data-open="false"] .t-badge-dot { transform: scale(0); opacity: 0; filter: blur(var(--badge-blur)); transition: transform var(--badge-pop-close-dur) var(--badge-close-ease), opacity var(--badge-fade-close-dur) var(--badge-close-ease), filter var(--badge-pop-close-dur) var(--badge-close-ease); }
+/* The same pop for a count that sits in a line of text and has just appeared. */
+.t-badge-pop { animation: t-badge-pop var(--badge-pop-dur) var(--badge-pop-ease) backwards; }
+@keyframes t-badge-pop { from { transform: scale(0); opacity: 0; filter: blur(var(--badge-blur)); } }
+@media (prefers-reduced-motion: reduce) {
+  .t-badge, .t-badge-dot, .t-badge-pop { animation: none !important; transition: none !important; }
+}
+
+/* Skeleton loader reveal: two layers on the same coordinates. The skeleton fades out and blurs while the content
+   fades in and sharpens, on one duration, so the swap reads as one motion. Changed: the layers share a grid cell
+   instead of being absolute, so the taller one gives the height and nothing jumps; the pulse is Arc's finite one
+   (ui/Skeleton), so `is-pulsing` is not used. `t-reveal-in` is the content half alone, for what arrives where a
+   skeleton stood without being wrapped with it. */
+:root {
+  --reveal-dur: 400ms;
+  --reveal-blur: 2px;
+  --reveal-ease: ease-in-out;
+}
+.t-skel { position: relative; display: grid; }
+.t-skel-skeleton, .t-skel-content { grid-area: 1 / 1; min-width: 0; }
+.t-skel-skeleton { z-index: 1; opacity: 1; filter: blur(0); transition: opacity var(--reveal-dur) var(--reveal-ease), filter var(--reveal-dur) var(--reveal-ease); }
+.t-skel-content { z-index: 2; opacity: 0; filter: blur(var(--reveal-blur)); transition: opacity var(--reveal-dur) var(--reveal-ease), filter var(--reveal-dur) var(--reveal-ease); }
+.t-skel.is-revealed .t-skel-skeleton { opacity: 0; filter: blur(var(--reveal-blur)); pointer-events: none; }
+.t-skel.is-revealed .t-skel-content { opacity: 1; filter: none; }
+.t-reveal-in { animation: t-reveal-in var(--reveal-dur) var(--reveal-ease) backwards; }
+@keyframes t-reveal-in { from { opacity: 0; filter: blur(var(--reveal-blur)); } }
+@media (prefers-reduced-motion: reduce) {
+  .t-skel-skeleton, .t-skel-content { transition: none !important; }
+  .t-reveal-in { animation: none !important; }
+}
+
+/* Tabs sliding: script writes the active tab's offsetLeft and offsetWidth onto the indicator and CSS owns the tween;
+   the first placement and a resize are written without a transition. Changed: the indicator is a 1 px underline on
+   the tab row's own rule instead of a filled pill, because these are route tabs on a page and not a control. */
+:root {
+  --tabs-dur: 250ms;
+  --tabs-ease: var(--ease-out);
+}
+.t-tabs { position: relative; }
+.t-tab { position: relative; z-index: 1; transition: color var(--tabs-dur) var(--tabs-ease); }
+.t-tabs-pill { position: absolute; bottom: 0; left: 0; z-index: 0; width: 0; height: 1px; background: var(--text); transform: translateX(0); transition: transform var(--tabs-dur) var(--tabs-ease), width var(--tabs-dur) var(--tabs-ease); will-change: transform, width; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .t-tabs-pill, .t-tab { transition: none !important; }
+}
+
+/* Tooltip open/close: in over 150 ms from 0.98 after an 80 ms wait, out in 50 ms with no wait. Changed: the bubble
+   is placed by script in the top layer (it must escape clipped panels), so the open state is a class and the wait
+   is a timer in ui/Tooltip; the origin follows the side it opens on. */
+:root {
+  --tt-in-dur: 150ms;
+  --tt-out-dur: 50ms;
+  --tt-scale: 0.98;
+  --tt-delay: 80ms;
+  --tt-in-ease: ease-out;
+  --tt-out-ease: ease-out;
+}
+.t-tt { opacity: 0; scale: var(--tt-scale); pointer-events: none; transition: opacity var(--tt-out-dur) var(--tt-out-ease), scale var(--tt-out-dur) var(--tt-out-ease); }
+.t-tt.is-open { opacity: 1; scale: 1; transition-duration: var(--tt-in-dur); transition-timing-function: var(--tt-in-ease); }
+@starting-style { .t-tt.is-open { opacity: 0; scale: var(--tt-scale); } }
+@media (prefers-reduced-motion: reduce) {
+  .t-tt { transition: none !important; }
+}
+
+/* Checkbox check: the box fills first, then the tick draws itself along its stroke; unticking takes it back fast, with
+   no draw. --check-len is the tick's path length, rounded up, set by the component that owns the path. */
+:root {
+  --check-box: var(--dur-exit);
+  --check-draw: 350ms;
+  --check-delay: 0ms;
+  --check-uncheck: var(--dur-exit);
+  --check-ease: var(--ease-out);
+}
+.t-check { transition: background var(--check-box) var(--check-ease), box-shadow var(--check-box) var(--check-ease); }
+.t-check svg path { stroke-dasharray: var(--check-len, 15); stroke-dashoffset: var(--check-len, 15); transition: stroke-dashoffset var(--check-uncheck) var(--check-ease); }
+.t-check[aria-checked="true"] svg path { stroke-dashoffset: 0; transition: stroke-dashoffset var(--check-draw) var(--check-ease) var(--check-delay); }
+
+@media (prefers-reduced-motion: reduce) {
+  .t-check, .t-check svg path { transition: none !important; }
+}
+
+/* Streaming text (chat): each word resolves through opacity and a small blur. The published recipe wipes a finished
+   paragraph and replays it with a transition and an .is-in class; a reply here really streams, so the same fade is
+   a keyframe that starts when the word is mounted. StreamingText.tsx gives each word a delay: later words of one
+   delivery follow at --stream-gap, and a word remounted mid-fade (the markdown around it changed) carries on from
+   where it was. */
+:root {
+  --stream-gap: 60ms;
+  --stream-fade: 350ms;
+  --stream-blur: 1px;
+  --stream-ease: var(--ease-out);
+}
+.t-stream-w { animation: t-stream-in var(--stream-fade) var(--stream-ease) backwards; }
+@keyframes t-stream-in {
+  from { opacity: 0; filter: blur(var(--stream-blur)); }
+  to { opacity: 1; filter: blur(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-stream-w { animation: none !important; filter: none !important; opacity: 1 !important; }
+}
+
+/* Modal open/close (transitions.dev "Modal"). Kept: scale from 0.96 and opacity 0 up to 1 in 250 ms, down to the
+   same in 150 ms on `.is-closing`, the shared curve, the reduced-motion guard. Changed: the durations are our tokens;
+   the scrim (`::backdrop` of the native dialog) fades with it; a sheet slides its own width instead of scaling. */
+:root { --modal-open-dur: var(--dur-enter); --modal-close-dur: var(--dur-exit); --modal-scale: 0.96; --modal-scale-close: 0.96; --modal-ease: var(--ease-out); }
+.t-modal { transform-origin: center; transform: scale(var(--modal-scale)); opacity: 0; pointer-events: none; transition: transform var(--modal-open-dur) var(--modal-ease), opacity var(--modal-open-dur) var(--modal-ease); will-change: transform, opacity; }
+.t-modal.is-open { transform: scale(1); opacity: 1; pointer-events: auto; }
+.t-modal.is-closing { transform: scale(var(--modal-scale-close)); opacity: 0; pointer-events: none; transition: transform var(--modal-close-dur) var(--modal-ease), opacity var(--modal-close-dur) var(--modal-ease); }
+.t-modal::backdrop { opacity: 0; transition: opacity var(--modal-open-dur) var(--modal-ease); }
+.t-modal.is-open::backdrop { opacity: 1; }
+.t-modal.is-closing::backdrop { opacity: 0; transition-duration: var(--modal-close-dur); }
+.sheet-right.t-modal { transform: translateX(100%); opacity: 1; }
+.sheet-bottom.t-modal { transform: translateY(100%); opacity: 1; }
+.sheet.t-modal.is-open { transform: none; }
+.sheet-right.t-modal.is-closing { transform: translateX(100%); opacity: 1; }
+.sheet-bottom.t-modal.is-closing { transform: translateY(100%); opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .t-modal, .t-modal::backdrop { transition: none !important; }
+}

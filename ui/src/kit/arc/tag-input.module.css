@@ -1,0 +1,31 @@
+/* Arc's Tag Input (MIT). The field fills its column, so a new tag never widens it. */
+.field { display: grid; width: 100%; min-width: 0; }
+/* The shell animates its height to .content, which carries the wrapping rows. The ring contracts onto the border on focus. */
+.control { box-sizing: content-box; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); box-shadow: 0 0 0 6px transparent; transition: border-color var(--dur-exit) var(--ease-out), box-shadow var(--dur-enter) var(--ease-out); }
+@media (hover: hover) and (pointer: fine) { .control:hover:not(:focus-within) { border-color: var(--text-3); } }
+.control:focus-within { border-color: var(--text-2); box-shadow: 0 0 0 3px var(--focus); }
+.control[data-invalid], .control[data-invalid]:hover { border-color: var(--danger); }
+.control[data-invalid]:focus-within { box-shadow: 0 0 0 3px var(--danger-soft); }
+.control[data-disabled] { opacity: 0.5; }
+/* Equal 5px padding makes one row fill the minimum height exactly, so existing tags hold their line when a second row opens. */
+.content { position: relative; display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 4px; min-height: 34px; box-sizing: border-box; padding: 5px; cursor: text; }
+.tag { position: relative; display: inline-flex; align-items: center; gap: 2px; min-height: 24px; box-sizing: border-box; border-radius: var(--r-xs); padding: 0 2px 0 8px; background: var(--hover); color: var(--text); font: var(--t-caption); white-space: nowrap; cursor: default; }
+.tag[data-locked] { padding-right: 8px; color: var(--text-2); }
+.tag button { display: grid; width: 20px; height: 20px; place-items: center; border: 0; border-radius: var(--r-xs); padding: 0; background: transparent; color: var(--text-3); cursor: pointer; transition: background-color var(--dur-exit) var(--ease-out), color var(--dur-exit) var(--ease-out), transform var(--dur-enter) var(--ease-out); }
+@media (hover: hover) and (pointer: fine) { .tag button:hover { background: var(--hover); color: var(--text); } }
+.tag button:focus-visible { color: var(--text); outline: 2px solid var(--focus); outline-offset: 0; }
+/* Quick press, spring release. */
+.tag button:active { transform: scale(0.96); transition: background-color var(--dur-exit) var(--ease-out), color var(--dur-exit) var(--ease-out), transform 120ms var(--ease-out); }
+.content input { flex: 1 1 100px; min-width: 80px; min-height: 24px; box-sizing: border-box; border: 0; padding: 0 5px; background: transparent; color: var(--text); font: var(--t-ui); }
+.content input:focus, .content input:focus-visible { outline: none; }
+.content input::placeholder { color: var(--text-3); opacity: 1; }
+/* With no tag yet, the visible placeholder is drawn here so it can rise in when the last tag leaves; the native one is then hidden. */
+.placeholder { position: absolute; inset: 0; display: flex; align-items: center; overflow: hidden; padding: 0 10px; color: var(--text-3); font: var(--t-ui); white-space: nowrap; pointer-events: none; }
+.placeholder ~ input::placeholder { color: transparent; }
+/* The pick ring rides above the tags and sizes itself to the picked tag, so it can glide between tags without scaling its border. */
+.ring { position: absolute; top: 0; left: 0; z-index: 1; box-sizing: border-box; border: 1px solid var(--text-2); border-radius: var(--r-xs); background: var(--hover); opacity: 0; pointer-events: none; }
+/* A resting tag is not a stacking context (its filter ends at none), so its label and button sit above the ring while its fill stays below. */
+.tagLabel, .tag button { position: relative; z-index: 2; }
+.tag[data-picked] button { color: var(--text); }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .control, .tag button { transition: none; } .tag button:active { transform: none; } }

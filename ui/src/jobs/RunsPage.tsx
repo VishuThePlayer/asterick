@@ -1,11 +1,12 @@
-import { Play } from "lucide-react";
 import { useState } from "react";
 
 import { ScrollPage } from "../components/ScrollPage";
+import { Alert } from "../kit/arc/Alert";
+import { Button } from "../ui/Button";
 import { ContextPanel } from "../ui/ContextPanel";
 import { DayLabel } from "../ui/FeedRow";
 import { EmptyState } from "../ui/EmptyState";
-import { SkeletonList } from "../ui/Skeleton";
+import { Skeleton } from "../ui/Skeleton";
 import { byDay } from "./format";
 import { isFinished, isLive, useRuns } from "./hooks";
 import { RunRow } from "./RunRow";
@@ -26,10 +27,34 @@ export function RunsPage() {
 
   return (
     <ScrollPage>
-      {runs.error && <p className="error">{runs.error.message}</p>}
-      {runs.isLoading && <SkeletonList />}
-      {runs.data && all.length === 0 && <EmptyState icon={Play} title="No runs yet.">Applications you start from the queue or the jobs list run here.</EmptyState>}
-      {live.length > 0 && <section className="run-section" aria-label="Live">{rows(live)}</section>}
+      {runs.error && (
+        <Alert
+          tone="danger"
+          title={runs.error.message}
+          action={
+            <Button size="sm" variant="ghost" onClick={() => void runs.refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      )}
+      {runs.isLoading && (
+        <div className="run-section" aria-busy="true" aria-label="Loading">
+          {[0, 1, 2, 3].map((line) => (
+            <div key={line} className="stage-wait">
+              <Skeleton width="50%" height={14} />
+              <Skeleton width="25%" height={12} />
+            </div>
+          ))}
+        </div>
+      )}
+      {runs.data && all.length === 0 && <EmptyState title="No runs yet.">Applications you start from the queue or the jobs list run here.</EmptyState>}
+      {live.length > 0 && (
+        <section className="run-section" aria-label="Live">
+          <DayLabel>Now</DayLabel>
+          {rows(live)}
+        </section>
+      )}
       {queued.length > 0 && (
         <section className="run-section" aria-label="Queued">
           <DayLabel>Queued</DayLabel>

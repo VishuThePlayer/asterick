@@ -2,16 +2,15 @@ import { Check, CornerDownRight, Minus, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import type { Step, StepKind, StepState } from "../api";
+import { Timeline, type TimelineEvent } from "../kit/arc/Timeline";
 import { servedBy } from "./models";
 
 const LABEL: Record<StepKind, string> = {
   read: "Read", vision: "Vision", writer: "Writer", checks: "Checks", review: "Reviewer",
   reader: "Checked", action: "Action", pause: "Paused", outcome: "Outcome",
 };
-/** A shape per state, so colour is never the only signal. Waiting is the empty ring. */
-const MARK: Record<StepState, ReactNode> = { ok: <Check />, failed: <X />, skipped: <Minus />, waiting: null };
-
-const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+/** A shape per state on the line, so colour is never the only signal. Waiting is the empty ring. */
+const MARK: Record<StepState, ReactNode> = { ok: <Check />, failed: <X />, skipped: <Minus />, waiting: <i className="step-ring" /> };
 
 type Round = { key: string; n: number; steps: Step[] };
 
@@ -45,13 +44,18 @@ type Props = { steps: Step[]; /** What the round that passed led to: "sent", "sc
 /** The work done for one post, oldest first: each step, who served it, and each write round. */
 export function StepTimeline({ steps, verdict = "passed" }: Props) {
   if (steps.length === 0) return <p className="quiet">No work was recorded for this post.</p>;
-  return (
-    <ol className="steps" aria-label="Work done for this post">
-      {blocks(steps).map((block) =>
-        Array.isArray(block) ? <Rounds key={block[0]?.key} rounds={block} verdict={verdict} /> : <StepRow key={block.id} step={block} />,
-      )}
-    </ol>
-  );
+  const events = blocks(steps).flatMap((block) => {
+    if (!Array.isArray(block)) return [stepEvent(block)];
+    // One round that passed needs no chips: its steps are the story.
+    const only = block.length === 1 ? block[0] : undefined;
+    return only && !failedIn(only) ? only.steps.map(stepEvent) : [roundsEvent(block, verdict)];
+  });
+  return <StepList label="Work done for this post" events={events} />;
+}
+
+/** Steps on Arc's timeline, in the order they ran: the clock at the row's end, and a step with details opens in place. */
+function StepList({ label, events, open = [] }: { label: string; events: TimelineEvent[]; open?: string[] }) {
+  return <Timeline className="steps" role="group" label={label} now={0} order="given" days={false} time="clock" defaultExpanded={open} events={events} />;
 }
 
 /** What a failed check says in plain words; the check's own key is for the log, not the screen. */
@@ -74,19 +78,28 @@ const WHY: Record<string, string> = {
 /** "no model free to check it" when the checker gave no key; the key in plain words when it did. */
 const whyFailed = (step: Step) => (step.fail ? (WHY[step.fail] ?? step.fail.replaceAll("_", " ")) : step.kind === "reader" ? "no model free to check it" : LABEL[step.kind].toLowerCase());
 
+/** The rounds between two plain steps, as one row of the timeline. */
+function roundsEvent(rounds: Round[], verdict: string): TimelineEvent {
+  const last = rounds[rounds.length - 1];
+  const failed = last ? failedIn(last) : undefined;
+  return {
+    id: `rounds:${rounds[0]?.key ?? ""}`,
+    at: null,
+    tone: failed ? "danger" : "neutral",
+    marker: failed ? <X /> : <Check />,
+    content: <Rounds rounds={rounds} verdict={verdict} />,
+  };
+}
+
 /** "Try 1: opener repeats · Try 2: adds nothing new · Try 3: sent": failed tries closed, the one that passed open. */
 function Rounds({ rounds, verdict }: { rounds: Round[]; verdict: string }) {
   const last = rounds[rounds.length - 1];
   const [open, setOpen] = useState<string | null>(last && !failedIn(last) ? last.key : null);
-  // One round that passed needs no chips: its steps are the story.
-  if (rounds.length === 1 && last && !failedIn(last)) return <>{last.steps.map((step) => <StepRow key={step.id} step={step} />)}</>;
   const shown = rounds.find((round) => round.key === open);
 
   return (
-    <li className="step" data-state={last && failedIn(last) ? "failed" : "ok"}>
-      <span className="step-mark" aria-hidden="true">{last && failedIn(last) ? <X /> : <Check />}</span>
+    <div className="step-line">
       <span className="step-kind">Rounds</span>
-      <span className="step-time mono" />
       <div className="step-body">
         <div className="round-chips">
           {rounds.map((round) => {
@@ -100,49 +113,58 @@ function Rounds({ rounds, verdict }: { rounds: Round[]; verdict: string }) {
           })}
         </div>
         {shown && (
-          <ol className="steps round-steps" aria-label={`Try ${shown.n}`}>
-            {shown.steps.map((step) => <StepRow key={step.id} step={step} openLines />)}
-          </ol>
+          <div className="round-steps">
+            <StepList key={shown.key} label={`Try ${shown.n}`} events={shown.steps.map(stepEvent)} open={shown.steps.filter((step) => step.lines.length > 0).map((step) => String(step.id))} />
+          </div>
         )}
       </div>
-    </li>
+    </div>
   );
 }
 
-function StepRow({ step, openLines = false }: { step: Step; openLines?: boolean }) {
+function stepEvent(step: Step): TimelineEvent {
   const served = step.calls.filter((call) => call.outcome === "ok");
   const models = [...new Set(served.map(servedBy))];
   const seconds = served.reduce((sum, call) => sum + call.ms, 0) / 1000;
-  return (
-    <li className="step" data-state={step.state}>
-      <span className="step-mark" aria-hidden="true">{MARK[step.state]}</span>
-      <span className="step-kind">{LABEL[step.kind]}</span>
-      <span className="step-time mono">{step.at ? clock(step.at) : ""}</span>
-      <div className="step-body">
-        <span className="step-summary">
-          {step.summary}
-          {step.fail && <code>{step.fail}</code>}
-        </span>
-        {step.fallbacks.map((text) => (
-          <span key={text} className="step-fallback">
-            <CornerDownRight aria-hidden="true" />
-            {text}
+  return {
+    id: String(step.id),
+    at: step.at,
+    tone: step.state === "failed" ? "danger" : "neutral",
+    marker: MARK[step.state],
+    content: (
+      <div className="step-line" data-state={step.state}>
+        <span className="step-kind">{LABEL[step.kind]}</span>
+        <div className="step-body">
+          <span className="step-summary">
+            {step.summary}
+            {step.fail && <code>{step.fail}</code>}
           </span>
-        ))}
-        {models.length > 0 && <span className="step-model mono">{models.join(", ")} · {seconds.toFixed(1)} s</span>}
-        {step.lines.length > 0 && (
-          <details className="step-lines" open={openLines}>
-            <summary className="mono">{step.lines.length === 1 ? "1 detail" : `${step.lines.length} details`}</summary>
-            <ul>
+          {step.fallbacks.map((text) => (
+            <span key={text} className="step-fallback">
+              <CornerDownRight aria-hidden="true" />
+              {text}
+            </span>
+          ))}
+          {models.length > 0 && (
+            <span className="step-model">
+              {models.join(", ")} · {seconds.toFixed(1)} s
+            </span>
+          )}
+        </div>
+        {step.lines.length > 0 && <span className="step-count">{step.lines.length === 1 ? "1 detail" : `${step.lines.length} details`}</span>}
+      </div>
+    ),
+    detail:
+      step.lines.length > 0
+        ? () => (
+            <ul className="step-lines">
               {step.lines.map((line, index) => (
                 <li key={index} data-ok={line.ok === null ? undefined : String(line.ok)}>
-                  <span className="mono">{line.label}</span> {line.text}
+                  <span className="step-lines-label">{line.label}</span> {line.text}
                 </li>
               ))}
             </ul>
-          </details>
-        )}
-      </div>
-    </li>
-  );
+          )
+        : undefined,
+  };
 }

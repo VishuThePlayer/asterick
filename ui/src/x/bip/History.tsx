@@ -2,8 +2,9 @@ import { useState } from "react";
 
 import type { BipDraft, BipPosting, BipStory, DraftAuto } from "../../api";
 import { ago, count } from "../../format";
-import { Chip } from "../../ui/Chip";
+import { Timeline, type TimelineEvent, type TimelineTally } from "../../kit/arc/Timeline";
 import { SegmentedControl } from "../../ui/SegmentedControl";
+import { StatusDot, type Status } from "../../ui/Status";
 import { useNow } from "../hooks";
 import { StoryCard, Thumb } from "./StoryCard";
 import { isPosted, KIND, liveDraft, standing } from "./when";
@@ -20,7 +21,6 @@ function PostedRow({ story, draft }: { story: BipStory; draft: BipDraft }) {
   const file = draft.media_kind === "file" && draft.media_query ? draft.media_query : null;
   return (
     <li className="bip-posted">
-      {file && <Thumb path={file} why={story.media.find((one) => one.path === file)?.why ?? "The picture it carried"} />}
       <div className="bip-posted-main">
         <p className="bip-posted-text">{draft.text}</p>
         <span className="mono">
@@ -39,31 +39,56 @@ function PostedRow({ story, draft }: { story: BipStory; draft: BipDraft }) {
         <strong>{count(draft.views)}</strong>
         <span className="mono">views</span>
       </span>
+      {file && <Thumb path={file} why={story.media.find((one) => one.path === file)?.why ?? "The picture it carried"} />}
     </li>
   );
 }
 
-/** A past story in one line; opening it shows the whole card. */
-function StoryRow({ story, auto, posting }: { story: BipStory; auto: Record<string, DraftAuto>; posting: BipPosting }) {
-  const now = useNow(60_000);
-  const [open, setOpen] = useState(false);
+type Mark = "posted" | "waits" | "nothing";
+const MARK: Record<Mark, { status: Status; title: string }> = {
+  posted: { status: "done", title: "Posted" },
+  waits: { status: "stopped", title: "Waits: it can still go out" },
+  nothing: { status: "queued", title: "Nothing was posted" },
+};
+
+/** A past story as a row of the day it was made: the mark, the title, its standing when that is not "posted", the views. Opening it shows the whole card. */
+function storyEvent(story: BipStory, auto: Record<string, DraftAuto>, posting: BipPosting, now: number): TimelineEvent & { mark: Mark } {
   const draft = liveDraft(story);
   const stand = standing(story, draft, draft ? auto[String(draft.id)] : undefined, posting, now);
-  return (
-    <li className="bip-past">
-      <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-        <summary className="bip-past-head">
-          <span className="bip-past-title truncate">{story.skipped ? `${KIND[story.kind] ?? story.kind}: nothing to post` : story.title}</span>
-          <Chip tone={stand.tone}>{stand.label}</Chip>
-          <span className="mono">
-            {[story.project, story.versions.length > 0 ? `${story.versions.length} versions` : null, ago(story.created_at, now)].filter(Boolean).join(" · ")}
-          </span>
-        </summary>
-        {open && <StoryCard story={story} auto={draft ? auto[String(draft.id)] : undefined} posting={posting} />}
-      </details>
-    </li>
-  );
+  const posted = story.drafts.find(isPosted);
+  const mark: Mark = posted ? "posted" : stand.open || stand.label === "Scheduled" ? "waits" : "nothing";
+  const title = story.skipped ? `${KIND[story.kind] ?? story.kind}: nothing to post` : story.title;
+  return {
+    id: story.key,
+    at: story.created_at,
+    mark,
+    tone: stand.attention ? "attention" : "neutral",
+    marker: (
+      <span className="log-mark" title={MARK[mark].title}>
+        <StatusDot status={MARK[mark].status} />
+      </span>
+    ),
+    content: (
+      <span className="hist-line">
+        <span className="hist-title truncate">
+          {mark === "posted" ? <span className="sr-only">Posted: </span> : (
+            <span className="log-state" data-tone={stand.attention ? "attention" : undefined} title={stand.line}>
+              {stand.label}
+            </span>
+          )}
+          {title}
+        </span>
+        {story.project && <span className="hist-project truncate">{story.project}</span>}
+        <span className="hist-views" title="Views, as last read from X">
+          {posted && posted.views !== null ? `${count(posted.views)} views` : ""}
+        </span>
+      </span>
+    ),
+    detail: () => <StoryCard story={story} auto={draft ? auto[String(draft.id)] : undefined} posting={posting} />,
+  };
 }
+
+const TALLY: [Mark, string][] = [["posted", "posted"], ["waits", "waiting"], ["nothing", "nothing posted"]];
 
 /** What went out, with its views, and the stories of earlier days. */
 export function History({ stories, auto, posting }: { stories: BipStory[]; auto: Record<string, DraftAuto>; posting: BipPosting }) {
@@ -72,6 +97,16 @@ export function History({ stories, auto, posting }: { stories: BipStory[]; auto:
     .flatMap((story) => story.drafts.filter(isPosted).map((draft) => ({ story, draft })))
     .sort((a, b) => (b.draft.posted_at ?? "").localeCompare(a.draft.posted_at ?? ""));
   const views = posted.reduce((sum, { draft }) => sum + (draft.views ?? 0), 0);
+  const now = useNow(60_000);
+  const events = stories.map((story) => storyEvent(story, auto, posting, now));
+  const marks = new Map(events.map((event) => [event.id, event]));
+  /** What a day came to, from every story of that day. */
+  const tally = (ids: string[]): TimelineTally[] => {
+    const first = ids[0] ? marks.get(ids[0]) : undefined;
+    const day = first?.at ? new Date(first.at).toDateString() : "";
+    const ofDay = events.filter((event) => event.at && new Date(event.at).toDateString() === day);
+    return TALLY.map(([mark, label]) => ({ key: mark, value: ofDay.filter((event) => event.mark === mark).length, label }));
+  };
   return (
     <section className="x-sub" aria-labelledby="bip-history">
       <div className="section-head">
@@ -107,11 +142,7 @@ export function History({ stories, auto, posting }: { stories: BipStory[]; auto:
         (stories.length === 0 ? (
           <p className="quiet">No earlier stories in the last 30 days.</p>
         ) : (
-          <ul className="bip-past-list">
-            {stories.map((story) => (
-              <StoryRow key={story.key} story={story} auto={auto} posting={posting} />
-            ))}
-          </ul>
+          <Timeline className="log hist" label="Earlier stories" now={now} tally={tally} events={events} />
         ))}
     </section>
   );

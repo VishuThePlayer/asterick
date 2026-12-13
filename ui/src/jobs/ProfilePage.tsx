@@ -3,13 +3,13 @@ import { FileText } from "lucide-react";
 
 import { relativeTime } from "../format";
 import { ScrollPage } from "../components/ScrollPage";
-import { buttonClass } from "../ui/Button";
+import { FileDropzone } from "../kit/arc/FileDropzone";
 import { SkeletonList } from "../ui/Skeleton";
 import { useToast } from "../ui/Toast";
 import { jobsApi, type ProfileResponse } from "./api";
 import { ProfileEditor } from "./ProfileEditor";
 
-const SECTIONS = ["Resume", "Details", "Saved answers", "Experience", "Memory"];
+const SECTIONS = ["Resume", "Details", "Saved answers", "What the agent knows", "Memory"];
 const RESUME_TYPES = ".pdf,.docx,.txt";
 const anchor = (name: string) => `profile-${name.toLowerCase().replace(/\s+/g, "-")}`;
 
@@ -20,6 +20,7 @@ export function ProfilePage() {
 
   return (
     <ScrollPage>
+      <div className="profile-page">
       {profile.error && <p className="error">{profile.error.message}</p>}
       {profile.isLoading && <SkeletonList />}
       {profile.data && (
@@ -30,6 +31,7 @@ export function ProfilePage() {
           <ProfileSections data={profile.data} memory={memory.data} />
         </>
       )}
+      </div>
     </ScrollPage>
   );
 }
@@ -51,43 +53,35 @@ function ProfileSections({ data, memory }: { data: ProfileResponse; memory: stri
     <>
       <section id={anchor("Resume")} className="profile-section">
         <h2 className="section-title">Resume</h2>
-        {resume ? (
-          <div className="file-card">
+        {/* One row that is also the drop target; the agent attaches this exact file to applications. */}
+        <FileDropzone accept={RESUME_TYPES} onFile={(file) => upload.mutate(file)} action={resume ? "Replace" : "Upload resume"} busy={upload.isPending} busyLabel="Reading the resume">
+          <span className="file-drop-main">
             <FileText aria-hidden="true" />
-            <div>
-              <p>{resume.fileName}</p>
-              <p className="mono">Uploaded {relativeTime(resume.uploadedAt)}</p>
-            </div>
-            <a className={buttonClass({ size: "sm" })} href={jobsApi.resumeFileUrl} target="_blank" rel="noreferrer noopener">View</a>
-          </div>
-        ) : (
-          <p className="quiet">No resume uploaded yet. The agent attaches this exact file to applications.</p>
-        )}
-        <label className={buttonClass({ size: "sm" })} aria-disabled={upload.isPending}>
-          {upload.isPending ? "Reading the resume…" : resume ? "Replace resume" : "Upload resume"}
-          <input
-            className="sr-only"
-            type="file"
-            accept={RESUME_TYPES}
-            disabled={upload.isPending}
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) upload.mutate(file);
-              event.target.value = "";
-            }}
-          />
-        </label>
+            {resume ? (
+              <>
+                <a className="link file-drop-name" href={jobsApi.resumeFileUrl} target="_blank" rel="noreferrer noopener" title="Open the file">
+                  {resume.fileName}
+                </a>
+                <span className="file-drop-when">read {relativeTime(resume.uploadedAt)}</span>
+              </>
+            ) : (
+              <span className="quiet">No resume yet. Drop a PDF, DOCX or TXT here; the agent attaches this exact file.</span>
+            )}
+          </span>
+        </FileDropzone>
       </section>
 
       <ProfileEditor key={`${resume?.uploadedAt ?? ""}`} profile={profile} />
 
-      <section id={anchor("Experience")} className="profile-section">
-        <h2 className="section-title">Experience</h2>
-        {profile.experience.length === 0 && <p className="quiet">Nothing extracted from the resume yet.</p>}
+      <section id={anchor("What the agent knows")} className="profile-section">
+        <h2 className="section-title">What the agent knows</h2>
+        {profile.experience.length === 0 && <p className="quiet">Nothing read from the resume yet.</p>}
         {profile.experience.map((role) => (
           <div key={`${role.company}-${role.title}`} className="experience">
-            <p>{role.title} · {role.company} <span className="mono">{role.start} – {role.end}</span></p>
-            <ul className="reasons">{role.bullets.map((bullet) => <li key={bullet}>{bullet}</li>)}</ul>
+            <p>
+              <strong>{role.title}</strong> at {role.company}, {role.start} to {role.end}.
+            </p>
+            {role.bullets.length > 0 && <p>{role.bullets.join(" ")}</p>}
           </div>
         ))}
       </section>

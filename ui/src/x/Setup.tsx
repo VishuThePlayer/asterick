@@ -1,10 +1,12 @@
 import { RefreshCw } from "lucide-react";
 import { motion } from "motion/react";
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 
 import { ScrollPage } from "../components/ScrollPage";
-import { Button } from "../ui/Button";
+import { ActionButton } from "../kit/arc/ActionButton";
+import { Selection } from "../kit/arc/Selection";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import { pageIn } from "../ui/motion";
 import { SkeletonList } from "../ui/Skeleton";
 import { Projects } from "./bip/Projects";
@@ -12,6 +14,7 @@ import { AccountsSection } from "./setup/AccountsSection";
 import { AutomationSection } from "./setup/AutomationSection";
 import { VoiceRulesSection } from "./setup/VoiceRulesSection";
 import { useBuildInPublic, useSyncGithub } from "./today/BuildInPublicSection";
+import "./setup/setup.css";
 
 type SectionId = "automation" | "accounts" | "voice" | "projects";
 const SECTIONS: { id: SectionId; title: string; about: string }[] = [
@@ -28,6 +31,7 @@ export function Setup({ section: fixed }: { /** Shows this section whatever the 
   const { hash } = useLocation();
   const navigate = useNavigate();
   const rail = useRef<HTMLDivElement>(null);
+  const fill = useId();
   const name = hash.replace(/^#/, "");
   const open: SectionId = fixed ?? SECTIONS.find((section) => section.id === name)?.id ?? ALIAS[name] ?? "automation";
   const section = SECTIONS.find((one) => one.id === open)!;
@@ -49,9 +53,15 @@ export function Setup({ section: fixed }: { /** Shows this section whatever the 
         <div ref={rail} className="setup-rail" role="tablist" aria-label="Setup sections" aria-orientation="vertical" onKeyDown={onKeyDown}>
           {SECTIONS.map((one) => (
             <button key={one.id} type="button" role="tab" id={`setup-tab-${one.id}`} aria-selected={one.id === open} aria-controls="setup-panel" tabIndex={one.id === open ? 0 : -1} onClick={() => go(one.id)}>
-              {one.title}
+              {/* One fill for the rail: it glides to the section that was chosen, as in Settings. */}
+              {one.id === open && <Selection layoutId={fill} />}
+              <span>{one.title}</span>
             </button>
           ))}
+        </div>
+        {/* Under 900 px the rail is a segmented control across the top (the CSS shows one or the other). */}
+        <div className="setup-switch">
+          <SegmentedControl label="Setup sections" value={open} onChange={go} options={SECTIONS.map((one) => ({ value: one.id, label: one.id === "accounts" ? "Accounts" : one.id === "voice" ? "Voice" : one.title }))} />
         </div>
         <motion.div key={open} id="setup-panel" className="setup-panel x-page" role="tabpanel" aria-labelledby={`setup-tab-${open}`} variants={pageIn} initial="hidden" animate="shown">
           <SectionHead title={section.title} about={section.about} action={open === "projects" ? <SyncGithub /> : undefined} />
@@ -84,16 +94,12 @@ function SectionHead({ title, about, action }: { title: string; about: string; a
 
 function SyncGithub() {
   const sync = useSyncGithub();
-  return (
-    <Button size="sm" icon={RefreshCw} loading={sync.isPending} onClick={() => sync.mutate()}>
-      Sync GitHub now
-    </Button>
-  );
+  return <ActionButton size="sm" variant="secondary" icon={RefreshCw} label="Sync GitHub now" pendingLabel="Syncing" successLabel="Synced" onAction={() => sync.mutateAsync()} onActionError={() => undefined} />;
 }
 
 function ProjectsSection() {
   const { query } = useBuildInPublic();
   if (query.isLoading) return <SkeletonList rows={4} height={36} />;
   if (!query.data) return <p className="error">Projects could not load: {query.error?.message}</p>;
-  return <Projects projects={query.data.projects} />;
+  return <Projects projects={query.data.projects} action={<SyncGithub />} />;
 }

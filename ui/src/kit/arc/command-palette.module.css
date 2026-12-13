@@ -1,0 +1,63 @@
+/* Arc's Command Palette (MIT), in our tokens. It floats, so it has the dialog shadow and no outline. */
+.palette { width: 100%; overflow: hidden; border-radius: var(--r-lg); background: var(--bg); box-shadow: var(--shadow-dialog); transform-origin: top center; color: var(--text); font: var(--t-ui); }
+
+.searchRow { position: relative; display: flex; min-height: 52px; align-items: center; gap: 10px; padding: var(--s-2) var(--s-3) var(--s-2) var(--s-4); border-bottom: 1px solid var(--line); }
+.searchIcon, .itemIcon { display: grid; flex: none; place-items: center; color: var(--text-3); }
+.searchIcon { width: 20px; height: 20px; }
+.searchRow input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--text); font: var(--t-body); }
+.searchRow input::placeholder { color: var(--text-3); }
+.searchRow input:focus-visible { outline: none; }
+
+.clearButton { display: grid; width: 24px; height: 24px; flex: none; place-items: center; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-3); cursor: pointer; transition: color var(--dur-exit) var(--ease-out), background-color var(--dur-exit) var(--ease-out); }
+@media (hover: hover) and (pointer: fine) { .clearButton:hover, .closeButton:hover { background: var(--hover); color: var(--text); } }
+.clearButton:active, .closeButton:active { background: var(--hover); color: var(--text); }
+/* Esc is a key hint and also the way out for a pointer. */
+.closeButton { display: grid; height: 28px; flex: none; place-items: center; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2); padding: 0 var(--s-1); cursor: pointer; transition: color var(--dur-exit) var(--ease-out), background-color var(--dur-exit) var(--ease-out); }
+
+/* The frame animates to the list height; the list keeps its own scroll. */
+.resultsFrame { overflow: hidden; }
+.results { position: relative; max-height: min(56vh, 380px); overflow: auto; padding: 6px var(--s-2) var(--s-2); scroll-padding-block: var(--s-2); }
+.highlight { position: absolute; top: 0; right: var(--s-2); left: var(--s-2); border-radius: var(--r-sm); background: var(--hover); opacity: 0; pointer-events: none; }
+/* Groups are positioned so a row that pops out of the flow is placed against the same box it was measured in, even mid-glide. */
+.group { position: relative; }
+.group + .group { margin-top: var(--s-1); }
+.groupHeading { display: block; padding: var(--s-2) var(--s-2) var(--s-1); color: var(--text-3); font: var(--t-meta); }
+
+/* One line per result: icon, the title, then its description, with any shortcut keys at the right edge. Every row is the same height. */
+.result { position: relative; display: flex; width: 100%; height: 36px; align-items: center; gap: var(--s-3); border: 0; border-radius: var(--r-sm); padding: 0 var(--s-2); background: transparent; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; outline: none; }
+/* The active row is drawn by the shared highlight; the row itself only brings its words and icon up to full contrast. */
+.itemIcon { width: 16px; height: 16px; transition: color var(--dur-exit) var(--ease-out); }
+.itemIcon svg { width: 16px; height: 16px; }
+.activeResult, .activeResult .itemIcon { color: var(--text); }
+.itemIcon[data-tone="attention"], .activeResult .itemIcon[data-tone="attention"] { color: var(--attention); }
+.resultCopy { display: flex; min-width: 0; flex: 1; align-items: baseline; gap: var(--s-2); }
+.resultLabel, .resultDescription { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resultLabel { flex: 0 1 auto; max-width: 100%; }
+/* The letters that matched the query carry the weight and the full ink; the rest of the label stays regular. */
+.match { background: none; color: var(--text); font-weight: 600; }
+.resultDescription { min-width: 0; flex: 1 10000 auto; color: var(--text-3); font: var(--t-meta); }
+.shortcut { display: flex; flex: none; gap: 3px; margin-left: auto; color: var(--text-2); }
+
+/* Rows that are still being fetched, in the shape of a row. */
+.loadingRow { display: flex; height: 36px; align-items: center; gap: var(--s-3); padding: 0 var(--s-2); }
+.loadingMark, .loadingLine { display: block; height: 10px; border-radius: var(--r-xs); background: var(--hover); animation: pulse 1.4s ease-in-out infinite; }
+.loadingMark { width: 16px; height: 16px; flex: none; }
+
+/* Empty: one sentence where the results would be. */
+.empty { margin: 0; padding: var(--s-3) var(--s-2) var(--s-2); color: var(--text-2); font: var(--t-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* What the keys will do, with the active row's own verb for Enter. */
+.footer { display: flex; align-items: center; gap: var(--s-4); min-height: 36px; padding: 0 var(--s-4); border-top: 1px solid var(--line); color: var(--text-3); font: var(--t-meta); }
+.hint { display: inline-flex; align-items: center; gap: var(--s-1); white-space: nowrap; }
+.hints { display: inline-flex; align-items: center; gap: var(--s-4); margin-left: auto; min-width: 0; }
+.hintMain { color: var(--text-2); }
+.visuallyHidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+@media (max-width: 480px) {
+  .searchRow { gap: var(--s-2); }
+  .shortcut, .footer { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .itemIcon, .clearButton, .closeButton { transition: none; }
+  .loadingMark, .loadingLine { animation: none; }
+}

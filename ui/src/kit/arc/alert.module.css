@@ -1,0 +1,20 @@
+/* Arc's Alert (MIT) as a line: a mark, the sentence, what to do about it. No box: the tone is in the mark and,
+   for a failure, in the words. */
+.presence { min-width: 0; }
+.alert { display: flex; align-items: flex-start; gap: var(--s-2); min-width: 0; color: var(--text); font: var(--t-ui); }
+.icon, .glyph { position: relative; display: grid; flex: 0 0 auto; place-items: center; }
+.icon { width: 16px; height: 20px; }
+.icon svg { display: block; }
+.copy { flex: 1; min-width: 0; }
+.content { position: relative; }
+.title { position: relative; display: block; font-weight: 400; overflow-wrap: anywhere; }
+.line { display: block; }
+.description { position: relative; margin: 2px 0 0; color: var(--text-2); font: var(--t-caption); overflow-wrap: anywhere; }
+.info .icon { color: var(--text-3); }
+.success .icon { color: var(--accent); }
+.warning .icon, .warning .title { color: var(--attention); }
+.danger .icon, .danger .title { color: var(--danger); }
+.action { display: inline-flex; flex: none; align-items: center; gap: var(--s-2); margin: -4px 0; }
+.dismiss { display: grid; width: 28px; height: 28px; flex: 0 0 auto; place-items: center; margin: -4px -6px -4px 0; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-3); cursor: pointer; transition: background-color var(--dur-exit) var(--ease-out), color var(--dur-exit) var(--ease-out); }
+@media (hover: hover) and (pointer: fine) { .dismiss:hover { background: var(--hover); color: var(--text); } }
+@media (prefers-reduced-motion: reduce) { .dismiss { transition: none; } }

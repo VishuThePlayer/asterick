@@ -1,16 +1,25 @@
+import { AnimatePresence, motion } from "motion/react";
 import type { ReactNode } from "react";
 
+import { TextSwap } from "../kit/transitions/TextSwap";
+import { enter, exit } from "./motion";
 import "./cards.css";
 
 type Props = {
+  /** The section this worker runs, as its heading. */
+  title: string;
+  titleId: string;
+  /** The worker's own name, for assistive tech: "Posts". */
   name: string;
-  /** A few words beside the name: what it does now. */
-  state: ReactNode;
+  /** One sentence: what it does in this mode. */
+  state: string | { error: string };
+  /** A live note beside the heading, such as "Claude is writing". */
+  status?: ReactNode;
   /** The control that changes what it may do. */
   control?: ReactNode;
   /** Counted work against a cap, beside the control. */
   meter?: ReactNode;
-  /** Quiet facts under the line. The first is always shown; the rest wait for the pointer or the keyboard. */
+  /** Quiet facts after the sentence. The first is always shown; the rest wait for the pointer or the keyboard. */
   children?: ReactNode;
   /** Why it stopped itself, with the way to start it again. */
   alert?: ReactNode;
@@ -19,50 +28,38 @@ type Props = {
 };
 
 /**
- * One worker and what it may do, as a line of text with one control: its name and state, its count for the day,
- * its mode. No box.
+ * The head of a section that a worker runs: the heading with the day's count and the mode on its rule, then one
+ * line that says what the mode does. No box.
  */
-export function AgentCard({ name, state, control, meter, children, alert, confirm }: Props) {
+export function AgentCard({ title, titleId, name, state, status, control, meter, children, alert, confirm }: Props) {
   return (
-    <section className="agent" aria-label={name}>
+    <div className="agent" role="group" aria-label={name}>
       <div className="agent-head">
-        <span className="agent-name">
-          <strong>{name}</strong>
-          <span className="agent-state">{state}</span>
-        </span>
+        <h2 id={titleId} className="section-title">
+          {title}
+        </h2>
+        {status}
         <span className="agent-control">
           {meter}
           {control}
         </span>
       </div>
-      {children && <div className="agent-body agent-facts">{children}</div>}
-      {confirm}
+      <div className="agent-body">
+        {typeof state === "string" ? <TextSwap className="agent-state" text={state} /> : <span className="error">{state.error}</span>}
+        {children && <span className="agent-facts">{children}</span>}
+      </div>
+      <AnimatePresence initial={false}>
+        {confirm && (
+          <motion.div className="agent-confirm-wrap" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1, transition: enter }} exit={{ height: 0, opacity: 0, transition: exit }}>
+            {confirm}
+          </motion.div>
+        )}
+      </AnimatePresence>
       {alert && (
         <div className="agent-alert" role="status">
           {alert}
         </div>
       )}
-    </section>
-  );
-}
-
-/** "3 of 8 today". The number turns amber when the cap is reached. */
-export function CapMeter({ value, max, label }: { value: number | null; max: number | null; label: string }) {
-  if (value === null) return <span className="cap-meter">{max === null ? "" : `up to ${max} ${label}`}</span>;
-  return (
-    <span
-      className="cap-meter"
-      role="meter"
-      aria-valuemin={0}
-      aria-valuemax={max ?? undefined}
-      aria-valuenow={value}
-      aria-label={`${value}${max === null ? "" : ` of ${max}`} ${label}`}
-      data-full={max !== null && value >= max ? "true" : undefined}
-    >
-      <span className="cap-meter-text">
-        <strong>{value}</strong>
-        {max !== null && ` of ${max}`} {label}
-      </span>
-    </span>
+    </div>
   );
 }

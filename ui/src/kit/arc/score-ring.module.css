@@ -1,0 +1,12 @@
+/* Arc's Gauge (MIT) at the size of a mark: a 270 degree ring with round caps over a faint tint of its own colour,
+   the number on its true centre, and the stretch past the bar drawn stronger. */
+.figure { --gauge-color: var(--text-3); position: relative; flex: none; display: inline-grid; margin: 0; }
+.figure[data-cleared] { --gauge-color: var(--text); }
+.figure svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.track, .arc { fill: none; stroke-width: 8; stroke-linecap: round; }
+.track { stroke: color-mix(in oklab, var(--text) 12%, transparent); }
+.arc { stroke: var(--gauge-color); }
+/* From the bar to the top: where a mark has to land. */
+.zone { fill: none; stroke-width: 8; stroke-linecap: round; stroke: color-mix(in oklab, var(--text) 30%, transparent); }
+.readout { position: absolute; inset: 0; display: grid; place-content: center; padding-top: 1px; color: var(--text-2); font: 500 12px/1 var(--sans); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; pointer-events: none; }
+.figure[data-cleared] .readout { color: var(--text); }

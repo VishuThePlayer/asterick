@@ -11,6 +11,7 @@ import { SkeletonList } from "../../ui/Skeleton";
 import { useToast } from "../../ui/Toast";
 import { StoryCard } from "../bip/StoryCard";
 import { isPosted, isToday, liveDraft, slotTime } from "../bip/when";
+import { Accordion } from "../../kit/arc/Accordion";
 import { ChannelCard } from "../ChannelCard";
 import "../bip.css";
 
@@ -67,18 +68,20 @@ export function BuildInPublicSection() {
 
   return (
     <section className="x-section" aria-labelledby="today-bip">
-      <div className="x-section-head">
-        <h2 id="today-bip" className="section-title">
-          Build in public
-        </h2>
-        {writing && (
-          <span className="bip-writing" role="status">
-            <span className="thinking-beam" aria-hidden="true" /> Claude is writing and checking…
-          </span>
-        )}
-      </div>
-
-      <ChannelCard channel="posts" sentFallback={view ? postedToday(view) : null} capFallback={view?.posting.per_day ?? null}>
+      <ChannelCard
+        channel="posts"
+        title="Build in public"
+        titleId="today-bip"
+        status={
+          writing && (
+            <span className="bip-writing" role="status">
+              <span className="thinking-beam" aria-hidden="true" /> Claude is writing and checking…
+            </span>
+          )
+        }
+        sentFallback={view ? postedToday(view) : null}
+        capFallback={view?.posting.per_day ?? null}
+      >
         {(data) => {
           const slot = view?.posting.next_slot ?? data.posts_next_slot;
           return (
@@ -155,40 +158,50 @@ const VERDICT: Record<BipCandidate["verdict"], { label: string; tone: ChipTone }
 function Candidates({ candidates }: { candidates: BipCandidate[] }) {
   if (candidates.length === 0) return null;
   return (
-    <details className="bip-thinking bip-candidates">
-      <summary>
-        What could be posted today ({candidates.length} {candidates.length === 1 ? "project" : "projects"})
-      </summary>
-      {candidates.map((candidate) => {
-        const verdict = VERDICT[candidate.verdict];
-        const shot = candidate.media[0];
-        return (
-          <div key={candidate.project} className="bip-candidate">
-            <div className="bip-candidate-main">
-              <div className="bip-project-main">
-                <span className="bip-project-name">{candidate.project}</span>
-                <Chip tone={verdict.tone}>{verdict.label}</Chip>
-                <span className="quiet">{candidate.note}</span>
-              </div>
-              {candidate.changes.length > 0 && (
-                <ul className="bip-list">
-                  {candidate.changes.map((change) => (
-                    <li key={change}>{change}</li>
-                  ))}
-                </ul>
-              )}
-              <p className="mono">
-                {candidate.numbers.length > 0 ? `Number: ${candidate.numbers[0]}` : "No number yet"} · {candidate.media.length > 0 ? `${candidate.media.length} picture${candidate.media.length === 1 ? "" : "s"}` : "no picture"}
-              </p>
-            </div>
-            {shot && (
-              <a className="bip-thumb" href={mediaUrl(shot.path)} target="_blank" rel="noreferrer" title={shot.why}>
-                <img src={mediaUrl(shot.path)} alt={shot.why} loading="lazy" />
-              </a>
-            )}
-          </div>
-        );
-      })}
-    </details>
+    <Accordion
+      className="bip-candidates"
+      label="What could be posted today"
+      items={[
+        {
+          id: "candidates",
+          title: "What could be posted today",
+          meta: `${candidates.length} ${candidates.length === 1 ? "project" : "projects"}`,
+          content: (
+            <>
+              {candidates.map((candidate) => {
+                const verdict = VERDICT[candidate.verdict];
+                const shot = candidate.media[0];
+                return (
+                  <div key={candidate.project} className="bip-candidate">
+                    <div className="bip-candidate-main">
+                      <div className="bip-project-main">
+                        <span className="bip-project-name">{candidate.project}</span>
+                        <Chip tone={verdict.tone}>{verdict.label}</Chip>
+                        <span className="quiet">{candidate.note}</span>
+                      </div>
+                      {candidate.changes.length > 0 && (
+                        <ul className="bip-list">
+                          {candidate.changes.map((change) => (
+                            <li key={change}>{change}</li>
+                          ))}
+                        </ul>
+                      )}
+                      <p className="mono">
+                        {candidate.numbers.length > 0 ? `Number: ${candidate.numbers[0]}` : "No number yet"} · {candidate.media.length > 0 ? `${candidate.media.length} picture${candidate.media.length === 1 ? "" : "s"}` : "no picture"}
+                      </p>
+                    </div>
+                    {shot && (
+                      <a className="bip-thumb" href={mediaUrl(shot.path)} target="_blank" rel="noreferrer" title={shot.why}>
+                        <img src={mediaUrl(shot.path)} alt={shot.why} loading="lazy" />
+                      </a>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          ),
+        },
+      ]}
+    />
   );
 }

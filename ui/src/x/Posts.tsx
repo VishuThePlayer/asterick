@@ -2,21 +2,23 @@ import { motion } from "motion/react";
 import type { ReactNode } from "react";
 
 import { ScrollPage } from "../components/ScrollPage";
+import { Accordion } from "../kit/arc/Accordion";
 import { pageIn } from "../ui/motion";
 import { SkeletonList } from "../ui/Skeleton";
 import { History } from "./bip/History";
 import { DraftItem } from "./DraftItem";
 import { useAutopilot, useDrafts, useMe } from "./hooks";
 import { JumpNav } from "./JumpNav";
-import { Log, Scheduled } from "./posts/Log";
+import { Log } from "./posts/Log";
 import { Numbers } from "./posts/Numbers";
 import { PostTable } from "./posts/PostTable";
-import { ShipLogPanel } from "./ShipLogPanel";
+import { Scheduled } from "./posts/Scheduled";
+import { ShipLogButton, ShipLogPanel } from "./ShipLogPanel";
 import { buildQueue } from "./stories";
 import { pastStories, useBuildInPublic } from "./today/BuildInPublicSection";
 import { useDraftTriage } from "./useDraftTriage";
 
-function Section({ id, title, note, children }: { id: string; title: string; note?: ReactNode; children: ReactNode }) {
+function Section({ id, title, note, action, children }: { id: string; title: string; note?: ReactNode; action?: ReactNode; children: ReactNode }) {
   return (
     <section id={id} className="x-section" aria-labelledby={`${id}-title`} tabIndex={-1}>
       <div className="x-section-head">
@@ -24,6 +26,7 @@ function Section({ id, title, note, children }: { id: string; title: string; not
           {title}
         </h2>
         {note && <span className="x-sub-note">{note}</span>}
+        {action && <span className="x-section-action">{action}</span>}
       </div>
       {children}
     </section>
@@ -59,7 +62,7 @@ export function Posts() {
         <Section id="your-posts" title="Your posts">
           <PostTable />
         </Section>
-        <Section id="stories" title="Story history">
+        <Section id="stories" title="Story history" action={<ShipLogButton />}>
           <Stories />
         </Section>
         <Section id="old-drafts" title="Old drafts">
@@ -98,16 +101,23 @@ function OldDrafts() {
   const expired = all.filter((draft) => draft.expires_at !== null && new Date(draft.expires_at).getTime() < Date.now()).length;
   if (stories.length === 0) return <p className="quiet">No old drafts are waiting.</p>;
   return (
-    <details className="x-fold">
-      <summary>
-        {all.length} {all.length === 1 ? "draft" : "drafts"} in {stories.length} {stories.length === 1 ? "story" : "stories"}
-        {expired > 0 && ` · ${expired} expired`}
-      </summary>
-      <ul className="sg-list sg-grid">
-        {stories.map((story) => (
-          <DraftItem key={story.key} story={story} me={me} onDiscard={triage.discard} />
-        ))}
-      </ul>
-    </details>
+    <Accordion
+      className="old-drafts"
+      label="Old drafts"
+      items={[
+        {
+          id: "old",
+          title: `${stories.length} ${stories.length === 1 ? "story" : "stories"}${expired > 0 ? `, ${expired} expired` : ""}`,
+          meta: all.length,
+          content: (
+            <ul className="sg-cards">
+              {stories.map((story) => (
+                <DraftItem key={story.key} story={story} me={me} onDiscard={triage.discard} />
+              ))}
+            </ul>
+          ),
+        },
+      ]}
+    />
   );
 }

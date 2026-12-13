@@ -3,7 +3,8 @@ import { Link } from "react-router";
 
 import { api, type Autopilot, type AutopilotChannelName, type AutopilotMode } from "../api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AgentCard, CapMeter } from "../ui/AgentCard";
+import { Meter } from "../kit/arc/Meter";
+import { AgentCard } from "../ui/AgentCard";
 import { Button } from "../ui/Button";
 import { ModeSwitch } from "../ui/ModeSwitch";
 import { Skeleton } from "../ui/Skeleton";
@@ -31,6 +32,11 @@ const AUTO_ASK: Record<AutopilotChannelName, string> = {
 
 type Props = {
   channel: AutopilotChannelName;
+  /** The heading of the section this channel runs. */
+  title: string;
+  titleId: string;
+  /** A live note beside the heading. */
+  status?: ReactNode;
   /** What went out today when the server does not count it. */
   sentFallback?: number | null;
   /** The cap when the server does not give one for the day. */
@@ -38,8 +44,8 @@ type Props = {
   children?: (data: Autopilot) => ReactNode;
 };
 
-/** One channel on Today: its mode (Off, Draft, Auto), what it did today against the cap, and a pause with Resume. */
-export function ChannelCard({ channel, sentFallback = null, capFallback = null, children }: Props) {
+/** The head of a channel's section on Today: the heading, what went out today against the cap, the mode (Off, Draft, Auto), and a pause with Resume. */
+export function ChannelCard({ channel, title, titleId, status, sentFallback = null, capFallback = null, children }: Props) {
   const { data, error } = useAutopilot();
   const setMode = useSetMode(data);
   const queryClient = useQueryClient();
@@ -52,11 +58,13 @@ export function ChannelCard({ channel, sentFallback = null, capFallback = null, 
   });
   const name = CHANNEL_WORD[channel];
   if (!data) {
-    return <AgentCard name={name} state={error ? <span className="error">{error.message}</span> : "Reading its state…"} control={<Skeleton width={164} height={30} />} />;
+    return <AgentCard title={title} titleId={titleId} name={name} status={status} state={error ? { error: error.message } : "Reading its state…"} control={<Skeleton width={176} height={32} />} />;
   }
   const state = data[channel];
   const mode = modeOf(data, channel);
   const today = todayOf(data, channel);
+  const sent = today.sent ?? sentFallback;
+  const cap = today.cap ?? capFallback;
   const removed = !state.configured;
   const choose = (next: AutopilotMode) => {
     if (next === "auto") setAsking(true);
@@ -68,7 +76,10 @@ export function ChannelCard({ channel, sentFallback = null, capFallback = null, 
 
   return (
     <AgentCard
+      title={title}
+      titleId={titleId}
       name={name}
+      status={status}
       state={removed ? "Switched off in asterick.toml" : state.paused ? "Paused itself" : STATE[channel][mode]}
       control={
         <ModeSwitch
@@ -83,7 +94,20 @@ export function ChannelCard({ channel, sentFallback = null, capFallback = null, 
           ]}
         />
       }
-      meter={<CapMeter value={today.sent ?? sentFallback} max={today.cap ?? capFallback} label="sent today" />}
+      meter={
+        sent === null ? (
+          cap !== null && <span className="agent-cap">up to {cap} a day</span>
+        ) : (
+          <Meter
+            limit={cap}
+            label="sent today"
+            segments={[
+              { id: "sent", label: "sent", value: sent },
+              { id: "waiting", label: "waiting for you", value: mode === "draft" ? (today.waiting ?? 0) : 0 },
+            ]}
+          />
+        )
+      }
       confirm={
         asking && (
           <div className="agent-confirm" role="alertdialog" aria-label={`Turn on Auto for ${name.toLowerCase()}?`}>

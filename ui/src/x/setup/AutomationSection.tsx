@@ -1,14 +1,18 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Save } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 
 import { api, ApiError, isMissingRoute, type Autopilot, type AutopilotChannelName } from "../../api";
+import { FormField } from "../../kit/affect/FormField";
+import { ActionButton } from "../../kit/arc/ActionButton";
+import { Checkbox } from "../../kit/arc/Checkbox";
+import { NumberField, type NumberFieldEdge } from "../../kit/arc/NumberField";
+import { TextSwap } from "../../kit/transitions/TextSwap";
 import { Button } from "../../ui/Button";
 import { EmptyState } from "../../ui/EmptyState";
 import { Input } from "../../ui/Field";
 import { SkeletonList } from "../../ui/Skeleton";
-import { useToast } from "../../ui/Toast";
 import { useAutopilot } from "../hooks";
 import { CHANNEL_WORD, limitValues, MODE_WORD, modeOf, nest, REPLY_KINDS, type LimitGroup, type LimitValue } from "../pilot";
 import { KIND_LABEL } from "../ReplyItem";
@@ -21,38 +25,60 @@ const GROUPS: { group: LimitGroup; title: string; note: string }[] = [
   { group: "Reach", title: "Which posts", note: "What makes a post worth a reply." },
 ];
 
-type Edits = Record<string, string | string[]>;
+type Typed = number | string | string[];
+type Edits = Record<string, Typed>;
+/** What was refused, by the limit's path: said beside that limit until he changes it. */
+type Refusal = { fields: Record<string, string>; form: string | null; at: number };
 
-/** "at most 2", "at least 20": the side of a limit its ceiling in asterick.toml bounds. */
+/** "at most 2", "at least 20", "not before 09:00": the side of a limit its ceiling in asterick.toml bounds. The unit stands in the field. */
 function ceilingWord(row: LimitValue): string | null {
   const { ceiling, field } = row;
   if (ceiling === undefined || ceiling === null || Array.isArray(ceiling) || !field.bound) return null;
   if (field.kind === "time") return field.bound === "least" ? `not before ${String(ceiling)}` : `not after ${String(ceiling)}`;
-  return `${field.bound === "least" ? "at least" : "at most"} ${String(ceiling)}`;
+  return `${field.bound === "least" ? "at least" : "at most"} ${typeof ceiling === "number" ? ceiling.toLocaleString("en-US") : String(ceiling)}`;
 }
 
-/** Why a typed value cannot be saved, or null. A value may never be looser than its ceiling; the server checks the same and answers 422. */
-function problem(row: LimitValue, typed: string | string[]): string | null {
+/** Why a typed time cannot be saved, or null. Numbers cannot be typed past their ceiling: the number field holds them. */
+function problem(row: LimitValue, typed: Typed): string | null {
   const { field, ceiling } = row;
-  if (field.kind === "int" || field.kind === "score") {
-    const number = Number(typed);
-    if (typeof typed !== "string" || typed.trim() === "" || !Number.isFinite(number) || number < 0) return "A number";
-    if (field.kind === "int" && !Number.isInteger(number)) return "A whole number";
-    if (typeof ceiling === "number" && field.bound === "most" && number > ceiling) return `At most ${ceiling}`;
-    if (typeof ceiling === "number" && field.bound === "least" && number < ceiling) return `At least ${ceiling}`;
-  }
-  if (field.kind === "time") {
-    if (typeof typed !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(typed)) return "A time, like 09:30";
-    if (typeof ceiling === "string" && field.bound === "least" && typed < ceiling) return `Not before ${ceiling}`;
-    if (typeof ceiling === "string" && field.bound === "most" && typed > ceiling) return `Not after ${ceiling}`;
-  }
+  if (field.kind !== "time") return null;
+  if (typeof typed !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(typed)) return "A time, like 09:30";
+  if (typeof ceiling === "string" && field.bound === "least" && typed < ceiling) return `Not before ${ceiling}`;
+  if (typeof ceiling === "string" && field.bound === "most" && typed > ceiling) return `Not after ${ceiling}`;
   return null;
+}
+
+/**
+ * Which limits a 422 is about, and why, from the server's sentence (`Limits::within` names the first limit that is
+ * looser than its ceiling the way the body does: "replies per_day must be from 1 to 8, not 12"). A sentence that
+ * names no limit shown here is returned for the form as a whole.
+ */
+function readRefusal(message: string, rows: LimitValue[]): Pick<Refusal, "fields" | "form"> {
+  const has = (path: string) => rows.some((row) => row.field.path === path && row.editable);
+  const channel = /^(replies|posts)\b/.exec(message)?.[1];
+  const said = message.replace(/^(replies|posts)\s+/, "");
+  const fields: Record<string, string> = {};
+  const put = (name: string, why: string) => {
+    if (channel && has(`${channel}.${name}`)) fields[`${channel}.${name}`] = why;
+  };
+  let match: RegExpExecArray | null;
+  if (/^max_gap_minutes is below min_gap_minutes/.test(said)) put("max_gap_minutes", "Not shorter than the shortest gap");
+  else if ((match = /^send_from and send_until must be HH:MM, inside (\S+) to (\S+)/.exec(said))) {
+    const why = `From before until, inside ${match[1]} to ${match[2]}`;
+    put("send_from", why);
+    put("send_until", why);
+  } else if ((match = /^kind "?(\w+)"? may not be sent on its own/.exec(said))) put("kinds", `${KIND_LABEL[match[1]!] ?? match[1]} stays draft-only in asterick.toml`);
+  else if ((match = /^reach must be at least (\d+) views or (\d+) followers/.exec(said))) {
+    put("min_views", `At least ${Number(match[1]).toLocaleString("en-US")} views`);
+    put("min_followers", `At least ${Number(match[2]).toLocaleString("en-US")} followers`);
+  } else if ((match = /^(\w+) must be (from \S+ to \S+|at least \S+)(?:, not (\S+))?/.exec(said))) put(match[1]!, `${match[2]!.replace(/^./, (first) => first.toUpperCase())}${match[3] ? `, not ${match[3]}` : ""}`);
+  return Object.keys(fields).length > 0 ? { fields, form: null } : { fields, form: message };
 }
 
 /** The limits Auto works inside, each at or below its ceiling; whether this is a dry run; and each channel's state. */
 export function AutomationSection() {
   const { data, error, isLoading, refetch } = useAutopilot();
-  if (isLoading) return <SkeletonList rows={4} height={44} />;
+  if (isLoading) return <SkeletonList rows={6} height={44} />;
   if (!data) {
     return (
       <EmptyState title="The automation settings could not load" action={<Button onClick={() => void refetch()}>Try again</Button>}>
@@ -63,8 +89,7 @@ export function AutomationSection() {
   return (
     <>
       <div className="setup-state">
-        <ChannelFact channel="replies" data={data} />
-        <ChannelFact channel="posts" data={data} />
+        <ChannelFacts data={data} />
         <p>
           {data.dry_run ? (
             <>
@@ -79,77 +104,129 @@ export function AutomationSection() {
           )}
         </p>
       </div>
-      <Limits key={JSON.stringify(data.limits ?? null)} data={data} />
+      <Limits data={data} />
     </>
   );
 }
 
-/** One channel's mode in a sentence, and its pause with Resume. The mode itself is changed on Today. */
-function ChannelFact({ channel, data }: { channel: AutopilotChannelName; data: Autopilot }) {
+const CHANNELS: AutopilotChannelName[] = ["replies", "posts"];
+
+/** Both channels' modes in one sentence, and under it any pause with its Resume. The mode itself is changed on Today. */
+function ChannelFacts({ data }: { data: Autopilot }) {
   const queryClient = useQueryClient();
-  const toast = useToast();
-  const state = data[channel];
   const resume = useMutation({
-    mutationFn: () => api.resumeAutopilot(channel),
+    mutationFn: (channel: AutopilotChannelName) => api.resumeAutopilot(channel),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["autopilot"] }),
-    onError: (failure) => toast.show({ message: failure.message, tone: "error" }),
   });
-  if (state.paused) {
-    return (
-      <p className="attention-text">
-        {CHANNEL_WORD[channel]} paused itself: {state.paused}
-        <Button size="sm" loading={resume.isPending} onClick={() => resume.mutate()}>
-          Resume
-        </Button>
-      </p>
-    );
-  }
+  const word = (channel: AutopilotChannelName) => (!data[channel].configured ? "off in asterick.toml" : `in ${MODE_WORD[modeOf(data, channel)]}`);
   return (
-    <p>
-      {CHANNEL_WORD[channel]} are <strong>{!state.configured ? "off in asterick.toml" : `in ${MODE_WORD[modeOf(data, channel)]}`}</strong>
-      {state.fell_back ? <span className="attention-text"> (went from Auto to Draft by itself: {state.fell_back})</span> : null}.{" "}
-      <Link className="link" to="/x">
-        Change it on Today
-      </Link>
-    </p>
+    <>
+      <p>
+        Replies are <strong>{word("replies")}</strong>, posts are <strong>{word("posts")}</strong>.{" "}
+        <Link className="link" to="/x">
+          Change it on Today
+        </Link>
+      </p>
+      {CHANNELS.map((channel) => {
+        const state = data[channel];
+        if (state.paused) {
+          return (
+            <p key={channel} className="attention-text setup-pause">
+              <span>
+                {CHANNEL_WORD[channel]} paused itself: {state.paused}
+              </span>
+              <Button size="sm" loading={resume.isPending && resume.variables === channel} onClick={() => resume.mutate(channel)}>
+                Resume
+              </Button>
+            </p>
+          );
+        }
+        return state.fell_back ? (
+          <p key={channel} className="attention-text">
+            {CHANNEL_WORD[channel]} went from Auto to Draft by itself: {state.fell_back}
+          </p>
+        ) : null;
+      })}
+      {resume.error && (
+        <p className="error" role="alert">
+          Could not resume: {resume.error.message}
+        </p>
+      )}
+    </>
   );
 }
 
 function Limits({ data }: { data: Autopilot }) {
   const queryClient = useQueryClient();
-  const toast = useToast();
   const rows = limitValues(data);
   const [edits, setEdits] = useState<Edits>({});
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const form = useRef<HTMLFormElement>(null);
   const editable = rows.some((row) => row.editable);
   const changed = rows.filter((row) => edits[row.field.path] !== undefined && String(edits[row.field.path]) !== String(row.value));
-  const invalid = changed.some((row) => problem(row, edits[row.field.path]!) !== null);
   const save = useMutation({
-    mutationFn: () =>
-      api.setAutopilotLimits(
-        nest(changed.map((row) => [row.field.path, row.field.kind === "int" || row.field.kind === "score" ? Number(edits[row.field.path]) : edits[row.field.path]])),
-      ),
-    onSuccess: () => {
-      toast.show({ message: "Limits saved.", duration: 4000 });
+    mutationFn: () => api.setAutopilotLimits(nest(changed.map((row): [string, Typed | undefined] => [row.field.path, edits[row.field.path]]))),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["autopilot"] });
       setEdits({});
-      return queryClient.invalidateQueries({ queryKey: ["autopilot"] });
     },
   });
-  // What the server refused (422: a value looser than its ceiling), said beside the Save button and not in a toast
-  // that leaves. Nothing was stored, so what he typed stays for him to correct.
-  const refusal = save.error
-    ? isMissingRoute(save.error)
-      ? "This server cannot change limits yet. They come from asterick.toml until the new build runs."
-      : save.error instanceof ApiError && save.error.status === 422
-        ? `Not saved: ${save.error.message}. A limit may be tighter than asterick.toml's, never looser.`
-        : `Not saved: ${save.error.message}`
-    : null;
+  // The button says "Saved" for a moment after the changes are gone; it stays lit for that long.
+  const [saved, setSaved] = useState(false);
+  const savedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(savedTimer.current), []);
+
+  /** Says which limits were refused and why, beside them; shakes them; and puts the keyboard on the first. */
+  const refuse = (next: Pick<Refusal, "fields" | "form">) => {
+    setRefusal({ ...next, at: Date.now() });
+    const first = rows.find((row) => next.fields[row.field.path] !== undefined);
+    if (first) (form.current?.querySelector<HTMLElement>(`#${idOf(first)} [role=checkbox]`) ?? form.current?.querySelector<HTMLElement>(`#${idOf(first)}`))?.focus();
+  };
+
+  // Nothing is sent while a time is plainly wrong; the server refuses the rest with 422 and stores nothing. Either
+  // way what he typed stays for him to correct, and the reason stands beside the limit, not in a toast that leaves.
+  const submit = async () => {
+    if (changed.length === 0) return;
+    const wrong = Object.fromEntries(changed.flatMap((row) => (problem(row, edits[row.field.path]!) ? [[row.field.path, problem(row, edits[row.field.path]!)!]] : [])));
+    if (Object.keys(wrong).length > 0) {
+      refuse({ fields: wrong, form: null });
+      throw new Error("not sent");
+    }
+    setRefusal(null);
+    try {
+      await save.mutateAsync();
+      setSaved(true);
+      window.clearTimeout(savedTimer.current);
+      savedTimer.current = window.setTimeout(() => setSaved(false), 2400);
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : String(failure);
+      if (isMissingRoute(failure)) refuse({ fields: {}, form: "This server cannot change limits yet. They come from asterick.toml until the new build runs." });
+      else if (failure instanceof ApiError && failure.status === 422) {
+        const read = readRefusal(message, rows);
+        refuse(read.form ? { fields: {}, form: `Not saved: ${read.form}. A limit may be tighter than asterick.toml's, never looser.` } : read);
+      } else refuse({ fields: {}, form: `Not saved: ${message}` });
+      throw failure;
+    }
+  };
+
+  const type = (path: string, value: Typed) => {
+    setEdits((all) => ({ ...all, [path]: value }));
+    // A refusal stands until he changes one of the limits it names (or, with none named, anything).
+    setRefusal((now) => (now && (now.fields[path] !== undefined || now.form !== null) ? null : now));
+  };
+  const count = changed.length;
 
   return (
     <form
+      ref={form}
       className="limits"
-      onSubmit={(event) => {
+      noValidate
+      onSubmit={(event) => event.preventDefault()}
+      // Enter in a field saves, as in any form. A number still being typed takes the first Enter to settle itself.
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || event.defaultPrevented || !(event.target instanceof HTMLInputElement)) return;
         event.preventDefault();
-        if (changed.length > 0 && !invalid) save.mutate();
+        form.current?.querySelector<HTMLButtonElement>(".limits-save")?.click();
       }}
     >
       {!editable && (
@@ -157,6 +234,11 @@ function Limits({ data }: { data: Autopilot }) {
           Read-only on this server: these come from asterick.toml. The new build lets you set them here, never looser than the file's.
         </p>
       )}
+      <div className="limits-cols" aria-hidden="true">
+        <span>Limit</span>
+        <span>{editable ? "Now" : "In asterick.toml"}</span>
+        <span>{editable ? "asterick.toml allows" : ""}</span>
+      </div>
       {GROUPS.map(({ group, title, note }) => {
         const mine = rows.filter((row) => row.field.group === group);
         if (mine.length === 0) return null;
@@ -164,107 +246,133 @@ function Limits({ data }: { data: Autopilot }) {
           <fieldset key={group} className="limit-group">
             <legend>
               <span className="limit-group-title">{title}</span>
-              <span className="quiet">{note}</span>
+              <span className="limit-group-note">{note}</span>
             </legend>
             {mine.map((row) => (
-              <LimitRow
-                key={row.field.path}
-                row={row}
-                typed={edits[row.field.path]}
-                onType={(value) => {
-                  save.reset();
-                  setEdits((all) => ({ ...all, [row.field.path]: value }));
-                }}
-              />
+              <LimitRow key={row.field.path} row={row} typed={edits[row.field.path]} refused={refusal?.fields[row.field.path]} refusedAt={refusal?.at} fileOnly={!editable} onType={(value) => type(row.field.path, value)} />
             ))}
           </fieldset>
         );
       })}
       {editable && (
         <div className="limits-foot">
-          {refusal ? (
-            <span className="error" role="alert">
-              {refusal}
-            </span>
-          ) : (
-            <span className="quiet">Each limit can be made tighter than asterick.toml's, never looser. Loosening one takes a file edit and a restart.</span>
-          )}
+          <div className="limits-say">
+            <p className={`limits-refusal t-error-msg${refusal?.form ? " is-shown" : ""}`} role={refusal?.form ? "alert" : undefined}>
+              {refusal?.form}
+            </p>
+            {!refusal?.form && <p className="limits-rule">A limit can be made tighter than asterick.toml's here, never looser. Loosening one takes a file edit and a restart.</p>}
+          </div>
           <Button
             variant="ghost"
-            disabled={changed.length === 0}
+            disabled={count === 0}
             onClick={() => {
-              save.reset();
+              setRefusal(null);
               setEdits({});
             }}
           >
             Reset
           </Button>
-          <Button type="submit" variant="primary" icon={Save} loading={save.isPending} disabled={changed.length === 0 || invalid}>
-            Save {changed.length > 0 ? `${changed.length} ${changed.length === 1 ? "change" : "changes"}` : "limits"}
-          </Button>
+          <ActionButton className="limits-save" variant="primary" icon={Save} disabled={count === 0 && !saved} label={count > 0 ? `Save ${count} ${count === 1 ? "change" : "changes"}` : "Save limits"} pendingLabel="Saving" successLabel="Saved" onAction={submit} />
         </div>
       )}
     </form>
   );
 }
 
-function LimitRow({ row, typed, onType }: { row: LimitValue; typed: string | string[] | undefined; onType: (value: string | string[]) => void }) {
+const idOf = (row: LimitValue) => `limit-${row.field.path.replace(/\W/g, "-")}`;
+/** How far one press of − or + moves, by what is counted. Typing and the arrow keys still reach every value. */
+const PRESS: Record<string, number> = { min: 5, views: 100, followers: 500 };
+
+type LimitRowProps = {
+  row: LimitValue;
+  typed: Typed | undefined;
+  refused: string | undefined;
+  refusedAt: number | undefined;
+  /** No limit can be set on this server: the column heading says where they come from, once. */
+  fileOnly: boolean;
+  onType: (value: Typed) => void;
+};
+
+function LimitRow({ row, typed, refused, refusedAt, fileOnly, onType }: LimitRowProps) {
   const { field, value, ceiling, editable } = row;
-  const id = `limit-${field.path.replace(/\W/g, "-")}`;
-  const wrong = typed === undefined ? null : problem(row, typed);
+  const id = idOf(row);
+  // The ceiling's words light up while a press or a typed value leans on it: the number field says which side.
+  const [leaning, setLeaning] = useState<NumberFieldEdge | null>(null);
+  const onLimit = useCallback((edge: NumberFieldEdge | null) => setLeaning(edge), []);
+  const wrong = refused ?? (typed === undefined ? null : problem(row, typed));
+  const changed = typed !== undefined && String(typed) !== String(value);
+  const was = changed && !Array.isArray(value) ? `was ${typeof value === "number" ? value.toLocaleString("en-US") : String(value)}` : "";
+  const shared = { layout: "row" as const, className: "limit-row", label: field.label, error: wrong ?? undefined, shake: refused ? refusedAt : undefined, "data-changed": changed || undefined };
+
   if (field.kind === "kinds") {
     const on = (typed as string[] | undefined) ?? (Array.isArray(value) ? value : []);
     const allowed = Array.isArray(ceiling) ? ceiling : null;
+    const barred = REPLY_KINDS.filter((kind) => allowed !== null && !allowed.includes(kind));
+    const hint = barred.length > 0 ? `${barred.map((kind) => KIND_LABEL[kind] ?? kind).join(", ")} ${barred.length === 1 ? "stays" : "stay"} draft-only` : field.hint;
     return (
-      <div className="limit-row">
-        <span className="limit-label" id={id}>
-          {field.label}
-        </span>
-        <span className="limit-kinds" role="group" aria-labelledby={id}>
-          {REPLY_KINDS.map((kind) => {
-            const barred = allowed !== null && !allowed.includes(kind);
-            return (
-              <label key={kind} className="limit-kind" data-on={on.includes(kind) ? "true" : undefined} title={barred ? "asterick.toml keeps this kind draft-only" : undefined}>
-                <input
-                  type="checkbox"
+      <FormField {...shared} className="limit-row limit-row-kinds" hint={hint}>
+        {(control) => (
+          <div id={id} className="limit-kinds" role="group" aria-labelledby={control.labelId} aria-describedby={control["aria-describedby"]}>
+            {REPLY_KINDS.map((kind) => {
+              const closed = allowed !== null && !allowed.includes(kind);
+              return (
+                <Checkbox
+                  key={kind}
+                  label={KIND_LABEL[kind] ?? kind}
                   checked={on.includes(kind)}
-                  disabled={!editable || barred}
-                  onChange={(event) => onType(event.target.checked ? [...on, kind] : on.filter((other) => other !== kind))}
+                  disabled={!editable || closed}
+                  reason={closed ? "asterick.toml keeps this kind draft-only" : undefined}
+                  onCheckedChange={(checked) => onType(checked ? REPLY_KINDS.filter((other) => other === kind || on.includes(other)) : on.filter((other) => other !== kind))}
                 />
-                {KIND_LABEL[kind] ?? kind}
-              </label>
-            );
-          })}
-        </span>
-        <span className="limit-note">{field.hint}</span>
-      </div>
+              );
+            })}
+          </div>
+        )}
+      </FormField>
     );
   }
+
+  const bound = ceilingWord(row);
+  const hint = !editable ? (fileOnly ? undefined : "asterick.toml only") : (bound ?? field.hint);
+  if (!editable) {
+    return (
+      <FormField {...shared} hint={hint}>
+        {(control) => (
+          <span id={control.id} className="limit-fixed" aria-describedby={control["aria-describedby"]}>
+            {typeof value === "number" ? value.toLocaleString("en-US") : String(value)}
+            {field.unit && <span className="limit-unit"> {field.unit}</span>}
+          </span>
+        )}
+      </FormField>
+    );
+  }
+  if (field.kind === "time") {
+    return (
+      <FormField {...shared} htmlFor={id} aside={<TextSwap text={was} />} hint={hint}>
+        <Input type="time" className="limit-time" value={(typed as string | undefined) ?? String(value)} invalid={wrong !== null} onChange={(event) => onType(event.target.value)} />
+      </FormField>
+    );
+  }
+  const number = typeof ceiling === "number" ? ceiling : undefined;
   return (
-    <div className="limit-row">
-      <label className="limit-label" htmlFor={id}>
-        {field.label}
-      </label>
-      <span className="limit-input">
-        <Input
-          id={id}
-          type={field.kind === "time" ? "time" : "number"}
-          inputMode={field.kind === "int" ? "numeric" : field.kind === "score" ? "decimal" : undefined}
-          step={field.kind === "score" ? 0.1 : undefined}
-          min={field.kind === "time" ? undefined : typeof ceiling === "number" && field.bound === "least" ? ceiling : 0}
-          max={typeof ceiling === "number" && field.bound === "most" ? ceiling : undefined}
-          value={(typed as string | undefined) ?? String(value)}
-          readOnly={!editable}
-          invalid={wrong !== null}
-          aria-describedby={`${id}-note`}
-          onChange={(event) => onType(event.target.value)}
+    <FormField {...shared} htmlFor={id} aside={<TextSwap text={was} />} hint={hint ? <span data-leaning={leaning && bound ? "" : undefined}>{hint}</span> : undefined}>
+      {(control) => (
+        <NumberField
+          id={control.id}
+          label={field.label}
+          aria-describedby={control["aria-describedby"]}
+          value={typeof typed === "number" ? typed : Number(value)}
+          onValueChange={onType}
+          // A count may not be 0 and a mark is out of 10: the server's own bounds. The ceiling bounds the looser side.
+          min={field.bound === "least" && number !== undefined ? number : field.bound === "most" ? 1 : 0}
+          max={field.bound === "most" && number !== undefined ? number : field.kind === "score" ? 10 : undefined}
+          step={field.kind === "score" ? 0.1 : 1}
+          pressStep={field.kind === "score" ? 0.1 : (PRESS[field.unit ?? ""] ?? 1)}
+          suffix={field.unit ? ` ${field.unit}` : undefined}
+          invalid={refused !== undefined}
+          onLimit={onLimit}
         />
-        {field.unit && <span className="limit-unit">{field.unit}</span>}
-      </span>
-      <span id={`${id}-note`} className="limit-note">
-        {wrong ? <span className="over">{wrong}</span> : editable ? ceilingWord(row) : "set in asterick.toml"}
-        {field.hint && !wrong && <span className="limit-hint">{field.hint}</span>}
-      </span>
-    </div>
+      )}
+    </FormField>
   );
 }

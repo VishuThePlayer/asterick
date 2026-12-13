@@ -3,6 +3,8 @@ import { OctagonX } from "lucide-react";
 import { Link } from "react-router";
 
 import { api, type Autopilot, type AutopilotChannelName, type ReplyLoop } from "../api";
+import { ActionButton } from "../kit/arc/ActionButton";
+import { TextSwap } from "../kit/transitions/TextSwap";
 import { Button } from "../ui/Button";
 import { useToast } from "../ui/Toast";
 import { useAuthors, useAutopilot } from "./hooks";
@@ -25,7 +27,7 @@ function Segment({ channel, data }: { channel: AutopilotChannelName; data: Autop
   return (
     <Link to="/x" className="pill-part" data-state={paused ? "paused" : mode} title={paused ? `Paused itself: ${data[channel].paused}` : `Change it on Today`}>
       <i aria-hidden="true" />
-      {CHANNEL_WORD[channel]}: <strong>{paused ? "Paused" : MODE_WORD[mode]}</strong>
+      {CHANNEL_WORD[channel]} <TextSwap className="pill-word" text={paused ? "Paused" : MODE_WORD[mode]} />
     </Link>
   );
 }
@@ -49,55 +51,55 @@ export function PilotHeader() {
   const pausedChannel = data ? [data.replies, data.posts].find((channel) => channel.paused) : undefined;
   const allStopped = data !== undefined && modeOf(data, "replies") === "off" && modeOf(data, "posts") === "off" && loop !== undefined && !loop.on;
 
+  const reason = pausedChannel
+    ? { text: pausedChannel.paused, resume: () => api.resumeAutopilot(pausedChannel.channel) }
+    : reading.paused
+      ? { text: reading.paused, resume: api.resumeReplyLoop }
+      : null;
+
   return (
     <div className="pilot-header">
-      <div className="pilot-pill" role="group" aria-label="What runs by itself" data-paused={pausedChannel || reading.paused ? "true" : undefined}>
+      {reason && (
+        <span className="pill-reason" role="status">
+          {reason.text}
+          <Button size="sm" loading={resume.isPending} onClick={() => resume.mutate(reason.resume)}>
+            Resume
+          </Button>
+        </span>
+      )}
+      {data?.dry_run && (
+        <Link to="/x/setup" className="pill-dry" title="Dry run: every press is skipped and logged as what would have happened. Nothing reaches X.">
+          Dry run
+        </Link>
+      )}
+      <div className="pilot-pill" role="group" aria-label="What runs by itself">
         {data ? (
           <>
             <Segment channel="replies" data={data} />
             <Segment channel="posts" data={data} />
           </>
         ) : (
-          <span className="pill-part" data-state={error ? "paused" : undefined}>
+          <span className="pill-part" data-state={error ? "paused" : "loading"}>
             {error ? "Autopilot state could not be read" : "Reading the state…"}
           </span>
         )}
         <Link to="/x/setup#accounts" className="pill-part" data-state={reading.paused ? "paused" : reading.word === "on" ? "auto" : "off"} title="The reading switch is in Setup, Accounts and searches">
           <i aria-hidden="true" />
-          Reading <strong>{reading.word}</strong>
+          Reading <TextSwap className="pill-word" text={reading.word} />
         </Link>
-        {data?.dry_run && (
-          <Link to="/x/setup" className="pill-part" data-state="dry" title="Dry run: every press is skipped and logged as what would have happened. Nothing reaches X.">
-            Dry run
-          </Link>
-        )}
-        {pausedChannel && (
-          <span className="pill-reason" role="status">
-            {pausedChannel.paused}
-            <Button size="sm" loading={resume.isPending} onClick={() => resume.mutate(() => api.resumeAutopilot(pausedChannel.channel))}>
-              Resume
-            </Button>
-          </span>
-        )}
-        {!pausedChannel && reading.paused && (
-          <span className="pill-reason" role="status">
-            {reading.paused}
-            <Button size="sm" loading={resume.isPending} onClick={() => resume.mutate(api.resumeReplyLoop)}>
-              Resume
-            </Button>
-          </span>
-        )}
       </div>
-      <Button
+      <ActionButton
         variant="danger"
         size="md"
         icon={OctagonX}
-        loading={stop.isPending}
-        onClick={() => stop.mutate()}
+        className="pilot-stop"
+        data-idle={allStopped || undefined}
+        label="Stop everything"
+        pendingLabel="Stopping"
+        successLabel="Stopped"
+        onAction={() => stop.mutateAsync()}
         title={allStopped ? "Everything is already stopped. Pressing again is harmless." : "Turns Replies and Posts Off and stops reading X, at once"}
-      >
-        Stop everything
-      </Button>
+      />
     </div>
   );
 }
