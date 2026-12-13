@@ -123,6 +123,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** `useToast().show({ message, tone, action, choices, duration, pauseOnHover })` returning an id, `dismiss(id)`, `ToastProvider`, `ToastViewport`, the types; all 23 callers untouched. Undo with Ctrl Z, the reason choices and the draining line of the undo window work as before.
 - **Changed place.** Nothing moved. New: more than one toast can be on screen, and every toast can be dismissed.
 
+## 4. Empty and loading states
+
+- **Job.** Loading: hold the place of what is coming, in its shape, so nothing jumps when it arrives. Empty: say in one sentence that there is nothing and, if there is one, the thing to do about it.
+- **Seen first.** Loading: the page title and its sentence, which are already there; the placeholders are the quietest thing on the page. Empty: the sentence, set left where the first row would be.
+- **Space.** A placeholder list is rows of the height the caller gives (56 px by default) 12 px apart, radius 10; a single placeholder is a line of the height given, radius 4. The sidebar's recents now load as three lines on the 32 px row grid. Empty is at most 34 rem wide: a bold 14 px sentence, an optional second sentence in `--text-2`, an optional button 8 px under. No icon, no box, not centred.
+- **Colour.** Placeholders are ink at 7% (they are not text and carry no information; the busy state is announced with `aria-busy` and a label). Empty: `--text` for the sentence (16.7:1), `--text-2` for the second (7.2:1).
+- **States.** Loading; loaded; empty; empty whose sentence changes in place (a filter); an error is the caller's red sentence with "Try again", as before.
+- **Motion.** The pulse was endless; it is now Arc's: 1.8 s, each row 90 ms after the one above, eleven times (about 20 s), then it rests, so a page that never answers stops moving. Hand-over: a list given its content (`<SkeletonList loading={…}>{content}</SkeletonList>`) cross-fades in place, the rows blurring out 2 px while the content sharpens in, 400 ms, and the rows then leave the layout. An empty state arrives with the content half of the same recipe, so a skeleton that turns out to stand for nothing also hands over softly. A changed sentence swaps with the text swap. Reduced motion: no pulse, no fade.
+- **Library.** Arc's Skeleton (MIT): the pulse and its timing, as rules of `.skeleton` in `ui.css`. transitions.dev "Skeleton loader reveal" in `kit/transitions/transitions.css`, driven by `ui/Skeleton.tsx`. Arc's Empty State (MIT): only its in-place swap of the copy, done with `kit/transitions/TextSwap`; its centred layout and icon are the opposite of our rule and are not taken, and the same goes for affectUI's. transitions.dev "Shimmer text" is not taken: it loops, and only the running dot and the thinking beam may.
+- **Kept.** `Skeleton({ width, height, className })`, `SkeletonList({ rows, height })` and `EmptyState({ icon, title, children, action })` as their 27 callers use them. `SkeletonList` gains two optional props, `loading` and `children`, for the hand-over; pages that still switch between the list and their content get the new pulse and the soft arrival of an empty state, and can adopt the cross-fade by wrapping.
+
 <!-- shell: more entries go above this line -->
 
 ---

@@ -72,3 +72,26 @@
 @media (prefers-reduced-motion: reduce) {
   .t-badge, .t-badge-dot, .t-badge-pop { animation: none !important; transition: none !important; }
 }
+
+/* Skeleton loader reveal: two layers on the same coordinates. The skeleton fades out and blurs while the content
+   fades in and sharpens, on one duration, so the swap reads as one motion. Changed: the layers share a grid cell
+   instead of being absolute, so the taller one gives the height and nothing jumps; the pulse is Arc's finite one
+   (ui/Skeleton), so `is-pulsing` is not used. `t-reveal-in` is the content half alone, for what arrives where a
+   skeleton stood without being wrapped with it. */
+:root {
+  --reveal-dur: 400ms;
+  --reveal-blur: 2px;
+  --reveal-ease: ease-in-out;
+}
+.t-skel { position: relative; display: grid; }
+.t-skel-skeleton, .t-skel-content { grid-area: 1 / 1; min-width: 0; }
+.t-skel-skeleton { z-index: 1; opacity: 1; filter: blur(0); transition: opacity var(--reveal-dur) var(--reveal-ease), filter var(--reveal-dur) var(--reveal-ease); }
+.t-skel-content { z-index: 2; opacity: 0; filter: blur(var(--reveal-blur)); transition: opacity var(--reveal-dur) var(--reveal-ease), filter var(--reveal-dur) var(--reveal-ease); }
+.t-skel.is-revealed .t-skel-skeleton { opacity: 0; filter: blur(var(--reveal-blur)); pointer-events: none; }
+.t-skel.is-revealed .t-skel-content { opacity: 1; filter: none; }
+.t-reveal-in { animation: t-reveal-in var(--reveal-dur) var(--reveal-ease) backwards; }
+@keyframes t-reveal-in { from { opacity: 0; filter: blur(var(--reveal-blur)); } }
+@media (prefers-reduced-motion: reduce) {
+  .t-skel-skeleton, .t-skel-content { transition: none !important; }
+  .t-reveal-in { animation: none !important; }
+}

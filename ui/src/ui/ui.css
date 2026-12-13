@@ -100,11 +100,14 @@
 /* The segmented control is kit/arc/SegmentedControl (Arc, MIT). */
 
 /* skeleton and empty state */
-.skeleton { display: block; max-width: 100%; border-radius: var(--r-xs); background: var(--hover); animation: pulse 1.4s ease-in-out infinite; }
+/* Arc's Skeleton pulse: 1.8 s, each block 90 ms after the one before, eleven times (about 20 s), then it rests. */
+.skeleton { display: block; max-width: 100%; border-radius: var(--r-xs); background: color-mix(in srgb, var(--text) 7%, transparent); animation: skeleton-pulse 1.8s cubic-bezier(0.65, 0, 0.35, 1) calc(var(--index, 0) * 90ms) 11 both; }
+@keyframes skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.52; } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
 .skeleton-list { display: grid; gap: var(--s-3); }
 .skeleton-list .skeleton { border-radius: var(--r-md); }
 /* Empty: one sentence where the content would be, set left, with at most one button. No icon and no box. */
-.empty-state { display: grid; justify-items: start; gap: var(--s-1); padding: var(--s-3) 0; color: var(--text-2); }
+.empty-state { display: grid; justify-items: start; gap: var(--s-1); max-width: 34rem; padding: var(--s-3) 0; color: var(--text-2); }
 .empty-state > svg { display: none; }
 .empty-title { color: var(--text); font: var(--t-ui); font-weight: 500; }
 .empty-state .btn { margin-top: var(--s-2); }

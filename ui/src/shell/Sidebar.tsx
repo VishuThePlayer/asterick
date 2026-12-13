@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AtSign, Briefcase, FolderGit2, Library, PanelLeftClose, PanelLeftOpen, Search, Settings, SquarePen, Trash2 } from "lucide-react";
 import { LayoutGroup, motion } from "motion/react";
 import { useTheme } from "next-themes";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
 
 import { api, type SystemSnapshot } from "../api";
@@ -112,6 +112,13 @@ export function Sidebar({ open, wide, onOpen, onClose }: Props) {
               <RecentItem key={session.id} id={session.id} title={session.title} />
             ))}
           </motion.ul>
+          {sessions.isPending && (
+            <div className="recents-loading" aria-busy="true" aria-label="Loading chats">
+              {[62, 84, 48].map((width, row) => (
+                <span key={width} className="skeleton" style={{ width: `${width}%`, height: 10, "--index": row } as CSSProperties} aria-hidden="true" />
+              ))}
+            </div>
+          )}
           {sessions.data && recents.length === 0 && <p className="quiet recents-empty">No chats yet.</p>}
         </div>
 
