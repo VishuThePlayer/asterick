@@ -197,6 +197,12 @@ a.xp-time:hover { text-decoration: underline; }
 .an-block .data-table th:last-child, .an-block .data-table td:last-child, .chart-table .data-table th:last-child, .chart-table .data-table td:last-child { padding-right: var(--s-2); }
 .an-block .data-table th:last-child button, .chart-table .data-table th:last-child button { padding-right: var(--s-2); }
 .an-block .data-table, .chart-table .data-table { font: var(--t-caption); }
+/* The aside's tables are 22rem wide: tighter cells keep the last column ("Standing") inside it (A-08). */
+.an-block .data-table :is(th, td), .an-block .data-table th button { padding-inline: 6px; }
+.an-block .data-table th:not([data-sorted]) [class*="sortIcon"] { display: none; }
+.an-block .data-table :is(th, td):first-child { padding-left: 0; }
+/* A post's words end in an ellipsis inside their cell; the link's own box no longer runs past the card. */
+.data-table .truncate > a { display: block; overflow: hidden; text-overflow: ellipsis; }
 .an-kind { color: var(--text-2); white-space: nowrap; }
 .an-note { margin-top: var(--s-1); color: var(--text-3); font: var(--t-meta); }
 

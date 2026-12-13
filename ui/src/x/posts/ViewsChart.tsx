@@ -23,7 +23,8 @@ export default function ViewsChart({ daily }: { daily: Day[] }) {
   const peak = daily.reduce((best, day) => (day.views > best.views ? day : best), daily[0] ?? { date: "", views: 0, posts: 0 });
   const today = isoDay(new Date());
   const last = daily[daily.length - 1];
-  // A tick a week, counted back from the newest day, so the axis ends on a label.
+  // A tick a week, counted back from the newest day, so the axis ends on a label; the right margin leaves room for
+  // that last label ("Today") centred on the last bar (A-09).
   const ticks = daily.filter((_, index) => (daily.length - 1 - index) % 7 === 0).map((day) => day.date);
   const dayLabel = (iso: string) => (iso === today ? "Today" : shortDate(iso));
   return (
@@ -39,7 +40,7 @@ export default function ViewsChart({ daily }: { daily: Day[] }) {
       ) : (
         <>
           <div className="chart-plot" role="group" aria-label={`Views by day posted over the last 28 days. Best day ${shortDate(peak.date)} with ${count(peak.views)} views. The arrow keys move through the days.`}>
-            <EvilBarChart data={daily} config={config} className="h-full" barCategoryGap="18%" chartProps={{ margin: { top: 8, right: 0, bottom: 0, left: 0 } }}>
+            <EvilBarChart data={daily} config={config} className="h-full" barCategoryGap="18%" chartProps={{ margin: { top: 8, right: 20, bottom: 0, left: 0 } }}>
               <EvilBarChart.Grid />
               <EvilBarChart.XAxis dataKey="date" ticks={ticks} interval={0} tickFormatter={dayLabel} />
               <EvilBarChart.YAxis tickFormatter={(value: number) => count(value)} tickCount={4} />
