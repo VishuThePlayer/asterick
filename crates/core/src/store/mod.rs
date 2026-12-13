@@ -6,6 +6,7 @@ mod attempts;
 mod authors;
 mod autopilot;
 mod bip;
+mod choice;
 mod corpus;
 mod drafts;
 mod engine;
@@ -54,6 +55,7 @@ pub use autopilot::{
     ChannelState, DraftAuto, LogRow, LowReach, NewEntryOwned, PostCandidate, Settled,
 };
 pub use bip::{BipDraft, BipStory, ProjectPosts, StoryVerdict};
+pub use choice::{ChatCap, ChatChoice};
 pub use corpus::{Collected, MovedLine, SampleLine, SourceView, VoicePanel};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;

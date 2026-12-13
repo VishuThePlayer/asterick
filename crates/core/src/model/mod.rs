@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub use gate::{GateEntry, GateSnapshot, GatedModel, Lane, Speed, SpeedState};
 pub use openai::OpenAiClient;
 
-use crate::providers::PrivacyConfig;
+use crate::providers::{HopSpec, PrivacyConfig};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
@@ -76,6 +76,9 @@ pub struct ToolSpec {
 pub enum Purpose {
     /// A conversation with the X Manager.
     Chat,
+    /// A chat he locked to this machine: no privacy exception applies, so its route is `glm`
+    /// alone and it never falls back to the cloud.
+    PrivateChat,
     /// Drafting a post from a story, with the user's profile and what he taught it.
     Post,
     /// Writing posts about his own projects (ship log, episodes, the weekly post, encores): the
@@ -104,8 +107,9 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Chat,
+        Self::PrivateChat,
         Self::Post,
         Self::ShipLog,
         Self::Learn,
@@ -138,10 +142,17 @@ impl Purpose {
             || (privacy.chat_to_cloud && self == Self::Chat)
     }
 
+    /// A conversation in the chat page, open or locked: the router names who served it.
+    #[must_use]
+    pub fn is_chat(self) -> bool {
+        matches!(self, Self::Chat | Self::PrivateChat)
+    }
+
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Chat => "chat",
+            Self::PrivateChat => "private_chat",
             Self::Post => "post",
             Self::ShipLog => "shiplog",
             Self::Learn => "learn",
@@ -174,6 +185,42 @@ pub struct ChatRequest<'a> {
     pub label: &'a str,
     /// What the work is for; it decides which providers may see it.
     pub task: Purpose,
+    /// One route step asked alone: a pinned model that fails returns its error and never hands
+    /// the request to another. `None` walks the route (Auto).
+    pub pin: Option<HopSpec>,
+    /// How hard a model that can think should; `None` leaves each provider at its default.
+    pub thinking: Option<Thinking>,
+}
+
+/// The thinking level picked for a chat. Gemini web (through Relay) takes all three; the local
+/// model only off and on (high); the rest take none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Thinking {
+    Off,
+    Low,
+    High,
+}
+
+impl Thinking {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::High => "high",
+        }
+    }
+
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "off" => Some(Self::Off),
+            "low" => Some(Self::Low),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +301,8 @@ pub async fn complete(
         lane: Lane::Background,
         label: "Model work",
         task: Purpose::Other,
+        pin: None,
+        thinking: None,
     };
     let mut stream = model.chat(request).await?;
     let mut text = String::new();

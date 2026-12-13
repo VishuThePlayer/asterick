@@ -11,6 +11,12 @@ use crate::model::Message;
 #[serde(transparent)]
 pub struct SessionId(i64);
 
+impl SessionId {
+    pub(super) fn raw(self) -> i64 {
+        self.0
+    }
+}
+
 impl fmt::Display for SessionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)

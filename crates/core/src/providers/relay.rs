@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::model::{
     ChatEvent, ChatRequest, ChatStream, FinishReason, Image, Message, ModelClient, ModelError,
-    Usage,
+    Thinking, Usage,
 };
 
 /// One Relay target, such as `claude:sonnet`.
@@ -50,7 +50,22 @@ impl RelayClient {
             return Err(ModelError::Unavailable("relay takes no tools".to_owned()));
         }
         let messages = wire_messages(request.messages);
-        self.send(messages, request.max_tokens, request.json).await
+        let thinking = self.thinking_for(request.thinking);
+        self.send(messages, request.max_tokens, request.json, thinking)
+            .await
+    }
+
+    /// What goes in the body's `thinking`: the chat's own level for a Gemini web target (Relay
+    /// takes none, low and high), else the configured default. Claude takes none.
+    fn thinking_for(&self, picked: Option<Thinking>) -> Option<String> {
+        if !self.target.starts_with("gemini-web") {
+            return None;
+        }
+        match picked {
+            Some(Thinking::Off) => Some("none".to_owned()),
+            Some(level) => Some(level.as_str().to_owned()),
+            None => self.thinking.clone(),
+        }
     }
 
     /// A picture and a question about it.
@@ -61,7 +76,9 @@ impl RelayClient {
         max_tokens: u32,
     ) -> Result<(String, String), ModelError> {
         let message = picture_message(image, prompt);
-        let (stream, served) = self.send(vec![message], max_tokens, false).await?;
+        let (stream, served) = self
+            .send(vec![message], max_tokens, false, self.thinking.clone())
+            .await?;
         Ok((text_of(stream).await, served))
     }
 
@@ -70,13 +87,14 @@ impl RelayClient {
         messages: Vec<Value>,
         max_tokens: u32,
         json_reply: bool,
+        thinking: Option<String>,
     ) -> Result<(ChatStream, String), ModelError> {
         let mut body =
             json!({ "model": self.target, "messages": messages, "max_tokens": max_tokens });
         if json_reply {
             body["response_format"] = json!({ "type": "json_object" });
         }
-        if let Some(level) = &self.thinking {
+        if let Some(level) = thinking {
             body["thinking"] = json!(level);
         }
         let response = self

@@ -447,6 +447,8 @@ mod tests {
             lane,
             label,
             task: crate::model::Purpose::Other,
+            pin: None,
+            thinking: None,
         };
         let mut stream = gate.chat(request).await.unwrap();
         let started = Instant::now();

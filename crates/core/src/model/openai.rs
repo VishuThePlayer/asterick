@@ -9,8 +9,8 @@ use futures_util::{Stream, StreamExt, stream};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ChatEvent, ChatRequest, ChatStream, FinishReason, Message, ModelClient, ModelError, ToolCall,
-    ToolSpec, Usage,
+    ChatEvent, ChatRequest, ChatStream, FinishReason, Message, ModelClient, ModelError, Thinking,
+    ToolCall, ToolSpec, Usage,
 };
 
 pub struct OpenAiClient {
@@ -72,7 +72,11 @@ impl ModelClient for OpenAiClient {
             response_format: request.json.then_some(ResponseFormat {
                 kind: "json_object",
             }),
-            chat_template_kwargs: (!self.thinking).then_some(TemplateArgs {
+            // A chat's own level wins: off turns reasoning off, low or high turns it on.
+            chat_template_kwargs: (!request
+                .thinking
+                .map_or(self.thinking, |level| level != Thinking::Off))
+            .then_some(TemplateArgs {
                 enable_thinking: false,
             }),
             reasoning_effort: self.reasoning_effort,
@@ -403,6 +407,8 @@ mod tests {
             lane: Lane::Background,
             label: "test",
             task: crate::model::Purpose::Other,
+            pin: None,
+            thinking: None,
         };
         client.chat(request).await?.try_collect().await
     }

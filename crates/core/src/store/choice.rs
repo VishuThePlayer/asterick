@@ -1,0 +1,153 @@
+//! What each chat was set to in the picker (model, thinking, the private lock), and the caps the
+//! owner set there.
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use super::{SessionId, Store, StoreError};
+
+/// One chat's choice. `model` is `auto` or a route step such as `relay:gemini-web:Neon`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatChoice {
+    pub model: String,
+    /// `off`, `low` or `high`.
+    pub thinking: String,
+    /// Locked to the local model: nothing in it leaves the machine.
+    pub private: bool,
+}
+
+impl Default for ChatChoice {
+    fn default() -> Self {
+        Self {
+            model: "auto".to_owned(),
+            thinking: "off".to_owned(),
+            private: false,
+        }
+    }
+}
+
+/// A cap set from the chat picker: chat calls a step may take per day and/or per hour.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCap {
+    pub step: String,
+    pub per_day: Option<u32>,
+    pub per_hour: Option<u32>,
+}
+
+impl Store {
+    pub async fn chat_choice(&self, session: SessionId) -> Result<ChatChoice, StoreError> {
+        self.call(move |conn| {
+            conn.query_row(
+                "SELECT model, thinking, private FROM sessions WHERE id = ?1",
+                [session.raw()],
+                |row| {
+                    Ok(ChatChoice {
+                        model: row.get(0)?,
+                        thinking: row.get(1)?,
+                        private: row.get::<_, i64>(2)? != 0,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(StoreError::UnknownSession(session))
+        })
+        .await
+    }
+
+    pub async fn set_chat_choice(
+        &self,
+        session: SessionId,
+        choice: ChatChoice,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let changed = conn.execute(
+                "UPDATE sessions SET model = ?2, thinking = ?3, private = ?4 WHERE id = ?1",
+                params![
+                    session.raw(),
+                    choice.model,
+                    choice.thinking,
+                    i64::from(choice.private)
+                ],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::UnknownSession(session));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn chat_caps(&self) -> Result<Vec<ChatCap>, StoreError> {
+        self.call(|conn| {
+            let mut statement =
+                conn.prepare_cached("SELECT step, per_day, per_hour FROM chat_caps ORDER BY step")?;
+            let caps = statement
+                .query_map([], |row| {
+                    Ok(ChatCap {
+                        step: row.get(0)?,
+                        per_day: row.get(1)?,
+                        per_hour: row.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(caps)
+        })
+        .await
+    }
+
+    /// Sets a step's chat cap; with neither limit the cap is removed and the step is unlimited.
+    pub async fn set_chat_cap(&self, cap: ChatCap) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            if cap.per_day.is_none() && cap.per_hour.is_none() {
+                conn.execute("DELETE FROM chat_caps WHERE step = ?1", [&cap.step])?;
+            } else {
+                conn.execute(
+                    "INSERT INTO chat_caps (step, per_day, per_hour) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (step) DO UPDATE SET per_day = ?2, per_hour = ?3",
+                    params![cap.step, cap.per_day, cap.per_hour],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_chat_keeps_its_choice_and_a_cap_can_be_set_and_cleared() {
+        let store = Store::open_in_memory().unwrap();
+        let session = store.create_session().await.unwrap();
+        assert_eq!(
+            store.chat_choice(session).await.unwrap(),
+            ChatChoice::default()
+        );
+        let picked = ChatChoice {
+            model: "relay:gemini-web:Neon".into(),
+            thinking: "high".into(),
+            private: true,
+        };
+        store.set_chat_choice(session, picked.clone()).await.unwrap();
+        assert_eq!(store.chat_choice(session).await.unwrap(), picked);
+
+        let cap = ChatCap {
+            step: "relay:claude:opus".into(),
+            per_day: Some(5),
+            per_hour: None,
+        };
+        store.set_chat_cap(cap.clone()).await.unwrap();
+        assert_eq!(store.chat_caps().await.unwrap(), vec![cap]);
+        store
+            .set_chat_cap(ChatCap {
+                step: "relay:claude:opus".into(),
+                per_day: None,
+                per_hour: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.chat_caps().await.unwrap(), Vec::<ChatCap>::new());
+    }
+}

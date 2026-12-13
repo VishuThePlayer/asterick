@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::Purpose;
+use crate::model::{Purpose, Thinking};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +94,21 @@ pub enum RoutingError {
     NoVision { task: Purpose, step: String },
     #[error("the route for {0:?} is empty")]
     Empty(Purpose),
+}
+
+impl HopSpec {
+    /// The thinking levels this step takes: all three for Gemini's web chat through Relay, off
+    /// and on (high) for the local model, none elsewhere.
+    #[must_use]
+    pub fn thinking_levels(&self) -> &'static [Thinking] {
+        match self.provider {
+            Provider::Relay if self.model.starts_with("gemini-web") => {
+                &[Thinking::Off, Thinking::Low, Thinking::High]
+            }
+            Provider::Glm => &[Thinking::Off, Thinking::High],
+            _ => &[],
+        }
+    }
 }
 
 impl FromStr for HopSpec {
@@ -412,7 +427,12 @@ impl RoutingConfig {
                 "gemini:gemini-3.5-flash",
                 "openrouter:nvidia/nemotron-3.5-super-vl:free",
             ],
-            Purpose::Chat | Purpose::Post | Purpose::ShipLog | Purpose::Learn | Purpose::Other => {
+            Purpose::Chat
+            | Purpose::PrivateChat
+            | Purpose::Post
+            | Purpose::ShipLog
+            | Purpose::Learn
+            | Purpose::Other => {
                 &["glm"]
             }
         };

@@ -303,6 +303,8 @@ mod tests {
             lane: Lane::Background,
             label: "test",
             task: Purpose::Reply,
+            pin: None,
+            thinking: None,
         };
         let events: Vec<_> = model
             .chat(request)

@@ -21,4 +21,6 @@ pub use config::{
 pub use day::{day_start, next_reset};
 pub use gemini::{GeminiClient, GeminiModel};
 pub use keys::{Key, Keys, read_key};
-pub use router::{KeyUsage, ModelUsage, Only, Route, Router, Setup, Usage};
+pub use router::{
+    CapLine, CapWindow, ChatModel, KeyUsage, ModelUsage, Only, Route, Router, Setup, ToolUse, Usage,
+};

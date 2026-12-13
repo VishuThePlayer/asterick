@@ -10,9 +10,11 @@ use tokio::sync::mpsc;
 use crate::context::{self, Budget};
 use crate::model::{
     ChatEvent, ChatRequest, FinishReason, Lane, Message, ModelClient, ModelError, Purpose, Source,
+    Thinking,
 };
+use crate::providers::HopSpec;
 use crate::prompt::Prompt;
-use crate::store::{SessionId, Store, StoreError};
+use crate::store::{ChatChoice, SessionId, Store, StoreError};
 use crate::tools::{Dispatched, ToolRegistry};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -46,6 +48,35 @@ pub enum AgentEvent {
     Error {
         message: String,
     },
+}
+
+/// Where a chat's requests go, from what it was set to in the picker.
+struct Route {
+    task: Purpose,
+    pin: Option<HopSpec>,
+    thinking: Option<Thinking>,
+}
+
+impl Route {
+    /// A locked chat is private work on the local model alone; otherwise Auto walks the chat
+    /// route and a picked model is asked alone, with the picked thinking level.
+    fn of(choice: &ChatChoice) -> Self {
+        if choice.private {
+            return Self {
+                task: Purpose::PrivateChat,
+                pin: None,
+                thinking: None,
+            };
+        }
+        let pin = (choice.model != "auto")
+            .then(|| choice.model.parse::<HopSpec>().ok())
+            .flatten();
+        Self {
+            task: Purpose::Chat,
+            thinking: pin.as_ref().and_then(|_| Thinking::named(&choice.thinking)),
+            pin,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,8 +159,9 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<(), AgentError> {
         let mut generated = Generated::default();
+        let route = Route::of(&self.store.chat_choice(session).await?);
         for _ in 0..self.max_steps {
-            let step = self.step(session, &mut pending, note, events, &mut generated);
+            let step = self.step(session, &route, &mut pending, note, events, &mut generated);
             if let Step::Finished = step.await? {
                 let finished = AgentEvent::Finished {
                     tokens_per_second: generated.tokens_per_second(),
@@ -143,6 +175,7 @@ impl Agent {
     async fn step(
         &self,
         session: SessionId,
+        route: &Route,
         pending: &mut Option<Message>,
         note: &str,
         events: &mpsc::Sender<AgentEvent>,
@@ -159,7 +192,9 @@ impl Agent {
             json: false,
             lane: Lane::Interactive,
             label: "Chat reply",
-            task: Purpose::Chat,
+            task: route.task,
+            pin: route.pin.clone(),
+            thinking: route.thinking,
         };
         let mut stream = self.model.chat(request).await?;
         if let Some(user) = pending.take() {
@@ -268,6 +303,26 @@ mod tests {
     use crate::model::{ChatStream, ToolCall, ToolSpec};
     use crate::skills::SkillLibrary;
     use crate::tools::{Tool, ToolError, ToolOutput};
+
+    #[test]
+    fn a_chat_goes_where_its_picker_says() {
+        let choice = |model: &str, thinking: &str, private: bool| ChatChoice {
+            model: model.into(),
+            thinking: thinking.into(),
+            private,
+        };
+        let auto = Route::of(&choice("auto", "high", false));
+        assert_eq!((auto.task, auto.pin, auto.thinking), (Purpose::Chat, None, None));
+        let neon = Route::of(&choice("relay:gemini-web:Neon", "high", false));
+        assert_eq!(neon.pin, Some("relay:gemini-web:Neon".parse().unwrap()));
+        assert_eq!(neon.thinking, Some(Thinking::High));
+        // A locked chat is the local model's alone, whatever was picked.
+        let locked = Route::of(&choice("relay:claude:sonnet", "high", true));
+        assert_eq!(
+            (locked.task, locked.pin, locked.thinking),
+            (Purpose::PrivateChat, None, None)
+        );
+    }
 
     /// Replays one scripted response per request.
     struct Scripted(Mutex<Vec<Vec<ChatEvent>>>);
@@ -499,6 +554,8 @@ mod tests {
                 lane: Lane::Interactive,
                 label: "Drafting a story",
                 task: Purpose::Other,
+                pin: None,
+                thinking: None,
             };
             let mut stream = self.0.chat(request).await.unwrap();
             let mut text = String::new();
