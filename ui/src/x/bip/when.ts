@@ -62,7 +62,7 @@ export function standing(story: BipStory, draft: BipDraft | null, auto: DraftAut
     const rejected = story.drafts.find((one) => one.status === "rejected" && one.closed_reason !== "replaced by another version");
     if (rejected) return { label: "Rejected by you", tone: "muted", line: "You rejected this story. Choosing a version brings it back.", ...closed };
     if (story.versions.length > 0 || story.verdicts.length > 0)
-      return { label: "Nothing passed", tone: "muted", line: "No version cleared the checks and the strict editor, so nothing will post. You can still choose one yourself.", ...closed };
+      return { label: "Nothing passed", tone: "muted", line: "No version passed the checks and the editor, so nothing will post on its own. You can still choose one yourself.", ...closed };
     return { label: "Not written", tone: "muted", line: story.engine_note ? `No draft: ${story.engine_note}` : "Not written yet.", ...closed };
   }
   if (isPosted(draft)) {

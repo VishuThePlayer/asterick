@@ -67,7 +67,7 @@ function readRefusal(message: string, rows: LimitValue[]): Pick<Refusal, "fields
     const why = `From before until, inside ${match[1]} to ${match[2]}`;
     put("send_from", why);
     put("send_until", why);
-  } else if ((match = /^kind "?(\w+)"? may not be sent on its own/.exec(said))) put("kinds", `${KIND_LABEL[match[1]!] ?? match[1]} stays draft-only in asterick.toml`);
+  } else if ((match = /^kind "?(\w+)"? may not be sent on its own/.exec(said))) put("kinds", `${KIND_LABEL[match[1]!] ?? match[1]} stays draft-only (settings file)`);
   else if ((match = /^reach must be at least (\d+) views or (\d+) followers/.exec(said))) {
     put("min_views", `At least ${Number(match[1]).toLocaleString("en-US")} views`);
     put("min_followers", `At least ${Number(match[2]).toLocaleString("en-US")} followers`);
@@ -93,13 +93,13 @@ export function AutomationSection() {
         <p>
           {data.dry_run ? (
             <>
-              <strong>This is a dry run.</strong> Every press is skipped and logged as what would have happened. Nothing reaches X.
+              <strong>This is a dry run.</strong> Nothing is sent: each send is skipped and logged as what would have happened. Nothing reaches X.
             </>
           ) : data.dry_run === undefined ? (
             "The dry run comes with the new server build."
           ) : (
             <>
-              Presses are real. For a dry run, set <code>dry_run = true</code> under <code>[autopilot]</code> in asterick.toml and restart.
+              <span title="dry_run = true under [autopilot] in asterick.toml">Sending is live: what autopilot sends reaches X. For a test run that sends nothing, turn on the dry run in the settings file and restart.</span>
             </>
           )}
         </p>
@@ -118,7 +118,7 @@ function ChannelFacts({ data }: { data: Autopilot }) {
     mutationFn: (channel: AutopilotChannelName) => api.resumeAutopilot(channel),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["autopilot"] }),
   });
-  const word = (channel: AutopilotChannelName) => (!data[channel].configured ? "off in asterick.toml" : `in ${MODE_WORD[modeOf(data, channel)]}`);
+  const word = (channel: AutopilotChannelName) => (!data[channel].configured ? "off in the settings file" : `in ${MODE_WORD[modeOf(data, channel)]}`);
   return (
     <>
       <p>
@@ -200,10 +200,10 @@ function Limits({ data }: { data: Autopilot }) {
       savedTimer.current = window.setTimeout(() => setSaved(false), 2400);
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : String(failure);
-      if (isMissingRoute(failure)) refuse({ fields: {}, form: "This server cannot change limits yet. They come from asterick.toml until the new build runs." });
+      if (isMissingRoute(failure)) refuse({ fields: {}, form: "This server cannot change limits yet. They come from the settings file until the new build runs." });
       else if (failure instanceof ApiError && failure.status === 422) {
         const read = readRefusal(message, rows);
-        refuse(read.form ? { fields: {}, form: `Not saved: ${read.form}. A limit may be tighter than asterick.toml's, never looser.` } : read);
+        refuse(read.form ? { fields: {}, form: `Not saved: ${read.form}. A limit may be tighter than the settings file allows, never looser.` } : read);
       } else refuse({ fields: {}, form: `Not saved: ${message}` });
       throw failure;
     }
@@ -231,13 +231,13 @@ function Limits({ data }: { data: Autopilot }) {
     >
       {!editable && (
         <p className="quiet" role="note">
-          Read-only on this server: these come from asterick.toml. The new build lets you set them here, never looser than the file's.
+          Read-only on this server: these come from the settings file. The new build lets you set them here, never looser than the file allows.
         </p>
       )}
       <div className="limits-cols" aria-hidden="true">
         <span>Limit</span>
-        <span>{editable ? "Now" : "In asterick.toml"}</span>
-        <span>{editable ? "asterick.toml allows" : ""}</span>
+        <span>{editable ? "Now" : "Set to"}</span>
+        <span>{editable ? "Most allowed" : ""}</span>
       </div>
       {GROUPS.map(({ group, title, note }) => {
         const mine = rows.filter((row) => row.field.group === group);
@@ -260,7 +260,7 @@ function Limits({ data }: { data: Autopilot }) {
             <p className={`limits-refusal t-error-msg${refusal?.form ? " is-shown" : ""}`} role={refusal?.form ? "alert" : undefined}>
               {refusal?.form}
             </p>
-            {!refusal?.form && <p className="limits-rule">A limit can be made tighter than asterick.toml's here, never looser. Loosening one takes a file edit and a restart.</p>}
+            {!refusal?.form && <p className="limits-rule">A limit can be made tighter here than the settings file allows, never looser. Loosening one takes a file edit and a restart.</p>}
           </div>
           <Button
             variant="ghost"
@@ -321,7 +321,7 @@ function LimitRow({ row, typed, refused, refusedAt, fileOnly, onType }: LimitRow
                   label={KIND_LABEL[kind] ?? kind}
                   checked={on.includes(kind)}
                   disabled={!editable || closed}
-                  reason={closed ? "asterick.toml keeps this kind draft-only" : undefined}
+                  reason={closed ? "The settings file keeps this kind draft-only" : undefined}
                   onCheckedChange={(checked) => onType(checked ? REPLY_KINDS.filter((other) => other === kind || on.includes(other)) : on.filter((other) => other !== kind))}
                 />
               );
@@ -333,7 +333,7 @@ function LimitRow({ row, typed, refused, refusedAt, fileOnly, onType }: LimitRow
   }
 
   const bound = ceilingWord(row);
-  const hint = !editable ? (fileOnly ? undefined : "asterick.toml only") : (bound ?? field.hint);
+  const hint = !editable ? (fileOnly ? undefined : "Set in the settings file") : (bound ?? field.hint);
   if (!editable) {
     return (
       <FormField {...shared} hint={hint}>

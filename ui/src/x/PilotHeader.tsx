@@ -68,7 +68,7 @@ export function PilotHeader() {
         </span>
       )}
       {data?.dry_run && (
-        <Link to="/x/setup" className="pill-dry" title="Dry run: every press is skipped and logged as what would have happened. Nothing reaches X.">
+        <Link to="/x/setup" className="pill-dry" title="Dry run: nothing is sent; each send is skipped and logged as what would have happened. Nothing reaches X.">
           Dry run
         </Link>
       )}

@@ -46,11 +46,19 @@ export function Thumb({ path, why, large = false }: { path: string; why: string;
   );
 }
 
+/** The planner's words without its prompt's capitals: "none, because there are no PICTURES" reads "None, because there are no pictures". */
+function calm(text: string): string {
+  const quiet = text.replace(/\b[A-Z]{5,}\b/g, (word) => word.toLowerCase()).trim();
+  return quiet.charAt(0).toUpperCase() + quiet.slice(1);
+}
+
 function verdictChip(version: BipVersion): { label: string; tone: ChipTone; title: string } {
   if (version.chosen_by === "you") return { label: "Your choice", tone: "accent", title: "You chose this version. It is the one in the draft." };
   if (version.verdict === "picked") return { label: "Editor's pick", tone: version.chosen_by ? "accent" : "accent-soft", title: "The strict editor picked this one." };
   if (version.verdict === "cleared") return { label: "Cleared", tone: "info", title: "Passed every check and the 8.5 bar. The editor preferred another, or has not read it." };
-  return { label: "Did not pass", tone: "muted", title: "Broke a rule, scored under 8.5, or was turned down by the editor." };
+  // The mark is the usual reason, and the ring beside it shows a number with no scale: say the bar in words.
+  if (version.score !== null && version.score < BAR) return { label: `Under the ${BAR} bar`, tone: "muted", title: `Marked ${version.score.toFixed(1)} of 10; a project post needs ${BAR} to go out on its own.` };
+  return { label: "Did not pass", tone: "muted", title: "Broke a rule or was turned down by the editor." };
 }
 
 type Actions = { choose: (version: BipVersion) => void; save: (version: BipVersion, text: string) => void; rewrite: (version: BipVersion) => void };
@@ -427,7 +435,7 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
       {withPicture && (
         <div>
           <dt>Picture</dt>
-          <dd>{plan.picture || "–"}</dd>
+          <dd>{plan.picture ? calm(plan.picture) : "–"}</dd>
         </div>
       )}
     </dl>

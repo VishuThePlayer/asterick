@@ -64,8 +64,10 @@ export function Settings() {
                 <section className="settings-part">
                   <h2 className="section-title">Providers</h2>
                   <p className="quiet">
-                    Gemini, Groq and OpenRouter are free tiers the provider may learn from, so they only see public X posts, web pages and images. Claude goes through Relay, which holds the login and counts as cloud
-                    too. Keys come from the <code>GEMINI_API_KEY</code>, <code>GROQ_API_KEY</code> and <code>OPENROUTER_API_KEY</code> environment variables; routes and limits from <code>asterick.toml</code>.
+                    The free cloud models (Gemini, Groq, OpenRouter) may learn from what they see, so they only get public posts, web pages and images. Claude runs through Relay and counts as cloud too.
+                  </p>
+                  <p className="quiet settings-foot" title="GEMINI_API_KEY, GROQ_API_KEY and OPENROUTER_API_KEY; routes and limits in asterick.toml">
+                    Keys live in your environment variables; routes and limits in the settings file.
                   </p>
                 </section>
                 <Providers />

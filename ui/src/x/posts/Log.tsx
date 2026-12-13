@@ -133,7 +133,7 @@ export function Log() {
           {items.length === 0
             ? "Nothing yet. The first pass runs a few minutes after the server starts."
             : filter === "dry"
-              ? "No dry-run rows. They appear when dry_run is on in asterick.toml: each is a press that was skipped on purpose."
+              ? "No dry-run rows. They appear when the dry run is on: each is a send that was skipped on purpose."
               : "Nothing here."}
         </p>
       )}

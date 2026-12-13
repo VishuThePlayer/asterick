@@ -82,7 +82,7 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
       titleId={titleId}
       name={name}
       status={status}
-      state={removed ? "Switched off in asterick.toml" : state.paused ? "Paused itself" : STATE[channel][mode]}
+      state={removed ? "Switched off in the settings file" : state.paused ? "Paused itself" : STATE[channel][mode]}
       control={
         <ModeSwitch
           label={`${name} mode`}
@@ -90,9 +90,9 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
           busy={setMode.isPending}
           onChange={choose}
           options={[
-            { value: "off", label: "Off", disabled: removed ? "enabled = false in asterick.toml: only the file turns it back on" : undefined },
-            { value: "draft", label: "Draft", disabled: removed ? "Switched off in asterick.toml" : hasModes(data) ? undefined : "Update the server to use modes" },
-            { value: "auto", label: "Auto", tone: "accent", disabled: removed ? "Switched off in asterick.toml" : hasModes(data) ? undefined : "Update the server to use modes" },
+            { value: "off", label: "Off", disabled: removed ? "Switched off in the settings file: only the file turns it back on" : undefined },
+            { value: "draft", label: "Draft", disabled: removed ? "Switched off in the settings file" : hasModes(data) ? undefined : "Update the server to use modes" },
+            { value: "auto", label: "Auto", tone: "accent", disabled: removed ? "Switched off in the settings file" : hasModes(data) ? undefined : "Update the server to use modes" },
           ]}
         />
       }

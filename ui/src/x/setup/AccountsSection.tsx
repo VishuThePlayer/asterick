@@ -624,7 +624,7 @@ function NeverReply() {
           value={tags}
           onValueChange={change}
           locked={stored.filter((author) => author.from_config).map((author) => `@${author.handle}`)}
-          lockedReason="set in asterick.toml"
+          lockedReason="set in the settings file"
           invalid={add.isError}
         />
       )}
