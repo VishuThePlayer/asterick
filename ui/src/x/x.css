@@ -34,28 +34,7 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 
 /* up next and the end of the queue */
 
-/* learned */
-.learned-section { display: grid; gap: var(--s-1); }
-.rule-list { display: grid; margin-top: var(--s-2); }
-.rule { display: flex; align-items: center; gap: var(--s-4); min-height: 40px; padding: 6px 0; border-top: 1px solid var(--line); }
-.rule-main { flex: 1; min-width: 0; display: grid; gap: var(--s-1); }
-.rule-text { padding: 0; border: 0; background: none; text-align: left; font: var(--t-ui); border-radius: var(--r-sm); }
-.rule-text:hover { color: var(--text); text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 3px; }
-.rule.fresh { animation: rule-fresh var(--dur-dialog) ease-out; }
-@keyframes rule-fresh { from { background: var(--hover); } }
-.rule.off .rule-text { color: var(--text-3); text-decoration: line-through; }
-.rule.refused > .rule-main > span:first-child { color: var(--text-3); }
-.rule-edit { background: var(--bg); }
-.voice { display: grid; gap: var(--s-1); padding: var(--s-3) 0; border-top: 1px solid var(--line); font: var(--t-ui); }
-.rules-off > summary { cursor: pointer; padding-top: var(--s-2); }
-.rule-actions { display: flex; align-items: center; gap: 6px; }
 /* The switch is always there; delete waits for the pointer or the keyboard. */
-.rule-actions .icon-btn { opacity: 0; }
-.rule:hover .rule-actions .icon-btn, .rule:focus-within .rule-actions .icon-btn { opacity: 1; }
-@media (hover: none) { .rule-actions .icon-btn { opacity: 1; } }
-.add-rule { display: grid; gap: var(--s-2); margin-top: var(--s-4); }
-.add-rule-row { display: flex; gap: var(--s-2); }
-.add-rule-row .field:not(select) { flex: 1; min-width: 0; }
 
 /* replies and activity */
 .reply-form { display: flex; gap: var(--s-2); }
@@ -70,11 +49,7 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 
 /* fresh posts and watched accounts */
 .fresh, .authors { display: grid; gap: var(--s-3); }
-.author-list { display: grid; gap: var(--s-3); }
 .fresh-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-.author-row { display: flex; align-items: center; gap: var(--s-4); min-height: 40px; border-top: 1px solid var(--line); }
-.author-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-3); padding: 6px 0; }
-.loop-line { display: flex; align-items: center; gap: var(--s-3); font: var(--t-ui); }
 
 /* activity */
 
@@ -352,11 +327,6 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .setup-rail button[aria-selected="true"] { background: var(--hover); color: var(--text); }
 .setup-panel { gap: var(--s-5); max-width: 46rem; }
 .setup-head { align-items: center; }
-.author-list { gap: 0; }
-.voice-source-title { margin: 0; font: var(--t-ui); font-weight: 600; }
-.in-use { color: var(--text); font-weight: 500; }
-.rule-group-title { display: flex; align-items: baseline; gap: var(--s-2); margin: var(--s-3) 0 0; font: var(--t-caption); font-weight: 500; color: var(--text-2); }
-.learned-section + .learned-section { margin-top: var(--s-3); }
 
 @media (max-width: 899px) {
   .setup { grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }

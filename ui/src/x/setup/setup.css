@@ -107,3 +107,51 @@
 /* A diamond: the shape of "paused". */
 .setup-diamond { width: 7px; height: 7px; rotate: 45deg; border-radius: 1px; background: var(--text-3); }
 .setup-more { justify-self: start; margin-left: calc(-1 * var(--s-1)); }
+.setup-table td.wrap { max-width: none; white-space: normal; padding-top: var(--s-2); padding-bottom: var(--s-2); }
+.setup-table tr.tone-words > td { padding: 0 var(--s-2) var(--s-2); color: var(--text-3); font: var(--t-meta); }
+.setup-table td[data-on] { color: var(--text); }
+.setup-row-actions[data-open] { opacity: 1; }
+/* A row that opens: the name is the button, with a chevron that turns; what is behind it grows in under the row. */
+.setup-disclose { display: inline-flex; align-items: center; gap: var(--s-1); height: 28px; margin-left: calc(-1 * var(--s-1)); padding: 0 var(--s-2) 0 2px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text); font: var(--t-ui); }
+.setup-disclose svg { width: 14px; height: 14px; color: var(--text-3); transition: rotate var(--dur-enter) var(--ease-out); }
+.setup-disclose[aria-expanded="true"] svg { rotate: 90deg; }
+.setup-table tr[data-off] .setup-disclose { color: var(--text-3); }
+.setup-table tr.setup-opens[data-open] > td { border-bottom-color: transparent; }
+.setup-table tr.setup-detail > td { height: auto; padding: 0; white-space: normal; border-bottom-width: 0; }
+.setup-table tr.setup-opens[data-open] + tr.setup-detail > td { border-bottom-width: 1px; }
+.setup-table tbody tr.setup-detail:hover { background: none; }
+
+/* Voice and rules. The portrait is words written for him, so it is set in the reading face. */
+.voice-portrait { max-width: 40rem; color: var(--text); font: var(--t-serif); }
+.voice-counts { max-width: 40rem; padding-left: 20px; color: var(--text-2); font: var(--t-caption); font-variant-numeric: tabular-nums; }
+.rule-add { flex-basis: 30rem; flex-wrap: wrap; }
+.rule-add .select { flex: none; }
+.rule-add .error { flex-basis: 100%; }
+.rule-group { display: grid; min-width: 0; margin-top: var(--s-2); }
+.rule-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-4); min-height: 32px; padding: 0 var(--s-2); border-bottom: 1px solid var(--line); color: var(--text-3); font: var(--t-meta); }
+.rule-group-head h4 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-3); margin: 0; color: var(--text); font: var(--t-caption); font-weight: 500; }
+.rule-group-head h4 span { color: var(--text-3); font: var(--t-meta); }
+.rule-list { display: grid; }
+.rule { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 0 var(--s-3); min-height: 52px; padding: 6px var(--s-2); border-bottom: 1px solid var(--line); transition: background-color var(--dur-fast); }
+.rule:hover { background: var(--hover); }
+.rule-main { display: grid; gap: 0; min-width: 0; }
+.rule[data-off] .rule-main { --inline-edit-ink: var(--text-3); }
+.rule-facts { overflow: hidden; color: var(--text-3); font: var(--t-meta); text-overflow: ellipsis; white-space: nowrap; }
+.rule-actions { display: flex; align-items: center; opacity: 0; transition: opacity var(--dur-fast); }
+.rule:hover .rule-actions, .rule:focus-within .rule-actions, .rule-actions[data-open] { opacity: 1; }
+@media (hover: none) { .rule-actions { opacity: 1; } }
+.rule-decide { display: flex; gap: var(--s-1); }
+.rule-group .setup-fold > summary { padding: var(--s-2); }
+.voice-import { flex: none; }
+.voice-inside { display: grid; gap: var(--s-3); max-width: 44rem; padding: 0 var(--s-2) var(--s-4) 26px; color: var(--text-2); font: var(--t-caption); }
+.voice-note { color: var(--text-3); }
+.voice-name { display: grid; gap: 2px; }
+.voice-name > span:first-child { color: var(--text-3); font: var(--t-meta); }
+.voice-sample { display: grid; border-top: 1px solid var(--line); }
+.voice-sample li { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); min-height: 36px; padding: var(--s-1) 0; border-bottom: 1px solid var(--line); }
+.voice-sample li:last-child { border-bottom: 0; }
+.voice-line { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.voice-context { display: block; color: var(--text-3); font: var(--t-meta); }
+.voice-sample .icon-btn { opacity: 0; }
+.voice-sample li:hover .icon-btn, .voice-sample li:focus-within .icon-btn { opacity: 1; }
+@media (hover: none) { .voice-sample .icon-btn { opacity: 1; } }

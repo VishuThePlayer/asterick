@@ -1,5 +1,7 @@
-/* A ruled row above the rule lists, not a card. */
-.sync-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-4); min-height: 44px; padding: var(--s-2) 0; border-bottom: 1px solid var(--line); }
-.sync-status { display: flex; align-items: center; gap: var(--s-2); min-width: 0; font: var(--t-ui); }
-.sync-line .mono { color: var(--text-2); }
-.sync-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
+/* One ruled line: what the last run did, when, and the button. Not a card. */
+.sync-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 var(--s-4); min-height: 48px; padding-bottom: var(--s-2); border-bottom: 1px solid var(--line); }
+.sync-status { display: flex; align-items: baseline; gap: var(--s-2); min-width: 0; font: var(--t-ui); }
+.sync-status > :first-child { flex: none; align-self: center; }
+.sync-when { margin-left: var(--s-1); color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sync-more { grid-column: 1 / -1; }
+.sync-more > p { max-width: 40rem; padding: var(--s-1) 0 var(--s-1) 20px; color: var(--text-2); font: var(--t-caption); }
