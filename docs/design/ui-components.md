@@ -139,6 +139,20 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/arc/ChatComposer.tsx`: the composer of Arc's Chat Thread (MIT), with its mirror autosize; Stop taking Send's place is BoardUI's agent composer (MIT), whose attach button, model chip and status row have nothing to show here.
 - **Kept.** Enter sends, Shift+Enter breaks the line, a composition in progress (IME) is left alone, eight lines then scroll, Stop while running, sending is refused while a reply is written, focus stays in the field.
 
+## 5. The empty chat and the page frame
+
+- **Job.** Start a conversation; and say plainly when there is nothing to show.
+- **Seen first.** The greeting in serif 28, then the composer with the caret already in it. One quiet line under it gives the two keys; the same line turns into the red sentence if the chat could not be started, so nothing moves.
+- **States.** A session with no messages: "Nothing has been said here yet." An address that is no session: one sentence with a link to a new chat, and the composer disabled. Starting: the composer is disabled until the session exists.
+- **Library.** None new: the composer of entry 4. Arc's empty-state belongs to the shell's agent and was not needed for one sentence.
+- **Kept.** The greeting by time of day, the first message creating the session and moving to it.
+
+## Chat: done and left (stopped early at the owner's request)
+
+- Done, one commit each: tool calls, the thread (bubbles, actions, pinning, streaming words, code blocks, tables), the wait line, the composer, the empty chat and frame. `tsc` and the build are clean; dark and light were checked for entries 1 to 4.
+- Left: the empty chat and the two empty-thread sentences were checked in dark only; reduced motion and a touch screen were not looked at in a browser (their rules are in the CSS); Skills uses the same `Markdown`, so its code blocks and tables changed with it and were not screenshotted.
+- Not taken though assigned: Arc `copy-button` and `text-shimmer`, BoardUI `agent-thinking`, `agent-log`, `composer-loader`, beUI `agents/*`, transitions.dev `reasoning-stream`, `thinking-states`, `icon-swap`, `success-check`: each would have been a second copy of something already here or a second looping mark.
+
 ---
 
 # Projects, Skills, Settings, Job Manager

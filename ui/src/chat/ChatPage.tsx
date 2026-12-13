@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Fragment } from "react";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 
 import { api } from "../api";
 import { dayKey, ThreadDay, ThreadScroller } from "../kit/arc/ChatThread";
@@ -40,8 +40,17 @@ export function NewChat() {
   return (
     <div className="chat-empty">
       <h1 className="greeting">{greeting()}</h1>
-      <Composer running={start.isPending} placeholder="How can I help you today?" onSend={start.mutate} onStop={() => undefined} />
-      {start.error && <p className="error">{start.error.message}</p>}
+      <Composer autoFocus running={false} disabled={start.isPending} placeholder="How can I help you today?" onSend={start.mutate} onStop={() => undefined} />
+      {/* One line under the box: what went wrong, or else how the keys work. It keeps its height either way. */}
+      {start.error ? (
+        <p className="error chat-empty-note" role="alert">
+          Could not start the chat: {start.error.message}
+        </p>
+      ) : (
+        <p className="chat-empty-note">
+          <kbd>Enter</kbd> sends, <kbd>Shift</kbd> <kbd>Enter</kbd> starts a new line
+        </p>
+      )}
     </div>
   );
 }
@@ -75,6 +84,12 @@ export function ChatPage() {
       <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (run ? 1 : 0)} following={running}>
         <Conversation className="thread">
           {chat.loading && <ThreadSkeleton />}
+          {session === null && (
+            <p className="quiet">
+              There is no conversation at this address. <Link className="link" to="/">Start a new chat</Link>
+            </p>
+          )}
+          {session !== null && !chat.loading && !chat.error && turns.length === 0 && !run && <p className="quiet">Nothing has been said here yet.</p>}
           {chat.error && (
             <p className="error reply-error" role="alert">
               <span>Could not read this conversation: {chat.error.message}</span>
@@ -108,7 +123,7 @@ export function ChatPage() {
         </Conversation>
       </ThreadScroller>
       <div className="dock-fade">
-        <Composer running={running} onSend={chat.send} onStop={chat.stop} />
+        <Composer running={running} disabled={session === null} onSend={chat.send} onStop={chat.stop} />
       </div>
     </div>
   );
