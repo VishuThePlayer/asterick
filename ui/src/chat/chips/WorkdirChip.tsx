@@ -5,10 +5,14 @@ import { useRef, useState } from "react";
 
 import { request } from "../../api";
 import { Popover, popoverRow } from "../../kit/arc/Popover";
+import { Switch } from "../../kit/arc/Switch";
+import "../parts/permission.css";
 import type { ChipProps } from "./index";
 
 type Folder = { name: string; path: string };
 type Workdir = { workdir: string | null; root: string; folders: Folder[] };
+/** The git worktree a chat works in: never merged, never pushed. */
+type Copy = { branch: string; path: string; files_changed: number };
 
 const key = (session: number) => ["chat-workdir", session];
 
@@ -35,7 +39,22 @@ export function WorkdirChip({ session, disabled }: ChipProps) {
     },
   });
 
+  const copy = useQuery({
+    queryKey: ["chat-copy", session ?? 0, current.data?.workdir ?? null],
+    queryFn: () => request<Copy | null>(`/api/sessions/${session}/copy`),
+    enabled: session !== null && current.data?.workdir != null,
+    refetchInterval: open ? 15_000 : false,
+  });
+  const makeCopy = useMutation({
+    mutationFn: () => request<Copy>(`/api/sessions/${session}/copy`, { method: "POST" }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: key(session ?? 0) });
+    },
+  });
+  const openCopy = useMutation({ mutationFn: () => request(`/api/sessions/${session}/copy/open`, { method: "POST" }) });
+
   const workdir = current.data?.workdir ?? null;
+  const inCopy = workdir !== null && copy.data != null;
   const name = workdir ? folderName(workdir) : "No folder";
   const title = session === null ? "Send a message first, then pick the folder its file tools read" : (workdir ?? "Pick a folder for this chat's file tools to read");
 
@@ -53,7 +72,7 @@ export function WorkdirChip({ session, disabled }: ChipProps) {
         onClick={() => setOpen((was) => !was)}
       >
         <FolderOpen aria-hidden />
-        <span>{name}</span>
+        <span>{inCopy && copy.data ? `${name} (${copy.data.branch})` : name}</span>
         <ChevronDown aria-hidden />
       </button>
       <Popover open={open} onClose={() => setOpen(false)} anchor={chip} label="Pick a working folder" className="choice-panel">
@@ -80,6 +99,30 @@ export function WorkdirChip({ session, disabled }: ChipProps) {
             </motion.button>
           ))}
           {current.data && current.data.folders.length === 0 && <p className="choice-note">No folders in {current.data.root}</p>}
+          {workdir !== null && (
+            <div className="copy-switch">
+              <Switch
+                checked={inCopy}
+                busy={makeCopy.isPending}
+                disabled={inCopy || copy.isLoading}
+                label="Work in a copy"
+                title={inCopy ? "Pick another folder to leave the copy; its branch stays" : "A git worktree next to this folder, on a new branch chat/…; never merged, never pushed"}
+                onCheckedChange={(on) => on && makeCopy.mutate()}
+              />
+              {makeCopy.error && <p className="choice-note error">{makeCopy.error.message}</p>}
+              {copy.data && (
+                <div className="grant-row">
+                  <span>
+                    branch {copy.data.branch}, {copy.data.files_changed} {copy.data.files_changed === 1 ? "file" : "files"} changed
+                  </span>
+                  <button type="button" disabled={openCopy.isPending} onClick={() => openCopy.mutate()}>
+                    Open folder
+                  </button>
+                </div>
+              )}
+              {openCopy.error && <p className="choice-note error">{openCopy.error.message}</p>}
+            </div>
+          )}
         </div>
       </Popover>
     </>

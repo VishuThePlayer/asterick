@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 
 import type { ChatChoice } from "../../api";
+import { MeterChip } from "./MeterChip";
 import { ShieldChip } from "./ShieldChip";
 import { WorkdirChip } from "./WorkdirChip";
 
@@ -14,4 +15,4 @@ export type ChipProps = {
 };
 
 /** Each level adds its chip here: one line. They follow today's chips in this order. */
-export const CHIPS: ComponentType<ChipProps>[] = [WorkdirChip, ShieldChip];
+export const CHIPS: ComponentType<ChipProps>[] = [WorkdirChip, ShieldChip, MeterChip];

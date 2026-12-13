@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 
 import { CodeBlock } from "../kit/affect/CodeBlock";
 import { ToolCallCard, ToolCallGroup, ToolCode } from "../kit/affect/ToolCall";
+import { DiffView } from "./parts/DiffView";
 import type { ToolPart } from "./turns";
 
 type Label = { running: string; done: string; icon: LucideIcon; failed?: string };
@@ -26,6 +27,8 @@ const LABELS: Record<string, Label> = {
   grep: { running: "Searching the code", done: "Searched the code", icon: TextSearch },
   tasks_list: { running: "Checking the tasks", done: "Checked the tasks", icon: ListChecks },
   x_status: { running: "Checking the autopilot", done: "Checked the autopilot", icon: Activity },
+  edit_file: { running: "Editing a file", done: "Edited a file", icon: FilePen },
+  write_file: { running: "Writing a file", done: "Wrote a file", icon: FilePen },
 };
 
 /** The language CodeBlock colours a file in, from its extension. */
@@ -42,6 +45,27 @@ function codeView(tool: ToolPart): { head: string; code: string; language?: stri
   if (tool.name !== "read_file") return { head, code };
   const extension = (head.split(":")[0] ?? "").split(".").pop()?.toLowerCase() ?? "";
   return { head, code, language: LANGUAGES[extension] };
+}
+
+/**
+ * An edit's change as a unified diff, from the call's own arguments: the stored result keeps only
+ * "edited x: +3 -1", so after a reload the diff is drawn from what was sent. Null for any other tool,
+ * or a call that did not go through.
+ */
+function editDiff(tool: ToolPart): string | null {
+  if (tool.state !== "done" || !tool.arguments || !/^(edited|created) /.test(tool.output ?? "")) return null;
+  if (tool.name !== "edit_file" && tool.name !== "write_file") return null;
+  try {
+    const args: unknown = JSON.parse(tool.arguments);
+    if (typeof args !== "object" || args === null) return null;
+    const { old: before, new: after, content } = args as Record<string, unknown>;
+    const lines = (text: string, mark: string) => text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").map((line) => mark + line);
+    if (tool.name === "write_file") return typeof content === "string" ? ["@@ new content @@", ...lines(content, "+")].join("\n") : null;
+    if (typeof before !== "string" || typeof after !== "string") return null;
+    return ["@@ the change @@", ...lines(before, "-"), ...(after === "" ? [] : lines(after, "+"))].join("\n");
+  } catch {
+    return null;
+  }
 }
 
 function labelFor(name: string): Label {
@@ -99,6 +123,7 @@ function toolCard(tool: ToolPart): ReactElement {
   const raw = failed && !unanswered ? (tool.output ?? "").replace(/^error:\s*/, "").trim() || undefined : undefined;
   const maxCode = sources > 0 ? 132 : 220;
   const code = codeView(tool);
+  const diff = editDiff(tool);
 
   return (
     <ToolCallCard
@@ -142,6 +167,14 @@ function toolCard(tool: ToolPart): ReactElement {
             <span className="ui-tclc__label">{code.head}</span>
           </div>
           <CodeBlock code={code.code} language={code.language} />
+        </div>
+      )}
+      {diff && (
+        <div className="ui-tclc__section">
+          <div className="ui-tclc__section-head">
+            <span className="ui-tclc__label">{tool.output}</span>
+          </div>
+          <DiffView diff={diff} />
         </div>
       )}
       {(raw || args || (output && !code)) && (

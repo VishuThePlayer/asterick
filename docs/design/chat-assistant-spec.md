@@ -12,7 +12,7 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 - [x] **L6** Permissions with timed grants, and edits shown as diffs (built 2026-12-14; Sonnet test pending)
 - [ ] **L7** `run_command`, the terminal pane, protected commands
 - [ ] **L8** Modes: Ask, Plan, Auto-accept edits
-- [ ] **L9** Polish: cap meter, worktree option, permissions list, retry on another model
+- [x] **L9** Polish: cap meter, worktree option, permissions list, retry on another model (built 2026-12-14; Sonnet test pending)
 
 ## Decisions
 
