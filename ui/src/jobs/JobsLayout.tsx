@@ -2,7 +2,7 @@ import { Link, Outlet } from "react-router";
 
 import { WorkspaceHeader } from "../shell/WorkspaceHeader";
 import { buttonClass } from "../ui/Button";
-import { StatStrip } from "../ui/StatStrip";
+import { StatStrip, type StatItem } from "../ui/StatStrip";
 import type { TabItem } from "../ui/Tabs";
 import { appliedThisWeek, isLive, isToDecide, isToday, useJobs, useRuns } from "./hooks";
 import "./jobs.css";
@@ -14,6 +14,7 @@ export function JobsLayout() {
   const runs = useRuns().data ?? [];
   const waitingOnYou = useNeedsYou().length;
   const live = runs.filter(isLive).length;
+  const figures = useJobsFigures();
 
   const tabs: TabItem[] = [
     { to: "/jobs", label: "Queue", count: waitingOnYou + jobs.filter(isToDecide).length, end: true },
@@ -26,16 +27,22 @@ export function JobsLayout() {
   return (
     <div className="workspace">
       <WorkspaceHeader title="Job Manager" tabs={tabs} action={<Link to="/jobs/jobs" className={buttonClass()}>Find jobs</Link>} />
-      <StatStrip
-        label="Job Manager today"
-        items={[
-          { label: "new today", value: jobs.filter((job) => isToday(job.firstSeenAt) && job.fit?.verdict !== "skip").length, to: "/jobs/jobs" },
-          { label: "waiting on you", value: waitingOnYou, to: "/jobs", tone: "attention" },
-          { label: "applied this week", value: appliedThisWeek(jobs, runs).length, to: "/jobs/tracker" },
-          { label: live === 1 ? "run live" : "runs live", value: live, to: "/jobs/runs", tone: "live" },
-        ]}
-      />
+      <StatStrip label="Job Manager today" items={figures} />
       <Outlet />
     </div>
   );
+}
+
+/** The strip's figures: under the header on every tab, and in the Queue's aside on a wide screen. */
+export function useJobsFigures(): StatItem[] {
+  const jobs = useJobs().data ?? [];
+  const runs = useRuns().data ?? [];
+  const waitingOnYou = useNeedsYou().length;
+  const live = runs.filter(isLive).length;
+  return [
+    { label: "new today", value: jobs.filter((job) => isToday(job.firstSeenAt) && job.fit?.verdict !== "skip").length, to: "/jobs/jobs" },
+    { label: "waiting on you", value: waitingOnYou, to: "/jobs", tone: "attention" },
+    { label: "applied this week", value: appliedThisWeek(jobs, runs).length, to: "/jobs/tracker" },
+    { label: live === 1 ? "run live" : "runs live", value: live, to: "/jobs/runs", tone: "live" },
+  ];
 }

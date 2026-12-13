@@ -19,7 +19,7 @@ export function ProfilePage() {
   const memory = useQuery({ queryKey: ["job-engine", "memory"], queryFn: jobsApi.globalMemory });
 
   return (
-    <ScrollPage>
+    <ScrollPage prose>
       <div className="profile-page">
       {profile.error && <p className="error">{profile.error.message}</p>}
       {profile.isLoading && <SkeletonList />}

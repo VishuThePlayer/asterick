@@ -53,7 +53,11 @@
   --dur-micro: 80ms; --dur-fast: 120ms; --dur-exit: 150ms; --dur-panel: 180ms; --dur-dialog: 250ms; --dur-enter: 250ms; --dur-resize: 300ms; --dur-toast: 350ms; --dur-stagger: 40ms; --dur-live: 1.6s;
   --move-micro: 4px; --move-base: 8px; --scale-enter: 0.97;
 
-  --col: 45rem; --col-wide: 66rem; --sidebar: 15.5rem; --panel: 27.5rem;
+  /* Page geometry: every workspace page shares one left edge (--page-x) and one width (--page); --col is for prose
+     only (the chat, a skill's body, the profile form). From 1500 px of main width --page grows and a page may put
+     its secondary content in an aside (U2). */
+  --col: 45rem; --sidebar: 15.5rem; --panel: 27.5rem;
+  --page-x: var(--s-6); --page: 72rem; --aside: 22rem;
   color-scheme: light;
 }
 
@@ -113,9 +117,24 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 
 /* page scaffolding */
 /* Positioned, so what is visually hidden inside scrolls with the page instead of hanging under .main (U1). */
-.scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
-.column { display: flex; flex-direction: column; gap: var(--s-4); width: 100%; max-width: var(--col); margin: 0 auto; padding: var(--s-6) var(--s-4) var(--s-7); }
-.column.wide { max-width: var(--col-wide); }
+.scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+/* Content is left-anchored on the header's edge; a conversation is the one centred page. */
+.column { display: flex; flex-direction: column; gap: var(--s-4); width: 100%; min-height: 100%; max-width: calc(var(--col) + 2 * var(--page-x)); margin: 0; padding: var(--s-6) var(--page-x) var(--s-7); }
+.column.wide { max-width: calc(var(--page) + 2 * var(--page-x)); }
+.chat-page .column { margin-inline: auto; }
+/* Below 1500 px the aside falls under the main column; from 1500 px it is a sticky second column. */
+.page-split { display: grid; gap: var(--s-7); min-width: 0; }
+.page-split > * { min-width: 0; }
+.wide-only { display: none; }
+.page-aside { display: grid; gap: var(--s-7); align-content: start; min-width: 0; }
+@container main (min-width: 1500px) {
+  .workspace-header, .column { --page: 100rem; }
+  .page-split { grid-template-columns: minmax(0, 1fr) var(--aside); align-items: start; }
+  .page-aside { position: sticky; top: var(--s-5); gap: var(--s-6); }
+  /* An aside taller than the pane stays in the flow, or its end could never be reached. */
+  .page-aside-static { position: static; }
+  .wide-only { display: revert; }
+}
 .page-title { font: var(--t-page); }
 .section-title { font: var(--t-section); }
 .link { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; transition: text-decoration-color var(--dur-fast); }

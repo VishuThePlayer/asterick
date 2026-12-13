@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router";
 
 import { NeverMention } from "../components/NeverMention";
 import { ScrollPage } from "../components/ScrollPage";
+import { WorkspaceHeader } from "../shell/WorkspaceHeader";
 import { Selection } from "../kit/arc/Selection";
 import "./settings.css";
 import { ModelControls } from "./ModelControls";
@@ -24,53 +25,55 @@ export function Settings() {
   const fill = useId();
 
   return (
-    <ScrollPage wide>
-      <h1 className="page-title">Settings</h1>
-      <div className="settings">
-        <nav className="settings-nav" aria-label="Settings sections">
-          {SECTIONS.map((section) => (
-            // A plain link: NavLink would mark all four as the current page, since they share one path.
-            <Link key={section.label} to={{ hash: section.hash }} className="settings-link" aria-current={section.hash === current ? "page" : undefined}>
-              {/* One fill for the list: it glides to the section that was chosen. */}
-              {section.hash === current && <Selection layoutId={fill} />}
-              <span>{section.label}</span>
-            </Link>
-          ))}
-        </nav>
-        <div className="settings-body">
-          {current === "#never-mention" ? (
-            <NeverMention />
-          ) : current === "#phone" ? (
-            <section className="settings-part">
-              <h2 className="section-title">Phone access</h2>
-              <p className="quiet">Approve and post from your phone while Asterick works on this laptop. It uses a free Cloudflare tunnel and stays off until you turn it on here.</p>
-              <PhoneAccess />
-            </section>
-          ) : current === "#system" ? (
-            <>
+    <div className="workspace">
+      <WorkspaceHeader title="Settings" />
+      <ScrollPage>
+        <div className="settings">
+          <nav className="settings-nav" aria-label="Settings sections">
+            {SECTIONS.map((section) => (
+              // A plain link: NavLink would mark all four as the current page, since they share one path.
+              <Link key={section.label} to={{ hash: section.hash }} className="settings-link" aria-current={section.hash === current ? "page" : undefined}>
+                {/* One fill for the list: it glides to the section that was chosen. */}
+                {section.hash === current && <Selection layoutId={fill} />}
+                <span>{section.label}</span>
+              </Link>
+            ))}
+          </nav>
+          <div className="settings-body">
+            {current === "#never-mention" ? (
+              <NeverMention />
+            ) : current === "#phone" ? (
               <section className="settings-part">
-                <h2 className="section-title">Local model</h2>
-                <ModelControls />
+                <h2 className="section-title">Phone access</h2>
+                <p className="quiet">Approve and post from your phone while Asterick works on this laptop. It uses a free Cloudflare tunnel and stays off until you turn it on here.</p>
+                <PhoneAccess />
               </section>
-              <section className="settings-part">
-                <h2 className="section-title">System</h2>
-                <System />
-              </section>
-            </>
-          ) : (
-            <>
-              <section className="settings-part">
-                <h2 className="section-title">Providers</h2>
-                <p className="quiet">
-                  Gemini, Groq and OpenRouter are free tiers the provider may learn from, so they only see public X posts, web pages and images. Claude goes through Relay, which holds the login and counts as cloud
-                  too. Keys come from the <code>GEMINI_API_KEY</code>, <code>GROQ_API_KEY</code> and <code>OPENROUTER_API_KEY</code> environment variables; routes and limits from <code>asterick.toml</code>.
-                </p>
-              </section>
-              <Providers />
-            </>
-          )}
+            ) : current === "#system" ? (
+              <>
+                <section className="settings-part">
+                  <h2 className="section-title">Local model</h2>
+                  <ModelControls />
+                </section>
+                <section className="settings-part">
+                  <h2 className="section-title">System</h2>
+                  <System />
+                </section>
+              </>
+            ) : (
+              <>
+                <section className="settings-part">
+                  <h2 className="section-title">Providers</h2>
+                  <p className="quiet">
+                    Gemini, Groq and OpenRouter are free tiers the provider may learn from, so they only see public X posts, web pages and images. Claude goes through Relay, which holds the login and counts as cloud
+                    too. Keys come from the <code>GEMINI_API_KEY</code>, <code>GROQ_API_KEY</code> and <code>OPENROUTER_API_KEY</code> environment variables; routes and limits from <code>asterick.toml</code>.
+                  </p>
+                </section>
+                <Providers />
+              </>
+            )}
+          </div>
         </div>
-      </div>
-    </ScrollPage>
+      </ScrollPage>
+    </div>
   );
 }

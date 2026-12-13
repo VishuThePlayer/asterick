@@ -132,7 +132,7 @@
 .sheet-bottom { inset: auto 0 0 0; width: 100vw; max-height: 85dvh; border-radius: var(--r-lg) var(--r-lg) 0 0; }
 
 /* stat strip */
-.stat-strip { display: flex; align-items: center; gap: var(--s-5); flex: none; height: 36px; padding: 0 var(--s-5); color: var(--text-3); font: var(--t-caption); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+.stat-strip { display: flex; align-items: center; gap: var(--s-5); flex: none; height: 36px; padding: 0 var(--page-x); color: var(--text-3); font: var(--t-caption); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
 .stat-item { display: inline-flex; align-items: baseline; gap: 0.35em; color: var(--text-2); transition: color var(--dur-fast); }
 .stat-item b { display: inline-flex; align-items: baseline; gap: 6px; color: var(--text); font: inherit; font-weight: 500; font-variant-numeric: tabular-nums; }
 /* A zero is the normal state: it is said quietly. Only a count that waits for him, or of things running, is marked. */

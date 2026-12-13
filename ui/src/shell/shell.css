@@ -1,7 +1,7 @@
 /* shell: sidebar | main | context panel */
 /* clip, not hidden: a hidden box can still be scrolled by script (scrollIntoView, a focus move); clip cannot. */
 .shell { display: flex; height: 100dvh; overflow: hidden; overflow: clip; }
-.main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; overflow: clip; }
+.main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; overflow: clip; container: main / inline-size; }
 .sidebar-toggle { position: absolute; top: var(--s-3); left: var(--s-3); z-index: 5; }
 .scrim { display: none; }
 
@@ -66,9 +66,13 @@ a.working-title:hover { text-decoration: underline; text-underline-offset: 3px; 
 .working-note { grid-column: 1; color: var(--text-2); font: var(--t-meta); }
 
 /* workspace header */
-.workspace-header { display: grid; gap: var(--s-3); flex: none; padding: var(--s-5) var(--s-6) 0; }
-.workspace-title { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
-.shell[data-sidebar="false"]:not([data-rail]) .workspace-header { padding-left: calc(var(--s-6) + 32px); }
+/* The header shares the content's left edge and width, so the pill and Stop end where the content ends. */
+/* Its gutter matches the scroller's, so both right edges agree too. */
+.workspace-header { display: grid; gap: var(--s-3); flex: none; padding: var(--s-5) var(--page-x) 0; overflow: hidden; scrollbar-gutter: stable; }
+.workspace-header > * { max-width: var(--page); }
+.workspace-title { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); min-height: 32px; }
+/* With the sidebar closed its toggle stands at the top left: the whole page moves over by it, header and content alike. */
+.shell[data-sidebar="false"]:not([data-rail]) .main { --page-x: calc(var(--s-6) + 32px); }
 
 /* shortcut sheet */
 /* The shortcut sheet: labels on one left edge, keys (kit/affect/Kbd) in a right-aligned column, no rules. */

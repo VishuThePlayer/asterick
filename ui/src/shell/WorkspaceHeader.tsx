@@ -2,9 +2,9 @@ import type { ReactNode } from "react";
 
 import { Tabs, type TabItem } from "../ui/Tabs";
 
-type Props = { title: string; tabs: TabItem[]; /** The one primary button. */ action?: ReactNode };
+type Props = { title: string; tabs?: TabItem[]; /** The one primary button. */ action?: ReactNode };
 
-/** Page title, the workspace's one primary button, and its tabs. */
+/** Page title, the workspace's one primary button, and its tabs. Every page has it, so the title never scrolls away. */
 export function WorkspaceHeader({ title, tabs, action }: Props) {
   return (
     <header className="workspace-header">
@@ -12,7 +12,7 @@ export function WorkspaceHeader({ title, tabs, action }: Props) {
         <h1 className="page-title">{title}</h1>
         {action}
       </div>
-      <Tabs items={tabs} label={title} />
+      {tabs && tabs.length > 0 && <Tabs items={tabs} label={title} />}
     </header>
   );
 }

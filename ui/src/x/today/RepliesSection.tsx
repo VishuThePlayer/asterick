@@ -29,7 +29,7 @@ function useSentToday(enabled: boolean): number | null {
 }
 
 /** The Replies mode and count; the drafts that passed every check, ready to send; the other fresh posts; any post by its link. */
-export function RepliesSection() {
+export function RepliesSection({ paste = true }: { paste?: boolean }) {
   const fresh = useFreshPosts();
   const autopilot = useAutopilot().data;
   const triage = useTargetTriage();
@@ -113,7 +113,7 @@ export function RepliesSection() {
         </EmptyState>
       )}
 
-      <PasteLink />
+      {paste && <PasteLink />}
     </section>
   );
 }

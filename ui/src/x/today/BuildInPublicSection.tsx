@@ -58,8 +58,11 @@ export const pastStories = (view: BuildInPublicData) => view.stories.filter((sto
 /** Project posts that went out today, counted from the stories when the server does not count them. */
 const postedToday = (view: BuildInPublicData) => view.stories.flatMap((story) => story.drafts).filter((draft) => isPosted(draft) && draft.posted_at !== null && isToday(draft.posted_at)).length;
 
-/** Today's story with its plan, versions and post time; the Posts mode; and what could be posted today. */
-export function BuildInPublicSection() {
+/**
+ * Today's story with its plan, versions and post time; the Posts mode; and, unless the page shows it elsewhere
+ * (Today's aside), what could be posted today.
+ */
+export function BuildInPublicSection({ candidates = true }: { candidates?: boolean }) {
   const { query, writing } = useBuildInPublic();
   const sync = useSyncGithub();
   const view = query.data;
@@ -143,9 +146,15 @@ export function BuildInPublicSection() {
           A focused story takes keys: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> use a version, <kbd>S</kbd> approve and schedule. Press <kbd>?</kbd> for all of them.
         </p>
       )}
-      {view && <Candidates candidates={view.candidates} />}
+      {view && candidates && <Candidates candidates={view.candidates} />}
     </section>
   );
+}
+
+/** What could be posted today, on its own, for a page that shows it apart from the story (Today's aside). */
+export function BipCandidates() {
+  const view = useBuildInPublic().query.data;
+  return view ? <Candidates candidates={view.candidates} /> : null;
 }
 
 const VERDICT: Record<BipCandidate["verdict"], { label: string; tone: ChipTone }> = {

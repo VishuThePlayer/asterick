@@ -6,17 +6,27 @@ import { useDrafts } from "./hooks";
 import { LivePosts } from "./LivePosts";
 import { OnXStrip } from "./OnX";
 import { buildQueue } from "./stories";
-import { BuildInPublicSection } from "./today/BuildInPublicSection";
+import { BipCandidates, BuildInPublicSection } from "./today/BuildInPublicSection";
+import { PasteLink } from "./today/PasteLink";
 import { RepliesSection } from "./today/RepliesSection";
 
-/** What needs him today, in the order he works: the day's project post, the replies, then what is live on X. */
+/**
+ * What needs him today, in the order he works: the day's project post and the replies; then, in the aside (a second
+ * column on a wide screen, under the rest otherwise), what is live on X, any post by its link, and what could be posted.
+ */
 export function Today() {
   return (
-    <ScrollPage wide>
-      <motion.div className="x-page" variants={pageIn} initial="hidden" animate="shown">
-        <BuildInPublicSection />
-        <RepliesSection />
-        <OnXSection />
+    <ScrollPage>
+      <motion.div className="x-page page-split" variants={pageIn} initial="hidden" animate="shown">
+        <div className="x-page">
+          <BuildInPublicSection candidates={false} />
+          <RepliesSection paste={false} />
+        </div>
+        <aside className="page-aside" aria-label="Also today">
+          <OnXSection />
+          <PasteLink />
+          <BipCandidates />
+        </aside>
       </motion.div>
     </ScrollPage>
   );

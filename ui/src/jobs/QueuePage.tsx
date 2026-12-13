@@ -9,6 +9,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { FeedRow } from "../ui/FeedRow";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Skeleton } from "../ui/Skeleton";
+import { StatStrip } from "../ui/StatStrip";
 import { StatusDot } from "../ui/Status";
 import { ApprovalCard } from "./ApprovalCard";
 import type { Job, Run } from "./api";
@@ -16,6 +17,7 @@ import { firstLine } from "./format";
 import { HandoffAction } from "./HandoffAction";
 import { isApproval, isToDecide, jobOfRun, useJobs, usePending } from "./hooks";
 import { JobCard } from "./JobCard";
+import { useJobsFigures } from "./JobsLayout";
 import { acknowledge, useNeedsYou, type NeedsYouItem } from "./needsYou";
 import { needsPhrase } from "./pending";
 import { RunView } from "./RunView";
@@ -34,68 +36,84 @@ export function QueuePage() {
   const triage = useJobTriage(jobs.data ?? []);
   const toDecide = (jobs.data ?? []).filter(isToDecide).sort((a, b) => (b.fit?.score ?? 0) - (a.fit?.score ?? 0));
   const open = toDecide.filter((job) => !triage.isHeld(job));
+  const figures = useJobsFigures();
   const choice: Choice = chosen ?? (needs.length > 0 ? "needs" : approvals.length > 0 ? "approvals" : "jobs");
 
   return (
     <ScrollPage>
-      <SegmentedControl
-        label="Queue"
-        value={choice}
-        onChange={setChosen}
-        options={[
-          { value: "needs", label: "Needs you", count: needs.length },
-          { value: "approvals", label: "Approvals", count: approvals.length },
-          { value: "jobs", label: "Jobs to decide", count: open.length },
-        ]}
-      />
-      {jobs.error && (
-        <Alert
-          tone="danger"
-          title={jobs.error.message}
-          action={
-            <Button size="sm" variant="ghost" onClick={() => void jobs.refetch()}>
-              Try again
-            </Button>
-          }
-        />
-      )}
-      {choice === "needs" && <NeedsYou items={needs} />}
-      {choice === "approvals" && (
-        <>
-          {approvals.map((item) => (
-            <ApprovalCard key={item.interaction.id} item={item} job={jobOfRun(item.run, jobs.data)} />
-          ))}
-          {approvals.length === 0 && <EmptyState title="No application is waiting for approval." />}
-        </>
-      )}
-      {choice === "jobs" && (
-        <>
-          {jobs.isLoading && (
-            <div className="job-deck" aria-busy="true" aria-label="Loading">
-              {[0, 1, 2].map((card) => (
-                <div key={card} className="swipe-card job-card-wait" aria-hidden="true">
-                  <Skeleton width="45%" height={18} />
-                  <Skeleton width="60%" height={12} />
-                  <Skeleton width="70%" height={12} />
-                </div>
-              ))}
-            </div>
-          )}
-          {jobs.data && open.length === 0 && (
-            <EmptyState
-              title="No jobs are waiting for a decision."
+      <div className="page-split queue-split">
+        <div className="queue-main">
+          <SegmentedControl
+            label="Queue"
+            value={choice}
+            onChange={setChosen}
+            options={[
+              { value: "needs", label: "Needs you", count: needs.length },
+              { value: "approvals", label: "Approvals", count: approvals.length },
+              { value: "jobs", label: "Jobs to decide", count: open.length },
+            ]}
+          />
+          {jobs.error && (
+            <Alert
+              tone="danger"
+              title={jobs.error.message}
               action={
-                <Link to="/jobs/jobs" className={buttonClass({ size: "sm" })}>
-                  Find jobs
-                </Link>
+                <Button size="sm" variant="ghost" onClick={() => void jobs.refetch()}>
+                  Try again
+                </Button>
               }
-            >
-              A search on the Jobs tab brings in new matches, best fit first.
-            </EmptyState>
+            />
           )}
-          <JobDeck jobs={open} onDecide={triage.decide} />
-        </>
-      )}
+          {choice === "needs" && <NeedsYou items={needs} />}
+          {choice === "approvals" && (
+            <>
+              {approvals.map((item) => (
+                <ApprovalCard key={item.interaction.id} item={item} job={jobOfRun(item.run, jobs.data)} />
+              ))}
+              {approvals.length === 0 && <EmptyState title="No application is waiting for approval." />}
+            </>
+          )}
+          {choice === "jobs" && (
+            <>
+              {jobs.isLoading && (
+                <div className="job-deck" aria-busy="true" aria-label="Loading">
+                  {[0, 1, 2].map((card) => (
+                    <div key={card} className="swipe-card job-card-wait" aria-hidden="true">
+                      <Skeleton width="45%" height={18} />
+                      <Skeleton width="60%" height={12} />
+                      <Skeleton width="70%" height={12} />
+                    </div>
+                  ))}
+                </div>
+              )}
+              {jobs.data && open.length === 0 && (
+                <EmptyState
+                  title="No jobs are waiting for a decision."
+                  action={
+                    <Link to="/jobs/jobs" className={buttonClass({ size: "sm" })}>
+                      Find jobs
+                    </Link>
+                  }
+                >
+                  A search on the Jobs tab brings in new matches, best fit first.
+                </EmptyState>
+              )}
+              <JobDeck jobs={open} onDecide={triage.decide} />
+            </>
+          )}
+        </div>
+        <aside className="page-aside" aria-label="Also in the queue">
+          <div className="queue-figures wide-only">
+            <StatStrip label="Job Manager today" items={figures} />
+          </div>
+          {choice !== "needs" && needs.length > 0 && (
+            <section className="queue-aside-needs" aria-label="Needs you">
+              <h2 className="x-sub-title">Needs you</h2>
+              <NeedsYou items={needs} />
+            </section>
+          )}
+        </aside>
+      </div>
     </ScrollPage>
   );
 }

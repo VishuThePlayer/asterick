@@ -33,41 +33,50 @@ function Section({ id, title, note, action, children }: { id: string; title: str
   );
 }
 
-/** What is on its way, what was done, and how it did: scheduled posts, the log, the numbers, the stories, the old drafts. */
+/**
+ * What was done and how it did: the log, his posts, the stories, the old drafts; and in the aside (a second column on
+ * a wide screen, under the rest otherwise) what is scheduled on X and the numbers.
+ */
 export function Posts() {
   const scheduled = useAutopilot().data?.scheduled.length;
   return (
-    <ScrollPage wide>
+    <ScrollPage>
       <motion.div className="x-page" variants={pageIn} initial="hidden" animate="shown">
         <JumpNav
           label="On this page"
           items={[
-            { id: "scheduled", label: "Scheduled on X", note: scheduled },
             { id: "log", label: "Log" },
-            { id: "numbers", label: "Numbers" },
             { id: "your-posts", label: "Your posts" },
             { id: "stories", label: "Story history" },
             { id: "old-drafts", label: "Old drafts" },
+            { id: "scheduled", label: "Scheduled on X", note: scheduled },
+            { id: "numbers", label: "Numbers" },
           ]}
         />
-        <Section id="scheduled" title="Scheduled on X">
-          <Scheduled />
-        </Section>
-        <Section id="log" title="Log">
-          <Log />
-        </Section>
-        <Section id="numbers" title="Numbers">
-          <Numbers />
-        </Section>
-        <Section id="your-posts" title="Your posts">
-          <PostTable />
-        </Section>
-        <Section id="stories" title="Story history" action={<ShipLogButton />}>
-          <Stories />
-        </Section>
-        <Section id="old-drafts" title="Old drafts">
-          <OldDrafts />
-        </Section>
+        <div className="page-split">
+          <div className="x-page">
+            <Section id="log" title="Log">
+              <Log />
+            </Section>
+            <Section id="your-posts" title="Your posts">
+              <PostTable />
+            </Section>
+            <Section id="stories" title="Story history" action={<ShipLogButton />}>
+              <Stories />
+            </Section>
+            <Section id="old-drafts" title="Old drafts">
+              <OldDrafts />
+            </Section>
+          </div>
+          <aside className="page-aside page-aside-static" aria-label="Scheduled and numbers">
+            <Section id="scheduled" title="Scheduled on X">
+              <Scheduled />
+            </Section>
+            <Section id="numbers" title="Numbers">
+              <Numbers />
+            </Section>
+          </aside>
+        </div>
       </motion.div>
     </ScrollPage>
   );

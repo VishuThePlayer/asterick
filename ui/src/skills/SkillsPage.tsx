@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api, type SkillMeta } from "../api";
 import { Markdown } from "../components/Markdown";
 import { ScrollPage } from "../components/ScrollPage";
+import { WorkspaceHeader } from "../shell/WorkspaceHeader";
 import { Accordion } from "../kit/arc/Accordion";
 import { Alert } from "../kit/arc/Alert";
 import { Meter } from "../kit/arc/Meter";
@@ -24,65 +25,67 @@ export function SkillsPage() {
   const data = skills.data;
 
   return (
-    <ScrollPage>
-      <h1 className="page-title">Skills</h1>
-      <p className="quiet">
-        A skill is a Markdown playbook. The agent sees a one-line index of them and reads the one that matches the task. Skills live in <code>skills/</code>, tracked by git.
-      </p>
-      {data && (
-        <p className="skill-budget" title="The index is the one line per skill that goes into every chat request. At the limit, a new skill does not fit until another is removed or the limit is raised.">
-          <Meter segments={[{ id: "lines", label: "lines", value: data.index_lines }]} limit={data.index_limit} label="index lines" />
-          <span>{data.index_tokens} tokens in every chat request</span>
+    <div className="workspace">
+      <WorkspaceHeader title="Skills" />
+      <ScrollPage>
+        <p className="quiet">
+          A skill is a Markdown playbook. The agent sees a one-line index of them and reads the one that matches the task. Skills live in <code>skills/</code>, tracked by git.
         </p>
-      )}
-      {skills.error && (
-        <Alert
-          tone="danger"
-          title={skills.error.message}
-          action={
-            <Button size="sm" variant="ghost" onClick={() => skills.refetch()}>
-              Try again
-            </Button>
-          }
-        />
-      )}
-      {skills.isLoading && (
-        <div className="skill-group" aria-busy="true" aria-label="Loading">
-          <Skeleton width={72} height={22} />
-          {[0, 1, 2, 3].map((row) => (
-            <div key={row} className="skill-wait">
-              <Skeleton width={132} height={14} />
-              <Skeleton width="80%" height={14} />
-            </div>
-          ))}
-        </div>
-      )}
-      {data?.skills.length === 0 && <p className="quiet">No skills yet. A folder with a SKILL.md under skills/ becomes one.</p>}
-      {data &&
-        GROUPS.map(({ ability, title, intro }) => {
-          const group = data.skills.filter((skill) => skill.ability === ability);
-          if (group.length === 0) return null;
-          return (
-            <section key={ability} className="skill-group">
-              <h2 className="section-title">{title}</h2>
-              {/* The intro's line is also the heading of the one column of numbers. */}
-              <p className="skill-intro">
-                <span>{intro}</span>
-                <span>Tokens</span>
-              </p>
-              <Accordion
-                className="skill-list"
-                label={`${title} skills`}
-                items={group.map((skill) => ({
-                  id: skill.name,
-                  title: <SkillLine skill={skill} />,
-                  content: (open: boolean) => open && <SkillBody skill={skill} />,
-                }))}
-              />
-            </section>
-          );
-        })}
-    </ScrollPage>
+        {data && (
+          <p className="skill-budget" title="The index is the one line per skill that goes into every chat request. At the limit, a new skill does not fit until another is removed or the limit is raised.">
+            <Meter segments={[{ id: "lines", label: "lines", value: data.index_lines }]} limit={data.index_limit} label="index lines" />
+            <span>{data.index_tokens} tokens in every chat request</span>
+          </p>
+        )}
+        {skills.error && (
+          <Alert
+            tone="danger"
+            title={skills.error.message}
+            action={
+              <Button size="sm" variant="ghost" onClick={() => skills.refetch()}>
+                Try again
+              </Button>
+            }
+          />
+        )}
+        {skills.isLoading && (
+          <div className="skill-group" aria-busy="true" aria-label="Loading">
+            <Skeleton width={72} height={22} />
+            {[0, 1, 2, 3].map((row) => (
+              <div key={row} className="skill-wait">
+                <Skeleton width={132} height={14} />
+                <Skeleton width="80%" height={14} />
+              </div>
+            ))}
+          </div>
+        )}
+        {data?.skills.length === 0 && <p className="quiet">No skills yet. A folder with a SKILL.md under skills/ becomes one.</p>}
+        {data &&
+          GROUPS.map(({ ability, title, intro }) => {
+            const group = data.skills.filter((skill) => skill.ability === ability);
+            if (group.length === 0) return null;
+            return (
+              <section key={ability} className="skill-group">
+                <h2 className="section-title">{title}</h2>
+                {/* The intro's line is also the heading of the one column of numbers. */}
+                <p className="skill-intro">
+                  <span>{intro}</span>
+                  <span>Tokens</span>
+                </p>
+                <Accordion
+                  className="skill-list"
+                  label={`${title} skills`}
+                  items={group.map((skill) => ({
+                    id: skill.name,
+                    title: <SkillLine skill={skill} />,
+                    content: (open: boolean) => open && <SkillBody skill={skill} />,
+                  }))}
+                />
+              </section>
+            );
+          })}
+      </ScrollPage>
+    </div>
   );
 }
 

@@ -66,7 +66,7 @@ export function JobsPage() {
     });
 
   return (
-    <ScrollPage wide>
+    <ScrollPage>
       <DiscoverBar />
       <div className="filter-row">
         <SegmentedControl

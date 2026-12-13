@@ -48,7 +48,7 @@ export function Setup({ section: fixed }: { /** Shows this section whatever the 
   };
 
   return (
-    <ScrollPage wide>
+    <ScrollPage>
       <div className="setup">
         <div ref={rail} className="setup-rail" role="tablist" aria-label="Setup sections" aria-orientation="vertical" onKeyDown={onKeyDown}>
           {SECTIONS.map((one) => (
