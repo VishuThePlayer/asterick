@@ -60,6 +60,8 @@ pub struct ChatConfig {
     /// Route steps, such as `relay:claude:sonnet` or `relay:gemini-web:Neon` (any name in
     /// Gemini's picker), in the picker's order.
     pub models: Vec<String>,
+    /// The bash `run_command` runs each command line with: Git for Windows' by default.
+    pub shell: PathBuf,
 }
 
 impl Default for ChatConfig {
@@ -79,6 +81,7 @@ impl Default for ChatConfig {
             ]
             .map(str::to_owned)
             .to_vec(),
+            shell: asterick_core::tools::GIT_BASH.into(),
         }
     }
 }

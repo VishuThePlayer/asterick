@@ -1,12 +1,14 @@
 //! Tools the model can call, and the registry that dispatches them.
 
 mod code;
+mod command;
 mod edit;
 pub(crate) mod fs;
 mod projects;
 mod read_skill;
 mod read_web_page;
 mod save_draft;
+mod spawn;
 mod tasks_list;
 mod web_search;
 mod x_manager;
@@ -29,10 +31,12 @@ use crate::store::{SessionId, StoreError};
 
 pub use code::{Glob, Grep, ListDir, ReadFile};
 pub use edit::{EditFile, WriteFile};
+pub use command::{RunCommand, Stops};
 pub use projects::{ProjectActivity, ProjectsList};
 pub use read_skill::ReadSkill;
 pub use read_web_page::ReadWebPage;
 pub use save_draft::SaveDraft;
+pub use spawn::{CommandSpec, Ended, Finished, GIT_BASH, Shell, Spawner, Stop};
 pub use tasks_list::TasksList;
 pub use web_search::WebSearch;
 pub use x_manager::{DraftStory, Drafts, NewsTop, PostStats, RememberRule};

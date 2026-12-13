@@ -26,6 +26,9 @@ url.workspace = true
 uuid.workspace = true
 zip.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+win32job = "2"
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true
