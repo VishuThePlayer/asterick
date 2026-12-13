@@ -354,11 +354,18 @@ struct CliOptions {
     config: PathBuf,
     db: PathBuf,
     days: i64,
+    /// Stories already in the copy, drafted again as they are (the retest's same fact packets).
+    stories: Vec<i64>,
+    /// Days whose ship log is made from the repos, in place of the last `days`.
+    dates: Vec<chrono::NaiveDate>,
+    /// Write down the move of each of his X lines first, as Sync now does.
+    moves: bool,
 }
 
 fn cli_options(args: &[std::ffi::OsString]) -> anyhow::Result<CliOptions> {
     use anyhow::Context;
     let (mut db, mut days) = (None, 3_i64);
+    let (mut stories, mut dates, mut moves) = (Vec::new(), Vec::new(), false);
     let mut config = PathBuf::from("asterick.toml");
     let mut args = args.iter();
     while let Some(flag) = args.next() {
@@ -376,11 +383,29 @@ fn cli_options(args: &[std::ffi::OsString]) -> anyhow::Result<CliOptions> {
                     .and_then(|value| value.to_string_lossy().parse().ok())
                     .context("--days needs a number")?;
             }
+            "--moves" => moves = true,
+            "--story" => stories.push(
+                args.next()
+                    .and_then(|value| value.to_string_lossy().parse().ok())
+                    .context("--story needs a story id")?,
+            ),
+            "--date" => dates.push(
+                args.next()
+                    .and_then(|value| value.to_string_lossy().parse().ok())
+                    .context("--date needs a day as YYYY-MM-DD")?,
+            ),
             other => anyhow::bail!("unknown option {other}"),
         }
     }
     let db = db.context("--db <copy of the database> is required: this never uses the live one")?;
-    Ok(CliOptions { config, db, days })
+    Ok(CliOptions {
+        config,
+        db,
+        days,
+        stories,
+        dates,
+        moves,
+    })
 }
 
 /// Drafts one made story and prints its material, its files and its drafts.
@@ -438,9 +463,10 @@ async fn print_story(
     Ok(())
 }
 
-/// `asterick shiplog --db <copy of the database> [--days 3]`: seeds the repos of
-/// `[projects]`, makes the ship log of each of the last days from the real repos, drafts it
-/// through the normal pipeline and prints the material and the drafts. It never touches the live database, never posts and takes no screenshots.
+/// `asterick shiplog --db <copy of the database> [--days 3] [--date YYYY-MM-DD]... [--story <id>]...`:
+/// seeds the repos of `[projects]`, makes the ship log of each of the last days (or of each
+/// `--date`) from the real repos, drafts it through the normal pipeline and prints the material
+/// and the drafts. `--story` drafts a story already in the copy as it is, with no repo read. It never touches the live database, never posts and takes no screenshots.
 pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
     use asterick_core::model::{Labelled, Lane, Purpose};
     use asterick_core::skills::{SkillLibrary, SkillRoot};
@@ -455,6 +481,17 @@ pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
         ability: "core",
         flat_only: false,
     }]);
+    if options.moves {
+        let annotator = Labelled::new(&*router, Lane::User, "Writing down the move of each line")
+            .task(Purpose::ShipLog);
+        let written = asterick_core::engine::moves::annotate(
+            &annotator,
+            &store,
+            MOVE_CALLS,
+        )
+        .await?;
+        println!("moves written for {written} of his lines\n");
+    }
     let model = Labelled::new(&*router, Lane::User, "Ship log on a copy").task(Purpose::Post);
     let offset = config.ship_log.utc_offset_minutes;
     let maker = Maker {
@@ -467,10 +504,23 @@ pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
     let timing = posts::timing(&store, &handle, &config.autopilot.posts).await?;
     println!("posting times: {}\n", timing.detail);
     let today = (Utc::now() + TimeDelta::minutes(i64::from(offset))).date_naive();
-    let mut stories = Vec::new();
-    for back in (0..options.days).rev() {
-        let date = today - TimeDelta::days(back);
-        if let Some(id) = make::ship_log_for(&maker, date, back > 0).await? {
+    let mut stories: Vec<(String, i64)> = options
+        .stories
+        .iter()
+        .map(|id| (format!("story {id}"), *id))
+        .collect();
+    let dates: Vec<chrono::NaiveDate> = if !options.stories.is_empty() {
+        options.dates.clone()
+    } else if options.dates.is_empty() {
+        (0..options.days)
+            .rev()
+            .map(|back| today - TimeDelta::days(back))
+            .collect()
+    } else {
+        options.dates.clone()
+    };
+    for date in dates {
+        if let Some(id) = make::ship_log_for(&maker, date, date < today).await? {
             stories.push((format!("ship log {date}"), id));
         } else {
             let made = store.made_by_keys(vec![format!("shiplog:{date}")]).await?;
@@ -486,6 +536,9 @@ pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// The most calls `--moves` spends: about his 77 X lines, 20 a call.
+const MOVE_CALLS: usize = 4;
 
 /// Pause before each local generation: the GPU gate is not in this path, so the cooling it
 /// would give is given here, a little shorter than its own.

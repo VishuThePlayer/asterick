@@ -1,0 +1,31 @@
+{
+  "about": "P7 of opus-pipeline-fixes.md: the same fact packets as the bip lab, through the new plan and writer.",
+  "lab_db": "data/test-night/bip-lab/lab.sqlite",
+  "lab_config": "data/test-night/bip-lab/lab.toml",
+  "out_dir": "data/test-night/retest",
+  "exe": "target-wo/release/asterick.exe",
+  "relay_usage": "http://127.0.0.1:8799/usage",
+  "relay_claude_cap": 60,
+  "budget": {"needed": 39, "hard_stop": 45, "per_story": 5, "moves": 4},
+  "run_a": [
+    {"name": "R1", "story": 2939},
+    {"name": "R4", "story": 2940},
+    {"name": "R5", "story": 2942},
+    {"name": "R6", "story": 2941},
+    {"name": "R7", "story": 2943}
+  ],
+  "run_b": {
+    "project": "Asterick",
+    "days": [
+      {"name": "R1", "date": "2026-12-13"},
+      {"name": "R5", "date": "2026-12-11"}
+    ]
+  },
+  "anchors": [45, 48, 57, 18, 22, 50],
+  "routes": {
+    "reply": ["relay:claude:sonnet", "relay:gemini-web:Neon", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "glm"],
+    "quote": ["relay:claude:sonnet", "relay:gemini-web:Neon", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "glm"],
+    "check": ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "groq:openai/gpt-oss-120b", "relay:claude:haiku", "glm"],
+    "shiplog": ["relay:claude:sonnet", "relay:claude:haiku"]
+  }
+}

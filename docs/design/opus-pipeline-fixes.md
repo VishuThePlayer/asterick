@@ -201,3 +201,22 @@ check = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55
 - **Replies:** run section C of `opus-work-order.md` on the new route. Its pass bar stands. Add: no reply that is a catchphrase or awe alone reaches the options.
 - **If it fails:** hook and voice up but worth flat means the facts are still thin (P4). Shapes varied but voice flat means the moves are not landing (P3): read ten prompts and check what was shown. Do not add a judge or a check in response.
 - **Result:** `docs/design/pipeline-retest.md`, with every text, its marks and the plan that produced it.
+
+---
+
+## P7, ready to run (Opus, 2026-12-13)
+
+P1 to P6 are in `xpr/pipeline-fixes`. The retest is not run: it needs 39 Relay calls after the daily reset. Everything it needs is ready:
+
+- **Release:** `C:\coding\asterick\target-wo\release\asterick.exe`, built from this branch. Its `shiplog` CLI now takes `--story <id>` (draft a story already in the copy, from its stored facts), `--date YYYY-MM-DD` (make that day's ship log from the repos with the new facts feed) and `--moves` (write the P3 moves first, as Sync now does). It only ever opens the `--db` copy.
+- **Script and fixtures:** `docs/design/retest/p7.py` and `docs/design/retest/fixtures.json`. Run A clones the lab stories 2939 (R1), 2940 (R4), 2942 (R5), 2941 (R6) and 2943 (R7) with their own facts into a copy of `data/test-night/bip-lab/lab.sqlite`, writes the moves once, and drafts each. Run B copies that, leaves only Asterick postable, and makes 2026-12-13 (R1) and 2026-12-11 (R5) from the repo. The config is `lab.toml` with the new `reply`, `quote`, `check` and `shiplog` routes, never port 8790.
+- **Budget guard:** it reads Relay's `/usage` before every story, will not start with fewer than 39 Claude calls left, and stops once the retest has spent 45.
+- **Output,** in `C:\coding\asterick\data\test-night\retest\`: `runA-*.txt` and `runB-*.txt` (the CLI's own report per story), `results.txt` (every version with its plan, marks and reasons) and `sheet.md` with `sheet-key.json`: every new version and the six anchors (V45, V48, V57 and the average V18, V22, V50), shuffled and lettered, for the blind scoring with the old rubric. `--prepare` makes the copies, the config and an anchors-only sheet with no model call.
+- **The one command,** after the reset, from `C:\coding\asterick-xpr-pipe` with Relay running:
+
+```
+python docs/design/retest/p7.py
+```
+
+- **Not in the script:** the blind scoring (the Opus tester's own), the one Gemini web Neon read for tone, and the replies part (section C of `opus-work-order.md`, which needs a server on a copy; replies now spend up to `reply_claude_per_day` = 25 Relay Claude calls, so run it after the stories, or set it to 0 for the run). P6's "ten `suggest` calls" check belongs to that part too. Write the result to `docs/design/pipeline-retest.md` as P7 says.
+- **What P6 confirmed without a live call:** Relay routes `gemini-web:Neon` to that picker entry (`relay/src/config.rs`, `route()` and its test), and takes the thinking level as the body's `thinking` (or `reasoning_effort`), defaulting to its own medium. Asterick now sends `"thinking": "high"` with every `relay:gemini-web:*` step, as the bake-off ran it.
