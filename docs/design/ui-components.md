@@ -223,12 +223,10 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/arc/Accordion.tsx` (Arc accordion, MIT), `kit/affect/DraftCard.tsx` (affectUI Email Draft, MIT), used as in `today/ReadyReply.tsx`.
 - **Kept.** Discard, Hold/Release, Open in X, Schedule (anyway), Post, the story link, the media suggestion, the picture picker, the made-from source and "How this was made" (under the last row). Ctrl+Enter presses the ink button and E edits with the card focused.
 
-## Status of this tab (stopped early on the owner's word)
+## Status of this tab
 
-- **Done and committed:** 1 Scheduled list, 2 Log rows (and the steps inside a row), 3 Views chart, 4 Tables.
-- **Entry 4 was not polished after its first screenshot:** the breakdown's small headings come out too heavy (they should be `--t-ui` 500), and the note under "Follows gained" needs a check.
-- **Not started:** 5 Stat figures (Arc metric-card, animated-counter, sparkline: nothing is in `kit/` yet); 6 the jump nav, Story history, Old drafts (its two-column grid overlaps: `.sg-item` needs `grid-template-columns: minmax(0, 1fr)`), the ship-log button.
-- **For the merge:** x.css no longer has the old `.step` rules. They also matched Job Manager's run log (`li.step`), so that list changes once this lands.
+- **Done and committed:** 1 to 9. The breakdown headings are `--t-ui` 500; the note under "Follows gained" reads as one `--t-meta` line.
+- Job Manager's run log uses the kit `StepLog`, so the removed `.step` rules no longer reach it.
 
 <!-- posts: entries go under this heading -->
 

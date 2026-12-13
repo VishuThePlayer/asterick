@@ -1,5 +1,7 @@
 # UI direction for what is left (2026-12-13)
 
+> **Status (2026-12-13, second pass).** Done, one commit each, `tsc` and `vite build` clean, all 17 routes load with no console error (dark; Posts also light; Today also reduced motion): 15 Meter bug (and the Skills workaround removed); 1 stat figures; 2 the breakdown headings; 3 jump nav; 4 Story history; 5 Old drafts (with the `.sg-item` fix); 6 the ship-log button; 7 Projects; 8 the Setup rail (Voice and rules looked at in light); 9 dialog and sheet; 10 the shortcut sheet (Ctrl Enter, Alt T added); 12 Job Manager Profile; 14 the first two Today leftovers. Job Manager and Settings tables checked by screenshot: no regression. **Still open:** 11 the loading hand-over (`SkeletonList loading`) and the tooltip look; 13 `ContextPanel` timings and focus return, `FeedRow` → `DecisionItem`; the run log, pasted-link results, live posts, the sent-reply receipt and the amber On X rows were not seen with data (the fixture has no runs, links, live posts or unseen posts); the run log now draws with the kit `StepLog`, so the removed `.step` rules do not reach it.
+
 For the agent that implements the rest. The design lead stopped here on the owner's word; everything below is decided, and each piece names the library code to take. Read `ui-components.md` first (its top part, and entries 1 to 3 of Today as the standard), then one section of this file at a time.
 
 ## Ground rules (short)
