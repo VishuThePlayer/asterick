@@ -170,3 +170,14 @@ None. No library site needed a sign-up, and no payments were made.
 - Counts: 506 core + 27 server tests, clippy clean, tsc clean, vite build OK.
 - Not done: group C (reply retest, waiting for Relay's quota), group D (the owner's decisions: the 8.5 bar, Kobra), a recount over all 54 lab versions, and B4 against a real ship-log run.
 - Model bake-off (model-bakeoff.md): on build in public every model scored 4.1–5.2, so the planner's template is the bottleneck, not the model. For replies: Opus 6.15, Sonnet 6.0, Neon 5.92, Nemotron 5.48, gpt-oss 3.35. GLM on 8080 isn't responding.
+
+## Pipeline quality fixes P1–P6 (Fable plan, Opus build, fast-forwarded to 677563a)
+- P1: the planner picks one fact, one tension and one shape (story, number, hot take, question, larp) and writes no line of the post.
+- P2: the writer shapes the post from a brief, under a shared larp rule.
+- P3: his voice is taught as the moves he makes (a one-line "move" note per real line, 6 picked per post, blurts kept out), not as phrases to copy.
+- P4: new fact lines for the planner (before/after, the problem, the day).
+- P5: the reviewer, editor, claim check and second reader follow his rules and don't read a pose as an invented fact.
+- P6: replies route Sonnet → Gemini web Neon (thinking high) → Nemotron, with gpt-oss near the end and a `reply_claude_per_day = 25` budget.
+- Counts: 528 core + 27 server tests, clippy clean, UI tsc and build OK.
+- P7 retest: ready, not yet run. After Relay's daily reset (05:30 IST), from C:\coding\asterick with Relay running: `python docs/design/retest/p7.py`. To pass, hook, voice and worth must each be ≥ 6.0 and 3 of 5 stories must have a postable version. It reports pass counts at 8.5, 7.5 and 7.0 so the owner can pick the bar. Run replies after the stories, or set `reply_claude_per_day = 0` during the retest.
+- Left for the owner: the 8.5 bar; Vider's "may post"; Hydrogen for project posts (waits until after the retest).
