@@ -24,6 +24,11 @@ const FIELD: char = '\u{1f}';
 const END: char = '\u{1d}';
 const MAX_LINE_CHARS: usize = 180;
 const MAX_NUMBERS: usize = 8;
+/// Numbers from design notes, after the commits' own: notes talk about plans as often as results.
+const MAX_DOC_NUMBERS: usize = 2;
+/// Notes whose numbers are about the work on the work, not the project: plans, reviews, reports
+/// and test write-ups.
+const META_NOTES: [&str; 4] = ["plan", "review", "report", "test"];
 /// Added lines of design notes read per stretch: enough to find the numbers, not the whole doc.
 const MAX_DOC_BYTES: usize = 200_000;
 const MEDIA_EXTENSIONS: [&str; 6] = ["gif", "png", "jpg", "jpeg", "webp", "mp4"];
@@ -158,7 +163,8 @@ async fn project_work(
                 removed: commit.removed,
             });
         }
-        for line in numbers_in(&format!("{}\n{}", commit.subject, commit.body)) {
+        // A blank line keeps the subject from running into the body's first sentence.
+        for line in numbers_in(&format!("{}\n\n{}", commit.subject, commit.body)) {
             if let Some(line) = clean_line(&line, never)
                 && !numbers.contains(&line)
             {
@@ -166,7 +172,7 @@ async fn project_work(
             }
         }
         for file in &commit.files {
-            if is_note(file) && !docs.contains(file) {
+            if is_note(file) && !is_meta_note(file) && !docs.contains(file) {
                 docs.push(file.clone());
             }
             if is_media(file) {
@@ -200,14 +206,16 @@ async fn project_work(
             .collect::<Vec<_>>()
             .join("\n");
         let added: String = added.chars().take(MAX_DOC_BYTES).collect();
+        let mut from_docs = 0;
         for line in numbers_in(&added) {
-            if numbers.len() >= MAX_NUMBERS {
+            if numbers.len() >= MAX_NUMBERS || from_docs >= MAX_DOC_NUMBERS {
                 break;
             }
             if let Some(line) = clean_line(&line, never)
                 && !numbers.contains(&line)
             {
                 numbers.push(line);
+                from_docs += 1;
             }
         }
     }
@@ -300,7 +308,7 @@ fn parse(log: &str) -> Vec<Raw> {
 
 static NUMBER: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b\d+(?:[.,]\d+)?\s?(?:%|x\b|×|ms\b|s\b|sec|seconds?|minutes?|min\b|hours?|h\b|days?|mb\b|kb\b|gb\b|fps|k\b|views|tokens?|calls?|requests?|lines?|tests?|models?|of \d+|times|steps?|frames?|commits?|posts?|replies)",
+        r"(?i)\b\d+(?:[.,]\d+)?\s?k?\s?(?:%|x\b|×|ms\b|s\b|sec|seconds?|minutes?|min\b|hours?|h\b|days?|mb\b|kb\b|gb\b|fps|k\b|views|tok/s|t/s|tokens per second|tokens?|calls?|requests?|lines?|tests?|models?|of \d+|times|steps?|frames?|commits?|posts?|replies)",
     )
     .ok()
 });
@@ -313,38 +321,59 @@ pub fn numbers_in(text: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for paragraph in paragraphs(text) {
+    for (item, paragraph) in paragraphs(text) {
         for sentence in paragraph.split_inclusive(". ") {
             let sentence = sentence.trim().trim_end_matches('.').trim();
-            let words = sentence.split_whitespace().count();
-            // A sentence starts with a capital or a number; a fragment of one is no fact.
-            let starts_well = sentence
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit());
-            if (4..=40).contains(&words)
-                && starts_well
-                && !sentence.contains('`')
-                && number.is_match(sentence)
-            {
-                found.push(sentence.to_owned());
+            // A sentence starts with a capital, a number or a name like "llama.cpp"; a fragment
+            // of one is no fact. A list item may start in lowercase.
+            let starts_well = item
+                || sentence.split_whitespace().next().is_some_and(|first| {
+                    first.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+                        || first.trim_end_matches([',', ':']).contains(['.', '-'])
+                });
+            if !starts_well || sentence.contains('`') {
+                continue;
+            }
+            // Too long to be one fact: its clauses may each be one.
+            let parts: Vec<&str> = if sentence.split_whitespace().count() > 40 {
+                sentence.split([':', ';']).map(str::trim).collect()
+            } else {
+                vec![sentence]
+            };
+            for part in parts {
+                if (4..=40).contains(&part.split_whitespace().count()) && has_number(number, part) {
+                    found.push(part.to_owned());
+                }
             }
         }
     }
     found
 }
 
+/// Whether `text` has a number with a unit, as a number of its own: the "8" of "UTF-8 call
+/// bodies" is part of a name.
+fn has_number(number: &Regex, text: &str) -> bool {
+    number.find_iter(text).any(|found| {
+        !text[..found.start()]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphabetic() || c == '-')
+    })
+}
+
 /// Prose joined back into paragraphs, since notes wrap their lines: a list item, a blank line,
 /// a heading, a table or code starts a new one, and the last three are left out.
-fn paragraphs(text: &str) -> Vec<String> {
+/// Each paragraph says whether it is a list item.
+fn paragraphs(text: &str) -> Vec<(bool, String)> {
     let mut list = Vec::new();
     let mut current = String::new();
+    let mut current_item = false;
     let mut in_code = false;
     for raw in text.lines() {
         let line = raw.trim();
         if line.starts_with("```") {
             in_code = !in_code;
-            list.push(std::mem::take(&mut current));
+            list.push((current_item, std::mem::take(&mut current)));
             continue;
         }
         let skip = in_code
@@ -354,7 +383,8 @@ fn paragraphs(text: &str) -> Vec<String> {
             || line.contains("();");
         let item = line.starts_with("- ") || line.starts_with("* ") || line.starts_with("> ");
         if skip || line.is_empty() || item {
-            list.push(std::mem::take(&mut current));
+            list.push((current_item, std::mem::take(&mut current)));
+            current_item = item;
         }
         if skip || line.is_empty() {
             continue;
@@ -365,8 +395,8 @@ fn paragraphs(text: &str) -> Vec<String> {
         }
         current.push_str(line);
     }
-    list.push(current);
-    list.retain(|paragraph| !paragraph.is_empty());
+    list.push((current_item, current));
+    list.retain(|(_, paragraph)| !paragraph.is_empty());
     list
 }
 
@@ -394,7 +424,37 @@ fn clean_line(line: &str, never: &NeverMention) -> Option<String> {
     if scrubbed.contains(privacy::REMOVED) {
         return None;
     }
-    Some(scrubbed.chars().take(MAX_LINE_CHARS).collect())
+    Some(cut(&scrubbed, MAX_LINE_CHARS))
+}
+
+/// `line` at most `max` characters long, cut at a word and never inside a number or between a
+/// number and its unit: "in about 350 ms" loses the whole "350 ms", not the "0 ms".
+fn cut(line: &str, max: usize) -> String {
+    if line.chars().count() <= max {
+        return line.to_owned();
+    }
+    let head: String = line.chars().take(max + 1).collect();
+    let mut words: Vec<&str> = head.split_whitespace().collect();
+    // The last word was cut by the limit, unless the limit fell on a space.
+    if !head.ends_with(char::is_whitespace) {
+        words.pop();
+    }
+    while words
+        .last()
+        .is_some_and(|word| word.contains(|c: char| c.is_ascii_digit()))
+    {
+        words.pop();
+    }
+    words
+        .join(" ")
+        .trim_end_matches([',', ';', ':', '(', '-', ' '])
+        .to_owned()
+}
+
+fn is_meta_note(file: &str) -> bool {
+    let lower = file.to_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    META_NOTES.iter().any(|word| name.contains(word))
 }
 
 fn is_note(file: &str) -> bool {
@@ -531,6 +591,81 @@ mod tests {
                 "Rendered 4 s of animation in 0.93 s"
             ]
         );
+    }
+
+    #[test]
+    fn a_line_is_never_cut_inside_a_number() {
+        // The limit falls inside "350", as it did on R6's line.
+        let line = format!(
+            "{}abcd crossed the lockup twice in about 350 ms and then recovered",
+            "word ".repeat(28).trim_end()
+        );
+        assert_eq!(&line[176..180], "t 35");
+        let kept = cut(&line, 180);
+        assert!(kept.chars().count() <= 180);
+        assert!(kept.ends_with("in about"), "{kept}");
+        assert_eq!(cut("short 350 ms line", 180), "short 350 ms line");
+        // A cut that falls right after a number backs off to before it.
+        assert_eq!(cut("it took 350 ms", 11), "it took");
+        assert_eq!(cut("it took 350 ms", 12), "it took");
+    }
+
+    #[test]
+    fn tok_per_second_is_collected() {
+        // The bodies of fb3badf and 872200e.
+        let body = "GLM preset: more experts on the GPU\n\n\
+                    Measured on this laptop with llama-bench (pp2048 / tg128):\n\
+                    - before: --n-cpu-moe 21, 24 threads, ubatch 512 -> 427 / 31.9 tok/s\n\
+                    - tried:  --n-cpu-moe 18, 8 threads, ubatch 1024 -> 656 / 37.8 tok/s\n\
+                    Shipped with 19 CPU expert layers to keep VRAM headroom for the 16K KV\n\
+                    cache: the live server loads in 81 s (was ~3 min), uses 11.7/12.2 GB,\n\
+                    and read a 6.4K-token prompt at 804 tok/s; GPU peaked at 65 C.\n\n\
+                    The X Manager's state brief was glued to the system prompt. llama.cpp reuses its\n\
+                    KV cache only for the unchanged prefix, so every turn re-read the whole\n\
+                    conversation (up to ~14K tokens, ~15 s at ~950 tok/s).";
+        let found = numbers_in(body);
+        for wanted in [
+            "427 / 31.9 tok/s",
+            "656 / 37.8 tok/s",
+            "loads in 81 s (was ~3 min)",
+            "~14K tokens, ~15 s",
+        ] {
+            assert!(
+                found.iter().any(|line| line.contains(wanted)),
+                "{wanted}: {found:?}"
+            );
+        }
+        assert_eq!(
+            numbers_in("Went from 427 to 656 tok/s on the laptop"),
+            ["Went from 427 to 656 tok/s on the laptop"]
+        );
+        // The subject is its own line, not the start of the body's first sentence.
+        assert!(!found.iter().any(|line| line.starts_with("GLM preset")));
+    }
+
+    #[test]
+    fn utf_8_is_not_eight_calls() {
+        assert_eq!(
+            numbers_in("Relay now sends UTF-8 call bodies to the server"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            numbers_in("Relay now makes 8 calls where it made 20"),
+            ["Relay now makes 8 calls where it made 20"]
+        );
+    }
+
+    #[test]
+    fn plans_reviews_reports_and_tests_give_no_numbers() {
+        for note in [
+            "docs/design/bip-test-plan.md",
+            "docs/design/pipeline-review.md",
+            "docs/REPORT-12.md",
+            "docs/design/overnight-tests-e2e.md",
+        ] {
+            assert!(is_meta_note(note), "{note}");
+        }
+        assert!(!is_meta_note("docs/design/relay-queue.md"));
     }
 
     #[test]

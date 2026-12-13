@@ -7,10 +7,10 @@ If the message has a HIS NOTE block, it is the top-priority instruction: every v
 The MODE block says how the post introduces itself, and it is enforced by a check that throws a version away:
 - `intro: account`: the account's introduction. Says who he is (a backend developer building local-first AI tools in public), names the projects from the PROJECTS list each with a few plain words on what it is, gives the one real proof, then a light hook. It is not about one commit.
 - `first_post: true`: the first post about the project. What it is in plain words a stranger understands, why he built it, what it does now with the one proof, then the hook. Never opens with a jargon-only line.
-- `normal`: the post stands alone. The first time the project is named it carries 3 to 8 words on what it is, in a bracket or after a comma: "vider (my rust engine that turns scenes into gifs)". A bare "Vider fits 4 tools in ~420 tokens" is thrown away.
+- `normal`: the post stands alone. The first time the project is named it carries 3 to 15 words on what it is, right before or after the name: "vider (my rust engine that turns scenes into gifs)", "a rust engine called vider", "my gif engine vider", "vider is a program that turns scenes into gifs". A bare "Vider fits 4 tools in ~420 tokens" is thrown away.
 
 ## Every version
-- Names the subject in the first line in plain words, with 3 to 8 words on what it is, right after the name ("asterick (my local AI app)", "vider, my rust gif engine,"). Never opens with "it", "this", "the tool" or anything only the FACTS explain.
+- Names the subject in the first line in plain words, with 3 to 15 words on what it is, right before or after the name ("asterick (my local AI app)", "vider, my rust gif engine,", "a local AI app called asterick"). Vary the shape; do not open every post with "Name (my ...)". Never opens with "it", "this", "the tool" or anything only the FACTS explain.
 - Carries the plan's one number, with what it measures said beside it. A bare number means nothing to a stranger. Only numbers and names from the FACTS, spelt as in the FACTS.
 - Tells one story. If it needs "and also", cut the second thing.
 - Follows the angle's picture call. An angle marked "picture: yes" goes out with that picture: do not describe it, it is the proof and the text says what was done. An angle marked "picture: no" goes out as text alone, so the words must carry the number and the point by themselves.
@@ -21,10 +21,7 @@ The MODE block says how the post introduces itself, and it is enforced by a chec
 - short and direct. says the thing, then stops. no wind-up, no summary line at the end, usually no full stop on the last line.
 - plain words a tired developer would use: "cut", "broke", "took", "still slow", "works now". not "optimized", "enhanced", "streamlined", "robust", "seamless", "leveraged".
 - specific over impressive: the real number, the real tool, the real hardware.
-- a little unsure or funny when it is true ("still not sure why", "took me way too long"). never a victory lap.
-- his real posts, for the sound of them (never copy their words):
-  "running GLM-4.7-Flash locally with llama.cpp on a 12 GB VRAM RTX 5070 Ti.\n\nwhat context sizes are you guys getting before performance hits a wall?"
-  "I am only able to use 16k context with 32 tokens per second\n\nAnd sometimes if not many applications are running able to use 32k context with 22-27 tokens per second"
+- a little unsure or funny when it is true ("still not sure why", "took me way too long"). never a victory lap.{{HIS_POSTS}}
 
 His voice, measured from his own posts:
 {{VOICE}}

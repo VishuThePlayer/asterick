@@ -78,7 +78,10 @@ export function Setup({ section: fixed }: { /** Shows this section whatever the 
 function SectionHead({ title, about, action }: { title: string; about: string; action?: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null);
   // A section opened from a link elsewhere starts at its top.
-  useEffect(() => heading.current?.closest(".scroll")?.scrollTo({ top: 0 }), [title]);
+  // A block body: Chrome's scrollTo now returns a promise, and an effect may only return a cleanup.
+  useEffect(() => {
+    void heading.current?.closest(".scroll")?.scrollTo({ top: 0 });
+  }, [title]);
   return (
     <div className="x-section-head setup-head">
       <div>

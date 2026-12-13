@@ -50,7 +50,7 @@ pub struct Candidate {
 
 static CHORE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(merge|wip|fmt|format|bump|chore|lint|clippy|rustfmt|readme|docs?:|record where|update (the )?readme|rename|revert|tidy|cleanup|clean up|minor)\b|\b(typos?|cargo fmt|formatting|whitespace)\b",
+        r"(?i)^(?:(?:merge|wip|fmt|format|bump|chore|lint|clippy|rustfmt|readme|record where|update (?:the )?readme|rename|revert|tidy|cleanup|clean up|minor)\b|docs?(?:\(.*?\))?:|chore(?:\(.*?\))?:)|\b(?:typos?|cargo fmt|formatting|whitespace)\b",
     )
     .ok()
 });
@@ -69,11 +69,18 @@ fn has_digit(text: &str) -> bool {
 
 /// How strong a project's stretch is as a post, or `None` when it has nothing real to show.
 fn strength(work: &Work) -> Option<(f64, Vec<&Change>)> {
-    let real: Vec<&Change> = work
+    let mut real: Vec<&Change> = work
         .changes
         .iter()
         .filter(|change| !is_chore(change))
         .collect();
+    // The biggest changes say what the stretch was, not the newest; a number only breaks a tie.
+    real.sort_by_key(|change| {
+        (
+            std::cmp::Reverse(change.added + change.removed),
+            !has_digit(&change.subject),
+        )
+    });
     if real.is_empty() {
         return None;
     }
@@ -195,14 +202,9 @@ pub fn pick(days: &[Work]) -> Result<Story, String> {
             )
         });
     };
-    // The headline is the change that carries a number, else the largest.
+    // `real` is biggest first: the largest change is the headline.
     let headline = real
-        .iter()
-        .find(|change| has_digit(&change.subject))
-        .or_else(|| {
-            real.iter()
-                .max_by_key(|change| change.added + change.removed)
-        })
+        .first()
         .map_or_else(String::new, |change| change.subject.clone());
     let mut facts = vec![if work.summary.trim().is_empty() {
         format!("{} is a project he is building.", work.project)
@@ -312,7 +314,7 @@ mod tests {
         );
         let story = pick(&[plain, shown]).unwrap();
         assert_eq!(story.project, "Vider");
-        assert_eq!(story.title, "Vider: Render 4 s of animation in 0.93 s");
+        assert_eq!(story.title, "Vider: Add GIF export with the X budget");
         assert_eq!(story.facts[0], "Vider is his project: Vider does a thing.");
         assert!(
             story
@@ -324,6 +326,52 @@ mod tests {
         assert_eq!(story.media.len(), 2);
         assert!(story.thinking.contains("Picked Vider"));
         assert!(story.thinking.contains("Cut Relay"));
+    }
+
+    #[test]
+    fn the_biggest_changes_are_listed_not_the_newest() {
+        // Newest first, as git lists them.
+        let mut changes: Vec<Change> = (0..MAX_CHANGES)
+            .map(|index| change(&format!("Small fix {index}"), 20))
+            .collect();
+        changes.push(change("Three-tab X Manager", 2_400));
+        changes.push(change("Cut 7,500 lines", 7_500));
+        changes.push(change("Add the safety layer, 9 checks", 2_400));
+        let story = pick(&[work("Asterick", changes, &["drafts in 12 s"], 0)]).unwrap();
+        assert_eq!(story.title, "Asterick: Cut 7,500 lines");
+        let shipped: Vec<&str> = story
+            .facts
+            .iter()
+            .filter_map(|fact| fact.strip_prefix("Shipped: "))
+            .collect();
+        assert_eq!(
+            &shipped[..3],
+            [
+                "Cut 7,500 lines",
+                "Add the safety layer, 9 checks",
+                "Three-tab X Manager"
+            ]
+        );
+        assert_eq!(shipped.len(), MAX_CHANGES);
+    }
+
+    #[test]
+    fn a_docs_commit_is_a_chore() {
+        for subject in [
+            "docs: log component UI revamp",
+            "doc: fix the runbook",
+            "docs(runbook): stop first",
+            "chore: bump",
+            "Merge branch 'x'",
+        ] {
+            assert!(is_chore(&change(subject, 500)), "{subject}");
+        }
+        for subject in [
+            "Dockerfile for the server",
+            "Documented 9 checks in the gate",
+        ] {
+            assert!(!is_chore(&change(subject, 500)), "{subject}");
+        }
     }
 
     #[test]

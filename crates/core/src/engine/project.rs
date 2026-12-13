@@ -28,9 +28,11 @@ const ALIKE: f64 = 0.6;
 const OPENING_WORDS: usize = 5;
 
 /// Words the "what it is" beside a project's name takes, at the least and the most.
-const GLOSS_WORDS: std::ops::RangeInclusive<usize> = 3..=8;
+const GLOSS_WORDS: std::ops::RangeInclusive<usize> = 3..=15;
 /// The most earlier reasons the plan is shown as "things he asked for before".
 pub const ASKED_BEFORE: usize = 5;
+/// The most of his own posts the writer quotes for his sound.
+const HIS_POSTS: usize = 2;
 /// The most corrections of his the prompts are shown.
 pub const CORRECTIONS: usize = 4;
 
@@ -167,7 +169,7 @@ impl Ask<'_> {
                 let _ = write!(
                     block,
                     "\nMODE: normal\nThe post stands alone: new followers never saw the earlier \
-                     ones. The first time {project} is named, say in 3 to 8 plain words what it is, \
+                     ones. The first time {project} is named, say in 3 to 15 plain words what it is, \
                      like \"vider (my rust engine that turns scenes into gifs)\".\n"
                 );
             }
@@ -176,28 +178,74 @@ impl Ask<'_> {
     }
 }
 
-/// The words after a project's name that say what it is: ", my local AI app,", " (my local AI
-/// app)" or " is my local AI app.".
-fn gloss(after: &str) -> Option<usize> {
-    let after = after.strip_prefix("'s").unwrap_or(after);
-    let (body, closers): (&str, &[char]) = if let Some(rest) = after.strip_prefix(" (") {
-        (rest, &[')', '\n'])
-    } else {
-        let rest = after
-            .strip_prefix(", ")
-            .or_else(|| after.strip_prefix(" is "))?;
-        (rest, &[',', '\n', '.', ')'])
-    };
-    let first = body.split_whitespace().next()?;
-    if !matches!(first, "my" | "a" | "an" | "the" | "our") {
-        return None;
-    }
-    let end = body.find(closers).unwrap_or(body.len());
-    Some(body[..end].split_whitespace().count())
+/// Words that open a description of what a project is.
+const DETERMINERS: [&str; 5] = ["my", "a", "an", "the", "our"];
+/// Words a description before the name does not run through: "fixed my bug in asterick" says
+/// nothing about what asterick is.
+const NOT_A_GLOSS: [&str; 15] = [
+    "in", "on", "for", "to", "with", "of", "at", "from", "into", "about", "and", "or", "but",
+    "than", "by",
+];
+
+fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
-/// Whether the first mention of `name` in `text` says what it is. The reason it does not, in
-/// plain words, otherwise. A text that never names it is left to the subject check.
+/// The words after a project's name that say what it is: " (my local AI app)", ", my local AI
+/// app," (with or without a space before the comma) or " is my local AI app.".
+fn gloss_after(after: &str) -> Option<usize> {
+    let after = after.strip_prefix("'s").unwrap_or(after);
+    if let Some(rest) = after.strip_prefix(" (") {
+        let end = rest.find([')', '\n']).unwrap_or(rest.len());
+        return Some(word_count(&rest[..end]));
+    }
+    let rest = after
+        .strip_prefix(", ")
+        .or_else(|| after.strip_prefix(" , "))
+        .or_else(|| after.strip_prefix(" is "))?;
+    let first = rest.split_whitespace().next()?;
+    if !DETERMINERS.contains(&first) {
+        return None;
+    }
+    let end = rest
+        .find([',', '\n', '.', ')', '?', '!'])
+        .unwrap_or(rest.len());
+    Some(word_count(&rest[..end]))
+}
+
+/// The words before a project's name that say what it is, in the same sentence: "a local AI app
+/// called asterick", "my local AI app asterick", "my personal site, portfolio".
+fn gloss_before(before: &str) -> Option<usize> {
+    let (rest, openers): (&str, &[&str]) = if let Some(rest) = before.strip_suffix(" called ") {
+        (rest, &DETERMINERS)
+    } else if let Some(rest) = before.strip_suffix(", ") {
+        (rest, &["my", "our"])
+    } else {
+        (before.strip_suffix(' ')?, &["my", "our"])
+    };
+    let sentence = rest
+        .rfind(['.', '\n', '!', '?', '(', ')', ',', ':'])
+        .map_or(rest, |at| &rest[at + 1..]);
+    let words: Vec<&str> = sentence.split_whitespace().collect();
+    let mut count = 0;
+    for word in words.iter().rev() {
+        count += 1;
+        if openers.contains(word) {
+            return Some(count);
+        }
+        if openers.len() < DETERMINERS.len() && NOT_A_GLOSS.contains(word) {
+            return None;
+        }
+        if count > *GLOSS_WORDS.end() {
+            break;
+        }
+    }
+    None
+}
+
+/// Whether the first mention of `name` in `text` says what it is, right before or after it. The
+/// reason it does not, in plain words, otherwise. A text that never names it is left to the
+/// subject check. Whether the description is any good is the editor's to judge.
 fn says_what_it_is(text: &str, name: &str) -> Result<(), String> {
     let lower = text.to_lowercase();
     let name = name.to_lowercase();
@@ -208,13 +256,23 @@ fn says_what_it_is(text: &str, name: &str) -> Result<(), String> {
     }) else {
         return Ok(());
     };
-    match gloss(&lower[at + name.len()..]) {
-        Some(words) if GLOSS_WORDS.contains(&words) => Ok(()),
+    let found = [
+        gloss_after(&lower[at + name.len()..]),
+        gloss_before(&lower[..at]),
+    ];
+    if found
+        .iter()
+        .flatten()
+        .any(|words| GLOSS_WORDS.contains(words))
+    {
+        return Ok(());
+    }
+    match found.iter().flatten().next() {
         Some(words) => Err(format!(
-            "says what {name} is in {words} words; it takes 3 to 8, like \"{name} (my local AI app)\""
+            "says what {name} is in {words} words; it takes 3 to 15, like \"{name} (my local AI app)\" or \"a local AI app called {name}\""
         )),
         None => Err(format!(
-            "names {name} without saying what it is, so a stranger cannot follow; say it in 3 to 8 words, like \"{name} (my local AI app)\""
+            "names {name} without saying what it is, so a stranger cannot follow; say it in 3 to 15 words right before or after the name, like \"{name} (my local AI app)\" or \"a local AI app called {name}\""
         )),
     }
 }
@@ -298,9 +356,9 @@ struct PlanReply {
     angles: Vec<Angle>,
 }
 
-fn planned(reply: PlanReply, mode: PostMode) -> Planned {
+fn planned(reply: PlanReply, mode: PostMode) -> Result<Planned, WriteError> {
     if let Some(reason) = reply.skip.filter(|reason| !reason.trim().is_empty()) {
-        return Planned::Skip(reason.trim().to_owned());
+        return Ok(Planned::Skip(reason.trim().to_owned()));
     }
     let mut angles: Vec<Angle> = Vec::new();
     for angle in reply.angles {
@@ -318,11 +376,9 @@ fn planned(reply: PlanReply, mode: PostMode) -> Planned {
     }
     angles.truncate(MAX_VERSIONS);
     if angles.len() < MIN_VERSIONS {
-        return Planned::Skip(format!(
-            "the plan found fewer than {MIN_VERSIONS} different ways to tell it"
-        ));
+        return Err(WriteError::ThinPlan(MIN_VERSIONS));
     }
-    Planned::Plan(Plan {
+    Ok(Planned::Plan(Plan {
         summary: StoryPlan {
             changed: reply.changed.trim().to_owned(),
             why_care: reply.why_care.trim().to_owned(),
@@ -332,7 +388,7 @@ fn planned(reply: PlanReply, mode: PostMode) -> Planned {
             mode: mode.as_str().to_owned(),
         },
         angles,
-    })
+    }))
 }
 
 /// Thinks the post through before it is written. `pictures` says what each file of his shows.
@@ -359,10 +415,10 @@ pub async fn plan(
         },
         Message::User { content: prompt },
     ];
-    Ok(planned(
+    planned(
         complete_json(model, &messages, PLAN_TOKENS).await?,
         ask.mode,
-    ))
+    )
 }
 
 /// One version as the writer returned it.
@@ -417,8 +473,26 @@ pub fn writer_prompt(guidance: &Guidance) -> String {
     guidance.fill(
         &WRITER
             .replace("{{CASE}}", case_line(guidance.style))
+            .replace("{{HIS_POSTS}}", &his_posts(&guidance.exemplars))
             .replace("{{PROFILE}}", &guard::private(PROFILE.trim_end())),
     )
+}
+
+/// His best originals, for the sound of them: only posts he wrote himself (`own_exemplars` keeps
+/// to his), never an engine draft. Nothing when he has none measured yet.
+fn his_posts(exemplars: &crate::store::Exemplars) -> String {
+    let mut block = String::new();
+    for exemplar in exemplars.top.iter().take(HIS_POSTS) {
+        if block.is_empty() {
+            block.push_str("\n- his real posts, for the sound of them (never copy their words):");
+        }
+        let _ = write!(
+            block,
+            "\n  \"{}\"",
+            exemplar.text.trim().replace('\n', "\\n")
+        );
+    }
+    block
 }
 
 fn plan_block(plan: &Plan) -> String {
@@ -578,7 +652,6 @@ const TELLS: &[&str] = &[
     "mind blowing",
     "masterpiece",
     "insane",
-    "crazy",
     "huge",
     "massive",
     "blazing",
@@ -629,6 +702,31 @@ fn has_phrase(lower: &str, phrase: &str) -> bool {
 /// # Errors
 /// The text has a hype word, a long dash, a semicolon, stacked exclamation marks or emoji.
 pub fn humanized(text: &str) -> Result<(), String> {
+    humanized_with(text, false)
+}
+
+/// Words of his that are playful, not a launch announcement: one beside a real number is his
+/// tone ("huge: 427 to 656 tok/s"); stacked, or with nothing behind them, they are empty hype.
+const PLAYFUL: [&str; 7] = [
+    "insane",
+    "huge",
+    "massive",
+    "blazing",
+    "mind-blowing",
+    "mind blowing",
+    "next level",
+];
+
+/// [`humanized`] for the autopilot gate: one playful word passes when the post has a number to
+/// back it. Launch talk ("just shipped", "game changer") never does.
+///
+/// # Errors
+/// As [`humanized`], except for that one word.
+pub fn humanized_at_gate(text: &str) -> Result<(), String> {
+    humanized_with(text, true)
+}
+
+fn humanized_with(text: &str, playful_ok: bool) -> Result<(), String> {
     if text.contains(LONG_DASHES) {
         return Err("has a long dash, which he never types".to_owned());
     }
@@ -636,7 +734,15 @@ pub fn humanized(text: &str) -> Result<(), String> {
         return Err("has a semicolon, which he never types".to_owned());
     }
     let lower = text.to_lowercase();
-    if let Some(tell) = TELLS.iter().find(|tell| has_phrase(&lower, tell)) {
+    let playful = PLAYFUL
+        .iter()
+        .filter(|word| has_phrase(&lower, word))
+        .count();
+    let backed = playful_ok && playful == 1 && text.contains(|c: char| c.is_ascii_digit());
+    if let Some(tell) = TELLS
+        .iter()
+        .find(|tell| has_phrase(&lower, tell) && !(backed && PLAYFUL.contains(tell)))
+    {
         return Err(format!("says \"{tell}\", which reads as hype or a machine"));
     }
     if text.matches('!').count() > 1 {
@@ -697,7 +803,7 @@ mod tests {
 
     #[test]
     fn a_plan_keeps_two_or_three_different_angles_or_skips() {
-        let Planned::Plan(plan) = planned(
+        let Ok(Planned::Plan(plan)) = planned(
             reply(
                 r#"{"changed": "Asterick's prompt got shorter", "why_care": "local models are slow",
                 "number": "1,155 tokens", "picture": "the token counter",
@@ -722,7 +828,7 @@ mod tests {
 
         assert!(matches!(
             planned(reply(r#"{"skip": "only a refactor"}"#), PostMode::Normal),
-            Planned::Skip(reason) if reason == "only a refactor"
+            Ok(Planned::Skip(reason)) if reason == "only a refactor"
         ));
         assert!(matches!(
             planned(
@@ -731,7 +837,7 @@ mod tests {
                 ),
                 PostMode::Normal
             ),
-            Planned::Skip(_)
+            Err(WriteError::ThinPlan(2))
         ));
     }
 
@@ -757,7 +863,7 @@ mod tests {
             "Vider fits 4 MCP tools in ~420 tokens",
             "cut vider's prompt to 420 tokens",
             "vider (engine) fits 4 tools",
-            "vider (my rust engine that turns scenes into gifs for people on laptops) is small",
+            "vider (my rust engine that turns the scenes i write into gifs for people on old laptops and phones) is small",
         ] {
             assert!(introduced(jargon, &normal).is_err(), "{jargon}");
         }
@@ -769,6 +875,52 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_gloss_may_come_before_or_after_the_name_in_his_own_words() {
+        let ask = |project: &'static str| Ask {
+            mode: PostMode::Normal,
+            project: Some(project),
+            ..Ask::default()
+        };
+        for (project, fine) in [
+            (
+                "Asterick",
+                "i built a local AI app called Asterick and it drafts my posts",
+            ),
+            ("Asterick", "my local AI app Asterick starts in 81 s now"),
+            (
+                "Asterick",
+                "Asterick , my local AI app , starts in 81 s now",
+            ),
+            (
+                "Portfolio",
+                "my personal site, Portfolio, starts by saying hello in giant words",
+            ),
+            (
+                "Relay",
+                "Relay is a program on my computer that connects my projects to AI like Claude and Gemini",
+            ),
+            // Lab versions 45 and 37.
+            (
+                "Asterick",
+                "asterick, my local AI app that drafts posts and fills job forms, starts a chat with 1,155 tokens of instructions\n\nhow big is yours before the user says anything?",
+            ),
+            (
+                "Relay",
+                "Relay is a program on my computer that connects my projects to AI like Claude and Gemini\n\nmy project \u{2192} Relay \u{2192} Claude\nor \u{2192} Gemini website (2 slots by default)",
+            ),
+        ] {
+            assert_eq!(introduced(fine, &ask(project)), Ok(()), "{fine}");
+        }
+        for bare in [
+            "Asterick now starts in 81 s",
+            "Asterick is great",
+            "fixed my startup bug in Asterick",
+        ] {
+            assert!(introduced(bare, &ask("Asterick")).is_err(), "{bare}");
+        }
     }
 
     #[test]
@@ -835,6 +987,8 @@ mod tests {
             "running GLM-4.7-Flash locally with llama.cpp on a 12 GB VRAM RTX 5070 Ti.\n\nwhat context sizes are you guys getting before performance hits a wall?",
             // "hugepages" and "unlocked" are not the hype words inside them.
             "turned on hugepages for llama.cpp, i unlocked nothing lol",
+            // His catchphrase, not hype.
+            "The crazy thing is while working on this project I created another project called Comma",
         ] {
             assert_eq!(humanized(his), Ok(()), "{his}");
         }
@@ -854,6 +1008,26 @@ mod tests {
             "cut asterick's system prompt from 4,000 to 1,155 tokens\n\ndrafts went from 40s to 12s",
             "asterick drafts on a local model, and every draft waited 40s on a 4,000 token prompt. what do you guys keep in yours?"
         ));
+    }
+
+    #[test]
+    fn the_writers_examples_are_only_posts_he_wrote() {
+        let prompt = writer_prompt(&Guidance::plain());
+        assert!(!prompt.contains("running GLM-4.7-Flash locally"));
+        assert!(!prompt.contains("his real posts"));
+        assert!(!prompt.contains("{{"));
+        let mut guidance = Guidance::plain();
+        guidance.exemplars.top = vec![crate::store::Exemplar {
+            post_id: "1".to_owned(),
+            kind: "original".to_owned(),
+            text: "I am 22\nNow building in public".to_owned(),
+            views: Some(900),
+            standing: Some(95.0),
+            answered: None,
+        }];
+        let prompt = writer_prompt(&guidance);
+        assert!(prompt.contains("his real posts, for the sound of them"));
+        assert!(prompt.contains("\"I am 22\\nNow building in public\""));
     }
 
     #[test]

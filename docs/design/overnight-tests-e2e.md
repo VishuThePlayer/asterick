@@ -52,3 +52,26 @@ Live 8790 `GET /api/autopilot`: replies off=True, posts off=True (the old binary
 ## Findings to report (not fixed)
 1. `fresh_posts` truncates to 5 (`FRESH_LIMIT`) before the age check, sorting by the author's reply history. Five stale candidates still open (up to 2 h) can crowd out a brand-new post, so a fresh post by an author with no reply history is never looked at (seen: 5 stale posts from 3 accounts blocked a 3-minute-old candidate for 8 minutes). Likely to cost replies on the live server too. A fix is to apply the age filter before the limit.
 2. A newest-first draft that fails the model checks is skipped and the next one is tried only on the next 5-minute pass (by design, slow, not a bug).
+
+## Click test at HEAD
+
+Work order A2, run on 13 Dec 2026 at `f48cd65` (branch `xpr/work-order`): the release binary built from it into `target-wo` (crates last changed at `1e71379`; `f48cd65` changes only the UI), the UI built from it into `data/test-night/web-head`. Server on 127.0.0.1:8791 with `data/test-night/clicks.toml` (from `e2e.toml`): `dry_run = true`, database a fresh `VACUUM INTO` copy (`clicks.sqlite`), Comma at a closed port (127.0.0.1:9), and every model endpoint at a closed port with unset key names, so no model call could leave. Fixtures from `clicks_fixtures.py` (F1 @alexocheema and F2 @Kalshi with a Draft approval row, F3 @sahill_og without; every other candidate expired so the three are the list). Script `data/test-night/clicks.mjs` (puppeteer-core, headless Chrome, controls by role and accessible name); raw requests and errors in `data/test-night/clicks-result.json`. Server stopped by PID after the run.
+
+Finding fixed on the way (`f48cd65`): Setup crashed on any section change in current Chrome. Its scroll-to-top effect returned `scrollTo`'s result, which Chrome now makes a promise; React called it as a cleanup ("destroy is not a function") and unmounted the page, so `/x/setup#accounts` showed no switches. Script-side fixes (not UI bugs): wait for controls instead of network idle (the event stream never idles), and find the Save button by its text rather than its inner sizer span.
+
+All 12 rows pass on the final run:
+
+| # | Result | Evidence |
+|---|---|---|
+| 1 | pass | pill "Replies Off, Posts Off, Reading on"; the Dry run link shows |
+| 2 | pass | `PUT /api/autopilot/replies/mode {"mode":"draft"}` 204; pill "Replies Draft"; Ready to send shows the cards for @alexocheema (F1) and @Kalshi (F2) |
+| 3 | pass | Auto opens the alertdialog "Turn on Auto for replies?" with no request; Keep Draft: still none; Turn on Auto: `{"mode":"auto"}` 204; Draft again: 204 |
+| 4 | pass | F1 Send: `POST .../9900000000000000001/send` 502 `Dry run: nothing was sent; would have replied under @alexocheema: ...`; the UI shows the text, no page error; the copy gains autopilot_log row 64 for F1, `skipped`, with a `dry_run` check. Comma is a closed port, so no `x_compose` could happen |
+| 5 | pass | F2 Edit, "how long ... set up" changed to "how fast ... price in", Send: body `{"text":"F2: how fast did that take to price in?"}`; the new `dry_run` row carries that text |
+| 6 | pass | F3: opened "2 options", Dismiss, reason "nothing to add": `POST .../dismiss {"reason":"nothing to add"}` 204; `reply_candidates.state = 'dismissed'`, `dismissed_why = 'nothing to add'`; the row is gone |
+| 7 | pass | "Replies a day" 50: the bound shows and Save sends nothing (blocked in the UI); the same body by `fetch` from the page: 422 "replies per_day must be from 1 to 8, not 50"; 4: 200, after reload the field says 4 and Today says "of 4"; reset to 8: 200 |
+| 8 | pass | "Auto replies under @Kalshi": `PUT /api/authors/Kalshi/auto {"on":true}` 204, reads checked; `{"on":false}` 204, reads unchecked |
+| 9 | pass | Stop everything: `POST /api/autopilot/stop` 204; pill "Replies Off, Posts Off, Reading off" |
+| 10 | pass | `/x/posts`, Log, Dry run: the F1 row and the edited F2 row show |
+| 11 | pass, with a note | no page error, no unexpected failed request (159 API requests). The only console errors are "Failed to load resource" lines for 502s: the two dry-run sends, and 15 polls of `/api/jobs/*` answering "the job engine is not running" because the test deliberately leaves the job engine unconnected (one more such line during step 7's reload, whose request was cut off before it was recorded); plus the 422 of step 7's own fetch |
+| 12 | pass | live database `autopilot_log` max id 61 before and after; 8791 stopped by PID |

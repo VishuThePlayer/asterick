@@ -420,15 +420,16 @@ impl Store {
         Ok(())
     }
 
-    /// The reasons he gave for his latest retries, newest first, each once.
+    /// The reasons he gave for his latest retries, newest first, each once: one that mostly
+    /// repeats a newer one, or says too little to act on, is left out.
     pub async fn recent_retry_reasons(&self, limit: usize) -> Result<Vec<String>, StoreError> {
         self.call(move |conn| {
             let mut statement = conn.prepare_cached(
                 "SELECT reason FROM story_retries GROUP BY reason ORDER BY MAX(id) DESC LIMIT ?1",
             )?;
-            let rows = statement
-                .query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| row.get(0))?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            let rows = statement.query_map([REASONS_READ], |row| row.get(0))?;
+            let reasons: Vec<String> = rows.collect::<rusqlite::Result<_>>()?;
+            Ok(distinct_reasons(reasons, limit))
         })
         .await
     }
@@ -536,9 +537,75 @@ impl Store {
 /// Posts of his own after which the account is no longer new.
 const ESTABLISHED: i64 = 10;
 
+/// Retry reasons read before the repeats are dropped.
+const REASONS_READ: i64 = 50;
+/// A reason with fewer content words than this gives the writer nothing to act on.
+const MIN_REASON_WORDS: usize = 4;
+/// An older reason with this share of its words in a newer one, in tenths, says the same thing.
+const SAME_REASON_TENTHS: usize = 8;
+/// Words that carry no request.
+const REASON_FILLER: [&str; 22] = [
+    "the", "a", "an", "to", "of", "in", "on", "is", "are", "it", "and", "or", "for", "with", "my",
+    "i", "but", "not", "so", "this", "that", "just",
+];
+
+fn reason_words(reason: &str) -> Vec<String> {
+    reason
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty() && !REASON_FILLER.contains(word))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `reasons`, newest first, without the ones under [`MIN_REASON_WORDS`] content words or mostly
+/// made of a newer one's words. At most `limit`.
+fn distinct_reasons(reasons: Vec<String>, limit: usize) -> Vec<String> {
+    let mut kept: Vec<(String, Vec<String>)> = Vec::new();
+    for reason in reasons {
+        let words = reason_words(&reason);
+        if words.len() < MIN_REASON_WORDS {
+            continue;
+        }
+        let repeats = kept.iter().any(|(_, newer)| {
+            let shared = words.iter().filter(|word| newer.contains(word)).count();
+            shared * 10 >= SAME_REASON_TENTHS * words.len()
+        });
+        if !repeats {
+            kept.push((reason, words));
+        }
+        if kept.len() == limit {
+            break;
+        }
+    }
+    kept.into_iter().map(|(reason, _)| reason).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_said_twice_or_too_thin_is_shown_once_or_not_at_all() {
+        let reasons = [
+            "Nobody knows what this project is. Too generic, say what it does",
+            "doesn't say what the project is",
+            "not sure but didnt like",
+            "Nobody knows what this project is. Too generic, say what it does for me",
+            "too technical, a friend who does not code should get it",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            distinct_reasons(reasons.clone(), 5),
+            [
+                "Nobody knows what this project is. Too generic, say what it does",
+                "doesn't say what the project is",
+                "too technical, a friend who does not code should get it",
+            ]
+        );
+        assert_eq!(distinct_reasons(reasons, 1).len(), 1);
+    }
 
     #[test]
     fn a_reason_needs_a_few_words_and_the_rule_line_fits() {
