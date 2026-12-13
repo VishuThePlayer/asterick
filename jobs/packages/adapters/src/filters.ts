@@ -65,12 +65,31 @@ export function isAfter(posting: RawPosting, since?: string): boolean {
   return posting.postedAt >= since;
 }
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The words a skill is written as in a posting: "AWS (EC2, S3)" is "AWS"; "React.js" is also "React". */
+function skillForms(skill: string): string[] {
+  const base = skill.replace(/\s*\(.*?\)\s*/g, ' ').trim();
+  const forms = [base];
+  const bare = base.replace(/\.js$/i, '');
+  if (bare !== base && bare.length >= 4 && !/^express$/i.test(bare)) forms.push(bare);
+  return forms.filter(form => form.length > 1);
+}
+
+/** Whether a skill appears as a whole word: "Git" is in "Git and GitHub", not in "digital". */
+export function mentionsSkill(text: string, skill: string): boolean {
+  return skillForms(skill).some(form => new RegExp(`(?<![a-z0-9])${escapeRegExp(form.toLowerCase())}(?![a-z0-9])`, 'i').test(text));
+}
+
 /**
  * Cheap, deterministic fit score (no LLM). Used to shortlist before spending Groq tokens.
+ * Its parts add up to exactly 100 at best (40 to start, 15 for a reachable experience bar, up to 30 for the stack at
+ * 3 a skill, 15 for a target role), so a strong match no longer runs past the top and clamps: before, 50 + 15 + 30 + 10
+ * gave every good job the same 100.
  */
 export function ruleFit(posting: RawPosting, profile: Pick<CandidateProfile, 'skills' | 'yearsExperience' | 'targetRoles'> & { location?: string }, maxYears?: number): Fit {
   const reasons: string[] = [];
-  let score = 50;
+  let score = 40;
   // India-based profile → jobs outside India (and not remote) are long shots.
   const home = (profile.location ?? '').toLowerCase();
   if (/india|bengaluru|bangalore/.test(home) && posting.location && !matchesLocation(posting, 'India') && !/remote|anywhere|worldwide/i.test(posting.location)) {
@@ -85,9 +104,9 @@ export function ruleFit(posting: RawPosting, profile: Pick<CandidateProfile, 'sk
   if (SENIOR_TITLE.test(posting.title)) { score -= 30; reasons.push('Senior/lead title.'); }
   if (NON_ENGINEERING.test(posting.title)) { score -= 40; reasons.push('Not an engineering role.'); }
   const text = `${posting.title} ${posting.description}`.toLowerCase();
-  const hits = profile.skills.filter(skill => skill.length > 1 && text.includes(skill.toLowerCase()));
-  if (hits.length) { score += Math.min(30, hits.length * 5); reasons.push(`Stack overlap: ${hits.slice(0, 6).join(', ')}.`); }
-  if (profile.targetRoles.some(role => posting.title.toLowerCase().includes(role.toLowerCase()))) { score += 10; reasons.push('Matches a target role.'); }
+  const hits = profile.skills.filter(skill => mentionsSkill(text, skill));
+  if (hits.length) { score += Math.min(30, hits.length * 3); reasons.push(`Stack overlap: ${hits.slice(0, 6).join(', ')}${hits.length > 6 ? ` and ${hits.length - 6} more` : ''}.`); }
+  if (profile.targetRoles.some(role => posting.title.toLowerCase().includes(role.toLowerCase()))) { score += 15; reasons.push('Matches a target role.'); }
   score = Math.max(0, Math.min(100, score));
   return { score, verdict: score >= 65 ? 'apply' : score >= 45 ? 'stretch' : 'skip', reasons, minYearsRequired: minYears, scoredBy: 'rules' };
 }

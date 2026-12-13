@@ -59,7 +59,7 @@ export function JobCard({ job, expanded, busy, onActivate, onDecide, onSave }: P
           <span className="fit-cell">
             {/* "Apply" is the expected verdict and is the button's word; only a stretch is said. */}
             {job.fit.verdict === "stretch" && <span className="fit-word">Stretch</span>}
-            <Score value={job.fit.score} scale="job" bar />
+            <Score value={job.fit.score} scale="job" bar note={job.fit.scoredBy === "llm" ? "scored by the model" : "scored by rules"} />
           </span>
         )}
       </header>

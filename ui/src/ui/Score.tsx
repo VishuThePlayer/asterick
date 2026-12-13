@@ -5,14 +5,14 @@ import { cx } from "./cx";
 const HIGH = { draft: 8, job: 75 };
 const LOW = { draft: 5, job: 50 };
 
-type Props = { value: number; scale: keyof typeof HIGH; /** A short bar before the number, for a card or a panel; a table keeps the number alone. */ bar?: boolean };
+type Props = { value: number; scale: keyof typeof HIGH; /** A short bar before the number, for a card or a panel; a table keeps the number alone. */ bar?: boolean; /** Said after the range in the tooltip: "scored by rules". */ note?: string };
 
 /** A mark as a number, in three weights of ink: high and middle in full ink, low quiet. Never coloured. */
-export function Score({ value, scale, bar = false }: Props) {
+export function Score({ value, scale, bar = false, note }: Props) {
   const tone = value >= HIGH[scale] ? "high" : value >= LOW[scale] ? "mid" : "low";
   const range = scale === "draft" ? "0 to 10" : "0 to 100";
   const shown = scale === "draft" ? value.toFixed(1) : String(Math.round(value));
-  const title = `${scale === "draft" ? "Reviewer" : "Fit"} score, ${range}`;
+  const title = `${scale === "draft" ? "Reviewer" : "Fit"} score ${shown}, ${range}${note ? `, ${note}` : ""}`;
   if (!bar) {
     return (
       <span className={cx("score", `score-${tone}`)} title={title}>
