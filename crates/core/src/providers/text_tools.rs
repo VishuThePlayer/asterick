@@ -155,11 +155,8 @@ pub fn render(messages: &[Message], tools: &[ToolSpec], code: &str) -> Vec<Messa
 
 enum State {
     Outside,
-    /// A code block for him (a `rust` fence and the like): shown as it arrives.
-    Shown {
-        fence: String,
-    },
-    /// A block that may be a tool call: kept back until it closes.
+    /// A fenced block, under any label or none: kept back until it closes, then shown unless it
+    /// is a call. Gemini's web chat relabels a `tool` fence (as "code snippet", among others).
     Held {
         fence: String,
         named: bool,
@@ -182,6 +179,9 @@ pub struct Reader {
     first: bool,
     /// The model began to write a result itself: the rest is dropped.
     stopped: bool,
+    /// A "Code snippet" caption (Gemini web writes one above a block), kept back until we know
+    /// whether the block after it is a call.
+    caption: String,
     state: State,
     calls: Vec<ToolCall>,
 }
@@ -195,6 +195,7 @@ impl Reader {
             mid: false,
             first: true,
             stopped: false,
+            caption: String::new(),
             state: State::Outside,
             calls: Vec::new(),
         }
@@ -208,7 +209,7 @@ impl Reader {
             self.line(&line, &mut show);
         }
         // An unfinished line is shown early only if it cannot become a fence or a marker.
-        let open = matches!(self.state, State::Outside | State::Shown { .. });
+        let open = matches!(self.state, State::Outside);
         if open
             && !self.stopped
             && !self.buf.is_empty()
@@ -232,6 +233,14 @@ impl Reader {
         }
         match &mut self.state {
             State::Outside => {
+                if is_caption(trimmed) || (!self.caption.is_empty() && trimmed.is_empty()) {
+                    self.caption.push_str(line);
+                    return;
+                }
+                let caption = std::mem::take(&mut self.caption);
+                if fence_open(trimmed).is_none() {
+                    show.push_str(&caption);
+                }
                 if trimmed.starts_with(RESULT) {
                     self.stopped = true;
                 } else if trimmed.starts_with("<think>") {
@@ -241,17 +250,12 @@ impl Reader {
                     return;
                 } else if let Some((fence, info)) = fence_open(trimmed) {
                     let named = matches!(info.as_str(), "tool" | "tool_call" | "tool_use");
-                    if named || info == "json" || info.is_empty() {
-                        self.state = State::Held {
-                            fence,
-                            named,
-                            body: String::new(),
-                            raw: line.to_owned(),
-                        };
-                    } else {
-                        show.push_str(line);
-                        self.state = State::Shown { fence };
-                    }
+                    self.state = State::Held {
+                        fence,
+                        named,
+                        body: String::new(),
+                        raw: caption + line,
+                    };
                 } else if let Some(rest) = trimmed.strip_prefix(TAG_OPEN) {
                     let closed = rest.contains(TAG_CLOSE);
                     self.state = State::Held {
@@ -276,12 +280,6 @@ impl Reader {
                     show.push_str(line);
                 }
                 self.first &= trimmed.is_empty();
-            }
-            State::Shown { fence } => {
-                show.push_str(line);
-                if closes(trimmed, fence) {
-                    self.state = State::Outside;
-                }
             }
             State::Held { .. } => self.held(line, show),
             State::Think => {
@@ -352,6 +350,7 @@ impl Reader {
                 self.close(&mut show); // a fence left open at the end counts as closed
             }
         }
+        show.push_str(&std::mem::take(&mut self.caption));
         self.calls.truncate(MAX_CALLS);
         (show, self.calls)
     }
@@ -363,15 +362,20 @@ enum Block {
     Prose,
 }
 
-/// The block's JSON: the whole body when it parses, else the first object in it.
-fn first_json(body: &str) -> Option<Value> {
-    serde_json::from_str(body.trim())
-        .ok()
-        .or_else(|| write::parse::<Value>(body).ok())
+/// The block's JSON: the whole body when it parses, else (for a block named `tool`) the first
+/// object in it. An unnamed block must be JSON throughout, so code that merely holds a call-shaped
+/// line is never read as one.
+fn first_json(body: &str, named: bool) -> Option<Value> {
+    let whole = serde_json::from_str(body.trim()).ok();
+    if named {
+        whole.or_else(|| write::parse::<Value>(body).ok())
+    } else {
+        whole
+    }
 }
 
 fn block(named: bool, body: &str, known: &[String]) -> Block {
-    let Some(value) = first_json(body) else {
+    let Some(value) = first_json(body, named) else {
         return if named {
             Block::Bad("the tool block is not valid JSON")
         } else {
@@ -431,8 +435,8 @@ fn bad(why: &str) -> ToolCall {
     }
 }
 
-/// "```tool" gives ("```", "tool"). Three or more of one fence character, then one word with no
-/// backtick.
+/// "```tool" gives ("```", "tool"). Three or more of one fence character, then a label (any
+/// words, or none) with no backtick.
 fn fence_open(trimmed: &str) -> Option<(String, String)> {
     let mark = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let fence: String = trimmed.chars().take_while(|c| *c == mark).collect();
@@ -440,7 +444,7 @@ fn fence_open(trimmed: &str) -> Option<(String, String)> {
         return None;
     }
     let info = trimmed.get(fence.len()..).unwrap_or_default().trim();
-    if info.contains('`') || info.split_whitespace().count() > 1 {
+    if info.contains('`') {
         return None;
     }
     Some((fence, info.to_ascii_lowercase()))
@@ -458,11 +462,20 @@ fn closes(trimmed: &str, fence: &str) -> bool {
     trimmed.len() >= fence.len() && trimmed.chars().all(|c| c == mark)
 }
 
+/// The caption Gemini's web chat writes above a code block.
+const CAPTION: &str = "code snippet";
+
+fn is_caption(trimmed: &str) -> bool {
+    trimmed.eq_ignore_ascii_case(CAPTION)
+}
+
 /// Whether an unfinished line may still become a fence, a tag, a marker, or (at the start) a bare
 /// JSON call: empty, starting with a backtick, a tilde or '<', or a prefix of "TOOL RESULT".
 fn may_be_special(partial: &str, first: bool) -> bool {
     let start = partial.trim_start();
+    let lower = start.to_ascii_lowercase();
     start.is_empty()
+        || CAPTION.starts_with(lower.trim_end())
         || start.starts_with(['`', '~', '<'])
         || (first && start.starts_with('{'))
         || RESULT.starts_with(start)
@@ -632,6 +645,42 @@ mod tests {
         let other = "```json\n{\"name\": \"Ada\", \"arguments\": {}}\n```";
         let (shown, calls) = read(other);
         assert_eq!((shown.as_str(), calls.len()), (other, 0));
+    }
+
+    #[test]
+    fn any_fence_label_holding_a_call_to_a_known_tool_is_a_call() {
+        let call = "{\"name\": \"web_search\", \"arguments\": {\"query\": \"rust\"}}";
+        for label in [
+            "code snippet",
+            "Code Snippet",
+            "json",
+            "tool_call",
+            "",
+            "text",
+        ] {
+            let (shown, calls) = read(&format!("Searching.\n```{label}\n{call}\n```\n"));
+            assert_eq!(
+                (shown.as_str(), names_of(&calls)),
+                ("Searching.\n", vec!["web_search"]),
+                "{label:?}"
+            );
+        }
+        // Gemini web's caption above the block goes with it.
+        let (shown, calls) = read(&format!("Code snippet\n\n```code snippet\n{call}\n```"));
+        assert_eq!((shown.as_str(), calls.len()), ("", 1));
+    }
+
+    #[test]
+    fn a_code_block_in_an_answer_is_not_read_as_a_call() {
+        for reply in [
+            "Code snippet\n```python\nprint(1)\n```\n",
+            "```code snippet\nlet a = 1;\n{\"name\": \"web_search\", \"arguments\": {}}\n```\n",
+            "```json\n{\"name\": \"web_search\"}\n```\n",
+            "Code snippet is a heading here.\n",
+        ] {
+            let (shown, calls) = read(reply);
+            assert_eq!((shown.as_str(), calls.len()), (reply, 0), "{reply}");
+        }
     }
 
     #[test]

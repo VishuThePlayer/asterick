@@ -733,19 +733,14 @@ impl Router {
         let thinking = request
             .thinking
             .filter(|level| hop_spec(hop).thinking_levels().contains(level));
-        // A chat step whose client sends no tools gets them in the prompt. Gemini web thinking
-        // high answers without them when its hourly cap is nearly used: a turn of tool steps
-        // would spend what is left.
+        // A chat step whose client sends no tools gets them in the prompt. Gemini web at thinking
+        // high answers without them: a turn of slow tool steps spends its hourly allowance.
         let answer_only = hop.provider == Provider::Relay
             && hop.model.starts_with("gemini-web")
             && thinking.map_or_else(
                 || matches!(self.relay.gemini_thinking.trim(), "high" | "xhigh"),
                 |level| level == Thinking::High,
-            )
-            && self.cap_lines(hop, request.task).await.iter().any(|line| {
-                line.window == CapWindow::Hour
-                    && u64::from(line.limit).saturating_sub(line.used) < 5
-            });
+            );
         let tool_use = hop.provider.tool_use();
         let text = request.task.is_chat()
             && tool_use == ToolUse::Text
@@ -2139,17 +2134,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gemini_web_thinking_high_answers_without_tools_when_its_hour_is_nearly_used() {
+    async fn gemini_web_at_thinking_high_answers_without_tools_with_or_without_a_cap() {
         let server = two_targets(200).await;
         let store = Store::open_in_memory().unwrap();
         let glm = local(false);
-        for (per_hour, tools) in [(4, false), (20, true)] {
-            let caps = vec![Cap {
-                step: "relay:gemini-web:Neon".into(),
-                per_day: None,
-                per_hour: Some(per_hour),
-                tasks: vec![Purpose::Chat],
-            }];
+        let roomy = vec![Cap {
+            step: "relay:gemini-web:Neon".into(),
+            per_day: None,
+            per_hour: Some(20),
+            tasks: vec![Purpose::Chat],
+        }];
+        let neon = Some("relay:gemini-web:Neon");
+        // Auto takes `gemini_thinking`, high by default; pinned, the picked level counts.
+        for (caps, pin, thinking, tools) in [
+            (Vec::new(), None, None, false),
+            (roomy.clone(), None, None, false),
+            (Vec::new(), neon, Some(Thinking::High), false),
+            (Vec::new(), neon, Some(Thinking::Low), true),
+        ] {
             let router = chat_router(
                 &store,
                 &glm,
@@ -2158,14 +2160,39 @@ mod tests {
                 Keys::default(),
                 caps,
             );
-            let events = chat_with_a_tool(&router).await;
+            let messages = [Message::User {
+                content: "hi".into(),
+            }];
+            let specs = [ToolSpec {
+                name: "web_search",
+                description: "Search the web.",
+                parameters: json!({ "type": "object", "properties": {} }),
+            }];
+            let request = ChatRequest {
+                messages: &messages,
+                tools: &specs,
+                max_tokens: 100,
+                json: false,
+                lane: Lane::Interactive,
+                label: "test",
+                task: Purpose::Chat,
+                pin: pin.map(|step| step.parse().unwrap()),
+                thinking,
+            };
+            let events: Vec<ChatEvent> = router
+                .chat(request)
+                .await
+                .unwrap()
+                .try_collect()
+                .await
+                .unwrap();
             assert_eq!(
                 events[0],
                 ChatEvent::Served {
                     model: "relay:gemini-web:Neon".into(),
                     tools
                 },
-                "cap {per_hour}"
+                "{thinking:?}"
             );
         }
     }
