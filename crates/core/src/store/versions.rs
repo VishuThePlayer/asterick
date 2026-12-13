@@ -411,6 +411,27 @@ impl Store {
             .await
     }
 
+    /// The shape of the chosen version of each of his last `limit` posted stories, newest first.
+    pub async fn recent_shapes(&self, limit: usize) -> Result<Vec<String>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT (SELECT v.format FROM story_versions v
+                         WHERE v.story_id = d.story_id AND v.chosen_by IS NOT NULL
+                         ORDER BY v.id DESC LIMIT 1)
+                 FROM drafts d
+                 WHERE d.status = 'posted' AND d.story_id IS NOT NULL
+                 GROUP BY d.story_id ORDER BY MAX(d.id) DESC LIMIT ?1",
+            )?;
+            let shapes = statement
+                .query_map(params![limit], |row| row.get::<_, Option<String>>(0))?
+                .filter_map(Result::transpose)
+                .collect::<Result<Vec<String>, _>>()?;
+            Ok(shapes)
+        })
+        .await
+    }
+
     pub async fn story_version(&self, id: i64) -> Result<StoryVersion, StoreError> {
         self.call(move |conn| version_row(conn, id)).await
     }

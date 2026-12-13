@@ -85,6 +85,9 @@ pub struct Ask<'a> {
     pub before: &'a [String],
     /// What he changed or chose on earlier posts: his voice.
     pub corrections: &'a [String],
+    /// The shape of the chosen version of his last posted stories, newest first: the planner
+    /// does not offer one used twice lately.
+    pub recent_shapes: &'a [String],
 }
 
 impl Ask<'_> {
@@ -148,9 +151,10 @@ impl Ask<'_> {
                 block.push_str(
                     "\nMODE: intro: account\nNothing has been posted on this account yet. This post \
                      is the account's introduction: who he is (a backend developer building \
-                     local-first AI tools in public), what he is building (name each project below \
-                     with a few plain words on what it is), and one real proof from the FACTS. \
-                     Then a light hook. Do not make it about one day's commit.\nPROJECTS\n",
+                     local-first AI tools in public), and the one project below that proves it, \
+                     with one real proof from the FACTS. The others get at most one clause \
+                     together. Never a list of names with labels. Do not make it about one day's \
+                     commit.\nPROJECTS\n",
                 );
                 for (name, what) in self.projects {
                     let _ = writeln!(block, "- {name}: {what}");
@@ -160,9 +164,9 @@ impl Ask<'_> {
                 let _ = write!(
                     block,
                     "\nMODE: first_post: true\nThis is the first post ever about {project}. It \
-                     introduces it: what it is in plain words a stranger understands, why he built \
-                     it, what it does now with one concrete proof, then the hook. Never open with a \
-                     line that assumes the reader knows {project}.\n"
+                     introduces it: a stranger must come away knowing what it is and why he built \
+                     it. No fixed order. Never open with a line that assumes the reader knows \
+                     {project}.\n"
                 );
             }
             PostMode::Normal => {
@@ -328,7 +332,11 @@ pub struct Angle {
 /// What was decided before writing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    /// Stored as: `about` in `changed`, the tension in `why_care`, the one fact in `number` and
+    /// the context in `intro`.
     pub summary: StoryPlan,
+    /// What is true and stays out of this post. Not stored: the writer reads it once.
+    pub leave_out: String,
     pub angles: Vec<Angle>,
 }
 
@@ -339,56 +347,118 @@ pub enum Planned {
     Skip(String),
 }
 
+/// The shapes a post can take. A version told "your choice" picks its own.
+pub const SHAPES: [&str; 5] = ["story", "number", "hot take", "question", "larp"];
+/// A shape used this often among his recent posts is not offered again.
+const SHAPE_REPEATS: usize = 2;
+
 #[derive(Deserialize)]
 struct PlanReply {
     skip: Option<String>,
     #[serde(default)]
-    changed: String,
+    fact: String,
     #[serde(default)]
-    why_care: String,
+    tension: String,
     #[serde(default)]
-    number: String,
+    context: String,
+    #[serde(default)]
+    shape: String,
+    #[serde(default)]
+    other_shape: String,
+    #[serde(default)]
+    leave_out: String,
+    #[serde(default)]
+    about: String,
     #[serde(default)]
     picture: String,
     #[serde(default)]
-    intro: String,
+    needs_picture: bool,
     #[serde(default)]
-    angles: Vec<Angle>,
+    picture_why: String,
+}
+
+/// The versions the plan's shapes make: its shape, the other shape (or the writer's choice), and
+/// the boldest telling. The plan writes no line of them.
+fn versions_of(shape: &str, other: &str, needs_picture: bool, picture_why: &str) -> Vec<Angle> {
+    let other = if other == shape { "" } else { other };
+    let bold = if shape == "larp" || other == "larp" {
+        (
+            String::new(),
+            "the plainest telling: no pose, the fact said straight".to_owned(),
+        )
+    } else {
+        (
+            "larp".to_owned(),
+            "the boldest: larp, he plays it up and the fact stays exact".to_owned(),
+        )
+    };
+    let second = if other.is_empty() {
+        (
+            String::new(),
+            "your choice of shape, not the one above".to_owned(),
+        )
+    } else {
+        (other.to_owned(), format!("shape: {other}"))
+    };
+    [(shape.to_owned(), format!("shape: {shape}")), second, bold]
+        .into_iter()
+        .map(|(format, angle)| Angle {
+            format,
+            angle,
+            needs_picture,
+            picture_why: picture_why.to_owned(),
+        })
+        .collect()
 }
 
 fn planned(reply: PlanReply, mode: PostMode) -> Result<Planned, WriteError> {
     if let Some(reason) = reply.skip.filter(|reason| !reason.trim().is_empty()) {
         return Ok(Planned::Skip(reason.trim().to_owned()));
     }
-    let mut angles: Vec<Angle> = Vec::new();
-    for angle in reply.angles {
-        let said = angle.angle.trim();
-        // Two angles that say the same thing are one angle.
-        if said.is_empty() || angles.iter().any(|known| alike(&known.angle, said)) {
-            continue;
-        }
-        angles.push(Angle {
-            format: angle.format.trim().to_lowercase(),
-            angle: said.to_owned(),
-            needs_picture: angle.needs_picture,
-            picture_why: angle.picture_why.trim().to_owned(),
-        });
-    }
-    angles.truncate(MAX_VERSIONS);
-    if angles.len() < MIN_VERSIONS {
+    let (fact, tension) = (reply.fact.trim(), reply.tension.trim());
+    if fact.is_empty() || tension.is_empty() {
         return Err(WriteError::ThinPlan(MIN_VERSIONS));
     }
+    let shape = reply.shape.trim().to_lowercase();
+    let shape = if shape.is_empty() {
+        "story".to_owned()
+    } else {
+        shape
+    };
+    let other = reply.other_shape.trim().to_lowercase();
+    let mut angles = versions_of(
+        &shape,
+        &other,
+        reply.needs_picture,
+        reply.picture_why.trim(),
+    );
+    angles.truncate(MAX_VERSIONS);
     Ok(Planned::Plan(Plan {
         summary: StoryPlan {
-            changed: reply.changed.trim().to_owned(),
-            why_care: reply.why_care.trim().to_owned(),
-            number: reply.number.trim().to_owned(),
+            changed: reply.about.trim().to_owned(),
+            why_care: tension.to_owned(),
+            number: fact.to_owned(),
             picture: reply.picture.trim().to_owned(),
-            intro: reply.intro.trim().to_owned(),
+            intro: reply.context.trim().to_owned(),
             mode: mode.as_str().to_owned(),
         },
+        leave_out: reply.leave_out.trim().to_owned(),
         angles,
     }))
+}
+
+/// The shapes used twice or more among his recent posts: not on offer this time.
+fn worn_shapes(recent: &[String]) -> Vec<&str> {
+    SHAPES
+        .into_iter()
+        .filter(|shape| {
+            recent
+                .iter()
+                .filter(|used| used.trim().eq_ignore_ascii_case(shape))
+                .count()
+                >= SHAPE_REPEATS
+        })
+        .collect()
 }
 
 /// Thinks the post through before it is written. `pictures` says what each file of his shows.
@@ -407,6 +477,17 @@ pub async fn plan(
     }
     for picture in pictures {
         let _ = writeln!(prompt, "- {picture}");
+    }
+    if !ask.recent_shapes.is_empty() {
+        let _ = writeln!(
+            prompt,
+            "\nRECENT SHAPES (his last posts, newest first)\n{}",
+            ask.recent_shapes.join(", ")
+        );
+        let worn = worn_shapes(ask.recent_shapes);
+        if !worn.is_empty() {
+            let _ = writeln!(prompt, "Not available this time: {}", worn.join(", "));
+        }
     }
     prompt.push_str(&ask.block());
     let messages = [
@@ -495,22 +576,27 @@ fn his_posts(exemplars: &crate::store::Exemplars) -> String {
     block
 }
 
+/// What the writer is told about the post: the brief (never the owner's "about"), then one
+/// shape per version.
 fn plan_block(plan: &Plan) -> String {
     let summary = &plan.summary;
     let mut block = format!(
-        "PLAN\nwhat changed: {}\nwhy a stranger would care: {}\nthe one number: {}\nthe picture: {}\n",
-        summary.changed, summary.why_care, summary.number, summary.picture
+        "BRIEF\nthe one fact: {}\nthe tension: {}\n",
+        summary.number, summary.why_care
     );
     if !summary.intro.is_empty() {
-        let _ = writeln!(block, "what the project is: {}", summary.intro);
+        let _ = writeln!(block, "context: {}", summary.intro);
     }
-    block.push_str("\nANGLES\n");
+    if !plan.leave_out.is_empty() {
+        let _ = writeln!(block, "leave out: {}", plan.leave_out);
+    }
+    block.push_str("\nVERSIONS\n");
     for (index, angle) in plan.angles.iter().enumerate() {
         let picture = if angle.needs_picture { "yes" } else { "no" };
         let _ = writeln!(
             block,
-            "{index}. ({}) {} [picture: {picture}. {}]",
-            angle.format, angle.angle, angle.picture_why
+            "{index}. {} [picture: {picture}. {}]",
+            angle.angle, angle.picture_why
         );
     }
     block
@@ -606,7 +692,7 @@ pub async fn write_again(
     brief: &Brief<'_>,
 ) -> Result<Take, WriteError> {
     let mut prompt = format!(
-        "{facts}\n{}{}\nWrite ONE new version, for angle 0 only. He asked for another take: start \
+        "{facts}\n{}{}\nWrite ONE new version, for version 0 only. He asked for another take: start \
          from a different first line and a different shape than these, and reuse none of their \
          wording.\n",
         plan_block(plan),
@@ -801,44 +887,115 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
+    const A_PLAN: &str = r#"{"fact": "the system prompt went from 4,000 to 1,155 tokens",
+        "tension": "he expected the model to be slow, and it was his own prompt",
+        "context": "asterick: his local AI app on a laptop gpu",
+        "shape": "Story", "other_shape": "question",
+        "leave_out": "the new settings page",
+        "about": "the prompt cut and why drafts are faster",
+        "picture": "the token counter", "needs_picture": true,
+        "picture_why": "the counter on screen is the proof"}"#;
+
     #[test]
-    fn a_plan_keeps_two_or_three_different_angles_or_skips() {
+    fn the_plan_carries_one_fact_and_one_tension_and_no_angle_text() {
+        let Ok(Planned::Plan(plan)) = planned(reply(A_PLAN), PostMode::Normal) else {
+            panic!("a plan was expected");
+        };
+        assert_eq!(plan.summary.number, "the system prompt went from 4,000 to 1,155 tokens");
+        assert!(plan.summary.why_care.starts_with("he expected"));
+        assert_eq!(plan.summary.changed, "the prompt cut and why drafts are faster");
+        assert_eq!(plan.summary.intro, "asterick: his local AI app on a laptop gpu");
+        assert_eq!(plan.leave_out, "the new settings page");
+        // The versions are built from the shapes, not from lines the planner wrote.
+        let formats: Vec<&str> = plan.angles.iter().map(|a| a.format.as_str()).collect();
+        assert_eq!(formats, ["story", "question", "larp"]);
+        assert_eq!(plan.angles[0].angle, "shape: story");
+        assert!(plan.angles.iter().all(|a| a.needs_picture));
+        // Without another shape the writer picks one; with larp taken, the third is the plainest.
         let Ok(Planned::Plan(plan)) = planned(
-            reply(
-                r#"{"changed": "Asterick's prompt got shorter", "why_care": "local models are slow",
-                "number": "1,155 tokens", "picture": "the token counter",
-                "angles": [
-                  {"format": "Measured", "angle": "open with the token count and what it is"},
-                  {"format": "measured", "angle": "open with the token count and what it is"},
-                  {"format": "question", "angle": "give his number, ask what others run",
-                   "needs_picture": false, "picture_why": "the question carries it"},
-                  {"format": "story", "angle": "the draft took too long, so he cut the prompt"},
-                  {"format": "how", "angle": "one line on which parts he removed"}]}"#,
-            ),
+            reply(r#"{"fact": "81 s", "tension": "it was 4 minutes", "shape": "larp"}"#),
             PostMode::Normal,
         ) else {
             panic!("a plan was expected");
         };
-        let formats: Vec<&str> = plan.angles.iter().map(|a| a.format.as_str()).collect();
-        assert_eq!(formats, ["measured", "question", "story"]);
-        assert_eq!(plan.summary.number, "1,155 tokens");
-        // The plan decides on a picture per version; without a word on it, none is needed.
-        assert!(!plan.angles[0].needs_picture && !plan.angles[1].needs_picture);
-        assert_eq!(plan.angles[1].picture_why, "the question carries it");
+        assert_eq!(plan.angles[1].angle, "your choice of shape, not the one above");
+        assert!(plan.angles[2].angle.starts_with("the plainest"));
+        assert!(!plan.angles[0].needs_picture);
+
+        // The writer gets the brief and the shapes; the owner's "about" is not in it.
+        let block = plan_block(&plan);
+        assert!(block.starts_with("BRIEF\nthe one fact: 81 s\nthe tension: it was 4 minutes"));
+        assert!(block.contains("\nVERSIONS\n0. shape: larp"));
+        let Ok(Planned::Plan(full)) = planned(reply(A_PLAN), PostMode::Normal) else {
+            panic!("a plan was expected");
+        };
+        let block = plan_block(&full);
+        assert!(block.contains("leave out: the new settings page"));
+        assert!(!block.contains("the prompt cut and why drafts are faster"));
+        assert!(!block.contains("what changed") && !block.contains("ANGLES"));
 
         assert!(matches!(
             planned(reply(r#"{"skip": "only a refactor"}"#), PostMode::Normal),
             Ok(Planned::Skip(reason)) if reason == "only a refactor"
         ));
+    }
+
+    #[test]
+    fn a_plan_without_a_tension_is_thin() {
+        for thin in [
+            r#"{"fact": "1,155 tokens", "tension": " ", "shape": "number"}"#,
+            r#"{"fact": "", "tension": "it was slow", "shape": "story"}"#,
+            r#"{"changed": "x", "angles": [{"format": "measured", "angle": "the number"}]}"#,
+        ] {
+            assert!(
+                matches!(planned(reply(thin), PostMode::Normal), Err(WriteError::ThinPlan(_))),
+                "{thin}"
+            );
+        }
+    }
+
+    /// Answers with one plan and keeps the message it was sent.
+    struct Planner(std::sync::Mutex<String>);
+
+    #[async_trait::async_trait]
+    impl ModelClient for Planner {
+        async fn chat(
+            &self,
+            request: crate::model::ChatRequest<'_>,
+        ) -> Result<crate::model::ChatStream, crate::model::ModelError> {
+            *self.0.lock().unwrap() = request.messages[1].text().to_string();
+            let events = [
+                Ok(crate::model::ChatEvent::TextDelta(A_PLAN.to_owned())),
+                Ok(crate::model::ChatEvent::Done {
+                    finish: crate::model::FinishReason::Stop,
+                    usage: None,
+                }),
+            ];
+            Ok(Box::pin(futures_util::stream::iter(events)))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shape_used_twice_lately_is_not_offered() {
+        let recent = ["number".to_owned(), "story".to_owned(), "Number".to_owned()];
+        let ask = Ask {
+            recent_shapes: &recent,
+            ..alone(PostMode::Normal)
+        };
+        let model = Planner(std::sync::Mutex::default());
         assert!(matches!(
-            planned(
-                reply(
-                    r#"{"changed": "x", "angles": [{"format": "measured", "angle": "the number"}]}"#
-                ),
-                PostMode::Normal
-            ),
-            Err(WriteError::ThinPlan(2))
+            plan(&model, "FACTS\n- 81 s", &[], &ask).await,
+            Ok(Planned::Plan(_))
         ));
+        let asked = model.0.lock().unwrap().clone();
+        assert!(asked.contains("RECENT SHAPES (his last posts, newest first)\nnumber, story, Number"));
+        assert!(asked.contains("Not available this time: number\n"), "{asked}");
+        assert_eq!(worn_shapes(&recent[1..]), Vec::<&str>::new());
+        // With nothing posted yet, nothing is said about shapes.
+        plan(&model, "FACTS\n- 81 s", &[], &alone(PostMode::Normal))
+            .await
+            .unwrap();
+        assert!(!model.0.lock().unwrap().contains("RECENT SHAPES"));
     }
 
     fn alone(mode: PostMode) -> Ask<'static> {

@@ -393,23 +393,29 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
     }
   };
 
-  const planList = (plan: { changed: string; why_care: string; number: string; picture?: string }, withPicture: boolean) => (
+  const planList = (plan: { changed: string; why_care: string; number: string; picture?: string; intro?: string }, withPicture: boolean) => (
     <dl className="bip-plan-list">
       <div>
-        <dt>What changed</dt>
+        <dt>About</dt>
         <dd>{plan.changed || "–"}</dd>
       </div>
       <div>
-        <dt>Why a stranger cares</dt>
+        <dt>The tension</dt>
         <dd>{plan.why_care || "–"}</dd>
       </div>
       <div>
-        <dt>The one number</dt>
+        <dt>The one fact</dt>
         <dd>{plan.number || "–"}</dd>
       </div>
+      {plan.intro ? (
+        <div>
+          <dt>Context</dt>
+          <dd>{plan.intro}</dd>
+        </div>
+      ) : null}
       {withPicture && (
         <div>
-          <dt>The picture</dt>
+          <dt>Picture</dt>
           <dd>{plan.picture || "–"}</dd>
         </div>
       )}
@@ -422,7 +428,7 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
       ? [
           {
             id: "plan",
-            title: `The plan: what changed, why a stranger cares, the one number${picture ? ", the picture" : ""}`,
+            title: `The plan: what it is about, the tension, the one fact${picture ? ", the picture" : ""}`,
             defaultOpen: undecided,
             content: (
               <section className="bip-plan" aria-label="The thinking before writing">
