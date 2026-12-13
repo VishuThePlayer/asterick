@@ -133,7 +133,79 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 
 # Shell
 
-<!-- shell: entries go under this heading -->
+## 1. Sidebar
+
+- **Job.** Go anywhere in one press, see at a glance what waits for him and what is running, and give the width back when he wants the page.
+- **Seen first.** The row he is on (the only filled row), then an amber count if something needs him. Everything else is ink at two strengths.
+- **Space.** 248 px open, 56 px closed. Rows are 32 px on a 12 px inset, icons in one column at 20 px, words at 46 px; the collapse control, the counts and the theme button share the right edge. Groups are 12 px apart with a 28 px label. The footer reads bottom-up: Settings and theme, the services line, what is running. Before, closing the sidebar removed it and left one floating button; now closed is a rail of the same icons in the same places, so the page gains 192 px and nothing has to be found again.
+- **Colour.** Ground `--surface-2`, no line. Labels `--text-2` (6.9:1 light, 8.0:1 dark), group names and idle icons `--text-3` (4.7:1, 5.2:1), the current row `--text` on a `--hover` wash. A plain count is a number in `--text-3`. A count of things that need him is the one filled mark: it was amber on its own tint (4.0:1 in light, under AA) and is now the page ground on amber (5.0:1, 8.1:1). A service that is down is a red cross and a red sentence; all up is one quiet line with a green tick. The spinner of "working on" is green, the only motion that loops here.
+- **States.** Open; rail (wide screens: icons only, each with its name as a tooltip to the right, a count shown as a dot on the icon, amber if it needs him, the number in the tooltip and the accessible name; group names become a short rule; recents are hidden); overlay under 1024 px (as before, with the scrim and the floating open button). A recent chat shows its bin on hover or focus, and the bin asks "Delete?" before it deletes. Working on: absent when idle; one title or "Working on 2"; it opens a panel with each task, its progress line and Cancel. The rail choice is remembered on this computer.
+- **Motion.** The highlight of the current row glides to the next one (one shared layout element, Arc's morph spring, 0.42 s, no bounce). Open to rail: the width moves in 300 ms while each label, count and key hint shrinks, fades and blurs out of its slot, so icons stay where they are; the theme button rides the edge in and rises over Settings in the same 300 ms. The sun turns into the moon (0.6 s spring, the rays draw back one after the other). A count pops in when it appears and its number changes with the text swap. The panel grows out of its line (0.3 s spring, rows a beat later) and leaves in 120 ms. All of it is off under `prefers-reduced-motion`.
+- **Library.** `kit/board/SidebarRail.tsx`: BoardUI's dashboard sidebar under its app shell (MIT), its `Collapsible` slot and row with their class strings; the selected row is the gliding highlight of Arc's Tabs (MIT). `kit/kobra/ThemeIcon.tsx`: Kobra's morphing theme icon (free tier, personal use). `kit/arc/Popover.tsx`: the panel of Arc's User Menu (MIT). `kit/transitions/transitions.css`: transitions.dev "Notification badge", for the dot in the rail and the count's pop.
+- **Kept.** New chat, Search (Ctrl K), Skills, Projects, X Manager with its review count, Job Manager with "need you" before "to decide", every recent chat with its two-step delete, the working-on list with links and Cancel, the services line with its tooltip (each service, the GPU temperature and the speed) and its link to System, Settings, the theme toggle, the collapse control, closing the overlay after a pick on a narrow screen.
+- **Changed place.** Closed on a wide screen is the rail, not an empty edge: the open control is at the top of the rail instead of floating over the page. The working-on list opens as a panel over the sidebar instead of pushing the footer up. In the rail, recents are reached by opening the sidebar or from Ctrl K.
+
+## 2. Command palette (Ctrl K)
+
+- **Job.** From anywhere: go to a screen, run one of five actions, open a chat, or ask a question in a new chat, without the pointer.
+- **Seen first.** The field. Under it the row Enter will act on, which is the only filled row; the footer says in words what Enter will do with it ("Go there", "Stop everything", "Ask in a new chat").
+- **Space.** 608 px wide, 14 vh from the top. Field row 52 px, results in 36 px rows under 12 px group names, at most 380 px before the list scrolls inside itself, footer 36 px. Icon column, words and key hints share three edges all the way down. Before, a query put "Ask in a new chat" first, so typing "set" and Enter asked a model about "set"; now what matches comes first and the question is the last row, and the only row when nothing matches.
+- **Colour.** Ground `--bg` with the dialog shadow, no outline. Rows `--text-2` (7.2:1, 7.9:1); the active row `--text` on `--hover`; group names and the footer `--text-3` (4.8:1). The letters that matched are full ink at weight 600: a match is shown by weight, not by a hue. Key hints are tinted chips in mono. The one colour: the amber mark on "Needs you".
+- **States.** Empty query: Needs you (only when there is something), Go to (12 screens), Actions (5), Recent chats. Typing: ranked results with groups in the order of their best match. Nothing matches: one sentence, set left ("Nothing here is called …"), and the question row, already active. Loading: while the chats are fetched, three rows in the shape of results under "Recent chats". Esc clears the query first, then closes; the Esc chip is also the pointer's way out; a press on the scrim closes.
+- **Motion.** Opens rising 6 px from 0.98 on Arc's smooth spring (0.4 s, no bounce) and leaves in 120 ms with the scrim. One highlight follows the active row on the snappy spring, for the pointer and the arrows alike. Rows that stop matching fade while the others glide into place, and the frame follows the list's height on a spring, so a keystroke is one movement. The clear button pops in with the first letter. Reduced motion: everything lands at once.
+- **Library.** `kit/arc/CommandPalette.tsx`: Arc's Command Palette (MIT), its search, ranking, highlight, height frame and row motion as published. `kit/affect/Kbd.tsx`: affectUI's Kbd (MIT) for every key hint. The native `<dialog>` brings the focus trap and the top layer. `cmdk` is no longer imported (it is still in `package.json`, which this pass does not edit). Kobra's command menu was read and not taken: the downloaded item is built on its own menu engine and its stylesheet is not part of the free files.
+- **Kept.** Ctrl K and Cmd K open and close it, the sidebar's Search row opens it; every command: the "N waiting in the Job Manager" row, the 12 screens with G X and G J shown, X Manager: stop everything, Sync rules and voice now, Refresh from X, the theme switch, Keyboard shortcuts (?), every recent chat, and "Ask in a new chat" with the words typed.
+- **Changed place.** "Ask in a new chat" moved from the first row to the last. Ctrl Enter asks from anywhere in the list, and the footer says so whenever there is a query.
+
+## 3. Toasts
+
+- **Job.** Say in one sentence what just happened, offer the one way back (Undo) while there is time, and keep an error on screen until he has seen it.
+- **Seen first.** The sentence of the newest toast. An error adds a red mark before it; Undo is the only outlined button.
+- **Space.** Bottom centre of the page area, at most 480 px wide, 24 px from the edge. One row of 40 px: sentence, action, dismiss. Reasons, when a toast offers them, are a second row of plain words. Before, a new toast replaced the one on screen, so an error could be wiped by "Saved." a second later; now older toasts tuck behind the newest, 14 px higher and 5% smaller each, three deep, and the stack fans out into a list under the pointer or the keyboard.
+- **Colour.** The raised face (`--pill-face`) with the popover shadow, no outline, so it is seen over a card as well as over the page; tucked toasts fall back to `--surface`. Sentence `--text` (17:1 light, 12:1 dark), reasons and dismiss `--text-2`. Red only on the error mark. The time left is a 1 px line in `--text-3` that drains.
+- **States.** Timed (5 s unless the caller says otherwise): leaves by itself, its dismiss button waits for hover or focus. Error: stays until dismissed. With an action: the action runs and the toast goes. With choices: each runs and the toast goes. Held: the clock stops while the stack is open, while a toast is dragged and while the tab is hidden, except for a toast whose caller owns the clock (the undo windows), which keeps counting. The same sentence again restarts the one in front instead of stacking a copy. Swipe right throws one away, Esc on a toast dismisses it, Alt T moves the focus into the stack.
+- **Motion.** Arrives from 16 px below at 0.97 with a 2 px blur in 350 ms and leaves the same way in 250 ms (transitions.dev). Tucking, fanning out and height changes ride Arc's springs (no bounce), retargeted mid-flight so quick toasts never queue. A thrown toast keeps its velocity. Reduced motion: a fade in place.
+- **Library.** `kit/arc/ToastStack.tsx`: Arc's Toast Stack (MIT), its queue, stack geometry, swipe, pause and focus hand-off. The arrival and departure are transitions.dev's "Toast". Kobra's toast and affectUI's notification stack were read and not taken: Arc's covers both.
+- **Kept.** `useToast().show({ message, tone, action, choices, duration, pauseOnHover })` returning an id, `dismiss(id)`, `ToastProvider`, `ToastViewport`, the types; all 23 callers untouched. Undo with Ctrl Z, the reason choices and the draining line of the undo window work as before.
+- **Changed place.** Nothing moved. New: more than one toast can be on screen, and every toast can be dismissed.
+
+## 4. Empty and loading states
+
+- **Job.** Loading: hold the place of what is coming, in its shape, so nothing jumps when it arrives. Empty: say in one sentence that there is nothing and, if there is one, the thing to do about it.
+- **Seen first.** Loading: the page title and its sentence, which are already there; the placeholders are the quietest thing on the page. Empty: the sentence, set left where the first row would be.
+- **Space.** A placeholder list is rows of the height the caller gives (56 px by default) 12 px apart, radius 10; a single placeholder is a line of the height given, radius 4. The sidebar's recents now load as three lines on the 32 px row grid. Empty is at most 34 rem wide: a bold 14 px sentence, an optional second sentence in `--text-2`, an optional button 8 px under. No icon, no box, not centred.
+- **Colour.** Placeholders are ink at 7% (they are not text and carry no information; the busy state is announced with `aria-busy` and a label). Empty: `--text` for the sentence (16.7:1), `--text-2` for the second (7.2:1).
+- **States.** Loading; loaded; empty; empty whose sentence changes in place (a filter); an error is the caller's red sentence with "Try again", as before.
+- **Motion.** The pulse was endless; it is now Arc's: 1.8 s, each row 90 ms after the one above, eleven times (about 20 s), then it rests, so a page that never answers stops moving. Hand-over: a list given its content (`<SkeletonList loading={…}>{content}</SkeletonList>`) cross-fades in place, the rows blurring out 2 px while the content sharpens in, 400 ms, and the rows then leave the layout. An empty state arrives with the content half of the same recipe, so a skeleton that turns out to stand for nothing also hands over softly. A changed sentence swaps with the text swap. Reduced motion: no pulse, no fade.
+- **Library.** Arc's Skeleton (MIT): the pulse and its timing, as rules of `.skeleton` in `ui.css`. transitions.dev "Skeleton loader reveal" in `kit/transitions/transitions.css`, driven by `ui/Skeleton.tsx`. Arc's Empty State (MIT): only its in-place swap of the copy, done with `kit/transitions/TextSwap`; its centred layout and icon are the opposite of our rule and are not taken, and the same goes for affectUI's. transitions.dev "Shimmer text" is not taken: it loops, and only the running dot and the thinking beam may.
+- **Kept.** `Skeleton({ width, height, className })`, `SkeletonList({ rows, height })` and `EmptyState({ icon, title, children, action })` as their 27 callers use them. `SkeletonList` gains two optional props, `loading` and `children`, for the hand-over; pages that still switch between the list and their content get the new pulse and the soft arrival of an empty state, and can adopt the cross-fade by wrapping.
+
+## 5. Workspace header and route tabs
+
+- **Job.** Name the workspace, hold its one control, and move between its pages.
+- **Seen first.** The serif title; then the tab he is on, which is the only one in full ink and the only one underlined.
+- **Space.** Title row 32 px with the action at the right edge, tabs 12 px under it in a 36 px row, 24 px between labels, on one hairline across the page. Unchanged in size; `WorkspaceHeader` keeps `title`, `tabs`, `action`.
+- **Colour.** Idle tabs were `--text-3`; they are links he must read, so they are `--text-2` (7.2:1, 7.9:1). The tab in force is `--text` with a 1 px ink underline lying on the hairline. A count is a plain number.
+- **States.** Idle, hover (full ink), current, keyboard focus (the 2 px ring inside the row), a count that appears. More tabs than room: the row scrolls sideways.
+- **Motion.** The underline is one element that slides from the tab he leaves to the tab he lands on and changes width on the way, 250 ms on our curve. It is placed without motion on first paint and when a count or the window changes a width. Labels never change weight, so nothing else moves. Off under reduced motion.
+- **Library.** transitions.dev "Tabs sliding" (CSS in `kit/transitions/transitions.css`, its measuring script in `ui/Tabs.tsx`), as an underline instead of a pill.
+- **Kept.** Every tab is a real link (middle-click, Tab, Enter), `end` matching, the counts and their labels, `aria-label` of the row.
+
+## 6. Tooltip
+
+- **Job.** Name an icon, or give the fact behind a mark, on hover or keyboard focus. It never holds anything he must click.
+- **Motion.** transitions.dev "Tooltip": an 80 ms wait (it was 300), in over 150 ms from 0.98, out in 50 ms. Arc's skip window: for 300 ms after one tooltip the next does not wait, so a row of icons (the rail) reads one after the other. It grows from the edge nearest its control. Off under reduced motion.
+- **Colour.** Page ground on ink (16.7:1, 15.3:1), 12 px medium.
+- **Library.** `kit/transitions/transitions.css` (the recipe), `kit/arc/tooltip-warmth.ts` (Arc Tooltip, MIT, the skip window only).
+- **Kept.** `Tooltip({ label, children })`, the flip below near the top edge, Esc and pointer-down close it, `aria-describedby`. Two optional props were added: `side="right"` and `disabled`. Inside an open dialog the bubble is rendered in the dialog, so it is no longer hidden under the top layer.
+
+## Shell: where this pass stopped
+
+- **Done (7 commits):** sidebar and rail, command palette, toast stack, empty and loading states, route tabs, tooltip.
+- **Left:** dialog and sheet on transitions.dev "Modal" (`ui/Dialog.tsx`, `Modal.tsx`, `Sheet.tsx`: today they use our older 250 ms slide, and they close without an exit); the shortcut sheet (`shell/ShortcutSheet.tsx`: move its keys to `kit/affect/Kbd`, drop the mono group headings, and list the two new keys, Ctrl Enter in the palette and Alt T for the toast stack).
+- **Not screenshot-checked:** the tooltip's new timings (built and type-checked only). Pages have not adopted `<SkeletonList loading>{content}</SkeletonList>`; that is one line per page for the other tabs.
+- **Unused now:** `cmdk` is still in `package.json` but no longer imported.
+
 
 ---
 

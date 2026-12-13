@@ -4,52 +4,70 @@
 .sidebar-toggle { position: absolute; top: var(--s-3); left: var(--s-3); z-index: 5; }
 .scrim { display: none; }
 
-/* The sidebar is set apart by its tone, not by a line. */
-.sidebar { flex: none; width: var(--sidebar); display: flex; flex-direction: column; gap: var(--s-3); padding: var(--s-3) var(--s-2); background: var(--surface-2); transition: margin-left var(--dur-panel) var(--ease), translate var(--dur-panel) var(--ease); }
-.sidebar[data-open="false"] { margin-left: calc(-1 * var(--sidebar)); }
+/* The sidebar is set apart by its tone, not by a line. Closed, on a wide screen, it is a rail of icons: the width
+   moves and every word sits in a slot that folds away, so the icons never move (kit/board/SidebarRail). */
+.sidebar { flex: none; width: var(--sidebar); display: flex; flex-direction: column; gap: var(--s-3); padding: var(--s-3); overflow: hidden; isolation: isolate; background: var(--surface-2); transition: width var(--dur-resize) var(--ease), translate var(--dur-panel) var(--ease); }
+.sidebar[data-rail] { width: 56px; }
 @media (max-width: 1023px) {
-  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 30; margin-left: 0 !important; box-shadow: var(--shadow-popover); }
+  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 30; box-shadow: var(--shadow-popover); }
   .sidebar[data-open="false"] { translate: -100% 0; }
   .scrim { display: block; position: fixed; inset: 0; z-index: 20; border: 0; background: var(--scrim); }
 }
-.sidebar-top { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--s-1) 0 10px; }
-.brand { font: 500 17px/24px var(--serif); }
-.sidebar-nav { display: grid; gap: 2px; }
+.sidebar .tooltip-anchor { display: flex; min-width: 0; }
+.sidebar-top { display: flex; align-items: center; justify-content: space-between; height: 32px; }
+.brand { padding-left: var(--s-2); font: 500 17px/24px var(--serif); white-space: nowrap; }
+.sidebar-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 
-.nav-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 30px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-ui); text-align: left; transition: background-color var(--dur-fast), color var(--dur-fast); }
-.nav-item svg { width: 16px; height: 16px; flex: none; color: var(--text-3); transition: color var(--dur-fast); }
-.nav-item:hover svg, .nav-item.active svg { color: currentColor; }
-.nav-item kbd, .nav-item .badge { margin-left: auto; }
-.nav-item:hover { color: var(--text); }
-.nav-item.active { background: var(--hover); color: var(--text); }
+/* A group's name. In the rail it has no room, so a short rule stands where it was and the rows keep their place. */
+.section-label { position: relative; display: flex; align-items: center; height: 28px; padding: 0 var(--s-2); font: var(--t-meta); color: var(--text-3); white-space: nowrap; }
+.section-label::after { content: ""; position: absolute; top: 50%; left: var(--s-2); width: 16px; height: 1px; background: var(--text-3); opacity: 0; transition: opacity var(--dur-resize) var(--ease); }
+.sidebar[data-rail] .section-label::after { opacity: 0.4; }
 
-.section-label { padding: var(--s-2) 10px var(--s-1); font: var(--t-meta); color: var(--text-3); }
-.recents { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
-.recents-empty { padding: 0 10px; }
-.recent { position: relative; }
-.recent .nav-item { padding-right: var(--s-6); }
-.recent-delete { position: absolute; top: 50%; right: var(--s-1); translate: 0 -50%; opacity: 0; }
+/* Recents keep their width while the sidebar narrows, and fade: a list of titles has nothing to show in a rail. */
+.recents { flex: 1; min-height: 0; min-width: calc(var(--sidebar) - 2 * var(--s-3)); display: flex; flex-direction: column; transition: opacity var(--dur-enter) var(--ease) var(--dur-exit), visibility 0s; }
+.sidebar[data-rail] .recents { opacity: 0; visibility: hidden; transition: opacity var(--dur-exit) var(--ease), visibility 0s linear var(--dur-exit); }
+.recents-list { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; overflow-y: auto; }
+.recents-empty { padding: 0 var(--s-2); }
+/* Titles on their way: lines where the 32 px rows will be. */
+.recents-loading { display: grid; gap: 24px; padding: 11px var(--s-2); }
+.recent { position: relative; display: flex; }
+.recent-delete { position: absolute; top: 50%; right: 2px; translate: 0 -50%; opacity: 0; }
 .recent:hover .recent-delete, .recent-delete:focus-within, .recent-delete[data-armed] { opacity: 1; }
 
-.sidebar-footer { display: grid; gap: var(--s-1); }
-.working { display: grid; gap: var(--s-1); padding: 0 var(--s-1); }
-.working-chip { display: flex; align-items: center; gap: var(--s-2); width: 100%; min-height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-caption); text-align: left; }
-.working-chip:hover { background: var(--hover); color: var(--text); }
-.working-chip svg { width: 14px; height: 14px; flex: none; color: var(--accent); }
-.working-list { display: grid; gap: var(--s-2); margin: 0; padding: var(--s-2) 10px; list-style: none; }
-.working-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 var(--s-2); font: var(--t-caption); }
-.working-note { grid-column: 1 / -1; }
-.service-dots { display: grid; gap: 2px; padding: 0 var(--s-1); }
-.service-dot { display: inline-flex; align-items: center; gap: var(--s-2); width: 100%; height: 24px; padding: 0 6px; border-radius: var(--r-xs); color: var(--text-3); font: var(--t-caption); }
-.service-dot[data-down] { color: var(--danger); }
-.service-dot:hover { background: var(--hover); color: var(--text); }
-.sidebar-bottom { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
-.sidebar-bottom .nav-item { flex: 1; }
+/* The footer: what is running, whether the services answer, Settings and the theme. Marks sit in the icon column. */
+.sidebar-footer { display: grid; gap: 2px; }
+.working { display: grid; }
+.working-chip, .service-line { display: flex; align-items: center; gap: 10px; width: 100%; height: 28px; padding: 0 var(--s-2); border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-caption); text-align: left; white-space: nowrap; transition: width var(--dur-resize) var(--ease), background-color var(--dur-fast), color var(--dur-fast); }
+.sidebar[data-rail] :is(.working-chip, .service-line) { width: 32px; }
+:is(.working-chip, .service-line):hover, .working-chip[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.service-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; }
+.working-chip svg { width: 14px; height: 14px; color: var(--accent); }
+.service-lines { display: grid; gap: 2px; }
+.service-line { color: var(--text-3); }
+.service-line[data-down] { color: var(--danger); }
+/* Settings and the theme share a row. In the rail the theme moves up over Settings, in step with the width. */
+.sidebar-bottom { position: relative; display: grid; padding-top: 0; transition: padding-top var(--dur-resize) var(--ease); }
+.sidebar[data-rail] .sidebar-bottom { padding-top: 34px; }
+.theme-toggle { position: absolute; right: 0; bottom: 0; display: flex; transition: bottom var(--dur-resize) var(--ease); }
+.sidebar[data-rail] .theme-toggle { bottom: 34px; }
+/* A count has no room in the rail: a dot on the icon says there is one (the tooltip says how many). */
+.t-badge.rail-mark { top: -3px; right: -4px; }
+.rail-mark .t-badge-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-2); box-shadow: 0 0 0 2px var(--surface-2); }
+.rail-mark[data-tone="attention"] .t-badge-dot { background: var(--attention); }
+
+/* What is running, in the panel the footer line opens (kit/arc/Popover). */
+.working-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.working-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 var(--s-2); min-height: 40px; padding: var(--s-1) var(--s-1) var(--s-1) var(--s-2); }
+.working-item + .working-item { border-top: 1px solid var(--line); }
+.working-title { color: var(--text); font: var(--t-caption); font-weight: 500; }
+a.working-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.working-item .btn { grid-column: 2; grid-row: 1 / span 2; }
+.working-note { grid-column: 1; color: var(--text-2); font: var(--t-meta); }
 
 /* workspace header */
 .workspace-header { display: grid; gap: var(--s-3); flex: none; padding: var(--s-5) var(--s-6) 0; }
 .workspace-title { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
-.shell[data-sidebar="false"] .workspace-header { padding-left: calc(var(--s-6) + 32px); }
+.shell[data-sidebar="false"]:not([data-rail]) .workspace-header { padding-left: calc(var(--s-6) + 32px); }
 
 /* shortcut sheet */
 .shortcut-group + .shortcut-group { margin-top: var(--s-5); }
@@ -58,20 +76,12 @@
 .shortcut-row dd { display: flex; gap: var(--s-1); margin: 0; }
 
 /* command palette */
-/* The palette's shape and timing follow Kobra's command menu: radius 14, a 2 px blur behind it. */
-.palette-overlay { position: fixed; inset: 0; z-index: 50; background: var(--scrim); backdrop-filter: blur(2px); }
-.palette { position: fixed; top: 15vh; left: 50%; z-index: 50; width: min(92vw, 36rem); translate: -50% 0; overflow: hidden; border-radius: var(--r-lg); background: var(--bg); box-shadow: var(--shadow-dialog); }
-.palette-input-row { display: flex; align-items: center; gap: var(--s-2); padding: 0 var(--s-4); border-bottom: 1px solid var(--line); color: var(--text-3); }
-.palette-input-row svg { width: 16px; height: 16px; }
-.palette-input { width: 100%; height: 48px; border: 0; background: transparent; font: var(--t-body); outline: none; }
-.palette-input::placeholder { color: var(--text-3); }
-.palette-list { max-height: min(60vh, 26rem); overflow-y: auto; padding: var(--s-2); }
-.palette-empty { padding: var(--s-5) var(--s-3); text-align: center; font: var(--t-ui); color: var(--text-3); }
-[cmdk-group-heading] { padding: var(--s-3) var(--s-3) var(--s-1); font: var(--t-meta); color: var(--text-3); }
-[cmdk-item] { display: flex; align-items: center; gap: var(--s-3); padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); font: var(--t-ui); color: var(--text-2); cursor: pointer; }
-[cmdk-item] svg { width: 16px; height: 16px; flex: none; color: var(--text-3); }
-[cmdk-item][data-selected="true"] { background: var(--hover); color: var(--text); }
-.palette-keys { display: flex; gap: var(--s-1); margin-left: auto; }
+/* Arc's palette (kit/arc/CommandPalette) in a native dialog: the dialog brings the focus trap and the top layer, the
+   palette brings its own enter and exit. The scrim keeps Kobra's 2 px blur and fades with the palette. */
+.palette-dialog { position: fixed; inset: 0; margin: 14vh auto auto; width: min(92vw, 38rem); max-width: none; max-height: none; padding: 0; border: 0; background: none; overflow: visible; outline: none; }
+.palette-dialog::backdrop { background: var(--scrim); backdrop-filter: blur(2px); opacity: 1; transition: opacity var(--dur-enter) var(--ease-out); }
+@starting-style { .palette-dialog[open]::backdrop { opacity: 0; } }
+.palette-dialog[data-closing]::backdrop { opacity: 0; transition-duration: var(--dur-exit); }
 
 .workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 

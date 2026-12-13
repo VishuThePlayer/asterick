@@ -1,0 +1,40 @@
+/* Arc's Toast Stack (MIT), in our tokens. The region only holds the list; it never blocks clicks outside the toasts. */
+.viewport { position: absolute; z-index: 40; right: 0; bottom: var(--s-5); left: 0; width: min(30rem, calc(100% - var(--s-6))); margin-inline: auto; pointer-events: none; }
+
+/* Toasts hang from the bottom of the list. Its height covers the gaps between open toasts, so hover survives the space between them. */
+.list { position: relative; margin: 0; padding: 0; list-style: none; pointer-events: auto; }
+/* Tucked toasts scale from their top edge, so exactly the peek shows above the toast in front. */
+.item { position: absolute; right: 0; bottom: 0; left: 0; transform-origin: 50% 0; }
+/* A toast floats: a shadow and no outline, on the raised face so it is seen over a card as well as over the page. */
+.card { position: absolute; inset: 0; overflow: hidden; border-radius: var(--r-md); background: var(--pill-face); color: var(--text); box-shadow: var(--shadow-popover); touch-action: pan-y; -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-enter) var(--ease-out); }
+/* Tucked toasts sit a step back in tone as well as scale. */
+.item[data-front="false"][data-expanded="false"] .card { background: var(--surface); }
+.card[data-dragging] { cursor: grabbing; user-select: none; }
+
+.content { position: relative; display: grid; gap: 6px; padding: 10px var(--s-2) 10px var(--s-4); font: var(--t-ui); }
+.row { display: flex; align-items: flex-start; gap: var(--s-2); }
+.icon { display: grid; width: 16px; height: 20px; flex: none; place-items: center; color: var(--danger); }
+.copy { min-width: 0; flex: 1; padding-block: 4px; margin-block: -4px; overflow-wrap: anywhere; }
+.action, .close, .choice { flex: none; border: 1px solid transparent; font: var(--t-caption); cursor: pointer; -webkit-tap-highlight-color: transparent; transition: scale var(--dur-micro) var(--ease-out), background-color var(--dur-exit) var(--ease-out), border-color var(--dur-exit) var(--ease-out), color var(--dur-exit) var(--ease-out), opacity var(--dur-exit) var(--ease-out); }
+.action { display: inline-flex; align-items: center; gap: 6px; height: 28px; margin-block: -4px; padding: 0 10px; border-color: var(--line); border-radius: var(--r-sm); background: none; color: var(--text); font-weight: 500; white-space: nowrap; }
+.close { display: grid; width: 28px; height: 28px; margin: -4px 0; place-items: center; border-radius: var(--r-sm); background: transparent; color: var(--text-2); }
+/* A toast with a clock leaves by itself, so its dismiss button waits for the pointer or the keyboard. An error keeps it. */
+.card:not([data-tone="error"]) .close { opacity: 0; }
+.card:hover .close, .close:focus-visible { opacity: 1; }
+@media (hover: none) { .card:not([data-tone="error"]) .close { opacity: 1; } }
+.choices { display: flex; flex-wrap: wrap; gap: 2px; margin-left: calc(-1 * var(--s-2)); padding-right: var(--s-2); }
+.choice { height: 28px; padding: 0 var(--s-2); border-radius: var(--r-sm); background: none; color: var(--text-2); }
+@media (hover: hover) and (pointer: fine) {
+  .action:hover, .choice:hover, .close:hover { background: var(--hover); color: var(--text); }
+}
+/* Quick press. */
+.action:active, .close:active, .choice:active { scale: 0.97; }
+/* The time a toast has left, as a line that drains. It stops while the toast is held. */
+.timer { position: absolute; inset: auto 0 0 0; height: 1px; background: var(--text-3); transform-origin: left; animation: toast-drain linear forwards; }
+.timer[data-paused="true"] { animation-play-state: paused; }
+@keyframes toast-drain { to { transform: scaleX(0); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .card, .action, .close, .choice { transition: none; }
+  .action:active, .close:active, .choice:active { scale: none; }
+}
