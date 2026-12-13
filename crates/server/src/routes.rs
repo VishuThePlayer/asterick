@@ -611,11 +611,15 @@ struct Status {
 
 /// Whether the model server and the browser extension answer, for the UI's status dots, and
 /// whether chat can answer, for its composer.
-async fn status(State(state): State<AppState>) -> Json<Status> {
+/// Whether the local model server answers its model list.
+pub async fn local_model_up(state: &AppState) -> bool {
     let models = format!("{}/models", state.model_url.trim_end_matches('/'));
-    let model = state.http.get(models).timeout(STATUS_TIMEOUT).send();
-    let (model, bridge) = tokio::join!(model, state.bridge.is_connected());
-    let model = model.is_ok_and(|response| response.status().is_success());
+    let model = state.http.get(models).timeout(STATUS_TIMEOUT).send().await;
+    model.is_ok_and(|response| response.status().is_success())
+}
+
+async fn status(State(state): State<AppState>) -> Json<Status> {
+    let (model, bridge) = tokio::join!(local_model_up(&state), state.bridge.is_connected());
     Json(Status {
         model,
         bridge,

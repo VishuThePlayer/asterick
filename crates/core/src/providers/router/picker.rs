@@ -164,7 +164,7 @@ mod tests {
             let spec: HopSpec = step.parse().unwrap();
             (label(&spec), group(&spec), spec.thinking_levels().len())
         };
-        assert_eq!(named("relay:claude:sonnet"), ("Claude Sonnet".into(), "Claude", 0));
+        assert_eq!(named("relay:claude:sonnet"), ("Claude Sonnet".into(), "Claude", 3));
         assert_eq!(named("relay:gemini-web:Neon"), ("Neon".into(), "Gemini web", 3));
         assert_eq!(
             named("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"),

@@ -2056,9 +2056,9 @@ mod tests {
         assert_eq!(sent[0]["model"], "gemini-web:Neon");
         assert_eq!(sent[0]["thinking"], "high");
         assert_eq!(sent[1]["thinking"], "none");
-        // Claude takes no thinking level, so none is sent.
+        // Claude takes it too: Relay turns it into the CLI's thinking budget.
         assert_eq!(sent[2]["model"], "claude:sonnet");
-        assert!(sent[2].get("thinking").is_none());
+        assert_eq!(sent[2]["thinking"], "high");
     }
 
     #[tokio::test]

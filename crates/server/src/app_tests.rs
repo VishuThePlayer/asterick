@@ -831,6 +831,11 @@ async fn a_chat_keeps_its_model_thinking_and_lock_and_the_picker_lists_every_mod
     assert_eq!(neon["group"], "Gemini web");
     assert_eq!(neon["thinking"], serde_json::json!(["off", "low", "high"]));
     assert!(neon["cap"].is_null());
+    // The test app's local model is not running, so GLM says so.
+    let glm = models.as_array().unwrap().iter().find(|row| row["id"] == "glm").unwrap();
+    assert_eq!((&glm["available"], &glm["why_not"]), (&serde_json::json!(false), &serde_json::json!("GLM is not running")));
+    let sonnet = models.as_array().unwrap().iter().find(|row| row["id"] == "relay:claude:sonnet").unwrap();
+    assert_eq!(sonnet["thinking"], serde_json::json!(["off", "low", "high"]));
 
     let (_, session) = post(&app, "/api/sessions").await;
     let path = format!("/api/sessions/{session}/choice");

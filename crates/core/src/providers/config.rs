@@ -97,14 +97,13 @@ pub enum RoutingError {
 }
 
 impl HopSpec {
-    /// The thinking levels this step takes: all three for Gemini's web chat through Relay, off
-    /// and on (high) for the local model, none elsewhere.
+    /// The thinking levels this step takes: all three for Relay (Gemini's web chat, and Claude,
+    /// whose level Relay turns into the CLI's thinking budget), off and on (high) for the local
+    /// model, none elsewhere.
     #[must_use]
     pub fn thinking_levels(&self) -> &'static [Thinking] {
         match self.provider {
-            Provider::Relay if self.model.starts_with("gemini-web") => {
-                &[Thinking::Off, Thinking::Low, Thinking::High]
-            }
+            Provider::Relay => &[Thinking::Off, Thinking::Low, Thinking::High],
             Provider::Glm => &[Thinking::Off, Thinking::High],
             _ => &[],
         }

@@ -55,12 +55,9 @@ impl RelayClient {
             .await
     }
 
-    /// What goes in the body's `thinking`: the chat's own level for a Gemini web target (Relay
-    /// takes none, low and high), else the configured default. Claude takes none.
+    /// What goes in the body's `thinking`: the chat's own level (Relay takes none, low and high,
+    /// for Gemini web and for Claude), else the configured default, which only Gemini web has.
     fn thinking_for(&self, picked: Option<Thinking>) -> Option<String> {
-        if !self.target.starts_with("gemini-web") {
-            return None;
-        }
         match picked {
             Some(Thinking::Off) => Some("none".to_owned()),
             Some(level) => Some(level.as_str().to_owned()),

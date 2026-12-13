@@ -22,7 +22,18 @@ pub fn routes() -> Router<AppState> {
 /// Every model in `[chat] models`, then every other routed model, with its cap and whether it
 /// can answer now.
 async fn models(State(state): State<AppState>) -> Json<Vec<ChatModel>> {
-    Json(state.router.chat_models(&state.chat_models).await)
+    let (mut rows, up) = tokio::join!(
+        state.router.chat_models(&state.chat_models),
+        crate::routes::local_model_up(&state)
+    );
+    // The router cannot tell whether the local model server is running; the status probe can.
+    if !up {
+        for row in rows.iter_mut().filter(|row| row.id == "glm" && row.available) {
+            row.available = false;
+            row.why_not = Some("GLM is not running".to_owned());
+        }
+    }
+    Json(rows)
 }
 
 async fn caps(State(state): State<AppState>) -> Result<Json<Vec<ChatCap>>, ApiError> {
