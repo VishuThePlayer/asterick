@@ -107,6 +107,8 @@ pub struct Author {
     pub max_views: Option<i64>,
     /// The autopilot may send a reply under this account's posts on its own; off, it only drafts.
     pub auto_reply: bool,
+    /// The account follows him back, as he set it in Setup or a read saw it.
+    pub follows_me: bool,
 }
 
 /// Fresh posts per hour by where they were first seen.
@@ -227,6 +229,8 @@ pub struct FreshPost {
     /// Its account or the search that found it has the auto-reply flag: only then may the
     /// autopilot send under it on its own. Without it the post can only become a draft.
     pub auto_ok: bool,
+    /// Its author follows him back: a reply between mutuals counts 5 + 15 on X.
+    pub follows_me: bool,
 }
 
 /// One picture of a post and what the vision model said it shows.
@@ -531,7 +535,9 @@ impl Store {
             let authors = conn
                 .prepare_cached(
                     "SELECT handle, status, pinned, profile_followers, note, last_read_at, last_error,
-                            auto_reply
+                            auto_reply,
+                            EXISTS (SELECT 1 FROM x_relations r
+                                    WHERE r.handle = niche_authors.handle AND r.follows_me = 1)
                      FROM niche_authors WHERE status <> 'suggested'
                      ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'candidate' THEN 1 ELSE 2 END,
                               pinned DESC, rowid",
@@ -555,6 +561,7 @@ impl Store {
                         median_views: results.median_views,
                         max_views: results.max_views,
                         auto_reply: row.get(7)?,
+                        follows_me: row.get(8)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -663,6 +670,45 @@ impl Store {
                     "@{handle} is not a watched account"
                 )));
             }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Marks by hand whether `handle` follows him back. A read never overwrites it.
+    pub async fn set_follows_me(&self, raw: String, on: bool) -> Result<(), StoreError> {
+        let handle = clean_handle(&raw)?;
+        self.call(move |conn| {
+            conn.execute(
+                "INSERT INTO x_relations (handle, follows_me, source, seen_at)
+                 VALUES (?1, ?2, 'you', ?3)
+                 ON CONFLICT (handle) DO UPDATE SET follows_me = excluded.follows_me,
+                     source = 'you', seen_at = excluded.seen_at",
+                params![handle, on, Utc::now()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Records what a read of X said about whether `handle` follows him back, unless he set it
+    /// by hand. `source` names the read (`search`, `profile`).
+    pub async fn note_follows_me(
+        &self,
+        raw: String,
+        on: bool,
+        source: &'static str,
+    ) -> Result<(), StoreError> {
+        let handle = clean_handle(&raw)?;
+        self.call(move |conn| {
+            conn.execute(
+                "INSERT INTO x_relations (handle, follows_me, source, seen_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (handle) DO UPDATE SET follows_me = excluded.follows_me,
+                     source = excluded.source, seen_at = excluded.seen_at
+                 WHERE x_relations.source <> 'you'",
+                params![handle, on, source, Utc::now()],
+            )?;
             Ok(())
         })
         .await
@@ -942,7 +988,9 @@ impl Store {
                              OR (NOT EXISTS (SELECT 1 FROM niche_authors n
                                              WHERE n.handle = p.handle AND n.auto_reply = 0)
                                  AND EXISTS (SELECT 1 FROM x_searches s
-                                             WHERE s.id = c.via_search AND s.auto_reply = 1)))
+                                             WHERE s.id = c.via_search AND s.auto_reply = 1))),
+                            EXISTS (SELECT 1 FROM x_relations r
+                                    WHERE r.handle = p.handle AND r.follows_me = 1)
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
                      WHERE c.state IN ('open', 'suggested')
                        AND NOT EXISTS (SELECT 1 FROM skipped_authors s WHERE s.handle = p.handle)
@@ -997,15 +1045,18 @@ impl Store {
                         options: newest_options(conn, &row.get::<_, String>(0)?)?,
                         held: held_back(conn, &row.get::<_, String>(0)?)?,
                         auto_ok: row.get(15)?,
+                        follows_me: row.get(16)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            // A reply being looked for on X stays on the list, whatever else arrives.
+            // A reply being looked for on X stays on the list, whatever else arrives. Then the
+            // mutuals, whose replies count most.
             posts.sort_by(|a, b| {
                 let best = |post: &FreshPost| post.median_views.unwrap_or(f64::NEG_INFINITY);
                 b.reply
                     .is_some()
                     .cmp(&a.reply.is_some())
+                    .then_with(|| b.follows_me.cmp(&a.follows_me))
                     .then_with(|| best(b).total_cmp(&best(a)))
                     .then_with(|| b.posted_at.cmp(&a.posted_at))
             });
@@ -1637,6 +1688,51 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stored, 0);
+    }
+
+    #[tokio::test]
+    async fn a_hand_set_relation_survives_a_read_and_mutuals_sort_first() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        for (handle, id, minutes) in [("xenovacom", "stranger", 5), ("Prince_Canuma", "mutual", 60)] {
+            store
+                .record_author_page(
+                    handle.into(),
+                    page(
+                        &format!("https://x.com/{handle}"),
+                        Some(4_000),
+                        vec![article(id, handle, minutes, 900, 2)],
+                    ),
+                    me(),
+                    TimeDelta::minutes(90),
+                )
+                .await
+                .unwrap();
+        }
+        let order = |fresh: Vec<FreshPost>| -> Vec<String> {
+            fresh.into_iter().map(|post| post.id).collect()
+        };
+        assert_eq!(order(store.fresh_posts(me()).await.unwrap()), ["stranger", "mutual"]);
+
+        store.set_follows_me("@prince_canuma".into(), true).await.unwrap();
+        // A read that says otherwise does not undo what he set by hand.
+        store
+            .note_follows_me("Prince_Canuma".into(), false, "search")
+            .await
+            .unwrap();
+        let fresh = store.fresh_posts(me()).await.unwrap();
+        assert!(fresh[0].follows_me && !fresh[1].follows_me);
+        assert_eq!(order(fresh), ["mutual", "stranger"]);
+        let panel = store.authors_panel(me()).await.unwrap();
+        let prince = panel.authors.iter().find(|a| a.handle == "Prince_Canuma").unwrap();
+        assert!(prince.follows_me);
+
+        // A read is kept until he sets one, and then his word holds.
+        store.note_follows_me("xenovacom".into(), true, "search").await.unwrap();
+        assert!(store.fresh_posts(me()).await.unwrap().iter().all(|post| post.follows_me));
+        store.set_follows_me("xenovacom".into(), false).await.unwrap();
+        store.note_follows_me("xenovacom".into(), true, "search").await.unwrap();
+        assert_eq!(order(store.fresh_posts(me()).await.unwrap()), ["mutual", "stranger"]);
     }
 
     #[tokio::test]

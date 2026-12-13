@@ -104,6 +104,7 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
       title={
         <>
           <span className="fresh-who">@{post.handle}</span>
+          {post.follows_me && <span className="fresh-mutual" title="Follows you back: a reply here counts most on X">follows you</span>}
           <span className="fresh-text truncate">{post.text || "(media only)"}</span>
         </>
       }

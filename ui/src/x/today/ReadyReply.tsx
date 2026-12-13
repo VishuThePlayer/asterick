@@ -78,7 +78,15 @@ export function ReadyReply({ post, now, onDismiss }: Props) {
     <DraftCard
       label={`Reply to @${post.handle}, ready to send`}
       onKeyDown={onKeyDown}
-      who={`@${post.handle}`}
+      who={
+        post.follows_me ? (
+          <>
+            @{post.handle} <span className="fresh-mutual" title="Follows you back: a reply here counts most on X">follows you</span>
+          </>
+        ) : (
+          `@${post.handle}`
+        )
+      }
       when={ago(post.posted_at, now)}
       due={
         <span className={late || isClosing(post, now) ? "attention-text" : undefined} title={late ? "Over an hour old: a reply here is seen less" : `${clock(timeToLate(post, now))} before the post is an hour old`}>

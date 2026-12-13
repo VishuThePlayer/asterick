@@ -478,9 +478,16 @@ pub fn author_pacing(
 
 /// How worth answering a fresh post is: views per minute of its life, less for a crowded
 /// thread, and less again for each reply already sent to its author in the last hour. A soft
-/// penalty, not a limit: a post loses only to another post that is worth more.
+/// penalty, not a limit: a post loses only to another post that is worth more. A mutual's post
+/// gets [`MUTUAL_BONUS`]: a reply between people who follow each other counts 5 + 15 on X.
 #[must_use]
-pub fn target_score(views: i64, replies: i64, age_minutes: i64, sent_to_author: usize) -> f64 {
+pub fn target_score(
+    views: i64,
+    replies: i64,
+    age_minutes: i64,
+    sent_to_author: usize,
+    mutual: bool,
+) -> f64 {
     #[allow(
         clippy::cast_precision_loss,
         reason = "counts and minutes far below 2^52"
@@ -491,8 +498,12 @@ pub fn target_score(views: i64, replies: i64, age_minutes: i64, sent_to_author: 
         sent_to_author as f64,
         age_minutes.max(2) as f64,
     );
-    (views / age).ln_1p() - 0.5 * replies.ln_1p() - sent
+    let bonus = if mutual { MUTUAL_BONUS } else { 0.0 };
+    (views / age).ln_1p() - 0.5 * replies.ln_1p() - sent + bonus
 }
+
+/// A mutual's post is worth as much as one moving about four times as fast.
+pub const MUTUAL_BONUS: f64 = 1.5;
 
 /// One question the autopilot asked about an item, and the answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1686,12 +1697,20 @@ mod tests {
     fn freshness_and_a_soft_author_penalty_choose_the_target() {
         // A 20K-view post at 25 minutes from an author answered twice this hour, and a 1.5K-view
         // post at 4 minutes: the fresh one wins. Alone, the big one still wins.
-        let kalshi = target_score(20_000, 0, 25, 2);
-        let fresh = target_score(1_500, 0, 4, 0);
+        let kalshi = target_score(20_000, 0, 25, 2, false);
+        let fresh = target_score(1_500, 0, 4, 0, false);
         assert!(fresh > kalshi);
-        assert!(target_score(20_000, 0, 25, 0) > fresh);
+        assert!(target_score(20_000, 0, 25, 0, false) > fresh);
         // A crowded thread counts against a post.
-        assert!(target_score(1_500, 40, 4, 0) < fresh);
+        assert!(target_score(1_500, 40, 4, 0, false) < fresh);
+    }
+
+    #[test]
+    fn a_mutuals_post_outranks_a_faster_strangers_post_within_the_bonus() {
+        // 3x the views per minute is inside the bonus; 10x is not.
+        let mutual = target_score(400, 0, 10, 0, true);
+        assert!(mutual > target_score(1_200, 0, 10, 0, false));
+        assert!(mutual < target_score(4_000, 0, 10, 0, false));
     }
 
     #[test]

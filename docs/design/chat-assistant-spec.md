@@ -28,6 +28,8 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 
 **Migrations are additive:** 0040 in L2, 0041 in L5, 0042 in L6, 0043 in L8.
 
+**Migration numbers shift by one:** the growth pack (G2) took `0040_x_relations.sql`, so these become 0041 in L2, 0042 in L5, 0043 in L6 and 0044 in L8 (0041+). Rename the files named below when each level lands.
+
 ---
 
 ## How every level is tested (Sonnet, after Opus builds it and before deploy)
