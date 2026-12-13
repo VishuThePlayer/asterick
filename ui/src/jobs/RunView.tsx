@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Square } from "lucide-react";
 import { useMemo } from "react";
 
-import { Button } from "../ui/Button";
+import { ActionButton } from "../kit/arc/ActionButton";
 import { StatusChip } from "../ui/Status";
 import { useToast } from "../ui/Toast";
 import { jobsApi, type Run } from "./api";
@@ -35,12 +35,15 @@ export function RunView({ run }: { run: Run }) {
         <StatusChip status={statusOfRun(run)} />
         <Elapsed from={run.createdAt} {...(isFinished(run) && lastEvent ? { until: lastEvent } : {})} />
         {!isFinished(run) && (
-          <Button size="sm" variant="danger" icon={Square} loading={stop.isPending} onClick={() => stop.mutate()}>Stop</Button>
+          <ActionButton size="sm" variant="danger" icon={Square} label="Stop" pendingLabel="Stopping" successLabel="Stopped" onAction={() => stop.mutateAsync()} onActionError={() => undefined} />
         )}
       </div>
       {run.pending.map((interaction) => (
         <div key={interaction.id} className="run-pinned">
-          <span>{needsPhrase({ run, interaction })}</span>
+          <span>
+            <i aria-hidden="true" />
+            This run {needsPhrase({ run, interaction })}
+          </span>
           <HandoffAction item={{ run, interaction }} variant="primary" />
         </div>
       ))}

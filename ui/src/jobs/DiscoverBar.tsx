@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Search } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { Search } from "lucide-react";
+import { useState } from "react";
 
-import { Button } from "../ui/Button";
+import { ActionButton } from "../kit/arc/ActionButton";
+import { Alert } from "../kit/arc/Alert";
 import { Input, Select } from "../ui/Field";
 import { Switch } from "../ui/Switch";
 import { useToast } from "../ui/Toast";
@@ -45,6 +46,8 @@ export function DiscoverBar() {
   const [minutes, setMinutes] = useState(DEFAULT_WINDOW);
   const [years, setYears] = useState("");
   const [live, setLive] = useState<LiveSource[]>(storedLive);
+  /** What the button says when a search ends: the number of matches. */
+  const [found, setFound] = useState(0);
 
   const toggle = (source: LiveSource, on: boolean) => {
     const next = on ? [...live, source] : live.filter((item) => item !== source);
@@ -62,18 +65,14 @@ export function DiscoverBar() {
         ...(years ? { maxExperienceYears: Number(years) } : {}),
       }),
     onError: (error) => toast.show({ message: `Search failed: ${error.message}`, tone: "error" }),
+    onSuccess: (result) => setFound(result.stats.afterFilters),
     onSettled: () => Promise.all(JOB_QUERY_KEYS.map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
   });
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!discover.isPending) discover.mutate();
-  };
 
   const searching = ["job boards", ...LIVE.filter((item) => live.includes(item.source)).map((item) => item.label)];
 
   return (
-    <form className="discover" aria-label="Find jobs" onSubmit={submit}>
+    <form className="discover" aria-label="Find jobs" onSubmit={(event) => event.preventDefault()}>
       <div className="discover-fields">
         <Input aria-label="Roles" placeholder="Roles, e.g. backend engineer" value={query} onChange={(event) => setQuery(event.target.value)} />
         <Input aria-label="Location" placeholder="Location" value={location} onChange={(event) => setLocation(event.target.value)} />
@@ -81,21 +80,21 @@ export function DiscoverBar() {
           {WINDOWS.map(([value, label]) => <option key={value} value={value}>Posted within {label}</option>)}
         </Select>
         <Input aria-label="Maximum years of experience asked" placeholder="Max years" inputMode="numeric" value={years} onChange={(event) => setYears(event.target.value.replace(/\D/g, ""))} />
-        <Button type="submit" variant="primary" icon={Search} loading={discover.isPending}>Find</Button>
+        {/* The page's one filled button. Enter in a field presses it; its label reports the search. */}
+        <ActionButton type="submit" variant="primary" icon={Search} label="Find" pendingLabel="Searching" successLabel={`${found} ${found === 1 ? "match" : "matches"}`} onAction={() => discover.mutateAsync()} onActionError={() => undefined} />
       </div>
       <div className="discover-sources">
         <span>Also search</span>
         {LIVE.map((item) => (
-          <label key={item.source} className="switch-label">
+          <label key={item.source} className="switch-label" title={item.source === "linkedin" ? "LinkedIn reads through Comma in your browser, at most once every 45 s." : undefined}>
             <Switch checked={live.includes(item.source)} label={`Search ${item.label}`} onChange={(on) => toggle(item.source, on)} /> {item.label}
           </label>
         ))}
-        <span className="discover-hint">LinkedIn reads through Comma in your browser, at most once every 45 s.</span>
+        <span className="discover-hint" role="status">
+          {discover.isPending ? `Searching ${joinList(searching)}…` : discover.data ? <ScanSummary result={discover.data} /> : "LinkedIn reads through Comma in your browser, at most once every 45 s."}
+        </span>
       </div>
-      {discover.isPending && (
-        <p className="discover-note" role="status"><LoaderCircle className="spin" aria-hidden="true" /> Searching {joinList(searching)}…</p>
-      )}
-      {discover.data && !discover.isPending && <ScanSummary result={discover.data} />}
+      <Alert tone="danger" open={discover.isError} title={`The search failed: ${discover.error?.message ?? ""}`} />
     </form>
   );
 }
@@ -107,12 +106,12 @@ function ScanSummary({ result }: { result: DiscoverResult }) {
     return typeof value === "number" ? `${label} ${value} postings` : `${label} failed: ${value}`;
   });
   return (
-    <p className="discover-note mono" role="status">
+    <>
       Last search: {stats.boardsScanned} boards scanned · {stats.postingsSeen.toLocaleString()} postings · {stats.afterFilters} matches
       {liveParts.map((part) => ` · ${part}`).join("")}
       {errors.length > 0 && ` · ${errors.length} boards failed`}
       {companiesAdded > 0 && ` · ${companiesAdded} new companies`}
-    </p>
+    </>
   );
 }
 

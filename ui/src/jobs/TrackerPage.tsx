@@ -1,12 +1,14 @@
-import { ClipboardList } from "lucide-react";
 import { useState, type KeyboardEvent } from "react";
 
 import { ScrollPage } from "../components/ScrollPage";
+import { Accordion } from "../kit/arc/Accordion";
+import { Alert } from "../kit/arc/Alert";
+import { Button } from "../ui/Button";
 import { ContextPanel } from "../ui/ContextPanel";
 import { EmptyState } from "../ui/EmptyState";
 import { Select } from "../ui/Field";
 import { FeedRow } from "../ui/FeedRow";
-import { SkeletonList } from "../ui/Skeleton";
+import { Skeleton } from "../ui/Skeleton";
 import type { Job, JobStatus } from "./api";
 import { jobMeta } from "./chips";
 import { useJobs, useRuns } from "./hooks";
@@ -61,23 +63,41 @@ export function TrackerPage() {
 
   return (
     <ScrollPage>
-      {jobs.error && <p className="error">{jobs.error.message}</p>}
-      {jobs.isLoading && <SkeletonList />}
+      {jobs.error && (
+        <Alert
+          tone="danger"
+          title={jobs.error.message}
+          action={
+            <Button size="sm" variant="ghost" onClick={() => void jobs.refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      )}
+      {jobs.isLoading && (
+        <div className="stage" aria-busy="true" aria-label="Loading">
+          {[0, 1, 2, 3].map((line) => (
+            <div key={line} className="stage-wait">
+              <Skeleton width="45%" height={14} />
+              <Skeleton width="30%" height={12} />
+            </div>
+          ))}
+        </div>
+      )}
       {jobs.data && tracked.length === 0 && (
-        <EmptyState icon={ClipboardList} title="Nothing in your pipeline yet.">Save or apply to a job and it shows up here, by stage.</EmptyState>
+        <EmptyState title="Nothing in your pipeline yet.">Save or apply to a job and it shows up here, by stage.</EmptyState>
       )}
       {STAGES.map((stage) => {
         const inStage = tracked.filter((job) => job.status === stage.status);
         if (inStage.length === 0) return null;
-        const heading = <h2 className="stage-heading">{stage.label} <span className="mono">{inStage.length}</span></h2>;
+        // Closed is history: folded, with its count on the fold.
         return stage.status === "REJECTED" ? (
-          <details key={stage.status} className="stage">
-            <summary>{heading}</summary>
-            {inStage.map(row)}
-          </details>
+          <Accordion key={stage.status} className="stage-closed" label={stage.label} items={[{ id: "closed", title: stage.label, meta: inStage.length, content: (open) => open && <div className="stage">{inStage.map(row)}</div> }]} />
         ) : (
           <section key={stage.status} className="stage" aria-label={stage.label}>
-            {heading}
+            <h2 className="stage-heading">
+              {stage.label} <span>{inStage.length}</span>
+            </h2>
             {inStage.map(row)}
           </section>
         );

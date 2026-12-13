@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 
+import { Alert } from "../kit/arc/Alert";
 import { Button, buttonClass } from "../ui/Button";
 import { CodeInput } from "../ui/CodeInput";
 import { Dialog } from "../ui/Dialog";
@@ -83,8 +84,8 @@ function HandoffForm({ item, onClose }: { item: Pending; onClose: () => void }) 
       {otp && <CodeInput label="One-time code" length={OTP_LENGTH} value={value} onChange={setValue} disabled={sending} invalid={phase === "refused"} autoFocus />}
       {secret && !otp && <SecureInput label={interaction.secretKind === "username" ? "Username" : "Password"} value={value} onChange={(event) => setValue(event.target.value)} disabled={sending} invalid={phase === "refused"} autoFocus />}
       {interaction.kind === "question" && <Input aria-label="Your answer" value={value} onChange={(event) => setValue(event.target.value)} disabled={sending} autoFocus />}
-      {phase === "refused" && <p className="error" role="alert">Not accepted. Try again.</p>}
-      {secret && <p className="mono">Sent only to the form in your browser. Never stored in chat or shown to the model.</p>}
+      <Alert tone="danger" open={phase === "refused"} title="Not accepted. Try again." />
+      {secret && <p className="handoff-note">Sent only to the form in your browser. Never stored in chat or shown to the model.</p>}
       <div className="handoff-actions">
         <Button variant="ghost" disabled={sending} onClick={onClose}>Cancel</Button>
         <Button type="submit" variant="primary" loading={sending} disabled={!ready}>

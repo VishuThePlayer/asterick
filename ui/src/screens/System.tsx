@@ -5,8 +5,9 @@ import { ago } from "../format";
 import { Elapsed } from "../jobs/Elapsed";
 import { useNow } from "../jobs/hooks";
 import { jobsApi } from "../jobs/api";
+import { Alert } from "../kit/arc/Alert";
+import { Progress } from "../kit/arc/Progress";
 import { DataTable, type Column } from "../ui/DataTable";
-import { Chip } from "../ui/Chip";
 import { Gauge } from "../ui/Gauge";
 import { Skeleton } from "../ui/Skeleton";
 import { StatusDot, type Status } from "../ui/Status";
@@ -26,11 +27,7 @@ export function System() {
 
   return (
     <div className="system" data-stale={stale || undefined}>
-      {stale && receivedAt !== null && (
-        <p className="system-stale" role="status">
-          Updated {ago(new Date(receivedAt).toISOString(), now)} · Reconnecting…
-        </p>
-      )}
+      <Alert tone="warning" open={stale && receivedAt !== null} title={receivedAt === null ? "" : `Updated ${ago(new Date(receivedAt).toISOString(), now)}. Reconnecting…`} />
       <Gauges snapshot={snapshot} />
       <ModelBlock snapshot={snapshot} />
       <Apps snapshot={snapshot} />
@@ -39,61 +36,39 @@ export function System() {
   );
 }
 
+/** Four readings as rings. Before the first snapshot they are the same rings, empty, so nothing moves when it arrives. */
 function Gauges({ snapshot }: { snapshot: SystemSnapshot | null }) {
-  if (!snapshot) {
-    return (
-      <div className="gauges" aria-busy="true" aria-label="Loading">
-        {[0, 1, 2, 3].map((index) => (
-          <Skeleton key={index} height={84} />
-        ))}
-      </div>
-    );
-  }
-  const { gpu, ram, sources } = snapshot;
-  const smi = sources.gpu_totals.ok;
-  const down = sources.gpu_totals.reason ?? "nvidia-smi did not answer";
-  const hot = gpu.temp_c !== null && gpu.temp_c >= gpu.temp_warn_c;
-  const atLimit = gpu.temp_c !== null && gpu.temp_c >= gpu.temp_limit_c;
-  const temperatureWord = gpu.temp_c === null ? undefined : atLimit ? "At the limit" : hot ? "Hot" : "Normal";
-  const vramKnown = gpu.vram_used_mb !== null;
+  const gpu = snapshot?.gpu;
+  const ram = snapshot?.ram;
+  const smi = snapshot?.sources.gpu_totals.ok ?? false;
+  const down = snapshot ? (snapshot.sources.gpu_totals.reason ?? "nvidia-smi did not answer") : "Reading…";
+  const warn = gpu?.temp_warn_c ?? 93;
+  const limit = gpu?.temp_limit_c ?? 98;
+  const vram = gpu?.vram_used_mb ?? null;
+  const vramTotal = gpu?.vram_total_mb ?? null;
 
   return (
-    <div className="gauges">
+    <div className="gauges" aria-busy={snapshot ? undefined : true}>
       <Gauge
         label="GPU temperature"
-        value={gpu.temp_c === null ? null : String(gpu.temp_c)}
+        value={gpu?.temp_c ?? null}
         unit="°C"
-        fraction={gpu.temp_c === null ? null : gpu.temp_c / 100}
-        ticks={[gpu.temp_warn_c / 100, gpu.temp_limit_c / 100]}
-        tone={atLimit ? "danger" : hot ? "attention" : "normal"}
-        word={temperatureWord}
-        caption={smi ? `Model stops at ${gpu.temp_limit_c} °C` : down}
+        thresholds={[
+          { from: warn, tone: "warning", label: "Hot" },
+          { from: limit, tone: "danger", label: "At the limit" },
+        ]}
+        detail={smi ? `Model stops at ${limit} °C` : down}
       />
-      <Gauge
-        label="GPU use"
-        value={gpu.percent === null ? null : String(gpu.percent)}
-        unit="%"
-        fraction={gpu.percent === null ? null : gpu.percent / 100}
-        caption={smi ? (gpu.name ?? "") : down}
-      />
+      <Gauge label="GPU use" value={gpu?.percent ?? null} unit="%" detail={smi ? (gpu?.name ?? "") : down} />
       <Gauge
         label="VRAM"
-        value={vramKnown ? gb(gpu.vram_used_mb ?? 0) : null}
+        value={vram === null ? null : vram / 1024}
+        max={vramTotal ? vramTotal / 1024 : undefined}
+        decimals={1}
         unit="GB"
-        fraction={vramKnown && gpu.vram_total_mb ? (gpu.vram_used_mb ?? 0) / gpu.vram_total_mb : null}
-        caption={
-          vramKnown
-            ? `${gb(gpu.vram_used_mb ?? 0)}${gpu.vram_total_mb ? ` of ${gb(gpu.vram_total_mb)} GB` : " GB"}${gpu.vram_from_counters ? " · from Windows counters" : ""}`
-            : down
-        }
+        detail={vram === null ? down : `${vramTotal ? `of ${gb(vramTotal)} GB` : "total unknown"}${gpu?.vram_from_counters ? " · from Windows counters" : ""}`}
       />
-      <Gauge
-        label="Memory"
-        value={ram ? gb(ram.used_mb) : null}
-        unit="GB"
-        fraction={ram ? ram.used_mb / ram.total_mb : null}
-        caption={ram ? `${gb(ram.used_mb)} of ${gb(ram.total_mb)} GB` : "Reading…"}
-      />
+      <Gauge label="Memory" value={ram ? ram.used_mb / 1024 : null} max={ram ? ram.total_mb / 1024 : undefined} decimals={1} unit="GB" detail={ram ? `of ${gb(ram.total_mb)} GB` : "Reading…"} />
     </div>
   );
 }
@@ -132,7 +107,7 @@ function ModelBlock({ snapshot }: { snapshot: SystemSnapshot | null }) {
           <li>
             <StatusDot status="running" />
             <span className="truncate">{gate.running.label}</span>
-            <Chip tone="neutral">{LANE_WORD[gate.running.lane]}</Chip>
+            <span className="queue-lane">{LANE_WORD[gate.running.lane]}</span>
             <Elapsed from={gate.running.since} />
           </li>
         )}
@@ -141,7 +116,7 @@ function ModelBlock({ snapshot }: { snapshot: SystemSnapshot | null }) {
           <li key={entry.id}>
             <StatusDot status="queued" />
             <span className="truncate">{entry.label}</span>
-            <Chip tone="neutral">{LANE_WORD[entry.lane]}</Chip>
+            <span className="queue-lane">{LANE_WORD[entry.lane]}</span>
             <Elapsed from={entry.since} />
           </li>
         ))}
@@ -153,7 +128,9 @@ function ModelBlock({ snapshot }: { snapshot: SystemSnapshot | null }) {
         </p>
       )}
       {!sources.model.ok && sources.model.reason !== "Not sampling" && (
-        <p className="system-note">Job engine traffic is not counted. Start the model with --metrics.</p>
+        <p className="system-note">
+          Job engine traffic is not counted. Start the model with <code>--metrics</code>.
+        </p>
       )}
     </section>
   );
@@ -173,13 +150,12 @@ function Cooling({ gate, now }: { gate: Gate; now: number }) {
 
 const percent = (value: number | null) => (value === null ? "–" : `${value.toFixed(1)}`);
 
-function Meter({ value, highest }: { value: number | null; highest: boolean }) {
+/** A share as a number over a thin bar. The busiest row's bar is full ink, so the eye finds it without reading. */
+function Share({ value, highest, label }: { value: number | null; highest: boolean; label: string }) {
   return (
-    <span className="meter">
+    <span className="share">
       <span>{percent(value)}</span>
-      <span className="meter-bar" data-highest={highest || undefined}>
-        <span style={{ width: `${Math.min(value ?? 0, 100)}%` }} />
-      </span>
+      <Progress value={value ?? 0} label={label} tone={highest ? "ink" : "quiet"} />
     </span>
   );
 }
@@ -193,9 +169,9 @@ function Apps({ snapshot }: { snapshot: SystemSnapshot | null }) {
 
   const columns: Column<AppRow>[] = [
     { key: "app", header: "App", grow: true, cell: (row) => <>{row.name}{row.processes > 1 && <span className="mono"> ×{row.processes}</span>}</> },
-    { key: "cpu", header: "CPU %", numeric: true, cell: (row) => <Meter value={row.cpu_percent} highest={row.cpu_percent !== null && row.cpu_percent === highestCpu && highestCpu > 0} /> },
+    { key: "cpu", header: "CPU %", numeric: true, cell: (row) => <Share label={`${row.name}: CPU`} value={row.cpu_percent} highest={row.cpu_percent !== null && row.cpu_percent === highestCpu && highestCpu > 0} /> },
     { key: "ram", header: "RAM", numeric: true, cell: (row) => memory(row.ram_mb) },
-    { key: "gpu", header: "GPU %", numeric: true, cell: (row) => <Meter value={row.gpu_percent} highest={row.gpu_percent !== null && row.gpu_percent === highestGpu && highestGpu > 0} /> },
+    { key: "gpu", header: "GPU %", numeric: true, cell: (row) => <Share label={`${row.name}: GPU`} value={row.gpu_percent} highest={row.gpu_percent !== null && row.gpu_percent === highestGpu && highestGpu > 0} /> },
     { key: "vram", header: "VRAM", numeric: true, cell: (row) => (row.vram_mb === null ? "–" : memory(row.vram_mb)) },
   ];
 
@@ -215,8 +191,8 @@ function Apps({ snapshot }: { snapshot: SystemSnapshot | null }) {
         empty="No programs reported."
         compact
         rowClassName={rowClassName}
-        toolbar={<span className="quiet">Updated every 2 s while this page is open.</span>}
       />
+      <p className="system-note">Updated every 2 s while this page is open.</p>
       {gpuMissing && <p className="system-note">Per-app GPU numbers are unavailable on this system. Totals come from nvidia-smi.</p>}
     </section>
   );
@@ -236,7 +212,10 @@ function WatchdogBlock({ snapshot }: { snapshot: SystemSnapshot | null }) {
       {state && (
         <p className="model-line">
           <StatusDot status={state.pressure === "ok" ? "done" : state.pressure === "warn" ? "needs-you" : "failed"} />
-          <span>{state.pressure === "ok" ? "Normal" : state.pressure === "warn" ? "Warning" : "Danger"} · {state.reason}</span>
+          <span>
+            {state.pressure === "ok" ? "Normal" : state.pressure === "warn" ? "Warning" : "Danger"}
+            {state.reason.toLowerCase() !== "normal" && ` · ${state.reason}`}
+          </span>
         </p>
       )}
       {watchdog.data && (

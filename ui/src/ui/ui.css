@@ -70,6 +70,8 @@
 .score-high { color: var(--text); }
 .score-mid { color: var(--text); }
 .score-low { color: var(--text-3); }
+.score-bar { display: inline-flex; align-items: center; gap: var(--s-2); }
+.score-bar > div { width: 40px; }
 
 /* status */
 .status-chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font: var(--t-caption); color: var(--text-2); }
@@ -134,8 +136,14 @@
 
 /* stat strip */
 .stat-strip { display: flex; align-items: center; gap: var(--s-5); flex: none; height: 36px; padding: 0 var(--s-5); color: var(--text-3); font: var(--t-caption); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
-.stat-item b { color: var(--text-2); font-weight: 500; font-variant-numeric: tabular-nums; }
-a.stat-item:hover { color: var(--text); }
+.stat-item { display: inline-flex; align-items: baseline; gap: 0.35em; color: var(--text-2); transition: color var(--dur-fast); }
+.stat-item b { display: inline-flex; align-items: baseline; gap: 6px; color: var(--text); font: inherit; font-weight: 500; font-variant-numeric: tabular-nums; }
+/* A zero is the normal state: it is said quietly. Only a count that waits for him, or of things running, is marked. */
+.stat-item[data-zero] { color: var(--text-3); }
+.stat-item[data-zero] b { color: var(--text-3); font-weight: 400; }
+.stat-item[data-tone="attention"]:not([data-zero]) b { color: var(--attention); }
+.stat-item[data-tone="live"]:not([data-zero]) b::before { content: ""; align-self: center; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse var(--dur-live) ease-in-out infinite; }
+a.stat-item:hover, a.stat-item:hover b { color: var(--text); }
 .stat { display: grid; gap: var(--s-1); padding: var(--s-3) var(--s-4) var(--s-3) 0; }
 .stat-number { font: var(--t-stat); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 
@@ -203,12 +211,7 @@ a.stat-item:hover { color: var(--text); }
   .context-panel, .context-panel[data-open="true"] { width: 100vw; }
 }
 
-/* secure and code inputs */
-.secure-input { position: relative; display: block; }
-.secure-input .field { padding-right: 40px; }
-.secure-input .icon-btn { position: absolute; top: 2px; right: 2px; }
-.code-input { display: flex; gap: var(--s-2); }
-.code-box { width: 100%; max-width: 44px; height: 48px; padding: 0; text-align: center; font: var(--t-stat); }
+/* The secure and code inputs are kit/arc/PasswordField and kit/arc/OtpInput (Arc, MIT). */
 
 /* swipe card */
 .swipe-wrap { position: relative; width: 100%; }
