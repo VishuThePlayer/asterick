@@ -218,6 +218,9 @@ pub struct ProvidersConfig {
     /// pictures of a post, the reviewer's calls. A route that starts with the local model takes
     /// one at a time, behind the GPU gate. At least 1.
     pub parallel: usize,
+    /// The output budget of a chat step on a cloud model, in tokens. A step stopped at it is
+    /// asked to continue; the local model keeps `[model] output`.
+    pub chat_output: u32,
 }
 
 /// A limit on one route step's calls, counted from the provider ledger. Only the kinds of work
@@ -240,6 +243,8 @@ pub struct Cap {
 
 /// Work items in flight at once on a cloud-first route, unless `[providers] parallel` says.
 pub const PARALLEL: usize = 3;
+/// The default output budget of a cloud chat step.
+pub const CHAT_OUTPUT: u32 = 8_192;
 
 /// Named exceptions to the privacy rule. Each is off unless the file turns it on, except chat,
 /// which the user opened to the cloud on 2026-12-13.
@@ -304,6 +309,7 @@ impl Default for ProvidersConfig {
             privacy: PrivacyConfig::default(),
             caps: Vec::new(),
             parallel: PARALLEL,
+            chat_output: CHAT_OUTPUT,
             relay: RelayConfig::default(),
             groq: CloudConfig {
                 key_envs: envs(&["GROQ_API_KEY"]),

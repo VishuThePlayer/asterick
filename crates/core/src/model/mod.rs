@@ -276,6 +276,21 @@ pub enum ModelError {
     Timeout(u64),
     #[error("no provider can take this request: {0}")]
     Unavailable(String),
+    /// A picked model whose every key is resting; `seconds` is how long until one may take the
+    /// request, when that is known.
+    #[error("{}", cooling_text(.step, *.seconds))]
+    Cooling { step: String, seconds: Option<i64> },
+}
+
+/// "groq:openai/gpt-oss-120b's keys are cooling down; try again in 40 s or pick another model".
+fn cooling_text(step: &str, seconds: Option<i64>) -> String {
+    match seconds {
+        Some(seconds) => format!(
+            "{step}'s keys are cooling down; try again in {} s or pick another model",
+            seconds.max(1)
+        ),
+        None => format!("{step}'s keys are cooling down; pick another model"),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

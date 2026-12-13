@@ -151,13 +151,21 @@ pub struct KeyBook {
 
 impl KeyBook {
     /// Whether `key` may take a request for `model` now.
+    #[cfg(test)]
     #[must_use]
     pub fn is_ready(&self, key: &str, model: &str, now: DateTime<Utc>) -> bool {
-        !self.refused.contains_key(key)
-            && self
-                .cooling
-                .get(&(key.to_owned(), model.to_owned()))
-                .is_none_or(|until| now >= *until)
+        self.wait(key, model, now) == Some(TimeDelta::zero())
+    }
+
+    /// How long until `key` may take a request for `model`: zero when it may now, `None` when the
+    /// provider refused the key for the session.
+    #[must_use]
+    pub fn wait(&self, key: &str, model: &str, now: DateTime<Utc>) -> Option<TimeDelta> {
+        if self.refused.contains_key(key) {
+            return None;
+        }
+        let until = self.cooling.get(&(key.to_owned(), model.to_owned()));
+        Some(until.map_or(TimeDelta::zero(), |until| (*until - now).max(TimeDelta::zero())))
     }
 
     /// Smaller is less recently used; a key never used is 0.
