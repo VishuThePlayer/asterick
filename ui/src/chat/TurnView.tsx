@@ -1,9 +1,17 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { motion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
+import { useParams } from "react-router";
+
+import { api, type ChatChoice } from "../api";
 import { Markdown } from "../components/Markdown";
+import { Popover, popoverRow } from "../kit/arc/Popover";
 import { MessageActions, type MessageActionKey } from "../kit/affect/MessageActions";
 import { ConversationBubble, ConversationContent } from "../kit/Bubble";
 import { Button } from "../ui/Button";
 import { ChatWait } from "./ChatWait";
 import type { ReplyStats, Served } from "./runs";
+import { PART_VIEWS } from "./parts";
 import { ToolCalls } from "./ToolRow";
 import type { Part, ToolPart, Turn } from "./turns";
 import { modelName } from "../modelNames";
@@ -64,8 +72,10 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
           <Markdown key={index} streaming={pending && !error && index === blocks.length - 1}>
             {block.text}
           </Markdown>
-        ) : (
+        ) : block.kind === "tools" ? (
           <ToolCalls key={block.tools[0]?.id ?? index} tools={block.tools} />
+        ) : (
+          <PartBlock key={index} part={block.part} />
         ),
       )}
       {pending && !error && awaitingModel(parts) && <ChatWait />}
@@ -96,7 +106,7 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
               {stats && (
                 <span>
                   {stats.served && `${servedLabel(stats.served)} · `}
-                  {stats.tokensPerSecond !== null && `${stats.tokensPerSecond} tok/s · `}
+                  {plausibleRate(stats.tokensPerSecond) && `${stats.tokensPerSecond} tok/s · `}
                   {stats.seconds} s
                 </span>
               )}
@@ -104,8 +114,80 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
           ) : null}
         </MessageActions>
       )}
+      {!pending && onAgain && <RetryOn onAgain={onAgain} served={stats?.served?.model ?? null} />}
     </ConversationBubble>
   );
+}
+
+/**
+ * Retry on another model: the chat's model is set to the pick, then the same question is sent again,
+ * so the L2 choice route carries the model and the footer names it.
+ */
+function RetryOn({ onAgain, served }: { onAgain: () => void; served: string | null }) {
+  const { id } = useParams();
+  const session = id && /^\d+$/.test(id) ? Number(id) : null;
+  const queryClient = useQueryClient();
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const models = useQuery({ queryKey: ["chat-models"], queryFn: api.chatModels, staleTime: 15_000, enabled: open });
+  const choice = useQuery({ queryKey: ["chat-choice", session], queryFn: () => api.chatChoice(session as number), enabled: session !== null });
+  // The page hands down a fresh `onAgain` once it has the new model, so the question is sent from that render.
+  useEffect(() => {
+    if (picked !== null && choice.data?.model === picked) {
+      setPicked(null);
+      onAgain();
+    }
+  }, [picked, choice.data?.model, onAgain]);
+  if (session === null || choice.data?.private) return null;
+  const current = choice.data?.model ?? "auto";
+  const rows = (models.data ?? []).filter((row) => row.available && row.id !== current && row.id !== served && row.id !== "glm");
+
+  const retry = async (model: string) => {
+    setOpen(false);
+    setError(null);
+    try {
+      const saved = await api.setChatChoice(session, { model });
+      queryClient.setQueryData<ChatChoice>(["chat-choice", session], saved);
+      setPicked(model);
+    } catch (failed) {
+      setError(failed instanceof Error ? failed.message : String(failed));
+    }
+  };
+
+  return (
+    <>
+      <Button ref={button} size="sm" variant="ghost" className="retry-on" aria-haspopup="dialog" aria-expanded={open} disabled={picked !== null} onClick={() => setOpen((was) => !was)}>
+        Retry on another model
+      </Button>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <Popover open={open} onClose={() => setOpen(false)} anchor={button} label="Retry on another model" className="choice-panel">
+        <div className="choice-rows">
+          {models.isLoading && <p className="choice-note">Reading the models…</p>}
+          {models.error && <p className="choice-note error">{models.error.message}</p>}
+          {models.data && rows.length === 0 && <p className="choice-note">No other model can answer now.</p>}
+          {rows.map((row) => (
+            <motion.button key={row.id} variants={popoverRow} type="button" className="choice-row" onClick={() => void retry(row.id)}>
+              <span className="choice-row-name">{modelName(row.id)}</span>
+              <span className="choice-row-line">{row.group}</span>
+            </motion.button>
+          ))}
+        </div>
+      </Popover>
+    </>
+  );
+}
+
+/** A rate over this is a timing that went wrong, as replies stored before the server checked it can carry. */
+const MAX_RATE = 2000;
+
+function plausibleRate(rate: number | null): rate is number {
+  return rate !== null && rate > 0 && rate <= MAX_RATE;
 }
 
 /** The footer's model, as "Claude Sonnet, without tools" when it answered without them. */
@@ -113,7 +195,13 @@ function servedLabel(served: Served): string {
   return served.tools ? modelName(served.model) : `${modelName(served.model)}, without tools`;
 }
 
-type Block = { kind: "text"; text: string } | { kind: "tools"; tools: ToolPart[] };
+/** A part of a kind drawn by a later level, from `PART_VIEWS`; nothing when no view is listed for it. */
+function PartBlock({ part }: { part: Part }) {
+  const View = PART_VIEWS[part.kind];
+  return View ? <View part={part} /> : null;
+}
+
+type Block = { kind: "text"; text: string } | { kind: "tools"; tools: ToolPart[] } | { kind: "part"; part: Part };
 
 /** Calls made one after another, with no words between them, are one block. */
 function blocksOf(parts: Part[]): Block[] {
@@ -121,6 +209,7 @@ function blocksOf(parts: Part[]): Block[] {
   for (const part of parts) {
     const last = blocks.at(-1);
     if (part.kind === "text") blocks.push(part);
+    else if (part.kind !== "tool") blocks.push({ kind: "part", part });
     else if (last?.kind === "tools") last.tools.push(part);
     else blocks.push({ kind: "tools", tools: [part] });
   }

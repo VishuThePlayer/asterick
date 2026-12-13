@@ -60,6 +60,7 @@ impl Tool for WebSearch {
                     url: result.url,
                 })
                 .collect(),
+            ..ToolOutput::default()
         })
     }
 }

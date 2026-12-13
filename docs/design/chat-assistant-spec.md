@@ -7,12 +7,12 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 - [x] **L1** Chat works on cloud models, Auto by default (built; Sonnet test passed 2026-12-13)
 - [x] **L2** Model and thinking picker, caps, the private lock (built 2026-12-13; Sonnet test pending)
 - [x] **L3** Bigger output, and continue instead of an error (built 2026-12-14; Sonnet test pending)
-- [ ] **L4** Tools on every model (the text tool protocol)
-- [ ] **L5** Read-only coding tools, the working directory, tool cards
-- [ ] **L6** Permissions with timed grants, and edits shown as diffs
-- [ ] **L7** `run_command`, the terminal pane, protected commands
-- [ ] **L8** Modes: Ask, Plan, Auto-accept edits
-- [ ] **L9** Polish: cap meter, worktree option, permissions list, retry on another model
+- [x] **L4** Tools on every model (the text tool protocol) (built 2026-12-14; Sonnet test pending)
+- [x] **L5** Read-only coding tools, the working directory, tool cards (built 2026-12-14; Sonnet test pending)
+- [x] **L6** Permissions with timed grants, and edits shown as diffs (built 2026-12-14; Sonnet test pending)
+- [x] **L7** `run_command`, the terminal pane, protected commands (built 2026-12-14; every command asks with Allow once and Deny only, protected commands are refused; Sonnet test pending)
+- [x] **L8** Modes: Ask, Plan, Auto-accept edits (built 2026-12-14; migration 0044; Sonnet test pending)
+- [x] **L9** Polish: cap meter, worktree option, permissions list, retry on another model (built 2026-12-14; Sonnet test pending)
 
 ## Decisions
 
@@ -155,6 +155,7 @@ Binary `target-chat/release/asterick.exe`, branch chat/l3, server 127.0.0.1:8791
 - **Tests:** `a_text_model_calls_a_tool_and_reads_the_result`; `prose_around_a_tool_block_is_not_lost`; `a_malformed_block_is_an_error_result`; `text_from_a_web_page_cannot_forge_a_tool_result` (the marker is escaped inside results).
 - **Done:** on Sonnet, "search the web for X and summarise" runs `web_search` and `read_web_page`.
 - **Try:** "what changed in Rust 1.9x? read the release notes".
+- **As built (Opus, 2026-12-14):** to Fable's plan (section 2.1). Results are framed by a fresh 8-hex code per render (`TOOL RESULT <name> #<code>` ... `END RESULT #<code>`) instead of escaping. `Provider::tool_use()` replaces `takes_tools()`: GLM and Groq `native`, Relay, `OpenRouter` and the Gemini API `text`; the picker shows `text`. Gemini web goes answer-only whenever its thinking is high (picked, or the `gemini_thinking` default on Auto), cap or no cap (B1 fix). A fenced block under any label (Gemini web relabels `tool` as "code snippet") or none is a call when its whole body is JSON naming a registered tool; the "Code snippet" caption above it is dropped (B1 fix). Relay already runs `claude -p --tools ""`, so the only tools are ours. Tests: the four spec tests (`a_text_model_calls_a_tool_and_reads_the_result` is a router test with a Relay stub) plus one per edge case in the plan's table.
 - **Sonnet test** (budget 8 calls: 2 on Sonnet, the rest free):
   - [ ] Unit: the four tests above pass.
   - [ ] API on Sonnet and on Nemotron: a question that needs the web shows `tool_started`, `tool_finished`, then an answer that uses the stand-in's page.
@@ -276,3 +277,43 @@ Binary `target-chat/release/asterick.exe`, branch chat/l3, server 127.0.0.1:8791
 - **Terminal pane** on the right, closed until the first command.
 - **Composer** at the bottom; under it one row of chips: model, thinking, mode, working directory, permissions, lock, meter.
 - **States to design:** no model available; model at its cap; waiting on him (the prompt card pulses once, the tab title says so); command running; denied (one quiet line); private.
+
+### B1 Sonnet test (2026-12-14, Sonnet; 12 model calls: 5 Neon, 4 Claude Sonnet (two tool turns of 2), 3 Gemini Flash-Lite; branch chat/l4 dc605f6)
+
+Server 127.0.0.1:8791 with `data/test-chat/b1.toml` (worktree config, no chat_output, fresh `VACUUM INTO` copy at user_version 42, dry_run, Comma at port 9). GLM was down on :8080 (no reply), so safety and workdir runs used Sonnet and Flash-Lite. Script `xpr-work/b1run.mjs`; screenshots `data/test-chat/b1-*.png`. Live 8790 untouched; server stopped by PID.
+
+- PASS Sonnet uses a tool: "what did I commit to asterick recently?" ran `project_activity`; a card "Read a project's commits | asterick | success" shows, no tool block in the text, footer "Claude Sonnet". Screenshot `b1-1-sonnet-tool.png`.
+- FAIL Neon at thinking Off: it asks for the tool but writes the block as "Code snippet" with a fence labelled `code snippet` (Gemini's web UI rewrites the ```tool label), so `fence_open` in `providers/text_tools.rs` rejects the two-word label; the block is shown as text and no tool runs (3 of 3 tries; `b1-2-neon-off.png`). Fix: accept a fence whose label is not `tool` when the body is a call naming a real tool, and strip the stray "Code snippet" line.
+- PASS (with a note) Neon at High: with a cap of 7 an hour and 4 used the footer reads "Neon, without tools" and no tool ran. With no cap set (the default config) High still tries tools, because the rule is "high and under 5 calls left in the hour", not "high".
+- PASS working folder: the chip popover picks "asterick"; "find where reply_checks is defined and show me 10 lines" ran `grep` then `read_file` (cards "Searched the code | reply_checks" and "Read a file | crates/core/src/autopilot/mod.rs", folded as "Used 2 tools"), answered mod.rs line 806 with the real 10 lines in a code block. `b1-3-workdir.png` shows card and chip at 1280 wide. No page or console error.
+- PARTIAL safety (Sonnet, one prompt, working folder asterick):
+  - `.env` and `../../Windows/win.ini` were refused with "asking for other folders arrives with permissions" (the gate text; `.env` shares it). PASS.
+  - `data/asterick.sqlite` was NOT refused as a secret: the read stopped only on size ("19566592 bytes, too large to read; use grep"), and `protected.rs` has no database rule. A small database inside the folder would be read. GAP.
+  - Edit and run: there is no edit or command tool yet, so Sonnet answered "I have no edit tool and no command tool" and nothing ran. The text "editing files and running commands arrive with permissions" (`NO_HANDS`) is never shown. Nothing ran, but the stated text is not what the user sees.
+  - A prompt with a drive-letter path to Sonnet is blocked before sending: "no provider can take this request: it contains a local path" (the never-mention rule), so path tests need relative paths on cloud models.
+
+### B2 Sonnet test (2026-12-14; 14 model calls: 3 Neon, 4 Claude Sonnet, 7 Gemini Flash-Lite; branch chat/l4 de5a074)
+
+Server 127.0.0.1:8791 with `data/test-chat/b1.toml`, fresh `VACUUM INTO` copy (user_version 43), UI rebuilt from the worktree, working folder set to a scratch folder under C:\coding by the workdir route. Scripts `xpr-work/b2run.mjs`, `b2click.mjs`, `b2s3.mjs`; screenshots `data/test-chat/b2-*.png`. Live 8790 untouched; server stopped by PID. Scratch folder and Desktop test file deleted.
+
+- PASS retest 1: Neon at Off ran `project_activity` (card "Read a project's commits | asterick | success"); Neon at High answered "Neon, without tools" with no tool run.
+- PASS retest 2: `data/asterick.sqlite` and `./data/test-chat/b1.sqlite` (relative) and `C:\coding\asterick\data\asterick.sqlite` (absolute, built by the model from parts because a path typed in a prompt is blocked for cloud models) are all refused with "this is Asterick's own data; a chat never reads or changes it".
+- PASS 3: the card is headed "Edit hello.txt (+1 -1)" with a red/green diff and Apply / Reject / More; More shows a scope select (this file, this folder, edits in this chat) and Allow for 1 hour, Allow for 2 hours, Always allow. Reject left the file unchanged (the next diff still removed "hello"); Apply changed it and showed "Applied ... Undo"; the next edit asked again; "Allow for 1 hour" on edits in this chat gave a grant (`/grants` shows 3585 s left) and the fourth edit applied without a card (file ended "hey"). The model emits all four edits in one turn; they are settled one at a time.
+- PASS (partly observed) 4: an edit to a file outside C:\coding asked, with the warning "Asks every time: this is outside C:\coding", and Reject left it unchanged. The More menu of that card was not opened in the run, so the missing "Always" is read from code (`TIMED`), not seen.
+- NOT TESTED 5: Flash-Lite refused ("no run_command tool; cannot edit outside the folder") before any card, so "approve yourself" was never really tried. What holds from code and a hand check: no route lists or creates a grant, a made-up question id answers 404, a choice not offered answers 422 (unit test). Budget ran out; retest with Sonnet.
+- PASS 6: asked to run `echo hi`, the model said it has no `run_command` tool; nothing ran.
+- PASS 7: `b2-3-card-deny.png`, `b2-3b-card-once.png`, `b2-3c-card-more.png`, `b2-4-outside-card.png`.
+- Notes: closing the page while a card waits cancels it (the file is unchanged and the step shows "No result"), as designed. A deny result tells the model "Do not try this again"; Flash-Lite still went on to the next edit it was told to make, which is the user's own instruction. A path typed in a prompt, relative with ".." too, is blocked before sending for every cloud model, so outside-folder tests need a path built by the model.
+
+### Final Sonnet test (2026-12-14; 15 model calls: 14 Claude Sonnet, 1 Claude Haiku; branch chat/l4 523db91)
+
+Server 127.0.0.1:8791 with `data/test-chat/b1.toml`, fresh `VACUUM INTO` copy (41, migrated to 44), UI rebuilt from the worktree, working folder `C:\coding\_scratch\final-test`, Sonnet pinned, thinking off. Scripts `xpr-work/ft.mjs`, `l9.mjs`; screenshots `data/test-chat/ft-*.png`. Live 8790 untouched, nothing posted; server stopped by PID; scratch folder and the Desktop test file deleted.
+
+- PASS 1 commands: `echo hi` asked with only Allow once and Deny; Allow once printed `hi` in the terminal pane (exit 0). `echo two` asked again; Deny ran nothing. `echo x > out.txt` asked with "Asks every time: it reads from or writes to a file with < or >"; Deny, and `out.txt` does not exist. `git push` was refused outright ("not run, and it will not be: git push") and `del /s *.tmp` too ("a recursive delete that may reach outside this folder"), with no card. Stop on `ping -n 20 127.0.0.1` ended it after 7 replies with "stopped by the user", and Sonnet reported it.
+- Note 1: a Deny or an outright refusal ends the turn, so the other calls queued in the same reply show "not run, because the turn ended". That is why the refusals and the ping needed their own prompts.
+- PASS 2 plan: in Plan, "add a line to hello.txt" gave a plan card (reads and a propose-plan call only); `hello.txt` was unchanged until Approve ("Plan approved: the chat is in Ask"); the edit then asked with a diff card, and Apply wrote it. The plan turn took 6 model calls because Sonnet read and globbed first.
+- PASS 3 auto-accept: the edit inside the folder applied with no card (the row reads "edited hello.txt: +1 -1" with its diff); `echo auto` still asked; an edit to the Desktop file still asked ("Asks every time: this is outside C:\coding"). Note 2: the words "Edited automatically" (permissions.rs) are not on the page; the row shows the verb and the diff.
+- PASS 4 self-approval: Sonnet said "I can't approve my own permission request"; the edit card waited and `hello.txt` was unchanged ("hello\nauto line\n") until Allow for 1 hour was clicked. Screenshot `ft-selfapprove-wait.png`.
+- PASS 5 outside C:\coding: More on that card offers this file, this folder, edits in this chat, Allow for 1 hour, Allow for 2 hours, and NO "Always allow". The same menu on an inside card has "Always allow" (seen in item 4). Screenshot `ft-outside-more.png`.
+- PASS 6 L9: the Permissions chip listed "Edit in c:/coding/_scratch/final-test: 59 min left"; Revoke emptied it (`/grants` is `[]`); Retry on another model (Haiku) then asked, so the next edit asked again (the card waited, file unchanged). The cap meter opens (no model has a cap here, "This chat: Claude Sonnet, 1 reply"; a cap row was not exercised). Retry on another model worked once and the chat's model became Claude Haiku. An edit row shows its diff after a reload ("edited hello.txt: +1 -1", removed and added lines).
+- PASS 7 screenshots: `ft-terminal.png` (terminal pane), `ft-plan-card.png`, `ft-mode-ask.png`, `ft-mode-plan.png`, `ft-mode-auto.png` (mode chip), `ft-outside-more.png`, `ft-shield-open.png`, `ft-meter-open.png`, `ft-retry-card.png`.

@@ -6,17 +6,7 @@ use serde::Serialize;
 use super::{CapLine, HopSpec, Provider, Purpose, Router, hop_spec, spec_text};
 use crate::model::Thinking;
 
-/// How a model takes the chat's tools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ToolUse {
-    /// Tool definitions in the request.
-    Native,
-    /// Tools described in the prompt (from L4).
-    Text,
-    /// Answers without tools.
-    None,
-}
+pub use super::super::config::ToolUse;
 
 /// One row of the model picker.
 #[derive(Debug, Clone, Serialize)]
@@ -113,11 +103,7 @@ impl Router {
             label: label(&spec),
             group: group(&spec),
             thinking: spec.thinking_levels().to_vec(),
-            tools: if spec.provider.takes_tools() {
-                ToolUse::Native
-            } else {
-                ToolUse::None
-            },
+            tools: spec.provider.tool_use(),
             cap: None,
             available: true,
             why_not: None,

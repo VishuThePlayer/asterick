@@ -11,6 +11,7 @@ mod corpus;
 mod drafts;
 mod engine;
 mod feed;
+mod grants;
 pub mod follows;
 mod learning;
 mod ledger;
@@ -55,11 +56,12 @@ pub use autopilot::{
     ChannelState, DraftAuto, LogRow, LowReach, NewEntryOwned, PostCandidate, Settled,
 };
 pub use bip::{BipDraft, BipStory, ProjectPosts, StoryVerdict};
-pub use choice::{ChatCap, ChatChoice};
+pub use choice::{ChatCap, ChatChoice, ChatSetup};
 pub use corpus::{Collected, MovedLine, SampleLine, SourceView, VoicePanel};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
 pub use feed::{FeedItem, FeedKind};
+pub use grants::{Grant, GrantKind, NewGrant};
 pub use learning::{Learned, MAX_RULE_CHARS, Rule};
 pub use lessons::Tidied;
 pub use made::{MADE_URL_PREFIX, Made, MediaFile, NewMade, Outlier, TopOwnPost};

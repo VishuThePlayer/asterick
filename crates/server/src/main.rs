@@ -11,6 +11,7 @@ mod jobs_proxy;
 mod knowledge;
 mod learning;
 mod learning_sync;
+mod permissions;
 mod remote;
 mod replies;
 mod routes;
@@ -19,6 +20,7 @@ mod searches;
 mod shiplog;
 mod system;
 mod voice;
+mod worktree;
 mod xpages;
 
 use std::path::PathBuf;

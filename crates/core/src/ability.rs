@@ -28,6 +28,8 @@ pub struct Harness {
     pub skills: Arc<SkillLibrary>,
     pub budget: Budget,
     pub max_steps: u32,
+    /// What every agent's file and command tools go through.
+    pub gate: Arc<dyn crate::chat::Gate>,
 }
 
 pub struct Manifest {

@@ -4,7 +4,10 @@
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use std::path::PathBuf;
+
 use super::{SessionId, Store, StoreError};
+use crate::chat::Mode;
 
 /// One chat's choice. `model` is `auto` or a route step such as `relay:gemini-web:Neon`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,6 +17,9 @@ pub struct ChatChoice {
     pub thinking: String,
     /// Locked to the local model: nothing in it leaves the machine.
     pub private: bool,
+    /// Ask, Plan or Auto-accept edits. Only he sets it; no tool can.
+    #[serde(default)]
+    pub mode: Mode,
 }
 
 impl Default for ChatChoice {
@@ -22,8 +28,18 @@ impl Default for ChatChoice {
             model: "auto".to_owned(),
             thinking: "off".to_owned(),
             private: false,
+            mode: Mode::Ask,
         }
     }
+}
+
+/// Where a chat works and how much it may do on its own: read at the start of every step, so
+/// a change he makes takes effect on the next one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatSetup {
+    /// The folder its file tools work in; none until he picks one.
+    pub workdir: Option<PathBuf>,
+    pub mode: Mode,
 }
 
 /// A cap set from the chat picker: chat calls a step may take per day and/or per hour.
@@ -38,18 +54,64 @@ impl Store {
     pub async fn chat_choice(&self, session: SessionId) -> Result<ChatChoice, StoreError> {
         self.call(move |conn| {
             conn.query_row(
-                "SELECT model, thinking, private FROM sessions WHERE id = ?1",
+                "SELECT model, thinking, private, mode FROM sessions WHERE id = ?1",
                 [session.raw()],
                 |row| {
                     Ok(ChatChoice {
                         model: row.get(0)?,
                         thinking: row.get(1)?,
                         private: row.get::<_, i64>(2)? != 0,
+                        mode: Mode::from_stored(&row.get::<_, String>(3)?),
                     })
                 },
             )
             .optional()?
             .ok_or(StoreError::UnknownSession(session))
+        })
+        .await
+    }
+
+    /// The chat's working directory and mode.
+    pub async fn chat_setup(&self, session: SessionId) -> Result<ChatSetup, StoreError> {
+        self.call(move |conn| {
+            let (workdir, mode) = conn
+                .query_row(
+                    "SELECT workdir, mode FROM sessions WHERE id = ?1",
+                    [session.raw()],
+                    |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .ok_or(StoreError::UnknownSession(session))?;
+            Ok(ChatSetup {
+                workdir: workdir.map(PathBuf::from),
+                mode: Mode::from_stored(&mode),
+            })
+        })
+        .await
+    }
+
+    /// Points a chat's file tools at a folder, or at none. The caller checks the folder.
+    pub async fn set_chat_workdir(
+        &self,
+        session: SessionId,
+        workdir: Option<PathBuf>,
+    ) -> Result<(), StoreError> {
+        let text = workdir
+            .map(|dir| {
+                dir.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| StoreError::Invalid("the folder name is not valid text".into()))
+            })
+            .transpose()?;
+        self.call(move |conn| {
+            let changed = conn.execute(
+                "UPDATE sessions SET workdir = ?2 WHERE id = ?1",
+                params![session.raw(), text],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::UnknownSession(session));
+            }
+            Ok(())
         })
         .await
     }
@@ -61,12 +123,13 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.call(move |conn| {
             let changed = conn.execute(
-                "UPDATE sessions SET model = ?2, thinking = ?3, private = ?4 WHERE id = ?1",
+                "UPDATE sessions SET model = ?2, thinking = ?3, private = ?4, mode = ?5 WHERE id = ?1",
                 params![
                     session.raw(),
                     choice.model,
                     choice.thinking,
-                    i64::from(choice.private)
+                    i64::from(choice.private),
+                    choice.mode.as_str()
                 ],
             )?;
             if changed == 0 {
@@ -129,9 +192,15 @@ mod tests {
             model: "relay:gemini-web:Neon".into(),
             thinking: "high".into(),
             private: true,
+            mode: Mode::Plan,
         };
-        store.set_chat_choice(session, picked.clone()).await.unwrap();
+        store
+            .set_chat_choice(session, picked.clone())
+            .await
+            .unwrap();
         assert_eq!(store.chat_choice(session).await.unwrap(), picked);
+        // The step after a change reads the new mode.
+        assert_eq!(store.chat_setup(session).await.unwrap().mode, Mode::Plan);
 
         let cap = ChatCap {
             step: "relay:claude:opus".into(),
@@ -149,5 +218,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.chat_caps().await.unwrap(), Vec::<ChatCap>::new());
+    }
+
+    #[tokio::test]
+    async fn a_chat_keeps_its_working_directory() {
+        let store = Store::open_in_memory().unwrap();
+        let session = store.create_session().await.unwrap();
+        assert_eq!(
+            store.chat_setup(session).await.unwrap(),
+            ChatSetup::default()
+        );
+        let dir = PathBuf::from("C:\\coding\\asterick");
+        store
+            .set_chat_workdir(session, Some(dir.clone()))
+            .await
+            .unwrap();
+        assert_eq!(store.chat_setup(session).await.unwrap().workdir, Some(dir));
+        store.set_chat_workdir(session, None).await.unwrap();
+        assert_eq!(store.chat_setup(session).await.unwrap().workdir, None);
     }
 }

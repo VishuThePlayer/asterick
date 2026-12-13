@@ -152,7 +152,10 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .link:hover { text-decoration-color: currentColor; }
 
 /* chat */
-.chat-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.chat-page { flex: 1; min-height: 0; display: flex; }
+/* The thread and its composer; the side pane, when there is one, sits to its right. */
+.chat-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.side-pane { flex: 0 0 min(40%, 560px); min-height: 0; overflow: auto; border-left: 1px solid var(--line); }
 /* The thread: the reading column and its rhythm. A question and its reply are 24 apart; the next question starts
    16 under the reply's line of actions, so an exchange ends 48 above the next; two questions in a row close up. */
 .thread { width: 100%; max-width: var(--col); margin: 0 auto; padding: var(--s-6) var(--s-4); }
@@ -229,6 +232,9 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 /* The chat's chip row under the box: model, thinking, the private lock. */
 /* The chips start where the box's words start (its 1px edge plus 16px), are one size, and keep room under them. */
 .choice-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); width: 100%; max-width: var(--col); margin: var(--s-2) auto 0; padding: 0 var(--s-4) var(--s-1) calc(var(--s-4) + 1px); }
+/* With later chips the row is the box, and today's chips are its first items. */
+.chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); width: 100%; max-width: var(--col); margin: var(--s-2) auto 0; padding: 0 var(--s-4) var(--s-1) calc(var(--s-4) + 1px); }
+.chip-row > .choice-chips { width: auto; max-width: none; margin: 0; padding: 0; }
 .choice-chips .choice-lock { color: var(--text-2); font: var(--t-caption); gap: var(--s-2); }
 .choice-thinking-wrap { display: inline-flex; align-items: center; gap: var(--s-2); }
 .choice-thinking-wrap[data-off] { opacity: 0.55; }

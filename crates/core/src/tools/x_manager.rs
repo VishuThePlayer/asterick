@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Tool, ToolError, ToolOutput};
+use super::{Effect, Tool, ToolError, ToolOutput};
 use crate::engine::{pipeline, rank};
 use crate::model::{Labelled, Lane, ModelClient, Purpose, ToolSpec};
 use crate::skills::SkillLibrary;
@@ -118,6 +118,10 @@ impl Tool for DraftStory {
                 "required": ["story_id"]
             }),
         }
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Change
     }
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {
@@ -275,6 +279,10 @@ impl Tool for RememberRule {
                 "required": ["text"]
             }),
         }
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Change
     }
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {

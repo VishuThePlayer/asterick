@@ -25,9 +25,10 @@ use super::guard;
 use super::keys::{Hold, Key, KeyBook, Keys, hold_for};
 use super::openrouter::OpenRouterClient;
 use super::relay::RelayClient;
+use super::text_tools;
 use crate::model::{
     ChatEvent, ChatRequest, ChatStream, Image, Message, ModelClient, ModelError, OpenAiClient,
-    Purpose,
+    Purpose, Thinking, ToolSpec,
 };
 use crate::store::{
     KeyTotals, ModelTotals, NewCall, Outcome, Store, StoreError, TaskTotals, Window,
@@ -728,19 +729,36 @@ impl Router {
         } else {
             guard::for_local(request.messages)
         };
-        let max_tokens = self.output_for(hop, request).await;
-        let estimate = estimate_tokens(request.messages, max_tokens);
-        // A chat step whose client sends no tools answers without them rather than failing.
-        let tools = if request.task.is_chat() && !hop.provider.takes_tools() {
-            &[]
-        } else {
-            request.tools
-        };
         // Only a step that can think is sent the chat's level.
         let thinking = request
             .thinking
             .filter(|level| hop_spec(hop).thinking_levels().contains(level));
-        let (messages, relay) = (&messages, &hop.relay);
+        // A chat step whose client sends no tools gets them in the prompt. Gemini web at thinking
+        // high answers without them: a turn of slow tool steps spends its hourly allowance.
+        let answer_only = hop.provider == Provider::Relay
+            && hop.model.starts_with("gemini-web")
+            && thinking.map_or_else(
+                || matches!(self.relay.gemini_thinking.trim(), "high" | "xhigh"),
+                |level| level == Thinking::High,
+            );
+        let tool_use = hop.provider.tool_use();
+        let text = request.task.is_chat()
+            && tool_use == ToolUse::Text
+            && !request.tools.is_empty()
+            && !answer_only;
+        let rendered;
+        let (messages, tools): (&[Message], &[ToolSpec]) = if text {
+            rendered = text_tools::render(&messages, request.tools, &text_tools::code());
+            (&rendered, &[])
+        } else if tool_use == ToolUse::Native || !request.task.is_chat() {
+            (&messages, request.tools)
+        } else {
+            (&messages, &[])
+        };
+        let max_tokens = self.output_for(hop, request).await;
+        // The rendered messages, so the protocol text counts against the model's room.
+        let estimate = estimate_tokens(messages, max_tokens);
+        let relay = &hop.relay;
         let ((stream, served), id) = self
             .with_keys(hop, request.task, estimate, move |slot| async move {
                 let sent = ChatRequest {
@@ -770,9 +788,14 @@ impl Router {
         if !request.task.is_chat() {
             return Ok(stream);
         }
+        let stream = if text {
+            text_tools::read_stream(stream, text_tools::names(request.tools))
+        } else {
+            stream
+        };
         let served = ChatEvent::Served {
             model: hop_key(hop),
-            tools: !tools.is_empty(),
+            tools: text || !tools.is_empty(),
         };
         Ok(Box::pin(
             futures_util::stream::once(async { Ok(served) }).chain(stream),
@@ -1969,7 +1992,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_step_without_tools_answers_without_them() {
+    async fn a_text_model_calls_a_tool_and_reads_the_result() {
+        let server = MockServer::start().await;
+        let block = "Searching.\n```tool\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"lifetimes\"}}\n```";
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": block }, "finish_reason": "stop" }],
+                "provider": "claude:sonnet"
+            })))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(false);
+        let router = chat_router(
+            &store,
+            &glm,
+            &server,
+            &["relay:claude:sonnet", "glm"],
+            Keys::default(),
+            Vec::new(),
+        );
+        let events = chat_with_a_tool(&router).await;
+        assert_eq!(
+            events[0],
+            ChatEvent::Served {
+                model: "relay:claude:sonnet".into(),
+                tools: true
+            }
+        );
+        assert_eq!(events[1], ChatEvent::TextDelta("Searching.\n".into()));
+        let ChatEvent::ToolCall(call) = &events[2] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            (call.name.as_str(), call.arguments.as_str()),
+            ("web_search", r#"{"query":"lifetimes"}"#)
+        );
+        let sent = bodies(&server).await;
+        assert!(sent[0].get("tools").is_none(), "Relay was sent no tool definitions");
+        let system = sent[0]["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("# Tools") && system.contains("- web_search: Search the web."));
+
+        // The next step sends the result back, framed, in a user message.
+        let messages = [
+            Message::User {
+                content: "what is a Rust lifetime".into(),
+            },
+            Message::Assistant {
+                content: "Searching.".into(),
+                tool_calls: vec![call.clone()],
+            },
+            Message::Tool {
+                tool_call_id: call.id.clone(),
+                content: "A lifetime is a scope.".into(),
+                sources: Vec::new(),
+            },
+        ];
+        let tools = [ToolSpec {
+            name: "web_search",
+            description: "Search the web.",
+            parameters: json!({ "type": "object", "properties": {} }),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &tools,
+            max_tokens: 100,
+            json: false,
+            lane: Lane::Interactive,
+            label: "test",
+            task: Purpose::Chat,
+            pin: None,
+            thinking: None,
+        };
+        let _: Vec<ChatEvent> = router.chat(request).await.unwrap().try_collect().await.unwrap();
+        let sent = bodies(&server).await;
+        let last = sent[1]["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["role"], "user");
+        let result = last["content"].as_str().unwrap();
+        assert!(result.starts_with("TOOL RESULT web_search #"), "{result}");
+        assert!(result.contains("\nA lifetime is a scope.\nEND RESULT #"));
+    }
+
+    #[tokio::test]
+    async fn relay_gets_the_tools_as_text_and_groq_natively() {
         let server = two_targets(200).await;
         let store = Store::open_in_memory().unwrap();
         let glm = local(false);
@@ -1986,13 +2092,13 @@ mod tests {
             events[0],
             ChatEvent::Served {
                 model: "relay:claude:sonnet".into(),
-                tools: false
+                tools: true
             }
         );
         assert_eq!(events[1], ChatEvent::TextDelta("from claude:sonnet".into()));
         let sent: Value =
             serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
-        assert!(sent.get("tools").is_none(), "Relay was sent no tools");
+        assert!(sent.get("tools").is_none(), "Relay gets the tools as text");
         assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
 
         // Groq takes tools, so it gets them and says so.
@@ -2025,6 +2131,70 @@ mod tests {
         let requests = server.received_requests().await.unwrap();
         let sent: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
         assert_eq!(sent["tools"][0]["function"]["name"], "web_search");
+    }
+
+    #[tokio::test]
+    async fn gemini_web_at_thinking_high_answers_without_tools_with_or_without_a_cap() {
+        let server = two_targets(200).await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(false);
+        let roomy = vec![Cap {
+            step: "relay:gemini-web:Neon".into(),
+            per_day: None,
+            per_hour: Some(20),
+            tasks: vec![Purpose::Chat],
+        }];
+        let neon = Some("relay:gemini-web:Neon");
+        // Auto takes `gemini_thinking`, high by default; pinned, the picked level counts.
+        for (caps, pin, thinking, tools) in [
+            (Vec::new(), None, None, false),
+            (roomy.clone(), None, None, false),
+            (Vec::new(), neon, Some(Thinking::High), false),
+            (Vec::new(), neon, Some(Thinking::Low), true),
+        ] {
+            let router = chat_router(
+                &store,
+                &glm,
+                &server,
+                &["relay:gemini-web:Neon", "glm"],
+                Keys::default(),
+                caps,
+            );
+            let messages = [Message::User {
+                content: "hi".into(),
+            }];
+            let specs = [ToolSpec {
+                name: "web_search",
+                description: "Search the web.",
+                parameters: json!({ "type": "object", "properties": {} }),
+            }];
+            let request = ChatRequest {
+                messages: &messages,
+                tools: &specs,
+                max_tokens: 100,
+                json: false,
+                lane: Lane::Interactive,
+                label: "test",
+                task: Purpose::Chat,
+                pin: pin.map(|step| step.parse().unwrap()),
+                thinking,
+            };
+            let events: Vec<ChatEvent> = router
+                .chat(request)
+                .await
+                .unwrap()
+                .try_collect()
+                .await
+                .unwrap();
+            assert_eq!(
+                events[0],
+                ChatEvent::Served {
+                    model: "relay:gemini-web:Neon".into(),
+                    tools
+                },
+                "{thinking:?}"
+            );
+        }
     }
 
     fn sonnet_cap(per_day: Option<u32>, per_hour: Option<u32>, tasks: Vec<Purpose>) -> Vec<Cap> {

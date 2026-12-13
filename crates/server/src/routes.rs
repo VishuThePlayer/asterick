@@ -102,6 +102,8 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::shiplog::routes())
         .merge(crate::bip::routes())
         .merge(crate::chat::routes())
+        .merge(crate::permissions::routes())
+        .merge(crate::worktree::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
@@ -161,7 +163,7 @@ async fn send_message(
         let change = crate::chat::ChoiceChange {
             model: body.model,
             thinking: body.thinking,
-            private: None,
+            ..crate::chat::ChoiceChange::default()
         };
         crate::chat::apply(&state, session, change).await?;
     }

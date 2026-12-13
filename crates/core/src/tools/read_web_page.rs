@@ -64,6 +64,7 @@ impl Tool for ReadWebPage {
         Ok(ToolOutput {
             text,
             sources: vec![Source { title, url }],
+            ..ToolOutput::default()
         })
     }
 }
