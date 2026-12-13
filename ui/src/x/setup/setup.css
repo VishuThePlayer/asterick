@@ -76,6 +76,12 @@
 /* A table as DataTable draws one: a 32 px heading row in metadata type, 40 px ruled rows, numbers right-aligned and
    tabular. The switch has its own column under one heading; pin, pause and remove wait for the pointer or the keyboard. */
 .setup-table-wrap { overflow-x: auto; }
+/* Projects: the name in 500, then the repo and anything unusual in --text-3; an inactive row reads quieter. */
+.setup-project-name { font-weight: 500; }
+.setup-repo { margin-left: var(--s-2); color: var(--text-3); font: var(--t-caption); }
+.setup-table tr[data-inactive] .setup-project-name { color: var(--text-2); }
+.setup-table td.grow { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.setup-empty { display: grid; gap: var(--s-3); justify-items: start; }
 .setup-table { width: 100%; border-collapse: collapse; font: var(--t-ui); }
 .setup-table th { height: 32px; padding: 0 var(--s-4) 0 0; border-bottom: 1px solid var(--line); text-align: left; font: var(--t-meta); font-weight: 400; color: var(--text-3); white-space: nowrap; }
 .setup-table td { height: 40px; padding: 0 var(--s-4) 0 0; border-bottom: 1px solid var(--line); white-space: nowrap; }

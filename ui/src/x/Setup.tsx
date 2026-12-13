@@ -4,7 +4,7 @@ import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 
 import { ScrollPage } from "../components/ScrollPage";
-import { Button } from "../ui/Button";
+import { ActionButton } from "../kit/arc/ActionButton";
 import { pageIn } from "../ui/motion";
 import { SkeletonList } from "../ui/Skeleton";
 import { Projects } from "./bip/Projects";
@@ -85,16 +85,12 @@ function SectionHead({ title, about, action }: { title: string; about: string; a
 
 function SyncGithub() {
   const sync = useSyncGithub();
-  return (
-    <Button size="sm" icon={RefreshCw} loading={sync.isPending} onClick={() => sync.mutate()}>
-      Sync GitHub now
-    </Button>
-  );
+  return <ActionButton size="sm" variant="secondary" icon={RefreshCw} label="Sync GitHub now" pendingLabel="Syncing" successLabel="Synced" onAction={() => sync.mutateAsync()} onActionError={() => undefined} />;
 }
 
 function ProjectsSection() {
   const { query } = useBuildInPublic();
   if (query.isLoading) return <SkeletonList rows={4} height={36} />;
   if (!query.data) return <p className="error">Projects could not load: {query.error?.message}</p>;
-  return <Projects projects={query.data.projects} />;
+  return <Projects projects={query.data.projects} action={<SyncGithub />} />;
 }

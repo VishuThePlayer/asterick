@@ -268,6 +268,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 
 <!-- setup: more entries go above this line -->
 
+## 4. Projects
+
+- **Job.** Say which repos may be posted about, and see which were worked on lately.
+- **Seen first.** The "May post" switches down the right edge.
+- **Space.** The accounts table's conventions: 32 px heading row (`--t-meta` `--text-3`), 40 px ruled rows. Columns: Project (name 500; the GitHub repo after it when it differs, then anything unusual: status, private, what its posts did), Last work (relative, right), May post (the switch, one heading). Paused repos behind "N paused repos", as rows of the same table.
+- **Colour.** Ink; the repo and facts `--text-3`; an inactive project's name `--text-2`. Switch on is green.
+- **States.** Empty: one sentence and "Sync GitHub now". A failed change: one red line.
+- **Motion.** The fold's height (250 ms); the switch thumb on its spring. Reduced motion: none.
+- **Library.** `ui/Switch` (Arc switch), `ui/Fold`, `kit/arc/ActionButton` for "Sync GitHub now" ("Syncing", "Synced") at the right of the section head.
+- **Kept.** The project link, the order (may post, then latest push), the toast after a sync.
+
 ---
 
 # Shell
