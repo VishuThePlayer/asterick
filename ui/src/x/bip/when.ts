@@ -1,6 +1,7 @@
 import type { BipDraft, BipPosting, BipStory, BipVersion, DraftAuto } from "../../api";
 import { ago, count } from "../../format";
 import type { ChipTone } from "../../ui/Chip";
+import { friendlyIds } from "../../modelNames";
 
 export const KIND: Record<string, string> = { shiplog: "Ship log", weekly: "Weekly post", thread: "Weekly thread", week: "Week plan", encore: "Encore" };
 
@@ -75,7 +76,7 @@ export function standing(story: BipStory, draft: BipDraft | null, auto: DraftAut
   const held = auto?.state === "held" || draft.held;
   if (draft.status === "approved") return { label: "Approved", tone: "info", line: "Approved by you. It goes out when you post or schedule it.", open: true, held };
   if (held) return { label: "Held", tone: "attention", line: "Held. Nothing posts until you release it or schedule it yourself.", open: true, held: true };
-  if (auto?.state === "skipped") return { label: "Stopped", tone: "attention", line: `Autopilot did not post this: ${auto.why}. Schedule it yourself if you disagree.`, attention: true, open: true, held: false };
+  if (auto?.state === "skipped") return { label: "Stopped", tone: "attention", line: `Autopilot did not post this: ${friendlyIds(auto.why)}. Schedule it yourself if you disagree.`, attention: true, open: true, held: false };
   if (!posting.running) return { label: "Waiting", tone: "outline", line: `Autopilot posts is ${posting.why ?? "off"}. Nothing goes out by itself.`, attention: true, open: true, held: false };
   const looksAt = auto?.state === "waiting" ? auto.looks_at : null;
   const resting = looksAt !== null && new Date(looksAt).getTime() > now;

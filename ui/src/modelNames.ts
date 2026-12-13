@@ -1,0 +1,56 @@
+// Readable names for the router's model ids, shared by the chat picker, the reply footer, Settings and X Manager.
+// "relay:claude:sonnet" reads "Claude Sonnet", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free" reads
+// "Nemotron 3 Ultra". An id this file does not know keeps its own name, without the provider and ":free".
+
+const cap = (word: string) => (word ? word.charAt(0).toUpperCase() + word.slice(1) : word);
+
+/** A model's own id, without the provider: "gemini-3.5-flash", "openai/gpt-oss-120b", "claude:sonnet", "gemini-web:Neon". */
+export function prettyModel(id: string): string {
+  const trimmed = id.trim();
+  const [family = "", name = ""] = trimmed.split(":");
+  if (family === "claude" && name) return `Claude ${cap(name)}`;
+  if (family === "gemini-web" && name) return name;
+  const bare = (trimmed.split("/").at(-1) ?? trimmed).replace(/:free$/, "");
+  let match = /^gemini-(\d[\d.]*)-(flash|pro)(-lite)?(-preview)?$/i.exec(bare);
+  if (match) return `Gemini ${match[1]} ${cap(match[2] ?? "")}${match[3] ? "-Lite" : ""}${match[4] ? " (preview)" : ""}`;
+  match = /^gemini-(flash|pro)(-lite)?-latest$/i.exec(bare);
+  if (match) return `Gemini ${cap(match[1] ?? "")}${match[2] ? "-Lite" : ""} (latest)`;
+  match = /^gpt-oss-(\d+)b$/i.exec(bare);
+  if (match) return `GPT-OSS ${match[1]}B`;
+  match = /^nemotron-(\d[\d.]*)-([a-z]+)(?:-\d+b)?(?:-a\d+b)?(-vl)?$/i.exec(bare);
+  if (match) return `Nemotron ${match[1]} ${cap(match[2] ?? "")}${match[3] ? " VL" : ""}`;
+  match = /^qwen(\d[\d.]*)-(\d+)b$/i.exec(bare);
+  if (match) return `Qwen ${match[1]} ${match[2]}B`;
+  if (/^glm\b/i.test(bare)) return "GLM";
+  return bare || trimmed;
+}
+
+/** A route step as a person reads it: "relay:claude:sonnet" is "Claude Sonnet", "glm" is "GLM (this machine)". */
+export function modelName(step: string): string {
+  if (step === "glm") return "GLM (this machine)";
+  const at = step.indexOf(":");
+  if (at < 0) return prettyModel(step);
+  const provider = step.slice(0, at);
+  const model = step.slice(at + 1);
+  if (!["relay", "gemini", "groq", "openrouter"].includes(provider)) return prettyModel(step);
+  return prettyModel(model) || step;
+}
+
+/** A served row's model as "claude:sonnet > unknown": the asked-for model, plus the one that answered when known and different. */
+export function servedName(model: string): string {
+  const [asked = "", served = ""] = model.split(" > ");
+  const name = prettyModel(asked);
+  const by = served.trim();
+  return !by || by === "unknown" || prettyModel(by) === name ? name : `${name} (answered by ${prettyModel(by)})`;
+}
+
+const STEP = /\b(?:relay|gemini|groq|openrouter):[\w.\/-]+(?::[\w.\/-]+)*/g;
+
+/** Free text from the server with route steps in it ("the judge fell back to relay:claude:haiku") reads with names. */
+export function friendlyIds(text: string): string {
+  return text.replace(STEP, (step) => {
+    // A trailing full stop belongs to the sentence, not to the id.
+    const dot = /\.+$/.exec(step)?.[0] ?? "";
+    return modelName(step.slice(0, step.length - dot.length)) + dot;
+  });
+}

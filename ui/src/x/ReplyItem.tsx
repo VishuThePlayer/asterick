@@ -19,6 +19,7 @@ import { modeOf } from "./pilot";
 import { ReplyStatus } from "./ReplyStatus";
 import { StepTimeline } from "./StepTimeline";
 import { Avatar, XPostCard } from "./XPostCard";
+import { friendlyIds } from "../modelNames";
 
 export const KIND_LABEL: Record<string, string> = {
   reaction: "Reaction",
@@ -224,7 +225,7 @@ function SeenList({ post, reading }: { post: FreshPost; reading: boolean }) {
 function StateLine({ post }: { post: FreshPost }) {
   const autopilot = useAutopilot().data;
   const replies = autopilot?.replies;
-  if (post.held) return <span>Not sent by itself: {post.held.why}.</span>;
+  if (post.held) return <span>Not sent by itself: {friendlyIds(post.held.why)}.</span>;
   if (post.options.length > 0 || !replies || !autopilot) return null;
   if (replies.paused) return <span>Replies paused itself: {replies.paused}. Write one yourself?</span>;
   const mode = modeOf(autopilot, "replies");

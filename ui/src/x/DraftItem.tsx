@@ -14,6 +14,7 @@ import { useAutopilot } from "./hooks";
 import { Work } from "./ReplyItem";
 import type { StoryGroup } from "./stories";
 import { usePublish } from "./usePublish";
+import { friendlyIds } from "../modelNames";
 
 const MAX_CHARS = 280;
 
@@ -48,7 +49,7 @@ function stateLine(draft: Draft, autopilot: Autopilot | undefined): { text: stri
     case "held":
       return { text: "Held. Autopilot will not touch this." };
     case "skipped":
-      return { text: `Autopilot did not put this on X: ${auto.why}.`, attention: true };
+      return { text: `Autopilot did not put this on X: ${friendlyIds(auto.why)}.`, attention: true };
     case "waiting": {
       const planned = draft.made?.not_before && new Date(draft.made.not_before).getTime() > Date.now() ? draft.made.not_before : null;
       const slot = planned ?? autopilot.posts_next_slot;

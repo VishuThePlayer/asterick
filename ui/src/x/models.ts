@@ -1,10 +1,11 @@
 import type { ModelCall } from "../api";
+import { prettyModel } from "../modelNames";
 
-const PROVIDER: Record<ModelCall["provider"], string> = { gemini: "Gemini", groq: "Groq", openrouter: "OpenRouter", relay: "Claude via Relay", glm: "GLM" };
-
-/** "Gemini · gemini-3.5-flash-lite (key 2)": the provider and the model that answered. */
+/** "Gemini 3.5 Flash-Lite (key 2)", "Claude Sonnet": the model that answered, by its readable name. */
 export function servedBy(call: ModelCall): string {
-  if (call.provider === "glm") return "GLM · local";
-  const model = (call.served_by ?? call.model).replace(/^claude:/, "");
-  return `${PROVIDER[call.provider]} · ${model}${call.key ? ` (key ${call.key})` : ""}`;
+  if (call.provider === "glm") return "GLM (this machine)";
+  const asked = prettyModel(call.model);
+  // Relay names its own backend in served_by ("unknown" when it says nothing); the asked-for model reads better.
+  const served = call.provider !== "relay" && call.served_by && call.served_by !== "unknown" ? prettyModel(call.served_by) : asked;
+  return `${served}${call.key ? ` (key ${call.key})` : ""}`;
 }

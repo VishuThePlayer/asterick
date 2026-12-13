@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { Step, StepKind, StepState } from "../api";
 import { Timeline, type TimelineEvent } from "../kit/arc/Timeline";
 import { servedBy } from "./models";
+import { friendlyIds } from "../modelNames";
 
 const LABEL: Record<StepKind, string> = {
   read: "Read", vision: "Vision", writer: "Writer", checks: "Checks", review: "Reviewer",
@@ -160,7 +161,7 @@ function stepEvent(step: Step): TimelineEvent {
             <ul className="step-lines">
               {step.lines.map((line, index) => (
                 <li key={index} data-ok={line.ok === null ? undefined : String(line.ok)}>
-                  <span className="step-lines-label">{line.label}</span> {line.text}
+                  <span className="step-lines-label">{line.label}</span> {friendlyIds(line.text)}
                 </li>
               ))}
             </ul>

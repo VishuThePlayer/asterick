@@ -6,6 +6,7 @@ import { ChatWait } from "./ChatWait";
 import type { ReplyStats, Served } from "./runs";
 import { ToolCalls } from "./ToolRow";
 import type { Part, ToolPart, Turn } from "./turns";
+import { modelName } from "../modelNames";
 
 const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const fullTime = (iso: string) => new Date(iso).toLocaleString([], { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -95,20 +96,6 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
       )}
     </ConversationBubble>
   );
-}
-
-/** "relay:claude:sonnet" reads "Claude Sonnet"; "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free" reads "nemotron-3-ultra-550b-a55b". */
-export function modelName(step: string): string {
-  if (step === "glm") return "GLM (local)";
-  const [provider = "", ...rest] = step.split(":");
-  const model = rest.join(":");
-  if (provider === "relay") {
-    const [family = "", name = ""] = model.split(":");
-    if (family === "claude") return `Claude ${name.charAt(0).toUpperCase()}${name.slice(1)}`;
-    if (family === "gemini-web") return `Gemini ${name}`;
-    return model || step;
-  }
-  return model.split("/").at(-1)?.replace(/:free$/, "") || step;
 }
 
 /** The footer's model, as "Claude Sonnet, without tools" when it answered without them. */

@@ -12,6 +12,7 @@ import { useAutopilot, useMe, useNow } from "../hooks";
 import { StepTimeline } from "../StepTimeline";
 import { asQuoted, draftPost, XPostCard } from "../XPostCard";
 import { ScheduledActions } from "./Scheduled";
+import { friendlyIds } from "../../modelNames";
 
 /**
  * A state is a shape on the line and, when it is not the usual one, a word. "Posted" is the usual one: it is a grey
@@ -148,7 +149,8 @@ function logEvent(item: AutomationItem, me: XAuthor, scheduledUrl: string): Time
   const what = reply ? `Reply to @${row.parent_handle ?? "someone"}` : row.mode === "quote" ? "Quote" : "Post";
   // A dry run's row says what would have gone out; a skip or a failure says why.
   const would = row.checks.find((check) => check.name === "dry_run")?.detail;
-  const why = would ? would.charAt(0).toUpperCase() + would.slice(1) : row.status === "skipped" || row.status === "failed" ? (row.checks.find((check) => !check.passed)?.detail ?? row.detail) : null;
+  const rawWhy = would ? would.charAt(0).toUpperCase() + would.slice(1) : row.status === "skipped" || row.status === "failed" ? (row.checks.find((check) => !check.passed)?.detail ?? row.detail) : null;
+  const why = rawWhy ? friendlyIds(rawWhy) : rawWhy;
   // The usual outcome is not printed. A scheduled post says when it goes out.
   const word = row.status === "posted" && status === STATUS.posted ? null : row.status === "scheduled" && row.scheduled_for ? `Scheduled for ${when(row.scheduled_for)}` : status.label;
   const tone = status.mark === "failed" ? "danger" : status.mark === "needs-you" ? "attention" : "neutral";

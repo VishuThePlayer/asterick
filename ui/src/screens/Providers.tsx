@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type KeyUsage, type ModelUsage, type ProviderUsage } from "../api";
 import { ago, count, timeLeft } from "../format";
 import { useNow } from "../jobs/hooks";
+import { modelName, servedName } from "../modelNames";
 import { Accordion } from "../kit/arc/Accordion";
 import { Alert } from "../kit/arc/Alert";
 import { Meter } from "../kit/arc/Meter";
@@ -29,16 +30,6 @@ const OTHER_WORK: Record<string, string> = {
 
 /** After a 429 the router leaves a model alone this long; the server uses the same number. */
 const COOLDOWN_MS = 60_000;
-
-/** "relay:fast" → "Relay fast", "gemini:gemini-3.5-flash" → "gemini-3.5-flash", "glm" → "GLM, local". */
-function modelName(step: string): string {
-  if (step === "glm") return "GLM, local";
-  const [provider, ...rest] = step.split(":");
-  const model = rest.join(":");
-  if (provider === "relay") return `Relay ${model}`;
-  if (provider === "groq") return `Groq ${model}`;
-  return model || step;
-}
 
 /** Why a model cannot take work now, by the same tests the router makes. A model that is ready gets no label: the normal state is not printed. */
 function modelState(row: ModelUsage, now: number): { label: string; tone: StateTone } | null {
@@ -100,7 +91,7 @@ function RouteRows({ routes, names, served }: { routes: Route[]; names: Record<s
             <dd>
               <strong>{first ? modelName(first) : "–"}</strong>
               {fallbacks.length > 0 && <span>, then {fallbacks.map(modelName).join(", then ")}</span>}
-              {today.length > 0 && <span className="route-today">Today: {today.map((row) => `${row.provider === "glm" ? "GLM" : row.model.replace(" > ", " → ")} ${row.requests}`).join(" · ")}</span>}
+              {today.length > 0 && <span className="route-today">Today: {today.map((row) => `${count(row.requests)} by ${row.provider === "glm" ? "GLM" : servedName(row.model)}`).join(" · ")}</span>}
             </dd>
           </div>
         );
