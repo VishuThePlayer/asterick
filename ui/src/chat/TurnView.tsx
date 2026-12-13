@@ -99,7 +99,7 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
               {stats && (
                 <span>
                   {stats.served && `${servedLabel(stats.served)} · `}
-                  {stats.tokensPerSecond !== null && `${stats.tokensPerSecond} tok/s · `}
+                  {plausibleRate(stats.tokensPerSecond) && `${stats.tokensPerSecond} tok/s · `}
                   {stats.seconds} s
                 </span>
               )}
@@ -109,6 +109,13 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
       )}
     </ConversationBubble>
   );
+}
+
+/** A rate over this is a timing that went wrong, as replies stored before the server checked it can carry. */
+const MAX_RATE = 2000;
+
+function plausibleRate(rate: number | null): rate is number {
+  return rate !== null && rate > 0 && rate <= MAX_RATE;
 }
 
 /** The footer's model, as "Claude Sonnet, without tools" when it answered without them. */

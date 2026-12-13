@@ -136,6 +136,9 @@ pub const CONTINUES: u32 = 3;
 const CARRY_ON: &str = "Continue exactly where you stopped, mid-word or mid-line if that is \
                         where it was. Do not repeat anything and do not add a preamble.";
 
+/// The fastest rate believed; anything above it is a timing that went wrong.
+const MAX_RATE: u32 = 2_000;
+
 /// The result of a call made twice already in one turn, which is not run again.
 const REPEATED: &str = "error: you already made this call twice";
 /// The result of a call after one that ended the turn.
@@ -181,10 +184,14 @@ impl Generated {
         *count > 2
     }
 
+    /// None when the timing or the count is missing, or the rate is not believable: a reply
+    /// that arrives in one piece has next to no time between its first word and its end.
     fn tokens_per_second(&self) -> Option<u32> {
         // Rounded to a whole number, which is all the screen shows.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        (self.seconds > 0.0).then(|| (f64::from(self.tokens) / self.seconds).round() as u32)
+        (self.seconds > 0.0 && self.tokens > 0)
+            .then(|| (f64::from(self.tokens) / self.seconds).round() as u32)
+            .filter(|rate| *rate <= MAX_RATE)
     }
 
     /// How the reply went, stored on its last message; unknown when no model said who it was.
@@ -280,6 +287,12 @@ impl Agent {
         if let Some(reply) = &last.reply {
             generated.earlier = reply.seconds;
             generated.served = Some((reply.model.clone(), reply.tools));
+            // Said again, so the live footer names the model before any reload.
+            let served = AgentEvent::Served {
+                model: reply.model.clone(),
+                tools: reply.tools,
+            };
+            emit(events, served).await?;
         }
         let log: Vec<Message> = timed.into_iter().map(|timed| timed.message).collect();
         let mut text = content;
@@ -613,6 +626,21 @@ mod tests {
             (locked.task, locked.pin, locked.thinking),
             (Purpose::PrivateChat, None, None)
         );
+    }
+
+    #[test]
+    fn an_unbelievable_rate_is_not_shown() {
+        let rate = |tokens, seconds| {
+            let mut generated = Generated::new();
+            generated.tokens = tokens;
+            generated.seconds = seconds;
+            generated.tokens_per_second()
+        };
+        assert_eq!(rate(1_420, 1.0), Some(1_420));
+        // A reply that came in one piece: next to no time between its first word and its end.
+        assert_eq!(rate(245, 0.000_008), None);
+        assert_eq!(rate(0, 2.0), None);
+        assert_eq!(rate(100, 0.0), None);
     }
 
     /// Replays one scripted response per request.
@@ -1031,6 +1059,10 @@ mod tests {
         assert_eq!(
             events,
             vec![
+                AgentEvent::Served {
+                    model: "relay:claude:sonnet".into(),
+                    tools: true
+                },
                 AgentEvent::TextDelta { text: "e".into() },
                 AgentEvent::Finished {
                     tokens_per_second: None
