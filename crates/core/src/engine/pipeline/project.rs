@@ -894,7 +894,7 @@ async fn rewrite(
     let playbook = skills.playbooks(material.skills());
     let source = material.text;
     let topic = voice::topic_of(&source);
-    let learned = store.learned_prompt("original", topic).await?;
+    let learned = store.learned_prompt_for("original", topic, true).await?;
     let guidance = Guidance::load(store, "original", topic, &[])
         .await?
         .with_voice_lines(store, &source)

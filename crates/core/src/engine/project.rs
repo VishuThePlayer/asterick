@@ -356,9 +356,9 @@ struct PlanReply {
     angles: Vec<Angle>,
 }
 
-fn planned(reply: PlanReply, mode: PostMode) -> Planned {
+fn planned(reply: PlanReply, mode: PostMode) -> Result<Planned, WriteError> {
     if let Some(reason) = reply.skip.filter(|reason| !reason.trim().is_empty()) {
-        return Planned::Skip(reason.trim().to_owned());
+        return Ok(Planned::Skip(reason.trim().to_owned()));
     }
     let mut angles: Vec<Angle> = Vec::new();
     for angle in reply.angles {
@@ -376,11 +376,9 @@ fn planned(reply: PlanReply, mode: PostMode) -> Planned {
     }
     angles.truncate(MAX_VERSIONS);
     if angles.len() < MIN_VERSIONS {
-        return Planned::Skip(format!(
-            "the plan found fewer than {MIN_VERSIONS} different ways to tell it"
-        ));
+        return Err(WriteError::ThinPlan(MIN_VERSIONS));
     }
-    Planned::Plan(Plan {
+    Ok(Planned::Plan(Plan {
         summary: StoryPlan {
             changed: reply.changed.trim().to_owned(),
             why_care: reply.why_care.trim().to_owned(),
@@ -390,7 +388,7 @@ fn planned(reply: PlanReply, mode: PostMode) -> Planned {
             mode: mode.as_str().to_owned(),
         },
         angles,
-    })
+    }))
 }
 
 /// Thinks the post through before it is written. `pictures` says what each file of his shows.
@@ -417,10 +415,10 @@ pub async fn plan(
         },
         Message::User { content: prompt },
     ];
-    Ok(planned(
+    planned(
         complete_json(model, &messages, PLAN_TOKENS).await?,
         ask.mode,
-    ))
+    )
 }
 
 /// One version as the writer returned it.
@@ -772,7 +770,7 @@ mod tests {
 
     #[test]
     fn a_plan_keeps_two_or_three_different_angles_or_skips() {
-        let Planned::Plan(plan) = planned(
+        let Ok(Planned::Plan(plan)) = planned(
             reply(
                 r#"{"changed": "Asterick's prompt got shorter", "why_care": "local models are slow",
                 "number": "1,155 tokens", "picture": "the token counter",
@@ -797,7 +795,7 @@ mod tests {
 
         assert!(matches!(
             planned(reply(r#"{"skip": "only a refactor"}"#), PostMode::Normal),
-            Planned::Skip(reason) if reason == "only a refactor"
+            Ok(Planned::Skip(reason)) if reason == "only a refactor"
         ));
         assert!(matches!(
             planned(
@@ -806,7 +804,7 @@ mod tests {
                 ),
                 PostMode::Normal
             ),
-            Planned::Skip(_)
+            Err(WriteError::ThinPlan(2))
         ));
     }
 

@@ -183,7 +183,10 @@ impl PipelineError {
                 return false;
             }
         };
-        !matches!(write, WriteError::Model(CompleteError::Model(_)))
+        !matches!(
+            write,
+            WriteError::Model(CompleteError::Model(_)) | WriteError::ThinPlan(_)
+        )
     }
 }
 
@@ -233,7 +236,9 @@ async fn write_story(
     // A story that is an X post is answered like one; any other starts a post of his own.
     let kind = if material.from_x { "quote" } else { "original" };
     let topic = voice::topic_of(&source);
-    let learned = store.learned_prompt(kind, topic).await?;
+    // A post about his own work does not take the lessons of his news posts.
+    let own_work = material_episode || made.as_ref().is_some_and(project::planned);
+    let learned = store.learned_prompt_for(kind, topic, own_work).await?;
     let guidance = Guidance::load(store, kind, topic, &[])
         .await?
         .with_voice_lines(store, &source)
@@ -1212,6 +1217,12 @@ mod tests {
     const POST: &str = "Anthropic (@AnthropicAI) posted:\nClaude 6 ships with a 1M token context window and writes Rust";
 
     /// Plays the writer, the reviewer and the fact check, telling them apart by their prompts.
+    #[test]
+    fn a_thin_plan_is_tried_again_not_given_up_on() {
+        assert!(!PipelineError::Write(WriteError::ThinPlan(2)).is_bad_output());
+        assert!(PipelineError::Write(WriteError::NoJson).is_bad_output());
+    }
+
     struct Script {
         draft: &'static str,
         /// The phrase the writer says it took from the source.

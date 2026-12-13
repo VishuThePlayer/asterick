@@ -90,6 +90,10 @@ pub enum WriteError {
     NoJson,
     #[error("the model's JSON has the wrong shape: {0}")]
     Shape(#[from] serde_json::Error),
+    /// The plan gave fewer than two ways to tell the story and no reason to skip it: a thin
+    /// answer, not a verdict on the story, so the next run plans it again.
+    #[error("the plan found fewer than {0} different ways to tell it and gave no reason to skip")]
+    ThinPlan(usize),
 }
 
 /// `feedback` is empty on the first round and explains the previous round's failures after.

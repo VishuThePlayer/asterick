@@ -198,6 +198,18 @@ impl Store {
     /// hold for this kind, the newest scoped lines for exactly this kind and topic, and a few real
     /// decisions as examples. Empty until something has been learned.
     pub async fn learned_prompt(&self, kind: &str, topic: &str) -> Result<Learned, StoreError> {
+        self.learned_prompt_for(kind, topic, false).await
+    }
+
+    /// [`Self::learned_prompt`] for a post about his own work when `own_work`: the lessons read
+    /// from his news posts and their numbers ("about 20 words or fewer", "don't tack on a
+    /// question") are left out; his own rules, retries and corrections stay.
+    pub async fn learned_prompt_for(
+        &self,
+        kind: &str,
+        topic: &str,
+        own_work: bool,
+    ) -> Result<Learned, StoreError> {
         let (kind, topic) = (kind.to_owned(), topic.to_owned());
         self.call(move |conn| {
             let mut learned = Learned::default();
@@ -210,7 +222,7 @@ impl Store {
                 (&kind, &topic, STYLE_RULES),
             )?;
             learned.block("Learned from his edits and rejections (follow these):", style);
-            let lessons = lines(
+            let lessons = lines_for(
                 conn,
                 "SELECT id, text, NULL FROM rules
                  WHERE file = 'lessons' AND status = 'active'
@@ -218,8 +230,10 @@ impl Store {
                    AND (scope_topic IS NULL OR scope_topic = ?2)
                    -- His record with draft formats says nothing to the reply writer.
                    AND NOT (?1 = 'reply' AND scope_kind IS NULL AND about = 'format')
+                   AND NOT (?4 AND origin IN ('own_posts', 'stats'))
                  ORDER BY updated_at DESC, id DESC LIMIT ?3",
                 (&kind, &topic, LESSONS),
+                own_work,
             )?;
             learned.block(
                 "Learned from what his posts earned and what he accepted (weak signals, small numbers):",
@@ -313,6 +327,20 @@ impl Learned {
     }
 }
 
+/// [`lines`] for a statement that also takes `?4`: whether the post is about his own work.
+fn lines_for(
+    conn: &Connection,
+    sql: &str,
+    (kind, topic, limit): (&str, &str, usize),
+    own_work: bool,
+) -> rusqlite::Result<Vec<(i64, String, Option<String>)>> {
+    let mut statement = conn.prepare_cached(sql)?;
+    let rows = statement.query_map(params![kind, topic, limit, own_work], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    rows.collect()
+}
+
 /// Rules for a draft of `kind` on `topic`, at most `limit`, as `(id, text, format)`.
 fn lines(
     conn: &Connection,
@@ -364,6 +392,47 @@ fn require_rule(conn: &Connection, id: i64) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn news_lessons_stay_out_of_posts_about_his_work() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .call(|conn| {
+                for (text, origin) in [
+                    (
+                        "Make the point in one plain line of about 20 words or fewer",
+                        "own_posts",
+                    ),
+                    ("posts with media: median 33 views", "stats"),
+                    ("say what the project is before the number", "user"),
+                ] {
+                    conn.execute(
+                        "INSERT INTO rules (file, text, status, origin, updated_at)
+                         VALUES ('lessons', ?1, 'active', ?2, '2026-12-13T00:00:00Z')",
+                        [text, origin],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let news = store
+            .learned_prompt("original", "other")
+            .await
+            .unwrap()
+            .text;
+        assert!(news.contains("about 20 words") && news.contains("median 33"));
+        let own = store
+            .learned_prompt_for("original", "other", true)
+            .await
+            .unwrap()
+            .text;
+        assert!(
+            !own.contains("about 20 words") && !own.contains("median 33"),
+            "{own}"
+        );
+        assert!(own.contains("say what the project is"));
+    }
 
     #[tokio::test]
     async fn decisions_and_rules_shape_the_writer_prompt() {
