@@ -578,7 +578,6 @@ const TELLS: &[&str] = &[
     "mind blowing",
     "masterpiece",
     "insane",
-    "crazy",
     "huge",
     "massive",
     "blazing",
@@ -835,6 +834,8 @@ mod tests {
             "running GLM-4.7-Flash locally with llama.cpp on a 12 GB VRAM RTX 5070 Ti.\n\nwhat context sizes are you guys getting before performance hits a wall?",
             // "hugepages" and "unlocked" are not the hype words inside them.
             "turned on hugepages for llama.cpp, i unlocked nothing lol",
+            // His catchphrase, not hype.
+            "The crazy thing is while working on this project I created another project called Comma",
         ] {
             assert_eq!(humanized(his), Ok(()), "{his}");
         }
