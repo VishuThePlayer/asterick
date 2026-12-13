@@ -1,5 +1,5 @@
 import type { AgentEvent, Message, PermissionChoice, ReplyMeta, ToolSource } from "../api";
-import { PART_REDUCERS } from "./parts/index.ts";
+import { PART_REDUCERS } from "./parts/reducers.ts";
 
 type ToolState = "running" | "done" | "failed";
 
