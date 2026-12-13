@@ -279,6 +279,16 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `ui/Switch` (Arc switch), `ui/Fold`, `kit/arc/ActionButton` for "Sync GitHub now" ("Syncing", "Synced") at the right of the section head.
 - **Kept.** The project link, the order (may post, then latest push), the toast after a sync.
 
+## 5. The frame: the section rail
+
+- **Job.** Move between Automation, Accounts, Voice and Projects.
+- **Seen first.** The current section: ink, 500, on the hover-tone fill.
+- **Space.** 13 rem rail, sticky, 32 px rows in `--t-ui`. Under 900 px the rail gives way to a segmented control across the top (short labels: Automation, Accounts, Voice, Projects).
+- **Colour.** Rest `--text-2`, hovered and current `--text`; the fill is `--hover`.
+- **Motion.** One fill glides to the chosen section on Arc's morph spring, as in Settings. Reduced motion: it jumps.
+- **Library.** `kit/arc/Selection.tsx` (Arc's gliding highlight), used exactly as `screens/Settings.tsx`; `ui/SegmentedControl` (Arc) when narrow.
+- **Kept.** The tablist, its arrow keys, the `#hash` links and their old aliases. Voice and rules looked at in light: nothing to fix.
+
 ---
 
 # Shell
