@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { api, type SkillMeta } from "../api";
 import { Markdown } from "../components/Markdown";
@@ -22,10 +22,6 @@ const GROUPS: { ability: SkillMeta["ability"]; title: string; intro: string }[] 
 export function SkillsPage() {
   const skills = useQuery({ queryKey: ["skills"], queryFn: api.skills });
   const data = skills.data;
-  // The kit meter subscribes to its amounts on its second render (its first returns before the bar has a width),
-  // so the page renders once more when the numbers arrive. Without this the bar stays empty.
-  const [, drawn] = useState(false);
-  useEffect(() => drawn(data !== undefined), [data]);
 
   return (
     <ScrollPage>

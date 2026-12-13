@@ -132,11 +132,16 @@ function Segment({ index, amounts, span, width }: { index: number; amounts: Moti
     for (let at = 0; at < index; at++) start += amounts[at]!.get();
     return (start / span.get()) * width.get();
   });
+  // Every value is read before any early return: motion subscribes only to what the first compute reads, and the
+  // first compute runs before the track has a width. Returning before reading the amounts left the bar empty.
   const scaleX = useTransform(() => {
     const w = width.get();
+    const amount = amounts[index]!.get();
+    const total = span.get();
+    const start = x.get();
     if (!w) return 0;
-    const size = (amounts[index]!.get() / span.get()) * w;
-    const rest = w - x.get() - size;
+    const size = (amount / total) * w;
+    const rest = w - start - size;
     return Math.max(0, size - Math.min(GAP, size, Math.max(0, rest))) / w;
   });
   return <motion.span className={styles.segment} data-index={index} style={{ x, scaleX, originX: 0 }} />;
