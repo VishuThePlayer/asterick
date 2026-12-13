@@ -137,15 +137,6 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .chat-empty .composer, .dock-fade .composer { width: 100%; max-width: var(--col); margin: 0 auto; }
 .greeting { font: var(--t-greeting); }
 
-.composer { display: flex; align-items: flex-end; gap: var(--s-2); padding: var(--s-2) var(--s-2) var(--s-2) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-composer); background: var(--surface); transition: border-color var(--dur-fast); }
-.composer:focus-within { border-color: var(--text-3); }
-.composer textarea { flex: 1; width: 100%; min-height: 32px; max-height: 12rem; padding: var(--s-1) 0; border: 0; border-radius: 0; background: none; resize: none; font: var(--t-serif); line-height: 24px; overflow-y: auto; }
-.composer textarea:focus-visible { outline: none; }
-.send { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--ink); color: var(--on-solid); transition: opacity var(--dur-fast); }
-.send svg { width: 16px; height: 16px; }
-.send:disabled { opacity: 0.25; }
-.send.stop svg { fill: currentColor; }
-
 /* A reply's parts are 12 apart. Its actions hang 8 under the last line, their first icon on the text's left edge;
    a question's time and Copy sit beside its bubble, level with its last line. */
 .reply { gap: var(--s-3); }

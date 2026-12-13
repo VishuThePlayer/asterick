@@ -128,6 +128,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/affect/ThinkingLoader.tsx`: affectUI's Thinking Loader, clean, in its plain form (MIT). transitions.dev's thinking-states and reasoning-stream were read and not taken: both add a shimmer over the text, a second looping mark, and the model sends no reasoning to stream.
 - **Kept.** All four reasons, the elapsed clock and the countdown, the live status for screen readers.
 
+## 4. Composer
+
+- **Job.** Write the next message and send it; stop a reply that is being written.
+- **Seen first.** His own words, in serif, in the one filled field of the page. The button is a faint arrow until there is something to send, then the view's one ink button.
+- **Space.** One rounded box (radius 20) of 46 px at rest: 24 px lines with 11 px above and below, 16 px of inset, the 32 px button 7 px from the right and bottom edges, so it rides the bottom edge while the text grows to eight lines and then scrolls.
+- **Colour.** `--surface` with a hairline that becomes `--text-3` when the field has focus (the caret shows where he is; the button keeps the 2 px ring). Placeholder `--text-3` (4.7:1 on the field). Ready: ink with `--on-solid`. Stop: the `--hover` ground with a red square, the app's one red control, and a red wash under the pointer.
+- **States.** Empty (the arrow is a mark, not a button: `aria-disabled`), ready, running (Stop), disabled (60%). The tip says "Send (Enter). Shift+Enter starts a new line".
+- **Motion.** The field follows the text's height on a spring with no overshoot. On send the arrow leaves upward and a new mark rises in: the square when a reply starts, the arrow again when it ends. Reduced motion: a plain fade and no spring.
+- **Library.** `kit/arc/ChatComposer.tsx`: the composer of Arc's Chat Thread (MIT), with its mirror autosize; Stop taking Send's place is BoardUI's agent composer (MIT), whose attach button, model chip and status row have nothing to show here.
+- **Kept.** Enter sends, Shift+Enter breaks the line, a composition in progress (IME) is left alone, eight lines then scroll, Stop while running, sending is refused while a reply is written, focus stays in the field.
+
 ---
 
 # Projects, Skills, Settings, Job Manager
