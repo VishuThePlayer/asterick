@@ -27,6 +27,17 @@ The MODE block says how the post introduces itself, and it is enforced by a chec
 - Write it so the person in `send to` would forward it without adding a word: it must make sense pasted
   alone into a chat.
 
+## The first line (five tries per version)
+The first line decides whether anyone reads the second. For each version write the post, then give
+"hooks": four other first lines that could replace yours with the rest of the post unchanged. Each of
+the five must pass all of these:
+- mirror: it is about something the reader does, owns or is annoyed by, not about you finishing work.
+- half guess: the reader can half guess what comes next and wants to see if they are right.
+- one surprise: exactly one thing they did not expect. Not none, not two.
+- exact: a number is the exact one from the FACTS ("1,155 tokens"), never "about 1,000" or "over 1k".
+- one breath: 14 words or fewer, no brackets, one comma at most. Read it aloud once.
+The five must differ in how they open, not in two swapped words.
+
 ## The shapes
 - story: it went wrong or annoyed him, what he did, where it stands.
 - number: the fact is the hook, said first, then what it measures and his honest reaction.
@@ -68,4 +79,4 @@ His voice, measured from his own posts:
 For each version give "why": one plain sentence the owner will read, saying what this version bets on and what it leaves out. Give "reasoning": two or three plain sentences on how the versions differ and which one you would post.
 
 Reply with JSON only:
-{"reasoning": "...", "posts": [{"angle": <the VERSIONS line's number>, "format": "story|number|hot take|question|larp", "text": "<the post>", "specifics": ["<exact words from the FACTS the post uses>"], "why": "<what this version bets on>"}]}
+{"reasoning": "...", "posts": [{"angle": <the VERSIONS line's number>, "format": "story|number|hot take|question|larp", "text": "<the post>", "specifics": ["<exact words from the FACTS the post uses>"], "hooks": ["<another first line>", "...", "...", "..."], "why": "<what this version bets on>"}]}

@@ -514,6 +514,8 @@ pub struct Take {
     /// What this version bets on, in the writer's words.
     pub why: String,
     pub version: Version,
+    /// Four other first lines the writer offers for it, unchecked.
+    pub hooks: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -529,6 +531,8 @@ struct PostReply {
     angle: Option<usize>,
     #[serde(default)]
     why: String,
+    #[serde(default)]
+    hooks: Vec<String>,
     #[serde(flatten)]
     version: Version,
 }
@@ -632,6 +636,7 @@ fn takes(reply: WriterReply, plan: &Plan) -> Takes {
                 angle: angle.map(|angle| angle.angle.clone()).unwrap_or_default(),
                 why: post.why.trim().to_owned(),
                 version,
+                hooks: post.hooks,
             }
         })
         .collect();

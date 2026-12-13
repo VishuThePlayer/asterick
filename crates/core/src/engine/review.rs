@@ -113,6 +113,9 @@ pub struct Review {
     /// Who would forward it to a friend, or "" when the reviewer could name nobody.
     #[serde(default)]
     pub sent_to: String,
+    /// Which of the draft's HOOKS reads best as its first line; 0 or none keeps its own.
+    #[serde(default)]
+    pub best_hook: Option<usize>,
 }
 
 /// The most shareability a draft gets when the reviewer can name nobody who would send it on.
@@ -149,11 +152,34 @@ pub async fn review(
     review_with(model, material, versions, REVIEWER_TOKENS, guidance).await
 }
 
+/// The same, with the first lines each draft could open with (`hooks[i][0]` is its own): the
+/// reviewer names the best one in the same call.
+pub async fn review_hooked(
+    model: &dyn ModelClient,
+    material: &str,
+    versions: &[Version],
+    hooks: &[Vec<String>],
+    guidance: &Guidance,
+) -> Result<Vec<Review>, ReviewError> {
+    reviewed(model, material, versions, hooks, REVIEWER_TOKENS, guidance).await
+}
+
 /// The same, with room for more drafts than the engine ever sends at once.
 pub async fn review_with(
     model: &dyn ModelClient,
     material: &str,
     versions: &[Version],
+    max_tokens: u32,
+    guidance: &Guidance,
+) -> Result<Vec<Review>, ReviewError> {
+    reviewed(model, material, versions, &[], max_tokens, guidance).await
+}
+
+async fn reviewed(
+    model: &dyn ModelClient,
+    material: &str,
+    versions: &[Version],
+    hooks: &[Vec<String>],
     max_tokens: u32,
     guidance: &Guidance,
 ) -> Result<Vec<Review>, ReviewError> {
@@ -171,6 +197,12 @@ pub async fn review_with(
             "\nDRAFT {index} [{}]\n{}\nMEDIA: {media}\n",
             version.format, version.text
         );
+        if let Some(lines) = hooks.get(index).filter(|lines| lines.len() > 1) {
+            prompt.push_str("HOOKS\n");
+            for (number, line) in lines.iter().enumerate() {
+                let _ = writeln!(prompt, "{number}. {line}");
+            }
+        }
     }
     let messages = [
         Message::System {

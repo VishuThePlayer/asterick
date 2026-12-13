@@ -16,6 +16,7 @@ Engine failures you must catch: "sam altman: we need 100x more compute for reaso
 
 Score each draft from 0 to 10:
 - hook: does the first line stop a developer scrolling X? A specific object (name, number, version) beats a vague claim.
+  HOOKS lists, per draft, the first lines it could open with (0 is the one it has). Pick the one that best passes all three: it mirrors the reader, it lets them half guess what follows, it holds exactly one surprise. Judge each with the rest of the post under it. Give "best_hook": its number. Score hook for the post as it reads with that line. A draft with no HOOKS gets "best_hook": 0.
 - specificity: a concrete detail from the source. 0 if the post would read the same without the story.
 - voice: sounds like him: it makes one of the moves under HOW HE MAKES A POINT (when they are shown). Tidy lowercase with no move: 5 or less. A stamped catchphrase: 3 or less. A brand, LinkedIn or AI voice, or a cliché: 0.
 - context: would a developer who never heard of this story understand what happened from the post alone? Unknown product names with no introduction, or unexplained jargon, score 4 or less. A post whose first line starts with "the agent", "this tool", "they" or "it" and never says whose story it is (no company, product or person named) scores 3 or less.
@@ -32,5 +33,5 @@ A post about his own work that only lists what changed is a changelog: hook 5 or
 "fix": the single concrete edit that would raise this draft the most (rewrite the hook, cut a line, swap a word), or "" if it is ready.
 
 Reply with JSON only:
-{"reviews": [{"index": <draft number>, "hook": <0-10>, "specificity": <0-10>, "context": <0-10>, "voice": <0-10>, "shareability": <0-10>, "replyability": <0-10>, "risk": <0-10>, "grounding": <0-10>, "media": <0-10>, "sent_to": "<who would forward it, or empty>", "spelling": "<misspelt words, or empty>", "fix": "<one edit, or empty>"}]}
+{"reviews": [{"index": <draft number>, "hook": <0-10>, "specificity": <0-10>, "context": <0-10>, "voice": <0-10>, "shareability": <0-10>, "replyability": <0-10>, "risk": <0-10>, "grounding": <0-10>, "media": <0-10>, "best_hook": <the HOOKS number, or 0>, "sent_to": "<who would forward it, or empty>", "spelling": "<misspelt words, or empty>", "fix": "<one edit, or empty>"}]}
 Every score is your own judgement as an integer; never copy a placeholder.
