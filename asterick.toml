@@ -145,6 +145,15 @@ check = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55
 judge = ["gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:haiku"]
 vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "gemini:gemini-flash-lite-latest", "gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3.5-super-vl:free"]
 
+# The chat page's model picker: every model he may pick for one chat, in the picker's order. Every
+# other model on a route above is offered after these. Auto (the default) walks the chat route; a
+# picked model is asked alone and its error is shown, never swapped for another. A Gemini web model
+# is any name in Gemini's own picker ("relay:gemini-web:<name>"); it is paced by Comma's limit, not
+# here. A chat locked to this machine uses the private_chat route, which may only be ["glm"].
+# Caps on a model's chat calls are set in the picker; [[providers.caps]] above apply as well.
+[chat]
+models = ["relay:claude:sonnet", "relay:claude:opus", "relay:claude:haiku", "relay:gemini-web:Neon", "relay:gemini-web:Hydrogen", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
+
 [x]
 handle = "vishubissa1"
 # Reading your profile every 6 hours gives each post views at roughly 1h/6h/24h/72h ages.

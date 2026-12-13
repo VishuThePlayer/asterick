@@ -65,6 +65,8 @@ pub struct AppState {
     pub x_search: Arc<crate::searches::Info>,
     /// Where local clones live, so a GitHub sync finds them.
     pub clone_root: Arc<std::path::PathBuf>,
+    /// `[chat] models`: what the chat picker offers first.
+    pub chat_models: Arc<Vec<String>>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -99,6 +101,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::knowledge::routes())
         .merge(crate::shiplog::routes())
         .merge(crate::bip::routes())
+        .merge(crate::chat::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
@@ -138,6 +141,12 @@ async fn list_messages(
 #[derive(Deserialize)]
 struct SendMessage {
     text: String,
+    /// The model picked for this chat (`auto` or a route step), saved on the session.
+    #[serde(default)]
+    model: Option<String>,
+    /// `off`, `low` or `high`, saved on the session.
+    #[serde(default)]
+    thinking: Option<String>,
 }
 
 /// Streams the agent's answer to the user's message as server-sent events. The message is
@@ -147,6 +156,14 @@ async fn send_message(
     Path(session): Path<SessionId>,
     Json(body): Json<SendMessage>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>>>, ApiError> {
+    if body.model.is_some() || body.thinking.is_some() {
+        let change = crate::chat::ChoiceChange {
+            model: body.model,
+            thinking: body.thinking,
+            private: None,
+        };
+        crate::chat::apply(&state, session, change).await?;
+    }
     let user = Message::User { content: body.text };
     let kind = state.agent.store.session_kind(session).await?;
     let agent = Arc::clone(state.abilities.for_kind(&kind));

@@ -48,6 +48,50 @@ pub struct Config {
     /// Saved searches run on a schedule, their fresh posts fed to the reply loop.
     #[serde(default)]
     pub x_search: asterick_core::engine::search::Settings,
+    /// The chat page's model picker.
+    #[serde(default)]
+    pub chat: ChatConfig,
+}
+
+/// `[chat]`: the models he may pick for a chat. Every other model on a route is offered too.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChatConfig {
+    /// Route steps, such as `relay:claude:sonnet` or `relay:gemini-web:Neon` (any name in
+    /// Gemini's picker), in the picker's order.
+    pub models: Vec<String>,
+}
+
+impl Default for ChatConfig {
+    fn default() -> Self {
+        Self {
+            models: [
+                "relay:claude:sonnet",
+                "relay:claude:opus",
+                "relay:claude:haiku",
+                "relay:gemini-web:Neon",
+                "relay:gemini-web:Hydrogen",
+                "gemini:gemini-3.5-flash",
+                "gemini:gemini-3.1-flash-lite",
+                "groq:openai/gpt-oss-120b",
+                "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+                "glm",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        }
+    }
+}
+
+impl ChatConfig {
+    /// Each model must be a route step.
+    pub fn check(&self) -> anyhow::Result<()> {
+        for step in &self.models {
+            step.parse::<asterick_core::providers::HopSpec>()
+                .with_context(|| format!("[chat] models: {step:?}"))?;
+        }
+        Ok(())
+    }
 }
 
 impl Config {

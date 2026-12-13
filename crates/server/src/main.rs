@@ -4,6 +4,7 @@ mod app_tests;
 mod autopilot;
 mod bench;
 mod bip;
+mod chat;
 mod config;
 mod error;
 mod jobs_proxy;
@@ -125,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
         .routing
         .resolve_with(config.providers.privacy)
         .context("[routing]")?;
+    config.chat.check()?;
     let router = Arc::new(Router::new(Setup {
         http: http.clone(),
         store: store.clone(),
@@ -247,6 +249,7 @@ async fn main() -> anyhow::Result<()> {
             voice_dir,
             x_search,
             clone_root: Arc::new(config.projects.clone_root.clone()),
+            chat_models: Arc::new(config.chat.models.clone()),
         },
         &config.web_dir,
     );

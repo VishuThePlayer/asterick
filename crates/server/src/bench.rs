@@ -176,6 +176,8 @@ impl ModelClient for Measured<'_> {
                 lane: request.lane,
                 label: request.label,
                 task: request.task,
+                pin: request.pin.clone(),
+                thinking: request.thinking,
             };
             match self.inner.chat(again).await {
                 Ok(stream) => break (started, stream),

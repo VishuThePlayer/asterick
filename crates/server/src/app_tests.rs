@@ -171,6 +171,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
                 xai_key_set: false,
             }),
             clone_root: Arc::new(root.join("clones")),
+            chat_models: Arc::new(crate::config::ChatConfig::default().models),
         },
         &root.join("web/dist"),
     );
@@ -796,4 +797,68 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
         204
     );
     assert_eq!(get(&app, "/api/autopilot").await["posts"]["mode"], "draft");
+}
+
+async fn put_json(app: &App, path: &str, body: Value) -> (u16, Value) {
+    let response = reqwest::Client::new()
+        .put(format!("{}{path}", app.base))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn a_chat_keeps_its_model_thinking_and_lock_and_the_picker_lists_every_model() {
+    let app = test_app().await;
+    let models = get(&app, "/api/chat/models").await;
+    let ids: Vec<&str> = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    for step in crate::config::ChatConfig::default().models {
+        assert!(ids.contains(&step.as_str()), "{step} is offered");
+    }
+    let neon = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "relay:gemini-web:Neon")
+        .unwrap();
+    assert_eq!(neon["group"], "Gemini web");
+    assert_eq!(neon["thinking"], serde_json::json!(["off", "low", "high"]));
+    assert!(neon["cap"].is_null());
+
+    let (_, session) = post(&app, "/api/sessions").await;
+    let path = format!("/api/sessions/{session}/choice");
+    assert_eq!(get(&app, &path).await["model"], "auto");
+    let (status, saved) = put_json(
+        &app,
+        &path,
+        serde_json::json!({ "model": "relay:gemini-web:Neon", "thinking": "high" }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(saved["thinking"], "high");
+    let (_, locked) = put_json(&app, &path, serde_json::json!({ "private": true })).await;
+    assert_eq!(
+        (&locked["model"], locked["private"].as_bool()),
+        (&serde_json::json!("relay:gemini-web:Neon"), Some(true))
+    );
+    let (status, _) = put_json(&app, &path, serde_json::json!({ "thinking": "max" })).await;
+    assert_eq!(status, 422);
+    let (status, _) = put_json(&app, &path, serde_json::json!({ "model": "nobody" })).await;
+    assert_eq!(status, 422);
+
+    let (status, caps) = put_json(
+        &app,
+        "/api/chat/caps",
+        serde_json::json!({ "step": "relay:claude:opus", "per_day": 3, "per_hour": null }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(caps[0]["per_day"], 3);
 }
