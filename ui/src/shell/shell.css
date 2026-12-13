@@ -90,7 +90,7 @@ section:first-child > .keys-title { margin-top: 0; }
 
 /* command palette */
 /* Arc's palette (kit/arc/CommandPalette) in a native dialog: the dialog brings the focus trap and the top layer, the
-   palette brings its own enter and exit. The scrim keeps Kobra's 2 px blur and fades with the palette. */
+   palette brings its own enter and exit. The scrim keeps a 2 px blur and fades with the palette. */
 .palette-dialog { position: fixed; inset: 0; margin: 14vh auto auto; width: min(92vw, 38rem); max-width: none; max-height: none; padding: 0; border: 0; background: none; overflow: visible; outline: none; }
 .palette-dialog::backdrop { background: var(--scrim); backdrop-filter: blur(2px); opacity: 1; transition: opacity var(--dur-enter) var(--ease-out); }
 @starting-style { .palette-dialog[open]::backdrop { opacity: 0; } }

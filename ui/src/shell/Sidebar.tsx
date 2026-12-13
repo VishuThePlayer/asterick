@@ -8,7 +8,7 @@ import { NavLink, useMatch, useNavigate } from "react-router";
 import { api, type SystemSnapshot } from "../api";
 import { Kbd } from "../kit/affect/Kbd";
 import { Collapsible, RailItem } from "../kit/board/SidebarRail";
-import { ThemeIcon } from "../kit/kobra/ThemeIcon";
+import { ThemeIcon } from "../kit/ThemeIcon";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";

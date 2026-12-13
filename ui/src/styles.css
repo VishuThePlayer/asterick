@@ -17,7 +17,7 @@
   --info: var(--text-2); --info-soft: var(--hover);
   /* The text on a filled control: the primary button, a switch that is on. */
   --on-solid: var(--bg);
-  /* The raised face of the option in force in a segmented control (after Kobra's sliding pill). */
+  /* The raised face of the option in force in a segmented control. */
   --pill-face: #fff; --pill-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.04), 0 1px 2px rgb(0 0 0 / 0.06);
 
   --sans: "Geist Variable", system-ui, sans-serif;
@@ -46,7 +46,7 @@
   --scrim: rgb(20 19 17 / 0.32);
   --focus: color-mix(in srgb, var(--accent) 55%, transparent);
 
-  /* Motion: one curve and four durations (the values transitions.dev and Kobra both use). Enter is slower than
+  /* Motion: one curve and four durations (the values transitions.dev uses). Enter is slower than
      exit. ui/motion.ts mirrors them. */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease: var(--ease-out);

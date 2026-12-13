@@ -1,6 +1,6 @@
 /*
- * Tailwind v4, as a guest. It is here so that components taken from Tailwind libraries (EvilCharts, BoardUI, beUI,
- * Kobra) keep their own class strings, and it is set up so that it cannot disagree with the tokens in styles.css:
+ * Tailwind v4, as a guest. It is here so that components taken from Tailwind libraries (EvilCharts, BoardUI, beUI)
+ * keep their own class strings, and it is set up so that it cannot disagree with the tokens in styles.css:
  *
  * - No preflight. The app's own resets stay in charge (they sit in `@layer base` in styles.css), so no existing page
  *   moves. A utility that needs a border style says `border-solid` itself.

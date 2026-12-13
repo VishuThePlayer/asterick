@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "react-router";
 
 import { api } from "../api";
 import { dayKey, ThreadDay, ThreadScroller } from "../kit/arc/ChatThread";
-import { Conversation } from "../kit/kobra/Conversation";
+import { Conversation } from "../kit/Bubble";
 import { ModelDownNotice } from "../shell/ModelDownNotice";
 import { useChatDown } from "../shell/useModelDown";
 import { Button } from "../ui/Button";

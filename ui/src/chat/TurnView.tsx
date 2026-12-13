@@ -1,6 +1,6 @@
 import { Markdown } from "../components/Markdown";
 import { MessageActions, type MessageActionKey } from "../kit/affect/MessageActions";
-import { ConversationBubble, ConversationContent } from "../kit/kobra/Conversation";
+import { ConversationBubble, ConversationContent } from "../kit/Bubble";
 import { Button } from "../ui/Button";
 import { ChatWait } from "./ChatWait";
 import type { ReplyStats, Served } from "./runs";

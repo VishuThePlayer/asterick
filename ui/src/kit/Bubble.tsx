@@ -1,21 +1,12 @@
 /*
- * Kobra (kobra.dev) Conversation, a free component. Used here for personal use, as its licence allows.
- * Kept: the column, the bubble as a fitted box of at most 80% on the sender's side, its content with the large
- * radius and one tighter corner at the tail, the tighter corner where two bubbles from the same side follow each
- * other, the "ghost" variant (no fill, no padding, full width) for the model's reply, plaintext bidi, and the
- * arrival of a new message (opacity, 8 px, 4 px of blur, 320 ms on the shared curve) with its reduced-motion store.
- * Changed: Base UI's useRender and class-variance-authority are replaced by plain elements and a record of class
- * strings; the palette is ours (`surface`, `ink`) and only the two variants the chat uses are left; radii are our
- * 14 and 6 instead of 18 and 8; the arrival is on the bubble, not a layout animation on its content, so a reply
- * that grows while it streams is never scaled; the time revealed by a click, the reactions, the thinking dots,
- * the word-by-word reply and the tool pill are not taken (the time is in the message's hover bar, a reply
- * arrives on transitions.dev's streaming text, calls are affectUI's lines, and the app has one thinking mark).
- * The column's width, padding and rhythm are the caller's.
+ * The chat column and its bubbles: a bubble fits its content up to 80% on the sender's side, the content has the large
+ * radius with one tighter corner at the tail, the model's reply is the "ghost" variant (no fill, full width), and a new
+ * message arrives with a short fade, rise and blur. Reduced motion shows it at rest.
  */
 import { motion } from "motion/react";
 import { useSyncExternalStore, type ComponentProps } from "react";
 
-import { cx } from "../../ui/cx";
+import { cx } from "../ui/cx";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const ENTER = {
