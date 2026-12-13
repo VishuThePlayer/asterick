@@ -37,10 +37,12 @@ export function NewChat() {
   const { ask } = useRuns();
   // Picked before the chat exists; saved on it with the first message.
   const [choice, setChoice] = useState<ChatChoice>(AUTO_CHOICE);
+  const [workdir, setWorkdir] = useState<string | null>(null);
   const start = useMutation({
     mutationFn: async (text: string) => {
       const id = await api.createSession();
       if (choice.private || (choice.mode ?? "ask") !== "ask") await api.setChatChoice(id, { private: choice.private, mode: choice.mode });
+      if (workdir !== null) await api.setChatWorkdir(id, workdir);
       void ask(id, text, { model: choice.model, thinking: choice.thinking });
       return id;
     },
@@ -66,7 +68,7 @@ export function NewChat() {
         placeholder={chatDown && !choice.private ? "No model is connected" : "How can I help you today?"}
         onSend={start.mutate}
         onStop={() => undefined}
-        footer={<ChipRow session={null} choice={choice} onChange={(change) => setChoice((was) => ({ ...was, ...change }))} disabled={start.isPending} />}
+        footer={<ChipRow session={null} choice={choice} onChange={(change) => setChoice((was) => ({ ...was, ...change }))} disabled={start.isPending} workdir={workdir} onWorkdir={setWorkdir} />}
       />
       {/* One line under the box: what went wrong, or else how the keys work. It keeps its height either way. */}
       {start.error ? (

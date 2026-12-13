@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, FolderOpen } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderOpen } from "lucide-react";
 import { motion } from "motion/react";
 import { useRef, useState } from "react";
 
@@ -11,30 +11,52 @@ import type { ChipProps } from "./index";
 
 type Folder = { name: string; path: string };
 type Workdir = { workdir: string | null; root: string; folders: Folder[] };
+/** One level of the folder browser, at any depth under the clone root. */
+type FolderList = { root: string; under: string; parent: string | null; pickable: boolean; folders: Folder[] };
 /** The git worktree a chat works in: never merged, never pushed. */
 type Copy = { branch: string; path: string; files_changed: number };
 
 const key = (session: number) => ["chat-workdir", session];
+const listing = (under: string | null) =>
+  request<FolderList>(`/api/chat/folders${under ? `?under=${encodeURIComponent(under)}` : ""}`);
 
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-/** The folder this chat's file tools read: picked from the project folders, or none. */
-export function WorkdirChip({ session, disabled }: ChipProps) {
+/**
+ * The folder this chat's file tools read: any folder under the clone root, or none. Before the
+ * chat exists the pick is held by the page (`workdir`, `onWorkdir`) and saved with the first message.
+ */
+export function WorkdirChip({ session, disabled, workdir: draft = null, onWorkdir }: ChipProps) {
   const chip = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const [under, setUnder] = useState<string | null>(null);
+  const [typed, setTyped] = useState("");
   const queryClient = useQueryClient();
   const current = useQuery({
     queryKey: key(session ?? 0),
     queryFn: () => request<Workdir>(`/api/sessions/${session}/workdir`),
     enabled: session !== null,
   });
+  const browse = useQuery({ queryKey: ["chat-folders", under], queryFn: () => listing(under), enabled: open });
   const pick = useMutation({
-    mutationFn: (workdir: string | null) =>
-      request<Workdir>(`/api/sessions/${session}/workdir`, { method: "PUT", body: JSON.stringify({ workdir }) }),
-    onSuccess: (data) => {
-      queryClient.setQueryData(key(session ?? 0), data);
+    mutationFn: async (path: string | null) => {
+      if (session !== null) {
+        const data = await request<Workdir>(`/api/sessions/${session}/workdir`, { method: "PUT", body: JSON.stringify({ workdir: path }) });
+        queryClient.setQueryData(key(session), data);
+        return;
+      }
+      // No chat yet: the server checks the folder now, and again when the first message saves it.
+      if (path !== null) {
+        const checked = await listing(path);
+        if (!checked.pickable) throw new Error(`Pick a folder under ${checked.root}`);
+        path = checked.under;
+      }
+      onWorkdir?.(path);
+    },
+    onSuccess: () => {
+      setTyped("");
       setOpen(false);
     },
   });
@@ -53,10 +75,11 @@ export function WorkdirChip({ session, disabled }: ChipProps) {
   });
   const openCopy = useMutation({ mutationFn: () => request(`/api/sessions/${session}/copy/open`, { method: "POST" }) });
 
-  const workdir = current.data?.workdir ?? null;
+  const workdir = session === null ? draft : (current.data?.workdir ?? null);
   const inCopy = workdir !== null && copy.data != null;
   const name = workdir ? folderName(workdir) : "No folder";
-  const title = session === null ? "Send a message first, then pick the folder its file tools read" : (workdir ?? "Pick a folder for this chat's file tools to read");
+  const title = workdir ?? "Pick a folder for this chat's file tools to read";
+  const list = browse.data;
 
   return (
     <>
@@ -68,7 +91,7 @@ export function WorkdirChip({ session, disabled }: ChipProps) {
         aria-expanded={open}
         aria-label={`Working folder: ${name}`}
         title={title}
-        disabled={disabled || session === null}
+        disabled={disabled || (session === null && !onWorkdir)}
         onClick={() => setOpen((was) => !was)}
       >
         <FolderOpen aria-hidden />
@@ -77,29 +100,70 @@ export function WorkdirChip({ session, disabled }: ChipProps) {
       </button>
       <Popover open={open} onClose={() => setOpen(false)} anchor={chip} label="Pick a working folder" className="choice-panel">
         <div className="choice-rows">
-          {current.isLoading && <p className="choice-note">Reading the folders…</p>}
-          {current.error && <p className="choice-note error">Could not read the folders: {current.error.message}</p>}
+          {browse.isLoading && <p className="choice-note">Reading the folders…</p>}
+          {browse.error && <p className="choice-note error">Could not read the folders: {browse.error.message}</p>}
           {pick.error && <p className="choice-note error">{pick.error.message}</p>}
           <motion.button variants={popoverRow} type="button" className="choice-row" aria-pressed={workdir === null} disabled={pick.isPending} onClick={() => pick.mutate(null)}>
             <span className="choice-row-name">No folder</span>
             <span className="choice-row-line">The chat reads no files</span>
           </motion.button>
-          {(current.data?.folders ?? []).map((folder) => (
-            <motion.button
-              key={folder.path}
-              variants={popoverRow}
-              type="button"
-              className="choice-row"
-              aria-pressed={workdir !== null && workdir.toLowerCase() === folder.path.toLowerCase()}
-              disabled={pick.isPending}
-              onClick={() => pick.mutate(folder.path)}
-            >
-              <span className="choice-row-name">{folder.name}</span>
-              <span className="choice-row-line">{folder.path}</span>
-            </motion.button>
+          {list && (list.pickable || list.parent !== null) && (
+            <div className="choice-row-wrap">
+              <motion.button
+                variants={popoverRow}
+                type="button"
+                className="choice-row"
+                aria-pressed={workdir !== null && workdir.toLowerCase() === list.under.toLowerCase()}
+                disabled={pick.isPending || !list.pickable}
+                onClick={() => pick.mutate(list.under)}
+              >
+                <span className="choice-row-name">Use {folderName(list.under)}</span>
+                <span className="choice-row-line">{list.under}</span>
+              </motion.button>
+              <button type="button" className="choice-cap-edit" title="Up one folder" onClick={() => setUnder(list.parent)}>
+                Up
+              </button>
+            </div>
+          )}
+          {(list?.folders ?? []).map((folder) => (
+            <div key={folder.path} className="choice-row-wrap">
+              <motion.button
+                variants={popoverRow}
+                type="button"
+                className="choice-row"
+                aria-pressed={workdir !== null && workdir.toLowerCase() === folder.path.toLowerCase()}
+                disabled={pick.isPending}
+                onClick={() => pick.mutate(folder.path)}
+              >
+                <span className="choice-row-name">{folder.name}</span>
+                <span className="choice-row-line">{folder.path}</span>
+              </motion.button>
+              <button type="button" className="choice-cap-edit" title={`Show the folders inside ${folder.name}`} aria-label={`Open ${folder.name}`} onClick={() => setUnder(folder.path)}>
+                <ChevronRight aria-hidden />
+              </button>
+            </div>
           ))}
-          {current.data && current.data.folders.length === 0 && <p className="choice-note">No folders in {current.data.root}</p>}
-          {workdir !== null && (
+          {list && list.folders.length === 0 && <p className="choice-note">No folders in {list.under}</p>}
+          <form
+            className="choice-cap-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (typed.trim()) pick.mutate(typed.trim());
+            }}
+          >
+            <input
+              type="text"
+              value={typed}
+              aria-label="Folder path"
+              placeholder={list ? `A folder under ${list.root}` : "A folder path"}
+              style={{ flex: 1, width: "auto" }}
+              onChange={(event) => setTyped(event.target.value)}
+            />
+            <button type="submit" className="choice-cap-edit" disabled={pick.isPending || !typed.trim()}>
+              Use
+            </button>
+          </form>
+          {session !== null && workdir !== null && (
             <div className="copy-switch">
               <Switch
                 checked={inCopy}
