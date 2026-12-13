@@ -4,6 +4,7 @@ import { ConversationBubble, ConversationContent } from "../kit/Bubble";
 import { Button } from "../ui/Button";
 import { ChatWait } from "./ChatWait";
 import type { ReplyStats, Served } from "./runs";
+import { PART_VIEWS } from "./parts";
 import { ToolCalls } from "./ToolRow";
 import type { Part, ToolPart, Turn } from "./turns";
 import { modelName } from "../modelNames";
@@ -64,8 +65,10 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
           <Markdown key={index} streaming={pending && !error && index === blocks.length - 1}>
             {block.text}
           </Markdown>
-        ) : (
+        ) : block.kind === "tools" ? (
           <ToolCalls key={block.tools[0]?.id ?? index} tools={block.tools} />
+        ) : (
+          <PartBlock key={index} part={block.part} />
         ),
       )}
       {pending && !error && awaitingModel(parts) && <ChatWait />}
@@ -113,7 +116,13 @@ function servedLabel(served: Served): string {
   return served.tools ? modelName(served.model) : `${modelName(served.model)}, without tools`;
 }
 
-type Block = { kind: "text"; text: string } | { kind: "tools"; tools: ToolPart[] };
+/** A part of a kind drawn by a later level, from `PART_VIEWS`; nothing when no view is listed for it. */
+function PartBlock({ part }: { part: Part }) {
+  const View = PART_VIEWS[part.kind];
+  return View ? <View part={part} /> : null;
+}
+
+type Block = { kind: "text"; text: string } | { kind: "tools"; tools: ToolPart[] } | { kind: "part"; part: Part };
 
 /** Calls made one after another, with no words between them, are one block. */
 function blocksOf(parts: Part[]): Block[] {
@@ -121,6 +130,7 @@ function blocksOf(parts: Part[]): Block[] {
   for (const part of parts) {
     const last = blocks.at(-1);
     if (part.kind === "text") blocks.push(part);
+    else if (part.kind !== "tool") blocks.push({ kind: "part", part });
     else if (last?.kind === "tools") last.tools.push(part);
     else blocks.push({ kind: "tools", tools: [part] });
   }

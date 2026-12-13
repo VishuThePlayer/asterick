@@ -1,4 +1,5 @@
-import type { AgentEvent, Message, ReplyMeta, ToolSource } from "../api";
+import type { AgentEvent, Message, PermissionChoice, ReplyMeta, ToolSource } from "../api";
+import { PART_REDUCERS } from "./parts";
 
 type ToolState = "running" | "done" | "failed";
 
@@ -19,7 +20,22 @@ export type ToolPart = {
 /** The stored log has no timings, so the durations this page measured are kept here and survive the reload that follows a run. */
 const watched = new Map<string, number>();
 
-export type Part = { kind: "text"; text: string } | ToolPart;
+/** A question to him from a tool; `settled` once the server says it was answered. */
+export type PermissionPart = {
+  kind: "permission";
+  id: string;
+  tool: string;
+  summary: string;
+  detail: string;
+  choices: PermissionChoice[];
+  warning: string | null;
+  settled: { choice: PermissionChoice; label: string } | null;
+};
+
+/** What a running command printed, for the terminal pane; `id` is the tool call's. */
+export type CommandPart = { kind: "command"; id: string; output: string };
+
+export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart;
 
 /** The model that answered, as the server's `served` event names it. */
 export type Served = { model: string; tools: boolean };
@@ -65,7 +81,11 @@ export function toTurns(messages: Message[]): Turn[] {
 
   const turns: Turn[] = [];
   for (const message of messages) {
-    if (message.role === "user") {
+    if (message.role === "tool") {
+      // A turn that ended on a tool keeps its footer on that result.
+      const last = turns.at(-1);
+      if (message.reply && last?.role === "assistant") last.reply = message.reply;
+    } else if (message.role === "user") {
       turns.push({ role: "user", text: message.content, at: message.created_at ?? null });
     } else if (message.role === "assistant") {
       const parts: Part[] = [];
@@ -136,6 +156,7 @@ export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
       );
     }
     default:
-      return parts;
+      // The kinds later levels add fold their own events.
+      return PART_REDUCERS.reduce((folded, reduce) => reduce(folded, event), parts);
   }
 }

@@ -19,7 +19,11 @@ export type Message =
   | { role: "system"; content: string }
   | { role: "user"; content: string; created_at?: string }
   | { role: "assistant"; content: string; tool_calls: ToolCall[]; created_at?: string; reply?: ReplyMeta }
-  | { role: "tool"; tool_call_id: string; content: string; sources?: ToolSource[] };
+  // `reply` is on a tool result when the turn ended on that call.
+  | { role: "tool"; tool_call_id: string; content: string; sources?: ToolSource[]; reply?: ReplyMeta };
+
+/** What he can answer a permission question with; the server lists the ones each question offers. */
+export type PermissionChoice = "once" | "hour" | "two_hours" | "always" | "deny";
 
 export type AgentEvent =
   /** Which route step is answering ("provider:model"), and whether it was given the tools; once per reply. */
@@ -30,6 +34,12 @@ export type AgentEvent =
   | { type: "tool_finished"; name?: string; id?: string; ok?: boolean; output?: string; sources?: ToolSource[] }
   /** The reply stopped at the output limit after its continues; sent just before `finished`. */
   | { type: "truncated" }
+  /** A tool asks him before it reads, edits or runs something; the summary and detail are the server's. */
+  | { type: "permission_asked"; id: string; tool: string; summary: string; detail: string; choices: PermissionChoice[]; warning: string | null }
+  /** That question was answered or ran out of time; `label` is the line the card folds to. */
+  | { type: "permission_settled"; id: string; choice: PermissionChoice; label: string }
+  /** Output of the command the tool call `id` is running. */
+  | { type: "command_output"; id: string; chunk: string }
   | { type: "finished"; tokens_per_second?: number | null }
   | { type: "error"; message: string };
 

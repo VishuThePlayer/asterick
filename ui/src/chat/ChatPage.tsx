@@ -10,9 +10,11 @@ import { ModelDownNotice } from "../shell/ModelDownNotice";
 import { useChatDown } from "../shell/useModelDown";
 import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
-import { AUTO_CHOICE, ChoiceChips } from "./ChoiceChips";
+import { ChipRow } from "./chips/ChipRow";
+import { AUTO_CHOICE } from "./ChoiceChips";
 import { Composer } from "./Composer";
 import { useRuns } from "./runs";
+import { SidePane } from "./SidePane";
 import { AssistantReply, TurnView, UserBubble } from "./TurnView";
 import { shownRun, statsOf } from "./turns";
 import { useSessionChat } from "./useSessionChat";
@@ -61,7 +63,7 @@ export function NewChat() {
         placeholder={chatDown && !choice.private ? "No model is connected" : "How can I help you today?"}
         onSend={start.mutate}
         onStop={() => undefined}
-        footer={<ChoiceChips choice={choice} onChange={(change) => setChoice((was) => ({ ...was, ...change }))} disabled={start.isPending} />}
+        footer={<ChipRow session={null} choice={choice} onChange={(change) => setChoice((was) => ({ ...was, ...change }))} disabled={start.isPending} />}
       />
       {/* One line under the box: what went wrong, or else how the keys work. It keeps its height either way. */}
       {start.error ? (
@@ -114,83 +116,86 @@ export function ChatPage() {
 
   return (
     <div className="chat-page">
-      <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (shown?.user != null ? 1 : 0)} following={running}>
-        <Conversation className="thread">
-          {chat.loading && <ThreadSkeleton />}
-          {session === null && (
-            <p className="quiet">
-              There is no conversation at this address. <Link className="link" to="/">Start a new chat</Link>
-            </p>
-          )}
-          {session !== null && !chat.loading && !chat.error && turns.length === 0 && !run && <p className="quiet">Nothing has been said here yet.</p>}
-          {chat.error && (
-            <p className="error reply-error" role="alert">
-              <span>Could not read this conversation: {chat.error.message}</span>
-              <Button size="sm" variant="ghost" onClick={chat.reload}>
-                Try again
-              </Button>
-            </p>
-          )}
-          {turns.map((turn, index) => {
-            const day = turn.at ? new Date(turn.at) : null;
-            const before = turns[index - 1]?.at;
-            const newDay = day !== null && (!before || dayKey(new Date(before)) !== dayKey(day));
-            const newest = index === lastReply;
-            // The footer measured on this page while it is open, else the one stored with the reply.
-            const stats = turn.role === "assistant" ? ((newest ? chat.stats : undefined) ?? statsOf(turn.reply)) : undefined;
-            const cut = newest && turn.role === "assistant" && turn.reply?.truncated === true;
-            return (
-              <Fragment key={index}>
-                {newDay && <ThreadDay date={day} />}
-                <TurnView
-                  turn={turn}
-                  last={newest}
-                  stats={stats}
-                  onAgain={newest && asked?.role === "user" ? () => send(asked.text) : undefined}
-                  onContinue={cut ? chat.resume : undefined}
+      <div className="chat-main">
+        <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (shown?.user != null ? 1 : 0)} following={running}>
+          <Conversation className="thread">
+            {chat.loading && <ThreadSkeleton />}
+            {session === null && (
+              <p className="quiet">
+                There is no conversation at this address. <Link className="link" to="/">Start a new chat</Link>
+              </p>
+            )}
+            {session !== null && !chat.loading && !chat.error && turns.length === 0 && !run && <p className="quiet">Nothing has been said here yet.</p>}
+            {chat.error && (
+              <p className="error reply-error" role="alert">
+                <span>Could not read this conversation: {chat.error.message}</span>
+                <Button size="sm" variant="ghost" onClick={chat.reload}>
+                  Try again
+                </Button>
+              </p>
+            )}
+            {turns.map((turn, index) => {
+              const day = turn.at ? new Date(turn.at) : null;
+              const before = turns[index - 1]?.at;
+              const newDay = day !== null && (!before || dayKey(new Date(before)) !== dayKey(day));
+              const newest = index === lastReply;
+              // The footer measured on this page while it is open, else the one stored with the reply.
+              const stats = turn.role === "assistant" ? ((newest ? chat.stats : undefined) ?? statsOf(turn.reply)) : undefined;
+              const cut = newest && turn.role === "assistant" && turn.reply?.truncated === true;
+              return (
+                <Fragment key={index}>
+                  {newDay && <ThreadDay date={day} />}
+                  <TurnView
+                    turn={turn}
+                    last={newest}
+                    stats={stats}
+                    onAgain={newest && asked?.role === "user" ? () => send(asked.text) : undefined}
+                    onContinue={cut ? chat.resume : undefined}
+                  />
+                </Fragment>
+              );
+            })}
+            {run && shown && (
+              <>
+                {shown.user !== null && <UserBubble text={shown.user} live />}
+                <AssistantReply
+                  parts={shown.parts}
+                  pending
+                  live
+                  error={run.error && friendlyIds(run.error)}
+                  onAgain={run.error && run.user !== null ? () => send(run.user ?? "") : undefined}
                 />
-              </Fragment>
-            );
-          })}
-          {run && shown && (
-            <>
-              {shown.user !== null && <UserBubble text={shown.user} live />}
-              <AssistantReply
-                parts={shown.parts}
-                pending
-                live
-                error={run.error && friendlyIds(run.error)}
-                onAgain={run.error && run.user !== null ? () => send(run.user ?? "") : undefined}
-              />
-              {run.error && choice.private && (
-                <p className="quiet private-offer" role="note">
-                  This chat is locked to this machine, so only GLM can answer it.{" "}
-                  <Link className="link" to="/settings#system">
-                    Start GLM
-                  </Link>{" "}
-                  or{" "}
-                  <Button size="sm" variant="ghost" onClick={() => window.confirm("Unlock this chat? Its earlier messages will be sent to the model you pick, which may be a cloud model.") && change.mutate({ private: false })}>
-                    Unlock this chat
-                  </Button>
-                </p>
-              )}
-            </>
-          )}
-        </Conversation>
-      </ThreadScroller>
-      <div className="dock-fade">
-        <div className="composer-notice composer-notice-dock">
-          <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
+                {run.error && choice.private && (
+                  <p className="quiet private-offer" role="note">
+                    This chat is locked to this machine, so only GLM can answer it.{" "}
+                    <Link className="link" to="/settings#system">
+                      Start GLM
+                    </Link>{" "}
+                    or{" "}
+                    <Button size="sm" variant="ghost" onClick={() => window.confirm("Unlock this chat? Its earlier messages will be sent to the model you pick, which may be a cloud model.") && change.mutate({ private: false })}>
+                      Unlock this chat
+                    </Button>
+                  </p>
+                )}
+              </>
+            )}
+          </Conversation>
+        </ThreadScroller>
+        <div className="dock-fade">
+          <div className="composer-notice composer-notice-dock">
+            <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
+          </div>
+          <Composer
+            running={running}
+            disabled={session === null || (chatDown && !running && !choice.private)}
+            placeholder={chatDown && !choice.private ? "No model is connected" : undefined}
+            onSend={send}
+            onStop={chat.stop}
+            footer={session !== null && <ChipRow session={session} choice={choice} hasMessages={turns.length > 0} disabled={running || saved.isLoading} onChange={(next) => change.mutate(next)} />}
+          />
         </div>
-        <Composer
-          running={running}
-          disabled={session === null || (chatDown && !running && !choice.private)}
-          placeholder={chatDown && !choice.private ? "No model is connected" : undefined}
-          onSend={send}
-          onStop={chat.stop}
-          footer={session !== null && <ChoiceChips choice={choice} hasMessages={turns.length > 0} disabled={running || saved.isLoading} onChange={(next) => change.mutate(next)} />}
-        />
       </div>
+      <SidePane />
     </div>
   );
 }
