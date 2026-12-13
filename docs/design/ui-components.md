@@ -171,6 +171,14 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** Selecting a row opens the run and selecting it again closes it; the step a live run is on and its elapsed time in the row; the first line of a failure; Review, Enter code, Enter password, Answer, Open; Stop; the live tab with zoom and refresh; every step with its duration and output; hidden output for steps that typed something; the run's result.
 - **Changed place.** Live runs gained the label "Now". "done" is no longer printed under a finished run; "queued" and "stopped" became "Waits for the run before it" and "Stopped by you".
 
+## Where this tab stands
+
+- **Done (one commit each):** 1 Projects, 2 Skills, 3 Settings, 4 Job Manager › Queue, 5 Jobs and Tracker, 6 Runs.
+- **Not reached:** 7 Job Manager › Profile (`ProfilePage.tsx`, `ProfileEditor.tsx`) is unchanged. The plan was Arc's `file-dropzone` for the resume and `ActionButton` for Save.
+- **Not rebuilt:** `ui/ContextPanel`, `ui/FeedRow` and `ui/Chip` are used as they were. Arc `select`, `combobox` (both need Radix), `onboarding-checklist`, and affectUI `progress-tracker`, `change-summary`, `otp-input`, `tree-view` were not taken.
+- **Seen by screenshot in one theme only:** the Jobs table and job panel (dark), the Tracker (light), the queue cards (dark). The search bar's Find states were not exercised.
+- **For whoever merges:** `kit/arc/Meter` draws an empty bar unless its parent renders once more after mount; `SkillsPage` works around it, and the xAI meter in Settings relies on the page's 10 s refetch.
+
 ---
 
 # Left over, and sign-ups not made
