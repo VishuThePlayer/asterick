@@ -359,6 +359,13 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/transitions/transitions.css` (the recipe), `kit/arc/tooltip-warmth.ts` (Arc Tooltip, MIT, the skip window only).
 - **Kept.** `Tooltip({ label, children })`, the flip below near the top edge, Esc and pointer-down close it, `aria-describedby`. Two optional props were added: `side="right"` and `disabled`. Inside an open dialog the bubble is rendered in the dialog, so it is no longer hidden under the top layer.
 
+## 7. Dialog and sheet
+
+- **Job.** Hold a short task on top of the page (an approval, a hand-off form, a zoomed screenshot, the shortcut list).
+- **Motion.** Dialog: opens from scale 0.96 and opacity 0 in 250 ms, closes to the same in 150 ms, the shared curve; the scrim fades with it. Sheet: slides its own width in 250 ms and out in 150 ms. Esc, the scrim and Close all play the exit: the native `<dialog>` stays open for the 150 ms of `.is-closing`, then closes, and the focus goes back to what opened it. Reduced motion: no transition, the close is immediate.
+- **Library.** transitions.dev "Modal" (`.t-modal`, `.is-open`, `.is-closing` in `kit/transitions/transitions.css`), driven from `ui/Modal.tsx`; the old `@starting-style` and `translate` rules of `.dialog` and `.sheet` are gone.
+- **Kept.** Props of `Modal`, `Dialog` and `Sheet`; focus trap; `data-autofocus`; the click on the scrim closes.
+
 ## Shell: where this pass stopped
 
 - **Done (7 commits):** sidebar and rail, command palette, toast stack, empty and loading states, route tabs, tooltip.

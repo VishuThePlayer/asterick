@@ -164,3 +164,22 @@
 @media (prefers-reduced-motion: reduce) {
   .t-stream-w { animation: none !important; filter: none !important; opacity: 1 !important; }
 }
+
+/* Modal open/close (transitions.dev "Modal"). Kept: scale from 0.96 and opacity 0 up to 1 in 250 ms, down to the
+   same in 150 ms on `.is-closing`, the shared curve, the reduced-motion guard. Changed: the durations are our tokens;
+   the scrim (`::backdrop` of the native dialog) fades with it; a sheet slides its own width instead of scaling. */
+:root { --modal-open-dur: var(--dur-enter); --modal-close-dur: var(--dur-exit); --modal-scale: 0.96; --modal-scale-close: 0.96; --modal-ease: var(--ease-out); }
+.t-modal { transform-origin: center; transform: scale(var(--modal-scale)); opacity: 0; pointer-events: none; transition: transform var(--modal-open-dur) var(--modal-ease), opacity var(--modal-open-dur) var(--modal-ease); will-change: transform, opacity; }
+.t-modal.is-open { transform: scale(1); opacity: 1; pointer-events: auto; }
+.t-modal.is-closing { transform: scale(var(--modal-scale-close)); opacity: 0; pointer-events: none; transition: transform var(--modal-close-dur) var(--modal-ease), opacity var(--modal-close-dur) var(--modal-ease); }
+.t-modal::backdrop { opacity: 0; transition: opacity var(--modal-open-dur) var(--modal-ease); }
+.t-modal.is-open::backdrop { opacity: 1; }
+.t-modal.is-closing::backdrop { opacity: 0; transition-duration: var(--modal-close-dur); }
+.sheet-right.t-modal { transform: translateX(100%); opacity: 1; }
+.sheet-bottom.t-modal { transform: translateY(100%); opacity: 1; }
+.sheet.t-modal.is-open { transform: none; }
+.sheet-right.t-modal.is-closing { transform: translateX(100%); opacity: 1; }
+.sheet-bottom.t-modal.is-closing { transform: translateY(100%); opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .t-modal, .t-modal::backdrop { transition: none !important; }
+}
