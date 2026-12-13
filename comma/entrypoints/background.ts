@@ -5,7 +5,8 @@ import { refreshAttention, watchRequests } from '../lib/attention';
 import { ensureBridge } from '../lib/bridge-client';
 import { listAllowedSites } from '../lib/allowed-sites';
 import { syncAutoDownloads } from '../lib/downloads';
-import { CAPTCHA_ALARM, geminiCaptchaTick, geminiResumeWatch } from '../lib/gemini-web';
+import { CAPTCHA_ALARM, geminiCaptchaTick, geminiResumeWatch, sweepCommaGroup } from '../lib/gemini-web';
+import { enableTabCleanup, forgetMadeIds } from '../lib/agent-tabs';
 import { peek } from '../lib/tools';
 
 /**
@@ -18,7 +19,11 @@ export default defineBackground(() => {
   void resetLive();
   watchRequests();
   ensureBridge();
-  browser.runtime.onStartup.addListener(() => ensureBridge());
+  // Only this worker closes tabs; tabs the registry forgot are adopted or closed on start and every minute.
+  enableTabCleanup();
+  // A moment later, so a browser start has cleared yesterday's tab ids first.
+  setTimeout(() => void sweepCommaGroup().catch(() => undefined), 5_000);
+  browser.runtime.onStartup.addListener(() => { ensureBridge(); void forgetMadeIds().catch(() => undefined); });
   browser.runtime.onInstalled.addListener(() => ensureBridge());
   void browser.alarms.create('comma-bridge', { periodInMinutes: 1 });
   // A CAPTCHA pause survives a restart of this worker: keep watching for it to end, only reading the page.
@@ -28,6 +33,7 @@ export default defineBackground(() => {
     if (alarm.name !== 'comma-bridge') return;
     ensureBridge();
     void refreshAttention().catch(() => undefined);
+    void sweepCommaGroup().catch(() => undefined);
     // A site whose time ran out loses its automatic-downloads permission too.
     void listAllowedSites().then(sites => syncAutoDownloads(browser.storage.local, Object.keys(sites))).catch(() => undefined);
   });

@@ -2,7 +2,7 @@ import { autocompleteQueries, diffPageRead, isPageRef, loadingNote, REF_SOURCE, 
 import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFocusRef, pageMessageBox, pageScrollerAt, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
-import { closeOwned, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
+import { closeOwned, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, listTabs, markBusy, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageJob } from './page-job';
 import { looksLikeJobPage } from './job-page';
 import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageXArticle, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions, pageVideo, pageHasArticle } from './page-scripts-extra';
@@ -560,7 +560,8 @@ export async function executeTool(request: BridgeRequest): Promise<BridgeRespons
     void quietly(finish(request.id, response, 'paused'));
     return response;
   }
-  const run = () => { void quietly(start(request.id)); return gateAndRun(request); };
+  // While a call runs, its owner's tabs are never pruned, closed or adopted by the tab cleanup.
+  const run = async () => { void quietly(start(request.id)); const idle = markBusy(request.runId); try { return await gateAndRun(request); } finally { idle(); } };
   const { response, refused } = UNQUEUED_TOOLS.has(request.tool) ? await run() : await oneAtATime(owner, run);
   void quietly(finish(request.id, response, refused));
   return response;

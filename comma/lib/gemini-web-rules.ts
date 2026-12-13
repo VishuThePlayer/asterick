@@ -49,6 +49,8 @@ export const chatIdOf = (url: string): string => {
 };
 export const newChatUrl = (user: number) => `https://${GEMINI_HOST}/u/${user}/app`;
 export const chatUrl = (user: number, id: string) => `https://${GEMINI_HOST}/u/${user}/app/${id}`;
+/** Any page of Gemini's web app (a chat, a new chat, any account). */
+export const isGeminiUrl = (url: string) => { try { return new URL(url).host === GEMINI_HOST; } catch { return false; } };
 export const isNewChatUrl = (url: string, user: number) => { try { const p = new URL(url); return p.host === GEMINI_HOST && p.pathname.replace(/\/$/, '') === `/u/${user}/app`; } catch { return false; } };
 
 /** A chat error or a refusal in the page's own words, as a code. */
