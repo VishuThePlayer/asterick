@@ -36,8 +36,19 @@ impl Store {
     }
 
     pub async fn append(&self, session: SessionId, message: Message) -> Result<(), StoreError> {
+        self.append_reply(session, message, None).await
+    }
+
+    /// Appends `message` with how the reply it ends went (the model that answered, how long it
+    /// took), kept beside it in the body so the footer survives a reload. The model never sees it.
+    pub async fn append_reply(
+        &self,
+        session: SessionId,
+        message: Message,
+        reply: Option<ReplyMeta>,
+    ) -> Result<(), StoreError> {
         self.call(move |conn| {
-            let body = serde_json::to_string(&message)?;
+            let body = body_of(&message, reply.as_ref())?;
             let tx = conn.transaction()?;
             ensure_exists(&tx, session)?;
             tx.execute(
@@ -46,6 +57,27 @@ impl Store {
                 params![session.0, body, Utc::now()],
             )?;
             tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Puts `message` in place of the session's newest message: a reply that was continued.
+    pub async fn replace_last(
+        &self,
+        session: SessionId,
+        message: Message,
+        reply: Option<ReplyMeta>,
+    ) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let body = body_of(&message, reply.as_ref())?;
+            ensure_exists(conn, session)?;
+            conn.execute(
+                "UPDATE messages SET body = ?2
+                 WHERE session_id = ?1
+                   AND seq = (SELECT MAX(seq) FROM messages WHERE session_id = ?1)",
+                params![session.0, body],
+            )?;
             Ok(())
         })
         .await
@@ -84,9 +116,14 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows.into_iter()
                 .map(|(body, created_at)| {
+                    let value: serde_json::Value = serde_json::from_str(&body)?;
+                    let reply = value
+                        .get("reply")
+                        .and_then(|reply| serde_json::from_value(reply.clone()).ok());
                     Ok(TimedMessage {
-                        message: serde_json::from_str(&body)?,
+                        message: serde_json::from_value(value)?,
                         created_at,
+                        reply,
                     })
                 })
                 .collect()
@@ -151,6 +188,15 @@ impl Store {
     }
 }
 
+/// The stored body: the message, plus `reply` when there is one.
+fn body_of(message: &Message, reply: Option<&ReplyMeta>) -> Result<String, StoreError> {
+    let mut value = serde_json::to_value(message)?;
+    if let (Some(reply), Some(fields)) = (reply, value.as_object_mut()) {
+        fields.insert("reply".to_owned(), serde_json::to_value(reply)?);
+    }
+    Ok(serde_json::to_string(&value)?)
+}
+
 fn ensure_exists(conn: &Connection, session: SessionId) -> Result<(), StoreError> {
     conn.query_row("SELECT 1 FROM sessions WHERE id = ?1", [session.0], |_| {
         Ok(())
@@ -164,6 +210,25 @@ pub struct TimedMessage {
     #[serde(flatten)]
     pub message: Message,
     pub created_at: DateTime<Utc>,
+    /// On the message that ends a reply: how it went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<ReplyMeta>,
+}
+
+/// How one reply went, stored on its last message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyMeta {
+    /// The model that answered ("provider:model"), last if it changed during the reply.
+    pub model: String,
+    /// Whether it was given the tools.
+    pub tools: bool,
+    /// From the question to the last word.
+    pub seconds: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_second: Option<u32>,
+    /// It stopped at the output limit with its continues used up; Continue picks it up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -38,6 +38,10 @@ pub use picker::{ChatModel, ToolUse};
 
 /// After a 429 a model is left alone this long, whatever the counters say.
 const RATE_LIMIT_COOLDOWN: TimeDelta = TimeDelta::seconds(60);
+/// Why a hop was passed over when every key is resting or at its limit.
+const NO_KEY: &str = "no key is ready";
+/// The least output a cloud chat step is given when a per-minute token limit is tight.
+const MIN_CHAT_OUTPUT: u32 = 1_024;
 const DESCRIBE_TOKENS: u32 = 400;
 
 pub struct Setup<'a> {
@@ -82,6 +86,8 @@ pub struct Router {
     privacy: PrivacyConfig,
     /// Requests one piece of work may have in flight on a cloud-first route.
     parallel: usize,
+    /// The output budget of a chat step on a cloud model.
+    chat_output: u32,
     routes: HashMap<Purpose, Vec<Arc<Hop>>>,
     book: Mutex<KeyBook>,
     /// Every key that is set, by provider and variable name.
@@ -115,6 +121,7 @@ fn failure_words(provider: Provider, error: &ModelError) -> String {
         ModelError::Stream(_) => "broke off its answer".to_owned(),
         ModelError::Decode(_) => "answered something unreadable".to_owned(),
         ModelError::Unavailable(reason) => reason.clone(),
+        ModelError::Cooling { .. } => "has no key ready".to_owned(),
     }
 }
 
@@ -144,7 +151,7 @@ fn falls_back(error: &ModelError) -> bool {
         ModelError::Status { status, .. } => {
             matches!(status, 401 | 402 | 403 | 404 | 408 | 429) || *status >= 500
         }
-        ModelError::Decode(_) | ModelError::Unavailable(_) => false,
+        ModelError::Decode(_) | ModelError::Unavailable(_) | ModelError::Cooling { .. } => false,
     }
 }
 
@@ -161,17 +168,31 @@ fn outcome_of(error: &ModelError) -> Outcome {
 
 /// Whether a model with `limit` can take one more request of about `estimate` tokens, given what
 /// this key has used of it.
+#[cfg(test)]
 fn has_room(limit: Limit, window: Window, estimate: u32, now: DateTime<Utc>) -> bool {
+    room_in(limit, window, estimate, now).is_none()
+}
+
+/// How long until there is room, or `None` when there is room now. The minute's counts clear
+/// as its oldest call turns a minute old; the day's at the provider's reset.
+fn room_in(limit: Limit, window: Window, estimate: u32, now: DateTime<Utc>) -> Option<TimeDelta> {
     let full = |limit: u32, used: i64| limit > 0 && used >= i64::from(limit);
-    if window
-        .last_rate_limit
-        .is_some_and(|at| now - at < RATE_LIMIT_COOLDOWN)
+    let mut waits = Vec::new();
+    if let Some(at) = window.last_rate_limit
+        && now - at < RATE_LIMIT_COOLDOWN
     {
-        return false;
+        waits.push(at + RATE_LIMIT_COOLDOWN - now);
     }
-    !(full(limit.rpm, window.requests_minute)
-        || full(limit.rpd, window.requests_day)
-        || (limit.tpm > 0 && window.tokens_minute + i64::from(estimate) > i64::from(limit.tpm)))
+    let minute_full = full(limit.rpm, window.requests_minute)
+        || (limit.tpm > 0 && window.tokens_minute + i64::from(estimate) > i64::from(limit.tpm));
+    if minute_full {
+        let minute = TimeDelta::minutes(1);
+        waits.push(window.oldest_in_minute.map_or(minute, |at| at + minute - now));
+    }
+    if full(limit.rpd, window.requests_day) {
+        waits.push(day::next_reset(now) - now);
+    }
+    waits.into_iter().max().map(|wait| wait.max(TimeDelta::zero()))
 }
 
 fn estimate_tokens(messages: &[Message], max_tokens: u32) -> u32 {
@@ -306,6 +327,7 @@ impl Router {
             caps: config.caps.clone(),
             privacy: config.privacy,
             parallel: config.parallel.max(1),
+            chat_output: config.chat_output.max(1),
             routes,
             book: Mutex::new(KeyBook::default()),
             keys,
@@ -492,9 +514,73 @@ impl Router {
         let now = Utc::now();
         let mut ready = Vec::new();
         for slot in &hop.slots {
-            if !self.book().is_ready(&slot.key, &hop.model, now) {
-                continue;
+            if self.slot_wait(hop, slot, estimate, now).await == Some(TimeDelta::zero()) {
+                ready.push(slot.clone());
             }
+        }
+        let book = self.book();
+        ready.sort_by_key(|slot| book.rank(&slot.key));
+        ready
+    }
+
+    /// How long until `slot` may take a request of about `estimate` tokens: zero when it may
+    /// now, `None` when its key was refused for the session.
+    async fn slot_wait(
+        &self,
+        hop: &Hop,
+        slot: &Slot,
+        estimate: u32,
+        now: DateTime<Utc>,
+    ) -> Option<TimeDelta> {
+        let resting = self.book().wait(&slot.key, &hop.model, now)?;
+        if resting > TimeDelta::zero() {
+            return Some(resting);
+        }
+        let window = self
+            .store
+            .provider_window(
+                hop.provider.as_str().to_owned(),
+                hop.model.clone(),
+                slot.key.clone(),
+                day::day_start(now),
+            )
+            .await;
+        match window {
+            Ok(window) => Some(room_in(hop.limit, window, estimate, now).unwrap_or_default()),
+            // A broken ledger must not take the providers down with it.
+            Err(error) => {
+                tracing::warn!(%error, "cannot read the provider ledger; not limiting");
+                Some(TimeDelta::zero())
+            }
+        }
+    }
+
+    /// The soonest any of the hop's keys may take the request, in whole seconds rounded up;
+    /// `None` when none will this session.
+    async fn soonest_key(&self, hop: &Hop, estimate: u32) -> Option<i64> {
+        let now = Utc::now();
+        let mut soonest: Option<TimeDelta> = None;
+        for slot in &hop.slots {
+            if let Some(wait) = self.slot_wait(hop, slot, estimate, now).await {
+                soonest = Some(soonest.map_or(wait, |was| was.min(wait)));
+            }
+        }
+        soonest.map(|wait| (wait.num_milliseconds() + 999) / 1000)
+    }
+
+    /// The output budget a chat step gets on `hop`: the cloud budget, kept inside what is left
+    /// of a per-minute token limit, so a free model with a small one is still asked (a reply
+    /// cut short is continued); other work keeps its own.
+    async fn output_for(&self, hop: &Hop, request: &ChatRequest<'_>) -> u32 {
+        if !(request.task.is_chat() && hop.provider.is_cloud()) {
+            return request.max_tokens;
+        }
+        if hop.limit.tpm == 0 {
+            return self.chat_output;
+        }
+        let now = Utc::now();
+        let mut left = 0;
+        for slot in &hop.slots {
             let window = self
                 .store
                 .provider_window(
@@ -503,20 +589,14 @@ impl Router {
                     slot.key.clone(),
                     day::day_start(now),
                 )
-                .await;
-            match window {
-                Ok(window) if !has_room(hop.limit, window, estimate, now) => {}
-                Ok(_) => ready.push(slot.clone()),
-                // A broken ledger must not take the providers down with it.
-                Err(error) => {
-                    tracing::warn!(%error, "cannot read the provider ledger; not limiting");
-                    ready.push(slot.clone());
-                }
-            }
+                .await
+                .unwrap_or_default();
+            let used = u32::try_from(window.tokens_minute.max(0)).unwrap_or(u32::MAX);
+            left = left.max(hop.limit.tpm.saturating_sub(used));
         }
-        let book = self.book();
-        ready.sort_by_key(|slot| book.rank(&slot.key));
-        ready
+        let prompt = estimate_tokens(request.messages, 0);
+        self.chat_output
+            .min(left.saturating_sub(prompt).max(MIN_CHAT_OUTPUT))
     }
 
     /// Runs `call` on each ready key in turn. A key the provider refuses (429, 402, 401, 403) is
@@ -534,7 +614,7 @@ impl Router {
     {
         let slots = self.ready(hop, estimate).await;
         if slots.is_empty() {
-            return Err(Miss::Skipped("no key is ready".to_owned()));
+            return Err(Miss::Skipped(NO_KEY.to_owned()));
         }
         let mut last = None;
         for slot in slots {
@@ -648,7 +728,8 @@ impl Router {
         } else {
             guard::for_local(request.messages)
         };
-        let estimate = estimate_tokens(request.messages, request.max_tokens);
+        let max_tokens = self.output_for(hop, request).await;
+        let estimate = estimate_tokens(request.messages, max_tokens);
         // A chat step whose client sends no tools answers without them rather than failing.
         let tools = if request.task.is_chat() && !hop.provider.takes_tools() {
             &[]
@@ -665,7 +746,7 @@ impl Router {
                 let sent = ChatRequest {
                     messages,
                     tools,
-                    max_tokens: request.max_tokens,
+                    max_tokens,
                     json: request.json,
                     lane: request.lane,
                     label: request.label,
@@ -979,6 +1060,15 @@ impl Router {
         }
         match self.try_hop(&hop, request).await {
             Ok(stream) => Ok(stream),
+            // Every key resting: say so, and when one is free, rather than the router's words.
+            Err(Miss::Skipped(reason)) if reason == NO_KEY && !hop.slots.is_empty() => {
+                let output = self.output_for(&hop, request).await;
+                let estimate = estimate_tokens(request.messages, output);
+                Err(ModelError::Cooling {
+                    step: spec_text(spec),
+                    seconds: self.soonest_key(&hop, estimate).await,
+                })
+            }
             Err(Miss::Skipped(reason)) => Err(ModelError::Unavailable(reason)),
             Err(Miss::Failed(error) | Miss::Refused(error)) => Err(error),
         }
@@ -2621,6 +2711,95 @@ mod tests {
             "the answer"
         );
         assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_model_with_no_key_ready_hands_over_on_auto_and_says_when_if_picked() {
+        let server = two_targets(200).await;
+        Mock::given(method("POST"))
+            .and(path("/groq/chat/completions"))
+            .respond_with(groq_answer("from groq"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(false);
+        let keys = Keys {
+            groq: vec![key("GROQ_API_KEY", "q")],
+            ..Keys::default()
+        };
+        let steps = ["groq:openai/gpt-oss-120b", "relay:claude:sonnet"];
+        let router = chat_router(&store, &glm, &server, &steps, keys, Vec::new());
+        let (who, _) = ask_chat(&router, Purpose::Chat, None, None).await.unwrap();
+        assert_eq!(who, "groq:openai/gpt-oss-120b");
+        // The cloud output budget (8,192) is kept inside Groq's 6,000-token minute.
+        let requests = server.received_requests().await.unwrap();
+        let sent: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        let asked = sent["max_tokens"].as_u64().unwrap();
+        assert!((1_024..=6_000).contains(&asked), "{asked}");
+        // With most of the minute spent, the next step is asked for less rather than skipped.
+        let id = store
+            .record_call(crate::store::NewCall {
+                provider: "groq",
+                model: "openai/gpt-oss-120b".into(),
+                task: "chat",
+                key: "GROQ_API_KEY".into(),
+                outcome: Outcome::Ok,
+                latency_ms: 1,
+                step: None,
+            })
+            .await
+            .unwrap();
+        store.add_call_tokens(id, 3_000, 1_000).await.unwrap();
+        let (who, _) = ask_chat(&router, Purpose::Chat, None, None).await.unwrap();
+        assert_eq!(who, "groq:openai/gpt-oss-120b");
+        let requests = server.received_requests().await.unwrap();
+        let sent: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        assert!(sent["max_tokens"].as_u64().unwrap() <= 2_000);
+
+        // Its one key rests after that step: Auto hands the next one to Claude.
+        let until = Utc::now() + TimeDelta::seconds(40);
+        router
+            .book()
+            .hold("GROQ_API_KEY", "openai/gpt-oss-120b", Hold::Until(until));
+        let (who, _) = ask_chat(&router, Purpose::Chat, None, None).await.unwrap();
+        assert_eq!(who, "relay:claude:sonnet");
+        // Picked, it says when to try again instead of the router's words.
+        let pinned = ask_chat(&router, Purpose::Chat, Some(steps[0]), None).await;
+        let Err(ModelError::Cooling { step, seconds }) = pinned else {
+            panic!("expected a cooling error, got {pinned:?}");
+        };
+        let seconds = seconds.unwrap();
+        assert!((39..=40).contains(&seconds), "{seconds}");
+        assert_eq!(
+            ModelError::Cooling {
+                step,
+                seconds: Some(seconds)
+            }
+            .to_string(),
+            format!(
+                "groq:openai/gpt-oss-120b's keys are cooling down; try again in {seconds} s or pick another model"
+            )
+        );
+    }
+
+    #[test]
+    fn room_comes_back_when_the_minutes_oldest_call_ages_out() {
+        let now = Utc::now();
+        let limit = Limit {
+            rpm: 0,
+            tpm: 6_000,
+            rpd: 0,
+        };
+        let busy = Window {
+            tokens_minute: 4_000,
+            oldest_in_minute: Some(now - TimeDelta::seconds(20)),
+            ..Window::default()
+        };
+        assert_eq!(room_in(limit, busy, 1_000, now), None);
+        assert_eq!(
+            room_in(limit, busy, 3_000, now),
+            Some(TimeDelta::seconds(40))
+        );
     }
 
     #[test]

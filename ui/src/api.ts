@@ -4,10 +4,21 @@ export type ToolSource = { title: string; url: string };
 
 type ToolCall = { id: string; name: string; arguments: string };
 
+/** How a reply went, stored on the message that ends it, so its footer survives a reload. */
+export type ReplyMeta = {
+  /** The route step that finished it ("provider:model"). */
+  model: string;
+  tools: boolean;
+  seconds: number;
+  tokens_per_second?: number | null;
+  /** Cut off at the output limit with its continues used up: Continue picks it up. */
+  truncated?: boolean;
+};
+
 export type Message =
   | { role: "system"; content: string }
   | { role: "user"; content: string; created_at?: string }
-  | { role: "assistant"; content: string; tool_calls: ToolCall[]; created_at?: string }
+  | { role: "assistant"; content: string; tool_calls: ToolCall[]; created_at?: string; reply?: ReplyMeta }
   | { role: "tool"; tool_call_id: string; content: string; sources?: ToolSource[] };
 
 export type AgentEvent =
@@ -17,6 +28,8 @@ export type AgentEvent =
   // Older servers send only the name; newer ones add the call id, arguments, output and sources.
   | { type: "tool_started"; name: string; id?: string; arguments?: string }
   | { type: "tool_finished"; name?: string; id?: string; ok?: boolean; output?: string; sources?: ToolSource[] }
+  /** The reply stopped at the output limit after its continues; sent just before `finished`. */
+  | { type: "truncated" }
   | { type: "finished"; tokens_per_second?: number | null }
   | { type: "error"; message: string };
 
@@ -1202,10 +1215,19 @@ export async function* sendMessage(
   signal: AbortSignal,
   choice?: Pick<ChatChoice, "model" | "thinking">,
 ): AsyncGenerator<AgentEvent> {
-  const response = await fetch(`/api/sessions/${session}/messages`, {
+  yield* agentEvents(`/api/sessions/${session}/messages`, { text, ...choice }, signal);
+}
+
+/** Carries on the session's last reply where the output limit cut it off, yielding its events. */
+export async function* continueReply(session: number, signal: AbortSignal): AsyncGenerator<AgentEvent> {
+  yield* agentEvents(`/api/sessions/${session}/continue`, {}, signal);
+}
+
+async function* agentEvents(url: string, body: object, signal: AbortSignal): AsyncGenerator<AgentEvent> {
+  const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, ...choice }),
+    body: JSON.stringify(body),
     signal,
   });
   if (!response.ok || !response.body) {

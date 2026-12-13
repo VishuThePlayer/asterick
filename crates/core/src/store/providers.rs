@@ -56,6 +56,8 @@ pub struct Window {
     pub tokens_minute: i64,
     pub requests_day: i64,
     pub last_rate_limit: Option<DateTime<Utc>>,
+    /// The oldest call of the last minute, which is the first to leave the minute's counts.
+    pub oldest_in_minute: Option<DateTime<Utc>>,
 }
 
 /// One model's day, for the usage table.
@@ -180,15 +182,16 @@ impl Store {
     ) -> Result<Window, StoreError> {
         self.call(move |conn| {
             let minute_start = Utc::now() - TimeDelta::minutes(1);
-            let (requests_minute, tokens_minute, requests_day) = conn.query_row(
+            let (requests_minute, tokens_minute, requests_day, oldest_in_minute) = conn.query_row(
                 "SELECT COALESCE(SUM(at >= ?4), 0),
                         COALESCE(SUM(CASE WHEN at >= ?4 THEN tokens_in + tokens_out END), 0),
-                        COUNT(*)
+                        COUNT(*),
+                        MIN(CASE WHEN at >= ?4 THEN at END)
                  FROM provider_calls
                  WHERE provider = ?1 AND model = ?2 AND at >= ?3 AND outcome <> 'down'
                    AND (?5 = '' OR key_env = ?5)",
                 params![provider, model, day_start, minute_start, key],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
             let last_rate_limit = conn.query_row(
                 "SELECT MAX(at) FROM provider_calls
@@ -202,6 +205,7 @@ impl Store {
                 tokens_minute,
                 requests_day,
                 last_rate_limit,
+                oldest_in_minute,
             })
         })
         .await

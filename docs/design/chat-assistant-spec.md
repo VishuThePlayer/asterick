@@ -6,7 +6,7 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 
 - [x] **L1** Chat works on cloud models, Auto by default (built; Sonnet test passed 2026-12-13)
 - [x] **L2** Model and thinking picker, caps, the private lock (built 2026-12-13; Sonnet test pending)
-- [ ] **L3** Bigger output, and continue instead of an error
+- [x] **L3** Bigger output, and continue instead of an error (built 2026-12-14; Sonnet test pending)
 - [ ] **L4** Tools on every model (the text tool protocol)
 - [ ] **L5** Read-only coding tools, the working directory, tool cards
 - [ ] **L6** Permissions with timed grants, and edits shown as diffs
@@ -120,10 +120,22 @@ Binary `target-chat/release/asterick.exe`, branch chat/l2, server 127.0.0.1:8791
 - **Tests:** `a_long_answer_continues_instead_of_failing`; `continue_stops_after_three_and_offers_a_button`.
 - **Done:** a 300-line file is written out whole.
 - **Try:** "write a complete Rust CLI that counts words, with tests".
+- **Built:** `[providers] chat_output` (default 8192) is the cloud budget; GLM keeps `[model] output`. A step on a model with a per-minute token limit (Groq, 6,000) is asked for what is left of that minute, at least 1,024, so it is not skipped. Continue is `POST /api/sessions/{id}/continue`; it adds to the same stored message. The reply footer (model, seconds) is stored on the message that ends a reply, under `reply`, with `truncated` for the Continue button; no migration. Test config line: `chat_output = 256` under `[providers]`.
 - **Sonnet test** (budget 6 calls, free models; the test config sets the cloud output budget to 256 so a continue is cheap to force):
   - [ ] Unit: both tests pass.
   - [ ] API: a request for a long answer comes back whole, with two or three provider calls and no `error` event.
   - [ ] UI: when three continues are used up, the Continue button shows, and a click adds text where it stopped.
+
+### L3 Sonnet test (2026-12-14, Sonnet; about 11 model calls: 1 Haiku, 10 Gemini Flash-Lite, plus GLM local and one Groq)
+
+Binary `target-chat/release/asterick.exe`, branch chat/l3, server 127.0.0.1:8791 with `data/test-chat/l3.toml` (worktree config, `chat_output = 256`, fresh `VACUUM INTO` copy, dry_run, Comma at port 9, GLM on :8080 up). Live 8790 untouched; server stopped by PID. Puppeteer script at `xpr-work/l3run.mjs`; screenshots `data/test-chat/l3-*.png`.
+
+- PASS Unit: `a_long_answer_continues_instead_of_failing`, `continue_stops_after_three_and_offers_a_button` (cargo test -p asterick-core: 2 passed). `node --test ui/tests/`: 2 passed (question shown once after a failed tool run; stored footer after reload).
+- PASS L3, with a changed model: Haiku cannot be cut at 256 tokens, because Relay raises any `max_tokens` to at least 16,000 for Claude (`relay/src/claude.rs`, `MIN_OUTPUT_TOKENS`); the Haiku answer came whole in one call. Pinned Gemini 3.1 Flash-Lite was used instead (252-token calls). "500 words": 3 calls, two auto-continues, one stored message, whole after reload. "2000 words": 4 calls (3 auto-continues), then the note "The answer stopped at the output limit." and a Continue button; a click added 3 more calls to the SAME message (page text 4,933 to 7,966 chars); after reload one assistant message (7,396 chars, `reply.truncated: true`) and the button is still there.
+- PASS Bug 1 (GLM, Private on, "what did I commit to asterick recently?"): `read_project_commits`-style tool row, 2 bubbles (one question, one answer) live and after reload; stored messages user, assistant(tool call), tool, assistant. Raw page-text counts of the question are higher only because the sidebar lists session titles.
+- PASS Bug 2 (GPT-OSS 120B pinned, same question): tool ran, then the error read "GPT-OSS 120B's keys are cooling down; try again in 58 s or pick another model", with a Try again button and no "no provider can take this request".
+- PASS Bug 3: after reload the footer is present ("GLM . 46 tok/s . 6 s", "Gemini 3.1 Flash-Lite, without tools . 6 s"); stored under `reply`.
+- NEW defects seen (not fixed): (1) the footer on Gemini replies shows an absurd rate ("30625000 tok/s", stored `tokens_per_second` 30625000), so the rate is miscomputed for a continued reply (Groq earlier showed a sane 1420); (2) right after a Continue click the live footer loses the model name ("28314607 tok/s . 6 s") until reload; (3) the error bubble from the cooling-down case is a third bubble live, gone after reload (the error is not stored).
 
 ## L4. Tools on every model
 

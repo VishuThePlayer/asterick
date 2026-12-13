@@ -6,7 +6,7 @@ import { toTurns, type Turn } from "./turns";
 
 /** The stored messages and the in-flight run for one session. */
 export function useSessionChat(session: number | null) {
-  const { live, stats, ask, stop } = useRuns();
+  const { live, stats, ask, resume, stop } = useRuns();
   const messages = useQuery({
     queryKey: ["messages", session],
     queryFn: () => api.messages(session as number),
@@ -23,6 +23,7 @@ export function useSessionChat(session: number | null) {
     error: messages.error,
     reload: () => void messages.refetch(),
     send: (text: string, choice?: Pick<ChatChoice, "model" | "thinking">) => session !== null && void ask(session, text, choice),
+    resume: () => session !== null && void resume(session),
     stop: () => session !== null && stop(session),
   };
 }

@@ -1,16 +1,17 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { sendMessage, type ChatChoice } from "../api";
-import { applyEvent, type Part } from "./turns";
+import { continueReply, sendMessage, type AgentEvent, type ChatChoice } from "../api";
+import { applyEvent, type Part, type ReplyStats, type Served } from "./turns";
 
-export type Live = { user: string; parts: Part[]; error: string | null };
+export type { ReplyStats, Served } from "./turns";
 
-/** How the last reply of a session went; kept only while the page is open. */
-export type ReplyStats = { tokensPerSecond: number | null; seconds: number; served: Served | null };
-
-/** The model that answered, as the server's `served` event names it. */
-export type Served = { model: string; tools: boolean };
+/**
+ * A run in flight. `user` is null when it continues the last reply rather than answering a new
+ * message. `stored` turns true once a model has taken the request, which is when the server stores
+ * the message: from then on the transcript has it.
+ */
+export type Live = { user: string | null; parts: Part[]; error: string | null; stored: boolean };
 
 type RunsValue = {
   /** In-flight runs by session id; a finished run is dropped once the stored log has reloaded. */
@@ -18,6 +19,8 @@ type RunsValue = {
   stats: Record<number, ReplyStats>;
   /** `choice`, when given, is saved on the session with the message. */
   ask: (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">) => Promise<void>;
+  /** Carries on the last reply where the output limit cut it off. */
+  resume: (session: number) => Promise<void>;
   stop: (session: number) => void;
 };
 
@@ -40,17 +43,19 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     setLive((runs) => (runs[session] ? { ...runs, [session]: change(runs[session]) } : runs));
   }, []);
 
-  const ask = useCallback(
-    async (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">) => {
+  const run = useCallback(
+    async (session: number, user: string | null, events: (signal: AbortSignal) => AsyncGenerator<AgentEvent>) => {
       const controller = new AbortController();
       aborts.current.set(session, controller);
       const started = Date.now();
-      setLive((runs) => ({ ...runs, [session]: { user: text, parts: [], error: null } }));
+      setLive((runs) => ({ ...runs, [session]: { user, parts: [], error: null, stored: false } }));
       setStats(({ [session]: _previous, ...rest }) => rest);
       let served: Served | null = null;
       try {
-        for await (const event of sendMessage(session, text, controller.signal, choice)) {
+        for await (const event of events(controller.signal)) {
           if (event.type === "served") served = { model: event.model, tools: event.tools };
+          // Any event but an error means a model took the request, so the server has stored it.
+          if (event.type !== "error") update(session, (run) => (run.stored ? run : { ...run, stored: true }));
           if (event.type === "finished") {
             const seconds = Math.round((Date.now() - started) / 1000);
             setStats((all) => ({ ...all, [session]: { tokensPerSecond: event.tokens_per_second ?? null, seconds, served } }));
@@ -78,8 +83,15 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     [queryClient, update],
   );
 
+  const ask = useCallback(
+    (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">) =>
+      run(session, text, (signal) => sendMessage(session, text, signal, choice)),
+    [run],
+  );
+  const resume = useCallback((session: number) => run(session, null, (signal) => continueReply(session, signal)), [run]);
+
   const stop = useCallback((session: number) => aborts.current.get(session)?.abort(), []);
 
-  const value = useMemo(() => ({ live, stats, ask, stop }), [live, stats, ask, stop]);
+  const value = useMemo(() => ({ live, stats, ask, resume, stop }), [live, stats, ask, resume, stop]);
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>;
 }
