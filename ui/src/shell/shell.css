@@ -28,7 +28,6 @@
 .recents { flex: 1; min-height: 0; min-width: calc(var(--sidebar) - 2 * var(--s-3)); display: flex; flex-direction: column; transition: opacity var(--dur-enter) var(--ease) var(--dur-exit), visibility 0s; }
 .sidebar[data-rail] .recents { opacity: 0; visibility: hidden; transition: opacity var(--dur-exit) var(--ease), visibility 0s linear var(--dur-exit); }
 .recents-list { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; overflow-y: auto; }
-.recents-empty { padding: 0 var(--s-2); }
 /* Titles on their way: lines where the 32 px rows will be. */
 .recents-loading { display: grid; gap: 24px; padding: 11px var(--s-2); }
 .recent { position: relative; display: flex; }
@@ -37,7 +36,7 @@
 
 /* The footer: what is running, whether the services answer, Settings and the theme. Marks sit in the icon column. */
 .sidebar-footer { display: grid; gap: 2px; }
-.working { display: grid; }
+.working { display: grid; min-height: 28px; }
 .working-chip, .service-line { display: flex; align-items: center; gap: 10px; width: 100%; height: 28px; padding: 0 var(--s-2); border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-caption); text-align: left; white-space: nowrap; transition: width var(--dur-resize) var(--ease), background-color var(--dur-fast), color var(--dur-fast); }
 .sidebar[data-rail] :is(.working-chip, .service-line) { width: 32px; }
 :is(.working-chip, .service-line):hover, .working-chip[aria-expanded="true"] { background: var(--hover); color: var(--text); }

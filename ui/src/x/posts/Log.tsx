@@ -166,7 +166,7 @@ function logEvent(item: AutomationItem, me: XAuthor, scheduledUrl: string): Time
     content: (
       <span className="log-line" data-quiet={status === DRY || (row.status === "skipped" && status !== WAITS) || undefined}>
         <span className="log-what truncate">{what}</span>
-        <span className="log-text truncate">
+        <span className="log-text truncate" title={(why ?? row.text) || undefined}>
           {word ? (
             <span className="log-state" data-tone={tone} title={status.title}>
               {word}

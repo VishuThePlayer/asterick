@@ -10,7 +10,9 @@
 .btn-md { height: 32px; padding: 0 var(--s-3); }
 .btn-lg { height: 40px; padding: 0 var(--s-4); }
 .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.btn:disabled { opacity: 0.45; pointer-events: none; }
+/* Disabled is faint; loading keeps its full ink and shows the spinner, so the two never look alike (U9). */
+.btn:disabled { opacity: 0.45; pointer-events: none; cursor: default; }
+.btn[data-loading]:disabled { opacity: 1; }
 
 /* One per view region. Ink, not a brand colour: green is kept for "on and working". */
 .btn-primary { background: var(--ink); color: var(--on-solid); }
@@ -30,7 +32,7 @@
 .icon-btn-sm { width: 28px; height: 28px; }
 .icon-btn svg { width: 16px; height: 16px; }
 .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-.icon-btn:disabled { opacity: 0.5; }
+.icon-btn:disabled { opacity: 0.45; cursor: default; }
 
 .tooltip-anchor { display: inline-flex; }
 /* Timings are transitions.dev's tooltip (kit/transitions): the bubble grows from the edge nearest its control. */

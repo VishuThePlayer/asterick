@@ -11,7 +11,7 @@
 .control[data-warn]:has(input:focus) { border-color: color-mix(in oklab, var(--attention) 80%, var(--line)); }
 .control[data-invalid], .control[data-invalid]:hover, .control[data-invalid]:has(input:focus) { border-color: var(--danger); }
 .control[data-invalid]:has(input:focus-visible) { box-shadow: 0 0 0 3px var(--danger-soft); }
-.control[data-disabled] { opacity: 0.5; background: var(--hover); }
+.control[data-disabled] { opacity: 0.45; cursor: default; background: var(--hover); }
 /* Radius steps in by the shell's inset, so the pressed fill sits concentric with the shell. */
 .step { display: grid; width: var(--nf-step); height: var(--nf-step); flex: 0 0 var(--nf-step); place-items: center; border: 0; border-radius: calc(var(--r-sm) - var(--nf-inset) - 1px); padding: 0; background: transparent; color: var(--text-3); cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-exit) var(--ease-out), color var(--dur-exit) var(--ease-out), opacity var(--dur-enter) var(--ease-out); }
 .icon { display: grid; place-items: center; }

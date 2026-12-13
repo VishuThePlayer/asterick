@@ -13,8 +13,9 @@ export function useCheckOnFocus() {
     if (posting.length === 0 && replying.length === 0) return;
     const onFocus = () => {
       if (document.visibilityState === "hidden") return;
-      for (const draft of posting) void api.verify(draft.id);
-      for (const attempt of replying) void api.verifyReply(attempt);
+      // A check that fails is retried on the next focus; nothing to say about it.
+      for (const draft of posting) api.verify(draft.id).catch(() => undefined);
+      for (const attempt of replying) api.verifyReply(attempt).catch(() => undefined);
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);

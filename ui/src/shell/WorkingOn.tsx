@@ -48,7 +48,8 @@ export function WorkingOn({ rail = false }: { rail?: boolean }) {
     mutationFn: api.cancelTask,
     onError: (error) => toast.show({ message: error.message, tone: "error" }),
   });
-  if (items.length === 0) return null;
+  // The row keeps its height when nothing runs, so Settings below it never moves.
+  if (items.length === 0) return <div className="working" aria-hidden="true" />;
   const summary = items.length === 1 ? (items[0]?.title ?? "") : `Working on ${items.length}`;
 
   return (

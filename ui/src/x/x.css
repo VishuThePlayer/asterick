@@ -241,6 +241,8 @@ a.pill-part:hover { background: var(--hover); color: var(--text); }
 .pill-reason { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--attention); font: var(--t-caption); }
 .pill-reason > .btn { height: 24px; }
 /* With everything already off the button has nothing to stop: it stays, in ink, and turns red under the pointer. */
+/* 12 px more between the readout and Stop: the destructive button stands apart (U9). */
+.pilot-header > .pilot-stop { margin-left: var(--s-3); }
 .pilot-stop[data-idle]:not(:hover, :focus-visible, [data-state="pending"]) { color: var(--text-2); }
 
 /* A page is a run of sections; a section is a ruled head and what stands under it. */

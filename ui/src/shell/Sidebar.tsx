@@ -106,7 +106,8 @@ export function Sidebar({ open, wide, onOpen, onClose }: Props) {
         </nav>
 
         <div className="recents" inert={rail}>
-          <h2 className="section-label">Recents</h2>
+          {/* With no chat there is nothing to list: the heading goes too. */}
+          {!(sessions.data && recents.length === 0) && <h2 className="section-label">Recents</h2>}
           <motion.ul layoutScroll className="recents-list" onClick={closeOnNarrow}>
             {recents.map((session) => (
               <RecentItem key={session.id} id={session.id} title={session.title} />
@@ -119,7 +120,6 @@ export function Sidebar({ open, wide, onOpen, onClose }: Props) {
               ))}
             </div>
           )}
-          {sessions.data && recents.length === 0 && <p className="quiet recents-empty">No chats yet.</p>}
         </div>
 
         <div className="sidebar-footer" onClick={closeOnNarrow}>
