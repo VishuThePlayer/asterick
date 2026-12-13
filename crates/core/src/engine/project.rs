@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::checks::{self, Mode, Style};
 use super::guidance::Guidance;
-use super::write::{PROFILE, Version, WriteError, complete_json};
+use super::write::{LARP_RULE, PROFILE, Version, WriteError, complete_json};
 use crate::model::{Message, ModelClient};
 use crate::providers::guard;
 use crate::store::StoryPlan;
@@ -555,6 +555,7 @@ pub fn writer_prompt(guidance: &Guidance) -> String {
         &WRITER
             .replace("{{CASE}}", case_line(guidance.style))
             .replace("{{HIS_POSTS}}", &his_posts(&guidance.exemplars))
+            .replace("{{LARP_RULE}}", LARP_RULE.trim_end())
             .replace("{{PROFILE}}", &guard::private(PROFILE.trim_end())),
     )
 }
@@ -783,16 +784,8 @@ fn has_phrase(lower: &str, phrase: &str) -> bool {
     })
 }
 
-/// Whether `text` reads like he typed it. The reason it does not, in plain words, otherwise.
-///
-/// # Errors
-/// The text has a hype word, a long dash, a semicolon, stacked exclamation marks or emoji.
-pub fn humanized(text: &str) -> Result<(), String> {
-    humanized_with(text, false)
-}
-
-/// Words of his that are playful, not a launch announcement: one beside a real number is his
-/// tone ("huge: 427 to 656 tok/s"); stacked, or with nothing behind them, they are empty hype.
+/// Words of his that are playful, not a launch announcement: one right beside a real number is
+/// his tone ("huge: 427 to 656 tok/s"); stacked, or with nothing beside them, they are empty hype.
 const PLAYFUL: [&str; 7] = [
     "insane",
     "huge",
@@ -802,17 +795,50 @@ const PLAYFUL: [&str; 7] = [
     "mind blowing",
     "next level",
 ];
+/// How many words from its number a playful word may sit, in the same sentence.
+const BESIDE: usize = 3;
 
-/// [`humanized`] for the autopilot gate: one playful word passes when the post has a number to
-/// back it. Launch talk ("just shipped", "game changer") never does.
-///
-/// # Errors
-/// As [`humanized`], except for that one word.
-pub fn humanized_at_gate(text: &str) -> Result<(), String> {
-    humanized_with(text, true)
+/// The sentences of a post: a full stop counts only before a space or the end, so "1.5x" holds.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let ends = matches!(c, '!' | '?' | '\n')
+            || (c == '.' && chars.peek().is_none_or(|(_, next)| next.is_whitespace()));
+        if ends {
+            found.push(&text[start..at]);
+            start = at + c.len_utf8();
+        }
+    }
+    found.push(&text[start..]);
+    found
 }
 
-fn humanized_with(text: &str, playful_ok: bool) -> Result<(), String> {
+/// Whether the one playful word in `lower` sits within [`BESIDE`] words of a number, in the same
+/// sentence.
+fn backed_by_a_number(lower: &str, word: &str) -> bool {
+    sentences(lower).into_iter().any(|sentence| {
+        let numbers: Vec<usize> = sentence
+            .split_whitespace()
+            .enumerate()
+            .filter(|(_, token)| token.contains(|c: char| c.is_ascii_digit()))
+            .map(|(index, _)| index)
+            .collect();
+        sentence.match_indices(word).any(|(at, _)| {
+            let index = sentence[..at].split_whitespace().count();
+            numbers.iter().any(|number| number.abs_diff(index) <= BESIDE)
+        })
+    })
+}
+
+/// Whether `text` reads like he typed it. The reason it does not, in plain words, otherwise. One
+/// playful word passes right beside the number that earns it; launch talk ("just shipped", "game
+/// changer") never does. The project writer and the autopilot gate use this one rule.
+///
+/// # Errors
+/// The text has a hype word, a long dash, a semicolon, stacked exclamation marks or emoji.
+pub fn humanized(text: &str) -> Result<(), String> {
     if text.contains(LONG_DASHES) {
         return Err("has a long dash, which he never types".to_owned());
     }
@@ -820,11 +846,11 @@ fn humanized_with(text: &str, playful_ok: bool) -> Result<(), String> {
         return Err("has a semicolon, which he never types".to_owned());
     }
     let lower = text.to_lowercase();
-    let playful = PLAYFUL
-        .iter()
+    let playful: Vec<&str> = PLAYFUL
+        .into_iter()
         .filter(|word| has_phrase(&lower, word))
-        .count();
-    let backed = playful_ok && playful == 1 && text.contains(|c: char| c.is_ascii_digit());
+        .collect();
+    let backed = matches!(playful.as_slice(), [word] if backed_by_a_number(&lower, word));
     if let Some(tell) = TELLS
         .iter()
         .find(|tell| has_phrase(&lower, tell) && !(backed && PLAYFUL.contains(tell)))
@@ -1132,7 +1158,6 @@ mod tests {
             "Excited to share that Asterick's prompt is 1,155 tokens",
             "asterick's prompt is 1,155 tokens \u{2014} down from 4,000",
             "cut asterick's prompt to 1,155 tokens; drafts are faster",
-            "asterick's prompt is 1,155 tokens now. huge win",
             "asterick drafts faster now!! 1,155 tokens!",
             "asterick's prompt is 1,155 tokens \u{1F680}\u{1F525}",
             "cut the prompt. the result? 1,155 tokens",
@@ -1148,6 +1173,27 @@ mod tests {
             "The crazy thing is while working on this project I created another project called Comma",
         ] {
             assert_eq!(humanized(his), Ok(()), "{his}");
+        }
+    }
+
+    #[test]
+    fn a_big_word_beside_its_number_passes_and_alone_it_fails() {
+        for his in [
+            "huge: 427 to 656 tok/s on the same laptop",
+            "Relay is huge now lol: 427 to 656 tok/s on the same laptop",
+            "asterick (my local AI app) starts in 81 s now, insane",
+            "the 1.5x was insane honestly",
+        ] {
+            assert_eq!(humanized(his), Ok(()), "{his}");
+        }
+        for hype in [
+            "Relay got a huge upgrade today",
+            "huge day for asterick, the system prompt is 1,155 tokens now",
+            "asterick's prompt is 1,155 tokens now. huge win",
+            "an insane, massive upgrade in 8 commits",
+            "just shipped 3 features",
+        ] {
+            assert!(humanized(hype).is_err(), "{hype}");
         }
     }
 

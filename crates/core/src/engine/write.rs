@@ -13,6 +13,8 @@ const GIFS: &str = include_str!("../../prompts/gifs.tsv");
 /// True facts about the user. The writer may build posts on them, and the checks accept their
 /// numbers, so "my laptop GPU hits 90°C" is not mistaken for an invented figure.
 pub const PROFILE: &str = include_str!("../../prompts/profile.md");
+/// The owner's rule on play and facts: the writer and every judge read it.
+pub const LARP_RULE: &str = include_str!("../../prompts/larp_rule.md");
 const REVISER: &str = include_str!("../../prompts/revise.md");
 const WRITER_TOKENS: u32 = 2_600;
 /// Local models occasionally emit malformed or overlong JSON; one fresh sample usually fixes it.

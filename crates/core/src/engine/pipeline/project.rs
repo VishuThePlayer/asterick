@@ -1371,6 +1371,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_writer_is_given_a_brief_not_an_outline() {
+        let store = Store::open_in_memory().unwrap();
+        let model = Script::picking(Some(1));
+        drafted(&store, &model).await;
+        let asked = model.asked("You write X posts as Vitthal");
+        let first = &asked[0];
+        assert!(first.contains("BRIEF\nthe one fact: 1,155 tokens"), "{first}");
+        assert!(first.contains("the tension: anyone running a local model"));
+        assert!(first.contains("leave out: the settings page"));
+        assert!(first.contains("\nVERSIONS\n0. shape: number"));
+        assert!(!first.contains("what changed") && !first.contains("ANGLES"));
+        // The owner's "about" is his, not the writer's.
+        assert!(!first.contains("Asterick's system prompt went from"));
+        // The writer is told his rule on play and facts.
+        let prompts = model.prompts.lock().unwrap();
+        let system = &prompts
+            .iter()
+            .find(|(system, _)| system.starts_with("You write X posts as Vitthal"))
+            .unwrap()
+            .0;
+        assert!(system.contains("A pose is not a claim."));
+        assert!(!system.contains("{{"));
+    }
+
+    #[tokio::test]
     async fn an_edit_that_stops_sounding_like_him_does_not_stand() {
         let store = Store::open_in_memory().unwrap();
         let model = Script {

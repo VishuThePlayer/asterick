@@ -202,7 +202,7 @@ fn house_rules(
     checks::check_fixed_for(text, projects)
         .err()
         .map(|rejection| rejection.to_string())
-        .or_else(|| crate::engine::project::humanized_at_gate(text).err())
+        .or_else(|| crate::engine::project::humanized(text).err())
         .or_else(|| privacy::violation(text, never))
 }
 
