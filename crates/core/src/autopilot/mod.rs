@@ -530,6 +530,11 @@ pub fn first_failed(checks: &[Check]) -> Option<&Check> {
     checks.iter().find(|check| !check.passed)
 }
 
+/// The note for a post whose video did not load.
+const VIDEO_UNSEEN: &str = "has a video I can't see";
+/// How many words a post needs before its text alone can carry a reaction to an unseen video.
+const TEXT_CARRIES_WORDS: usize = 12;
+
 /// What the writer could not see, in a few words: the note says "has a video I can't see".
 fn unseen(note: &str) -> &str {
     match note {
@@ -811,10 +816,20 @@ pub fn reply_checks(input: &ReplyInput<'_>, settings: &ReplySettings) -> Vec<Che
         ),
     ));
     let reaction = input.kind == "reaction";
+    // A video that would not load is like one seen by its first frame: when the post's own words
+    // carry it, a short reaction to those words still fits. Any other unseen thing still stops it.
+    let video_only = !input.notes.is_empty()
+        && input.notes.iter().all(|note| note == VIDEO_UNSEEN)
+        && input.post_text.split_whitespace().count() >= TEXT_CARRIES_WORDS;
     checks.push(Check::new(
         "understood",
-        input.notes.is_empty() && (reaction || !input.first_frame_only),
-        if !input.notes.is_empty() {
+        (input.notes.is_empty() || (video_only && reaction))
+            && (reaction || !input.first_frame_only),
+        if video_only && reaction {
+            "the video did not load, but the post's words carry it, so a reaction fits".to_owned()
+        } else if video_only {
+            "the video did not load, so only a reaction to the post's words fits".to_owned()
+        } else if !input.notes.is_empty() {
             let seen: Vec<&str> = input.notes.iter().map(|note| unseen(note)).collect();
             format!("could not see {}", seen.join(", "))
         } else if input.first_frame_only && !reaction {
@@ -1577,6 +1592,33 @@ mod tests {
             |input: &ReplyInput<'_>| failed_names(&reply_checks(input, &settings)).join(",");
         assert!(names(&bare).contains("numbers_in_source"));
         assert!(!names(&grounded).contains("numbers_in_source"));
+    }
+
+    #[test]
+    fn an_unseen_video_lets_a_reaction_through_only_when_the_words_carry_the_post() {
+        let settings = ReplySettings::default();
+        let understood = |input: &ReplyInput<'_>| {
+            !failed_names(&reply_checks(input, &settings)).contains(&"understood")
+        };
+        let text = "skipping the re-explain part is the real win lol";
+        let wordy = "Codex builds the login screen. Claude records the demo. You skip the part where you explain the whole project again.";
+        let video = ["has a video I can't see".to_owned()];
+        let mut reaction = reply(text, wordy);
+        reaction.kind = "reaction";
+        reaction.notes = &video;
+        assert!(understood(&reaction), "a reaction to words that carry the post");
+        let mut take = reply(text, wordy);
+        take.notes = &video;
+        assert!(!understood(&take), "a take needs the video itself");
+        let mut short = reply(text, "watch this \u{1f525}");
+        short.kind = "reaction";
+        short.notes = &video;
+        assert!(!understood(&short), "a few words cannot carry a video");
+        let both = ["has a video I can't see".to_owned(), "has an image I can't see".to_owned()];
+        let mut picture = reply(text, wordy);
+        picture.kind = "reaction";
+        picture.notes = &both;
+        assert!(!understood(&picture), "an unseen picture still stops it");
     }
 
     #[test]
