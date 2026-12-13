@@ -41,4 +41,4 @@ The new binary and the new `asterick.toml` move together: the old `asterick.exe`
 
 ### Rolling back
 
-Stop the new exe, then put the old exe back and restore the old toml with `git checkout main -- asterick.toml`. The old exe cannot be started with the new toml. With the old toml it opens the version 38 database with its data intact (the e2e test showed this), so keep the current `data\asterick.sqlite`. Restore the pre-0038 backup over it only if the database itself is damaged: the backup is from before the switch, so restoring it loses everything since.
+Stop the new exe, then put the old exe back (`target\release\asterick.prev.exe`, kept at the switch on 13 Dec 2026) and restore the old toml with `git checkout e9959ca -- asterick.toml` (the last main before the switch). The old exe cannot be started with the new toml. With the old toml it opens the version 38 database with its data intact (the e2e test showed this), so keep the current `data\asterick.sqlite`. Restore the pre-0038 backup over it only if the database itself is damaged: the backup is from before the switch, so restoring it loses everything since.
