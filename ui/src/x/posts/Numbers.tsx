@@ -3,6 +3,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 
 import { api, type GroupMedian, type ImpressionKind } from "../../api";
 import { count } from "../../format";
+import { DataTable } from "../../ui/DataTable";
 import { Skeleton, SkeletonList } from "../../ui/Skeleton";
 
 /** The chart library loads only when Posts is opened. */
@@ -23,6 +24,9 @@ function change(now: number | null, before: number | null): { text: string; tone
   const text = `${ratio >= 0 ? "+" : "−"}${Math.abs(ratio * 100).toFixed(0)}%`;
   return { text, tone: Math.abs(ratio) < 0.005 ? "flat" : ratio > 0 ? "up" : "down" };
 }
+
+/** The same change as a number, for sorting; null when there is no base. */
+const ratio = (now: number | null, before: number | null) => (now === null || before === null || before === 0 ? null : (now - before) / before);
 
 /** The change against the period before. Nothing at all when there is no base to compare with: an absent fact is not printed. */
 function Delta({ now, before, label }: { now: number | null; before: number | null; label: string }) {
@@ -56,6 +60,7 @@ export function Numbers() {
   const [week, month] = data.impressions;
   const followers = data.followers;
   const lastWeek = followers.length > 0 ? followers[followers.length - 1]!.change : null;
+  const shortTotal = (kind: ImpressionKind) => week?.by_kind.find((other) => other.kind === kind)?.total ?? 0;
 
   return (
     <div className="an" aria-label="How your posts are doing">
@@ -104,115 +109,110 @@ export function Numbers() {
         </Stat>
       </div>
       <div className="an-grid">
-        <table className="an-table">
-          <caption>Median views per post</caption>
-          <thead>
-            <tr>
-              <th scope="col">Kind</th>
-              <th scope="col">7 days</th>
-              <th scope="col">28 days</th>
-              <th scope="col">vs previous 28</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.kinds.map((kind) => (
-              <tr key={kind.kind}>
-                <th scope="row">{MEDIAN_KIND[kind.kind]}</th>
-                <td title={`n=${kind.n_7d}`}>{kind.median_7d === null ? "–" : count(Math.round(kind.median_7d))}</td>
-                <td title={`n=${kind.n_28d}`}>{kind.median_28d === null ? "–" : count(Math.round(kind.median_28d))}</td>
-                <td>{change(kind.median_28d, kind.previous_28d)?.text ?? "–"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <WhoWrote />
+        <Block title="Median views per post">
+          <DataTable
+            compact
+            label="Median views per post"
+            rows={data.kinds}
+            rowKey={(kind) => kind.kind}
+            empty="No post has views read yet."
+            columns={[
+              { key: "kind", header: "Kind", grow: true, sort: (kind) => MEDIAN_KIND[kind.kind], cell: (kind) => MEDIAN_KIND[kind.kind] },
+              { key: "d7", header: "7 days", numeric: true, sort: (kind) => kind.median_7d, cell: (kind) => <span title={`From ${kind.n_7d} posts`}>{kind.median_7d === null ? "–" : count(Math.round(kind.median_7d))}</span> },
+              { key: "d28", header: "28 days", numeric: true, sort: (kind) => kind.median_28d, cell: (kind) => <span title={`From ${kind.n_28d} posts`}>{kind.median_28d === null ? "–" : count(Math.round(kind.median_28d))}</span> },
+              { key: "change", header: "vs previous 28", numeric: true, sort: (kind) => ratio(kind.median_28d, kind.previous_28d), cell: (kind) => change(kind.median_28d, kind.previous_28d)?.text ?? "–" },
+            ]}
+          />
+        </Block>
         {month && (
-          <table className="an-table">
-            <caption>Impressions by kind</caption>
-            <thead>
-              <tr>
-                <th scope="col">Kind</th>
-                <th scope="col">7 days</th>
-                <th scope="col">28 days</th>
-                <th scope="col">vs previous 28</th>
-              </tr>
-            </thead>
-            <tbody>
-              {month.by_kind.map((kind) => {
-                const short = week?.by_kind.find((other) => other.kind === kind.kind);
-                return (
-                  <tr key={kind.kind}>
-                    <th scope="row">{KIND[kind.kind]}</th>
-                    <td>{count(short?.total ?? 0)}</td>
-                    <td>{count(kind.total)}</td>
-                    <td>{change(kind.total, kind.previous)?.text ?? "–"}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <Block title="Impressions by kind">
+            <DataTable
+              compact
+              label="Impressions by kind"
+              rows={month.by_kind}
+              rowKey={(kind) => kind.kind}
+              empty="No impressions read yet."
+              columns={[
+                { key: "kind", header: "Kind", grow: true, sort: (kind) => KIND[kind.kind], cell: (kind) => KIND[kind.kind] },
+                { key: "d7", header: "7 days", numeric: true, sort: (kind) => shortTotal(kind.kind), cell: (kind) => count(shortTotal(kind.kind)) },
+                { key: "d28", header: "28 days", numeric: true, sort: (kind) => kind.total, cell: (kind) => count(kind.total) },
+                { key: "change", header: "vs previous 28", numeric: true, sort: (kind) => ratio(kind.total, kind.previous), cell: (kind) => change(kind.total, kind.previous)?.text ?? "–" },
+              ]}
+            />
+          </Block>
         )}
-      </div>
-
-      <div className="an-grid">
+        <WhoWrote />
         {data.top.length > 0 && (
-          <div className="an-top">
-            <span className="an-label">Top posts, 28 days</span>
-            <ol>
-              {data.top.map((post) => (
-                <li key={post.id}>
-                  <a className="link truncate" href={`https://x.com/i/status/${post.id}`} target="_blank" rel="noreferrer">
-                    {post.text || "(media only)"}
-                  </a>
-                  <span className="mono">
-                    {count(post.views)} · {KIND[post.kind]}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </div>
+          <Block title="Top posts, 28 days">
+            <DataTable
+              compact
+              label="Top posts, 28 days"
+              rows={data.top}
+              rowKey={(post) => post.id}
+              empty="No post has views read yet."
+              columns={[
+                { key: "post", header: "Post", grow: true, sort: (post) => post.text, cell: (post) => <PostLink id={post.id} text={post.text} /> },
+                { key: "kind", header: "Kind", sort: (post) => KIND[post.kind], cell: (post) => <span className="an-kind">{KIND[post.kind]}</span> },
+                { key: "views", header: "Views", numeric: true, sort: (post) => post.views, cell: (post) => count(post.views) },
+              ]}
+            />
+          </Block>
         )}
-        <div className="an-top">
-          <span className="an-label">Follows gained after a post</span>
-          {data.follows.length === 0 ? (
-            <p className="quiet">None measurable yet. {data.follows_note}</p>
-          ) : (
-            <>
-              <ol>
-                {data.follows.map((post) => (
-                  <li key={post.id}>
-                    <a className="link truncate" href={`https://x.com/i/status/${post.id}`} target="_blank" rel="noreferrer">
-                      {post.text || "(media only)"}
-                    </a>
-                    <span className="mono">
-                      {post.gained > 0 ? "+" : ""}
-                      {post.gained} · {KIND[post.kind]}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-              <p className="quiet">{data.follows_note}</p>
-            </>
-          )}
-        </div>
+        <Block title="Follows gained after a post" note={data.follows_note}>
+          <DataTable
+            compact
+            label="Follows gained after a post"
+            rows={data.follows}
+            rowKey={(post) => post.id}
+            empty="None measurable yet."
+            columns={[
+              { key: "post", header: "Post", grow: true, sort: (post) => post.text, cell: (post) => <PostLink id={post.id} text={post.text} /> },
+              { key: "kind", header: "Kind", sort: (post) => KIND[post.kind], cell: (post) => <span className="an-kind">{KIND[post.kind]}</span> },
+              { key: "gained", header: "Gained", numeric: true, sort: (post) => post.gained, cell: (post) => `${post.gained > 0 ? "+" : ""}${post.gained}` },
+            ]}
+          />
+        </Block>
         {data.mix.length > 0 && (
-          <div className="an-top">
-            <span className="an-label">This week's mix of autopilot originals</span>
-            <ul>
-              {data.mix.map((share) => (
-                <li key={share.bucket}>
-                  <span>{share.bucket}</span>
-                  <span className="mono">
-                    {count(share.count)} · {share.pct}% (target {share.target_pct}%)
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
+          <Block title="This week's mix of autopilot originals">
+            <DataTable
+              compact
+              label="This week's mix of autopilot originals"
+              rows={data.mix}
+              rowKey={(share) => share.bucket}
+              empty="No autopilot original this week."
+              columns={[
+                { key: "bucket", header: "Kind", grow: true, sort: (share) => share.bucket, cell: (share) => share.bucket.charAt(0).toUpperCase() + share.bucket.slice(1) },
+                { key: "count", header: "Posts", numeric: true, sort: (share) => share.count, cell: (share) => count(share.count) },
+                { key: "pct", header: "Share", numeric: true, sort: (share) => share.pct, cell: (share) => `${share.pct}%` },
+                { key: "target", header: "Target", numeric: true, sort: (share) => share.target_pct, cell: (share) => `${share.target_pct}%` },
+              ]}
+            />
+          </Block>
         )}
       </div>
       </details>
     </div>
+  );
+}
+
+/** One table of the breakdown under its own small heading; a note about how it was measured stands under it. */
+function Block({ title, hint, note, children }: { title: string; hint?: string; note?: string; children: ReactNode }) {
+  return (
+    <section className="an-block" aria-label={title}>
+      <h3 className="x-sub-title" title={hint}>
+        {title}
+      </h3>
+      {children}
+      {note && <p className="an-note">{note}</p>}
+    </section>
+  );
+}
+
+function PostLink({ id, text }: { id: string; text: string }) {
+  return (
+    <a className="link" href={`https://x.com/i/status/${id}`} target="_blank" rel="noreferrer" title={text || undefined}>
+      {text || "(media only)"}
+    </a>
   );
 }
 
@@ -225,37 +225,22 @@ function WhoWrote() {
   if (overview.error) return <p className="error">{overview.error.message}</p>;
   const medians = overview.data?.medians ?? [];
   if (medians.length === 0) return null;
-  const kinds = [...new Set(medians.map((group) => group.kind))];
   return (
-    <table className="an-table">
-      <caption title="Standing is where a post stands among your own of the kind, 0 to 100, once it is a day old.">
-        Median by who wrote it · standing is 0 to 100 among your own
-      </caption>
-      <thead>
-        <tr>
-          <th scope="col">Kind</th>
-          <th scope="col">Written by</th>
-          <th scope="col">Posts</th>
-          <th scope="col">Views</th>
-          <th scope="col">Standing</th>
-        </tr>
-      </thead>
-      <tbody>
-        {kinds.flatMap((kind) =>
-          medians
-            .filter((group) => group.kind === kind)
-            .map((group) => (
-              <tr key={`${kind}-${group.who}`}>
-                <th scope="row">{KIND_TITLE[kind] ?? kind}</th>
-                <td>{WHO[group.who]}</td>
-                <td>{group.posts}</td>
-                <td>{group.median_views === null ? "–" : count(Math.round(group.median_views))}</td>
-                <td>{group.median_standing === null ? "–" : Math.round(group.median_standing)}</td>
-              </tr>
-            )),
-        )}
-      </tbody>
-    </table>
+    <Block title="Median by who wrote it" hint="Standing is where a post stands among your own of the kind, 0 to 100, once it is a day old." note="Standing is 0 to 100 among your own posts of the kind.">
+      <DataTable
+        compact
+        label="Median by who wrote it"
+        rows={medians}
+        rowKey={(group) => `${group.kind}-${group.who}`}
+        empty="Nothing measured yet."
+        columns={[
+          { key: "kind", header: "Kind", sort: (group) => KIND_TITLE[group.kind] ?? group.kind, cell: (group) => KIND_TITLE[group.kind] ?? group.kind },
+          { key: "who", header: "Written by", grow: true, sort: (group) => WHO[group.who], cell: (group) => WHO[group.who] },
+          { key: "posts", header: "Posts", numeric: true, sort: (group) => group.posts, cell: (group) => group.posts },
+          { key: "views", header: "Views", numeric: true, sort: (group) => group.median_views, cell: (group) => (group.median_views === null ? "–" : count(Math.round(group.median_views))) },
+          { key: "standing", header: "Standing", numeric: true, sort: (group) => group.median_standing, cell: (group) => (group.median_standing === null ? "–" : Math.round(group.median_standing)) },
+        ]}
+      />
+    </Block>
   );
 }
-

@@ -1,0 +1,41 @@
+/* Arc's Sortable Data Table (MIT), under ui.css's .data-table skin. Only a table with a column that sorts gets the
+   opaque cells: they let rows that pass each other cover one another instead of blending their text.
+   Set --table-surface when the table sits on something other than the page ground. */
+.scroller { --cell-ground: var(--table-surface, var(--bg)); --column-tint: color-mix(in oklab, var(--text) 3.5%, var(--cell-ground)); position: relative; overflow-x: auto; overscroll-behavior-x: contain; }
+.band { position: absolute; top: 0; bottom: 0; background: var(--column-tint); pointer-events: none; }
+.table { position: relative; z-index: 1; }
+.table[data-fixed] { table-layout: fixed; }
+.table[data-fixed] td { overflow: hidden; text-overflow: ellipsis; }
+.table[data-sortable] { border-collapse: separate; border-spacing: 0; }
+.table[data-sortable] th, .table[data-sortable] td { --cell-base: var(--cell-ground); --cell-fill: var(--cell-base); background-color: var(--cell-fill); transition: background-color var(--dur-enter) var(--ease-out), color var(--dur-enter) var(--ease-out); }
+.table[data-sortable] th[data-sorted], .table[data-sortable] td[data-sorted] { --cell-base: var(--column-tint); }
+.table th[data-sortable] { padding: 0; }
+.table th[data-sorted] { color: var(--text); }
+
+.sortButton { display: flex; width: 100%; height: 32px; align-items: center; justify-content: flex-start; border: 0; padding: 0 var(--s-4) 0 var(--s-3); background: transparent; color: inherit; font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.table th[data-numeric] .sortButton { justify-content: flex-end; }
+.sortButton:focus-visible { outline-offset: -2px; }
+.sortInner { display: inline-flex; align-items: center; gap: var(--s-1); transition: color var(--dur-exit) var(--ease-out); }
+/* Right-aligned columns lead with the arrow so the label lines up with the digits below it. */
+.table th[data-numeric] .sortInner { flex-direction: row-reverse; }
+.sortIcon { position: relative; display: grid; width: 14px; height: 14px; flex: none; place-items: center; }
+.sortHint, .sortArrow { position: absolute; inset: 0; display: grid; place-items: center; }
+.sortHint { color: var(--text-3); opacity: 0; transition: opacity var(--dur-exit) var(--ease-out); }
+.sortArrow { color: var(--text); }
+.sortButton:focus-visible .sortHint { opacity: 0.6; }
+.table th[data-sorted] .sortHint { opacity: 0; }
+
+/* The row states of .data-table, said on the cells, because an opaque cell hides its row's ground. */
+.table[data-sortable] tbody tr[aria-selected="true"] td, .table[data-sortable] tbody tr:focus-visible td { --cell-fill: color-mix(in oklab, var(--text) 5.5%, var(--cell-base)); }
+.table[data-sortable] tbody tr[aria-selected="true"] td:first-child { box-shadow: inset 2px 0 0 var(--text); }
+.table[data-sortable] tbody tr:focus-visible td:first-child { box-shadow: inset 2px 0 0 var(--text-3); }
+@media (hover: hover) and (pointer: fine) {
+  .table[data-sortable] tbody tr:hover td { --cell-fill: color-mix(in oklab, var(--text) 5.5%, var(--cell-base)); }
+  .sortButton:hover .sortInner { color: var(--text); }
+  .sortButton:hover .sortHint { opacity: 0.6; }
+  .table th[data-sorted] .sortButton:hover .sortHint { opacity: 0; }
+}
+
+.srOnly { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+@media (prefers-reduced-motion: reduce) { .table th, .table td, .sortInner, .sortHint { transition: none !important; } }

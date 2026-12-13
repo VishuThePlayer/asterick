@@ -172,7 +172,7 @@ a.stat-item:hover { color: var(--text); }
 .table-wrap { overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; font: var(--t-ui); }
 .data-table th { height: 32px; padding: 0 var(--s-4) 0 var(--s-3); border-bottom: 1px solid var(--line); text-align: left; font: var(--t-meta); font-weight: 400; color: var(--text-3); white-space: nowrap; }
-.data-table.compact td { height: 36px; }
+.compact > .data-table td { height: 36px; }
 .data-table td { height: 40px; padding: 0 var(--s-4) 0 var(--s-3); border-bottom: 1px solid var(--line); }
 .data-table .num { text-align: right; white-space: nowrap; font: var(--t-caption); font-variant-numeric: tabular-nums; color: var(--text); }
 .data-table th.num { color: var(--text-3); font: var(--t-meta); }
@@ -184,6 +184,11 @@ a.stat-item:hover { color: var(--text); }
 .data-table .table-note { height: auto; padding: var(--s-5) var(--s-3); color: var(--text-2); }
 .data-table .table-note .btn { margin-left: var(--s-3); }
 .data-table .skeleton { margin: 0; }
+.data-table .table-note-loading { padding: 0 var(--s-3); }
+.table-loading { display: grid; }
+.table-loading > .skeleton { margin: 12px 0; }
+.table-loading > .skeleton + .skeleton { margin-top: 13px; }
+.table-more { padding-left: var(--s-1); }
 
 /* context panel: docked at 1280 and up, a drawer below */
 .context-panel { flex: none; width: 0; overflow: hidden; background: var(--bg); transition: width var(--dur-panel) var(--ease); }

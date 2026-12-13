@@ -121,6 +121,58 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 
 # X Manager › Posts
 
+## 1. Scheduled on X
+
+- **Job.** Say what X holds and when it will publish each post, and give the two ways out: cancel it on X, then tell Asterick it was cancelled.
+- **Seen first.** The words of the post, because they are the largest thing in the row and they are what will be public. The time is read before them, at the left, in the weight of a label.
+- **Space.** One row per post, soonest first. Three columns on one grid: the time (10.5 rem: the day in words while it is near, "Today 09:36", and under it how long is left), the words (up to 45 rem, three lines, then "Read it all"), the two actions at the right edge. A ring on a hairline at the far left joins the rows in the order they go out. Rows are 8 and 12 px apart; nothing is boxed. Before, the post was one clipped line of grey sans that grew to four lines under the pointer and pushed the page down.
+- **Colour.** Ink only. The time is `--text` 500 (15.3:1 dark, 16.7:1 light), the countdown `--text-3` (5.2 / 4.8), the words `--text` in Source Serif 16/24 because they will be published. The ring is the "X holds it" shape from the status vocabulary. The actions are ghost buttons in `--text-2` (7.9 / 7.2).
+- **States.** Loading: two lines in the shape of a row. Error: one red sentence with "Try again". Empty: "Nothing is scheduled." and the link to X's own list. A post whose time has passed says "X should have sent it" where the countdown was. "I cancelled it" shows a spinner while it is sent and the row leaves when the list is read again.
+- **Motion.** The ring pops and the line draws toward the next row the first time the list is seen, a beat apart per row. "Read it all" opens the text on one progress value: height, the fade over the last line and the chevron move together (500 to 600 ms out, 400 to 450 ms back). A post that is added slides in and the rest move down. Reduced motion lands each in one step.
+- **Library.** `kit/arc/Timeline.tsx` (Arc Timeline, MIT), running forward in time, without day groups. `kit/arc/ExpandableText.tsx` (Arc Expandable Text, MIT).
+- **Kept.** Cancel on X (opens X's scheduled list), I cancelled it with its tooltip, the link to X's list when nothing is scheduled, the count in the jump links.
+- **Why the actions are always shown.** The rule is that row actions wait for the pointer. This list is one or two rows (the cap is two posts a day) and its actions are how a post is stopped, so they stay in view, as quiet text.
+
+## 2. Log rows
+
+- **Job.** Every send, skip and failure, newest first: find the one that went wrong, and open any row to see the post as X shows it and each step behind it.
+- **Seen first.** The red rows, because they are the only colour, and then the day they belong to. A posted reply is a grey tick and no word. Before, every row carried a status word in its own column, so seven "Posted" stood beside two failures at the same weight.
+- **Space.** Rows of 40 px under a day label ("Today", "Yesterday", then the date) that stays pinned while its rows scroll. One line: the state's shape on a hairline, what it was (11 rem), the state in words only when it is not the usual one and then the post or the reason, "by you", the time, a chevron. The filter is one segmented control above; "Show all N" under the first twelve rows. An open row keeps its line and shows, indented under it: the post or the two posts as X shows them, the steps, and "Open on X".
+- **Colour.** Ink. What it was is `--text`, the words `--text-2` (7.9:1 dark, 7.2 light) and `--text` under the pointer or when open. A failure's cross and words are `--danger` (6.7 / 6.3), a draft that waits for him is an amber dot and amber words (8.1 / 5.0). A skip and a dry run are a square and a dashed ring in `--text-3`, with their word in 500. Times and counts are `--text-3` (5.2 / 4.8). Inside a row, the providers that were passed over were amber on every step; they are facts, not something he must act on, so they are `--text-3` now.
+- **States.** Loading: four lines in the shape of rows. Error: one red sentence with "Try again". Empty: one sentence (nothing yet, no dry-run rows, or nothing under this filter). A row under the pointer or open sits on `--hover`. Focus is the 2 px ring on the row.
+- **Motion.** Markers pop and the line draws down the first time rows are seen. A row opens on a height spring with the content settling 4 px; its steps then appear one after another. A row that arrives while the page is open slides in at the top, the rest move down and it is read out to a screen reader; the day's counts roll. A filter or "Show all" replays nothing. "9 min" becoming "10 min" rises in place. Reduced motion: everything lands in one step.
+- **Library.** `kit/arc/Timeline.tsx` (Arc Timeline, MIT) for the log and, inside a row, for the steps (`x/StepTimeline.tsx`, in the order they ran, with the clock). `kit/arc/SegmentedControl.tsx` (already in) for the filter.
+- **Kept.** The five filters; Show all; arrows, Home and End between rows and Enter or Space to open; each state's explanation as a tooltip on its shape and its word; "by you" with its tooltip; the posts as cards; every step with its time, who served it, who was passed over, its details and the tries of a write round; Open on X; Cancel on X and I cancelled it on a scheduled row.
+- **Changed place.** The counts left the filter, where "the counts are today's" had to explain them: each day's label now says what the day came to ("30 sent, 5 skipped, 5 failed"). The time moved from the first column to the row's end, and a step's time likewise. A scheduled row says "Scheduled for …" in words where the first column said "for …". A step's details open from the row itself ("4 details" and a chevron) instead of a line under it.
+
+## 3. Views chart
+
+- **Job.** Show which days' posts were seen, over the last 28 days, and which day did best.
+- **Seen first.** The tallest bars; the caption names the best day and its number, so the answer is in words before the chart is read.
+- **Space.** Caption row (title left, "last 28 days, best Dec 10 with 16.8K" right), then a 200 px plot the width of the section, then the fold "As a table". No box. Bars are at most 24 px wide, square on the baseline and rounded 4 px at the data end. The x axis has one label a week, counted back from the newest day, which is called "Today". The y axis has four compact values.
+- **Colour.** One series, one ink: 72% of `--ink` on the page ground (about 8:1 dark, 9:1 light against the ground). No legend. Grid lines are dashed hairlines on the value axis only; tick text is `--text-2`. Today's bar is hatched with an outline, because the day is not over. Under the pointer the bar stays at full strength and the others fall to 40%.
+- **States.** No post with views: one sentence instead of the plot. While the chart's code loads: a block of the plot's height. Hover or arrow keys: a tooltip with the day, the exact views and the number of posts behind them ("Dec 13, today so far" for today). Keyboard focus draws the 2 px ring around the plot.
+- **Motion.** Bars grow from the baseline left to right once, within about a second, and never replay on hover. The tooltip glides between bars in 200 ms. Reduced motion: no grow-in.
+- **Library.** `kit/evil/BarChart.tsx`, `kit/evil/chart.tsx`, `kit/evil/tooltip.tsx`: EvilCharts' Recharts bar chart with its container and tooltip (MIT, (c) Gurbinder), Tailwind classes kept and read through our theme.
+- **Kept.** The title and the best-day note, the tooltip's facts, the same numbers as a folded table, the empty sentence.
+
+## 4. Post table and the breakdown tables
+
+- **Job.** Order his posts by any figure (views, standing, likes, replies, when, who wrote it) and open one for its numbers; the same for the small tables of the breakdown.
+- **Seen first.** The sorted column: its heading turns to ink with an arrow and a faint tint runs down it.
+- **Space.** Ruled rows as before (40 px, 36 in the breakdown). "Your posts" shows twelve rows in the order in force, then "Show all N". The breakdown is two tables across, each under a small heading; the three lists (top posts, follows, mix) are tables too.
+- **Colour.** Ink. Headings `--text-3`, the sorted one `--text`; the tint is 3.5% of ink on the ground; a hovered, focused or open row 5.5%.
+- **Motion.** The arrow fades in and flips on a spring; rows glide to their places (up to sixty rows, above that they swap); column widths are held while they move. Reduced motion: no glide.
+- **Library.** `kit/arc/SortableTable.tsx` (Arc Sortable Data Table, MIT) is the engine of `ui/DataTable.tsx`; a column opts in with `sort`. Tables without it (Job Manager, Settings) look as they did.
+- **Kept.** Row click and Enter to open a post, Refresh from X, loading, error with Retry, the empty sentence, every figure and tooltip of the old tables.
+
+## Status of this tab (stopped early on the owner's word)
+
+- **Done and committed:** 1 Scheduled list, 2 Log rows (and the steps inside a row), 3 Views chart, 4 Tables.
+- **Entry 4 was not polished after its first screenshot:** the breakdown's small headings come out too heavy (they should be `--t-ui` 500), and the note under "Follows gained" needs a check.
+- **Not started:** 5 Stat figures (Arc metric-card, animated-counter, sparkline: nothing is in `kit/` yet); 6 the jump nav, Story history, Old drafts (its two-column grid overlaps: `.sg-item` needs `grid-template-columns: minmax(0, 1fr)`), the ship-log button.
+- **For the merge:** x.css no longer has the old `.step` rules. They also matched Job Manager's run log (`li.step`), so that list changes once this lands.
+
 <!-- posts: entries go under this heading -->
 
 ---
