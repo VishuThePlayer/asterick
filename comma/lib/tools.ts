@@ -5,7 +5,7 @@ import { apiFetch } from './api';
 import { closeOwned, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, listTabs, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageJob } from './page-job';
 import { looksLikeJobPage } from './job-page';
-import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions, pageVideo, pageHasArticle } from './page-scripts-extra';
+import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageXArticle, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions, pageVideo, pageHasArticle } from './page-scripts-extra';
 import { parseClickSequence, SEQUENCE_BUDGET_MS, sequenceApprovalLabel } from './click-sequence';
 import { fastOnlyFailure, fastPathMiss, readTimelineViaHtml } from './x-html';
 import { SearchFailure, searchViaWeb } from './x-search';
@@ -775,7 +775,16 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
           await wakePage(await ensureTab(context)).catch(() => undefined);
           await waitForFeed(context);
           const read = await inPage(context, pageXTimeline, [false]);
-          const text = read.ok ? formatXPost((JSON.parse(read.text) as { posts: Parameters<typeof formatXPost>[0] }).posts, statusId) : read.text;
+          let posts = read.ok ? (JSON.parse(read.text) as { posts: Parameters<typeof formatXPost>[0] }).posts : [];
+          // An X Article keeps its body outside the tweet text: read it, else fall back to the page text.
+          const main = posts.find(post => post.id === statusId);
+          if (main && !main.text) {
+            const limit = Math.min(20_000, Math.max(1_000, num('max_chars') ?? 6_000));
+            const article = await inPage(context, pageXArticle, [limit]);
+            const body = article.ok ? article : await inPage(context, pageText, [limit, 0]);
+            if (body.ok && body.text) posts = posts.map(post => post === main ? { ...post, text: body.text } : post);
+          }
+          const text = read.ok ? formatXPost(posts, statusId) : read.text;
           result = text ? { ok: read.ok, text } : { ok: false, text: `The post ${statusId} was not found on this page (it may be deleted, or X showed a login wall).` };
           break;
         }

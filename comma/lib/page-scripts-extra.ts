@@ -795,3 +795,30 @@ export async function pageVideo(ref: string | null, time: number | null): Promis
 export function pageHasArticle(): PageResult {
   return { ok: document.querySelector('article') !== null, text: '' };
 }
+
+/**
+ * Read an X Article (long-form post) as plain text: its title, then headings, paragraphs and list items, one per line.
+ * X renders the body in a rich-text container, not in the tweet-text block that pageXTimeline reads. The container is
+ * found by its (former) test ids or the editor's data attributes; ok is false when none is found so the caller can
+ * fall back to the page text. Self-contained: it is injected into the page.
+ */
+export function pageXArticle(maxChars: number): PageResult {
+  const root = document.querySelector<HTMLElement>('[data-testid="twitterArticleRichTextView"], [data-testid="twitterArticleReadView"], [data-testid="longformRichTextComponent"], [data-contents="true"]');
+  if (!root) return { ok: false, text: '' };
+  const clean = (el: Element) => (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const title = clean(document.querySelector('[data-testid="twitter-article-title"]') ?? document.querySelector('h1') ?? { textContent: '' } as Element);
+  const selector = 'h1, h2, h3, h4, p, li, blockquote, [data-block="true"]';
+  const lines: string[] = [];
+  for (const el of root.querySelectorAll<HTMLElement>(selector)) {
+    if (el.querySelector(selector)) continue; // only the innermost block, so nothing is read twice
+    const text = clean(el);
+    if (!text) continue;
+    const tag = el.tagName.toLowerCase();
+    const heading = /^h[1-4]$/.test(tag) || /header/i.test(el.className?.toString() ?? '') || el.closest('[class*="header"]') !== null && /^h/.test(tag);
+    lines.push(heading ? `## ${text}` : tag === 'li' || el.closest('li') ? `- ${text}` : text);
+  }
+  if (!lines.length) return { ok: false, text: '' };
+  const body = lines.join('\n\n').replace(/\n\n(- )/g, '\n$1');
+  const full = (title ? `${title}\n\n` : '') + body;
+  return { ok: true, text: full.length > maxChars ? `${full.slice(0, maxChars)}\n[cut at ${maxChars} characters]` : full };
+}
