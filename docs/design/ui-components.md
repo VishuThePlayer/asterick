@@ -522,6 +522,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** Selecting a row opens the run and selecting it again closes it; the step a live run is on and its elapsed time in the row; the first line of a failure; Review, Enter code, Enter password, Answer, Open; Stop; the live tab with zoom and refresh; every step with its duration and output; hidden output for steps that typed something; the run's result.
 - **Changed place.** Live runs gained the label "Now". "done" is no longer printed under a finished run; "queued" and "stopped" became "Waits for the run before it" and "Stopped by you".
 
+## 7. Job Manager › Profile
+
+- **Job.** Keep what the agent applies with right: the resume file, the details, the saved answers.
+- **Seen first.** The resume as one row: file mark, name (opens the file), "read 11d ago", Replace at the end.
+- **Space.** One reading column, 45 rem. The resume row is also the drop target. Details are settings rows like Setup's limits: label and its hint on the left, the field on the right (24 rem), hairlines, 44 px. Saved answers: each question a row with its answer as the quiet figure; opening it shows the answer, edited in place. Save sits at the foot, sticky. "What the agent knows" is the experience read from the resume as prose. Memory stays last.
+- **Colour.** Labels `--text-2` (ink on hover and focus), hints and answer previews `--text-3`, experience prose `--text-2` with the role in ink 500. One ink button: Save.
+- **States.** Dragging a file over the row: a dashed `--text-3` outline and "Drop to replace"; a wrong type is refused in a red line with a short shake. Upload: the button says "Reading the resume". Save is disabled until something changed ("Unsaved changes" beside it), then "Saving", "Saved". The comma lists keep what is typed (a comma or space can be typed now) and are split when saved.
+- **Motion.** The refusal shake, the accordion's spring, the button's label swap. Reduced motion: no shake, panels land at once.
+- **Library.** `kit/arc/FileDropzone.tsx` (Arc file-dropzone, MIT: its drag state machine, accept check, refusal and keyboard path, without the big box), `kit/affect/FormField.tsx`, `kit/arc/Accordion.tsx`, `kit/arc/InlineEdit.tsx`, `kit/arc/ActionButton.tsx`.
+- **Kept.** Upload and replace by button or drop, the file link, every field and saved answer, Enter in a field saves, the section links, the memory.
+
 ## Where this tab stands
 
 - **Done (one commit each):** 1 Projects, 2 Skills, 3 Settings, 4 Job Manager › Queue, 5 Jobs and Tracker, 6 Runs.
