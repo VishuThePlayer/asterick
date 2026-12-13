@@ -192,6 +192,16 @@ fn local_when(at: DateTime<Utc>, offset_minutes: i32) -> String {
         .to_string()
 }
 
+/// The house rules a draft must keep to go out on its own: the fixed rules, no hype or machine
+/// tells, nothing private. Not applied to what he sends himself.
+fn house_rules(text: &str, never: &crate::privacy::NeverMention) -> Option<String> {
+    checks::check_fixed(text)
+        .err()
+        .map(|rejection| rejection.to_string())
+        .or_else(|| crate::engine::project::humanized(text).err())
+        .or_else(|| privacy::violation(text, never))
+}
+
 /// The pass/fail checks a draft needs before any model is asked. None of them is a mark out of
 /// ten.
 async fn cheap_checks(
@@ -208,10 +218,7 @@ async fn cheap_checks(
         Some(story) => ctx.store.autopilot_story_taken(story, candidate.id).await?,
         None => false,
     };
-    let house_rules = checks::check_fixed(&candidate.text)
-        .err()
-        .map(|rejection| rejection.to_string())
-        .or_else(|| privacy::violation(&candidate.text, never));
+    let house_rules = house_rules(&candidate.text, never);
     // A reaction is as old as the post it reacts to, which can be older than the story's first sighting.
     let mut started = candidate.story_started;
     if kind == SourceKind::XPost
@@ -1387,6 +1394,29 @@ mod pass_tests {
             Tick::Idle("no draft clears the checks")
         ));
         assert!(setup.fake.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hype_post_never_clears_the_gate() {
+        // The lab's planted post, which once cleared every check.
+        let hype = "just shipped something insane: Relay, my local endpoint for Claude, got a massive upgrade in 8 commits";
+        let rule = house_rules(hype, &crate::privacy::NeverMention::default());
+        assert!(rule.is_some_and(|rule| rule.contains("hype")));
+        for mode in [ChannelMode::Draft, ChannelMode::Auto] {
+            let setup = Setup::new(hype).await;
+            setup
+                .store
+                .set_autopilot_mode(Channel::Posts, mode)
+                .await
+                .unwrap();
+            assert!(matches!(
+                setup.tick().await,
+                Tick::Idle("no draft clears the checks")
+            ));
+            assert!(setup.fake.requests.lock().unwrap().is_empty());
+            assert!(setup.model.seen.lock().unwrap().is_empty());
+            assert!(setup.store.autopilot_log(5).await.unwrap().is_empty());
+        }
     }
 
     #[tokio::test]
