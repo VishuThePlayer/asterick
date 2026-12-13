@@ -278,7 +278,7 @@ Binary `target-chat/release/asterick.exe`, branch chat/l3, server 127.0.0.1:8791
 - **Composer** at the bottom; under it one row of chips: model, thinking, mode, working directory, permissions, lock, meter.
 - **States to design:** no model available; model at its cap; waiting on him (the prompt card pulses once, the tab title says so); command running; denied (one quiet line); private.
 
-### B1 Sonnet test (2026-12-14, Sonnet; 12 model calls: 5 Neon, 3 Claude Sonnet, 4 Gemini Flash-Lite; branch chat/l4 dc605f6)
+### B1 Sonnet test (2026-12-14, Sonnet; 12 model calls: 5 Neon, 4 Claude Sonnet (two tool turns of 2), 3 Gemini Flash-Lite; branch chat/l4 dc605f6)
 
 Server 127.0.0.1:8791 with `data/test-chat/b1.toml` (worktree config, no chat_output, fresh `VACUUM INTO` copy at user_version 42, dry_run, Comma at port 9). GLM was down on :8080 (no reply), so safety and workdir runs used Sonnet and Flash-Lite. Script `xpr-work/b1run.mjs`; screenshots `data/test-chat/b1-*.png`. Live 8790 untouched; server stopped by PID.
 
