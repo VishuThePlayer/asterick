@@ -145,7 +145,21 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** transitions.dev "Tabs sliding" (CSS in `kit/transitions/transitions.css`, its measuring script in `ui/Tabs.tsx`), as an underline instead of a pill.
 - **Kept.** Every tab is a real link (middle-click, Tab, Enter), `end` matching, the counts and their labels, `aria-label` of the row.
 
-<!-- shell: more entries go above this line -->
+## 6. Tooltip
+
+- **Job.** Name an icon, or give the fact behind a mark, on hover or keyboard focus. It never holds anything he must click.
+- **Motion.** transitions.dev "Tooltip": an 80 ms wait (it was 300), in over 150 ms from 0.98, out in 50 ms. Arc's skip window: for 300 ms after one tooltip the next does not wait, so a row of icons (the rail) reads one after the other. It grows from the edge nearest its control. Off under reduced motion.
+- **Colour.** Page ground on ink (16.7:1, 15.3:1), 12 px medium.
+- **Library.** `kit/transitions/transitions.css` (the recipe), `kit/arc/tooltip-warmth.ts` (Arc Tooltip, MIT, the skip window only).
+- **Kept.** `Tooltip({ label, children })`, the flip below near the top edge, Esc and pointer-down close it, `aria-describedby`. Two optional props were added: `side="right"` and `disabled`. Inside an open dialog the bubble is rendered in the dialog, so it is no longer hidden under the top layer.
+
+## Shell: where this pass stopped
+
+- **Done (7 commits):** sidebar and rail, command palette, toast stack, empty and loading states, route tabs, tooltip.
+- **Left:** dialog and sheet on transitions.dev "Modal" (`ui/Dialog.tsx`, `Modal.tsx`, `Sheet.tsx`: today they use our older 250 ms slide, and they close without an exit); the shortcut sheet (`shell/ShortcutSheet.tsx`: move its keys to `kit/affect/Kbd`, drop the mono group headings, and list the two new keys, Ctrl Enter in the palette and Alt T for the toast stack).
+- **Not screenshot-checked:** the tooltip's new timings (built and type-checked only). Pages have not adopted `<SkeletonList loading>{content}</SkeletonList>`; that is one line per page for the other tabs.
+- **Unused now:** `cmdk` is still in `package.json` but no longer imported.
+
 
 ---
 

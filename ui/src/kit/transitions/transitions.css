@@ -109,3 +109,21 @@
 @media (prefers-reduced-motion: reduce) {
   .t-tabs-pill, .t-tab { transition: none !important; }
 }
+
+/* Tooltip open/close: in over 150 ms from 0.98 after an 80 ms wait, out in 50 ms with no wait. Changed: the bubble
+   is placed by script in the top layer (it must escape clipped panels), so the open state is a class and the wait
+   is a timer in ui/Tooltip; the origin follows the side it opens on. */
+:root {
+  --tt-in-dur: 150ms;
+  --tt-out-dur: 50ms;
+  --tt-scale: 0.98;
+  --tt-delay: 80ms;
+  --tt-in-ease: ease-out;
+  --tt-out-ease: ease-out;
+}
+.t-tt { opacity: 0; scale: var(--tt-scale); pointer-events: none; transition: opacity var(--tt-out-dur) var(--tt-out-ease), scale var(--tt-out-dur) var(--tt-out-ease); }
+.t-tt.is-open { opacity: 1; scale: 1; transition-duration: var(--tt-in-dur); transition-timing-function: var(--tt-in-ease); }
+@starting-style { .t-tt.is-open { opacity: 0; scale: var(--tt-scale); } }
+@media (prefers-reduced-motion: reduce) {
+  .t-tt { transition: none !important; }
+}
