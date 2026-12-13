@@ -31,6 +31,8 @@ const OPENING_WORDS: usize = 5;
 const GLOSS_WORDS: std::ops::RangeInclusive<usize> = 3..=15;
 /// The most earlier reasons the plan is shown as "things he asked for before".
 pub const ASKED_BEFORE: usize = 5;
+/// The most of his own posts the writer quotes for his sound.
+const HIS_POSTS: usize = 2;
 /// The most corrections of his the prompts are shown.
 pub const CORRECTIONS: usize = 4;
 
@@ -473,8 +475,26 @@ pub fn writer_prompt(guidance: &Guidance) -> String {
     guidance.fill(
         &WRITER
             .replace("{{CASE}}", case_line(guidance.style))
+            .replace("{{HIS_POSTS}}", &his_posts(&guidance.exemplars))
             .replace("{{PROFILE}}", &guard::private(PROFILE.trim_end())),
     )
+}
+
+/// His best originals, for the sound of them: only posts he wrote himself (`own_exemplars` keeps
+/// to his), never an engine draft. Nothing when he has none measured yet.
+fn his_posts(exemplars: &crate::store::Exemplars) -> String {
+    let mut block = String::new();
+    for exemplar in exemplars.top.iter().take(HIS_POSTS) {
+        if block.is_empty() {
+            block.push_str("\n- his real posts, for the sound of them (never copy their words):");
+        }
+        let _ = write!(
+            block,
+            "\n  \"{}\"",
+            exemplar.text.trim().replace('\n', "\\n")
+        );
+    }
+    block
 }
 
 fn plan_block(plan: &Plan) -> String {
@@ -957,6 +977,26 @@ mod tests {
             "cut asterick's system prompt from 4,000 to 1,155 tokens\n\ndrafts went from 40s to 12s",
             "asterick drafts on a local model, and every draft waited 40s on a 4,000 token prompt. what do you guys keep in yours?"
         ));
+    }
+
+    #[test]
+    fn the_writers_examples_are_only_posts_he_wrote() {
+        let prompt = writer_prompt(&Guidance::plain());
+        assert!(!prompt.contains("running GLM-4.7-Flash locally"));
+        assert!(!prompt.contains("his real posts"));
+        assert!(!prompt.contains("{{"));
+        let mut guidance = Guidance::plain();
+        guidance.exemplars.top = vec![crate::store::Exemplar {
+            post_id: "1".to_owned(),
+            kind: "original".to_owned(),
+            text: "I am 22\nNow building in public".to_owned(),
+            views: Some(900),
+            standing: Some(95.0),
+            answered: None,
+        }];
+        let prompt = writer_prompt(&guidance);
+        assert!(prompt.contains("his real posts, for the sound of them"));
+        assert!(prompt.contains("\"I am 22\\nNow building in public\""));
     }
 
     #[test]

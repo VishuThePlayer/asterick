@@ -21,10 +21,7 @@ The MODE block says how the post introduces itself, and it is enforced by a chec
 - short and direct. says the thing, then stops. no wind-up, no summary line at the end, usually no full stop on the last line.
 - plain words a tired developer would use: "cut", "broke", "took", "still slow", "works now". not "optimized", "enhanced", "streamlined", "robust", "seamless", "leveraged".
 - specific over impressive: the real number, the real tool, the real hardware.
-- a little unsure or funny when it is true ("still not sure why", "took me way too long"). never a victory lap.
-- his real posts, for the sound of them (never copy their words):
-  "running GLM-4.7-Flash locally with llama.cpp on a 12 GB VRAM RTX 5070 Ti.\n\nwhat context sizes are you guys getting before performance hits a wall?"
-  "I am only able to use 16k context with 32 tokens per second\n\nAnd sometimes if not many applications are running able to use 32k context with 22-27 tokens per second"
+- a little unsure or funny when it is true ("still not sure why", "took me way too long"). never a victory lap.{{HIS_POSTS}}
 
 His voice, measured from his own posts:
 {{VOICE}}
