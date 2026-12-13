@@ -1,4 +1,4 @@
-import type { AgentEvent, Message, ToolSource } from "../api";
+import type { AgentEvent, Message, ReplyMeta, ToolSource } from "../api";
 
 type ToolState = "running" | "done" | "failed";
 
@@ -21,7 +21,40 @@ const watched = new Map<string, number>();
 
 export type Part = { kind: "text"; text: string } | ToolPart;
 
-export type Turn = { role: "user"; text: string; at: string | null } | { role: "assistant"; parts: Part[]; at: string | null };
+/** The model that answered, as the server's `served` event names it. */
+export type Served = { model: string; tools: boolean };
+
+/** How a reply went: measured by this page for a live run, or read back from the stored log. */
+export type ReplyStats = { tokensPerSecond: number | null; seconds: number; served: Served | null };
+
+export type Turn =
+  | { role: "user"; text: string; at: string | null }
+  | {
+      role: "assistant";
+      parts: Part[];
+      at: string | null;
+      /** How the reply went, from the message that ended it; null for replies stored before that was kept. */
+      reply: ReplyMeta | null;
+    };
+
+/** A stored reply's footer, in the shape the live one has. */
+export function statsOf(reply: ReplyMeta | null): ReplyStats | undefined {
+  if (!reply) return undefined;
+  return { tokensPerSecond: reply.tokens_per_second ?? null, seconds: reply.seconds, served: { model: reply.model, tools: reply.tools } };
+}
+
+/** A run in flight, as far as deciding what to show of it goes. */
+export type RunView = { user: string | null; parts: Part[]; error: string | null; stored: boolean };
+
+/**
+ * What the page draws for a run under the stored transcript. Once a model took the message, the
+ * server has stored it and every step done; after a failure the transcript is reloaded with them,
+ * so only the error is left to show here, or the question and its steps would show twice.
+ */
+export function shownRun(run: RunView): { user: string | null; parts: Part[] } {
+  if (run.error && run.stored) return { user: null, parts: [] };
+  return { user: run.user, parts: run.parts };
+}
 
 /** Rebuilds the conversation from the stored log, pairing each tool call with its result. */
 export function toTurns(messages: Message[]): Turn[] {
@@ -53,8 +86,11 @@ export function toTurns(messages: Message[]): Turn[] {
       }
       // One reply can span several model steps; show them as a single turn.
       const last = turns.at(-1);
-      if (last?.role === "assistant") last.parts.push(...parts);
-      else turns.push({ role: "assistant", parts, at: message.created_at ?? null });
+      const reply = message.reply ?? null;
+      if (last?.role === "assistant") {
+        last.parts.push(...parts);
+        if (reply) last.reply = reply;
+      } else turns.push({ role: "assistant", parts, at: message.created_at ?? null, reply });
     }
   }
   return turns;

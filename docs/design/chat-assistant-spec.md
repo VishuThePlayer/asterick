@@ -6,7 +6,7 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 
 - [x] **L1** Chat works on cloud models, Auto by default (built; Sonnet test passed 2026-12-13)
 - [x] **L2** Model and thinking picker, caps, the private lock (built 2026-12-13; Sonnet test pending)
-- [ ] **L3** Bigger output, and continue instead of an error
+- [x] **L3** Bigger output, and continue instead of an error (built 2026-12-14; Sonnet test pending)
 - [ ] **L4** Tools on every model (the text tool protocol)
 - [ ] **L5** Read-only coding tools, the working directory, tool cards
 - [ ] **L6** Permissions with timed grants, and edits shown as diffs
@@ -120,6 +120,7 @@ Binary `target-chat/release/asterick.exe`, branch chat/l2, server 127.0.0.1:8791
 - **Tests:** `a_long_answer_continues_instead_of_failing`; `continue_stops_after_three_and_offers_a_button`.
 - **Done:** a 300-line file is written out whole.
 - **Try:** "write a complete Rust CLI that counts words, with tests".
+- **Built:** `[providers] chat_output` (default 8192) is the cloud budget; GLM keeps `[model] output`. A step on a model with a per-minute token limit (Groq, 6,000) is asked for what is left of that minute, at least 1,024, so it is not skipped. Continue is `POST /api/sessions/{id}/continue`; it adds to the same stored message. The reply footer (model, seconds) is stored on the message that ends a reply, under `reply`, with `truncated` for the Continue button; no migration. Test config line: `chat_output = 256` under `[providers]`.
 - **Sonnet test** (budget 6 calls, free models; the test config sets the cloud output budget to 256 so a continue is cheap to force):
   - [ ] Unit: both tests pass.
   - [ ] API: a request for a long answer comes back whole, with two or three provider calls and no `error` event.

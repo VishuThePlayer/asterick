@@ -3,6 +3,7 @@ import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { api, type ChatChoice } from "../api";
+import { friendlyIds } from "../modelNames";
 import { dayKey, ThreadDay, ThreadScroller } from "../kit/arc/ChatThread";
 import { Conversation } from "../kit/Bubble";
 import { ModelDownNotice } from "../shell/ModelDownNotice";
@@ -13,6 +14,7 @@ import { AUTO_CHOICE, ChoiceChips } from "./ChoiceChips";
 import { Composer } from "./Composer";
 import { useRuns } from "./runs";
 import { AssistantReply, TurnView, UserBubble } from "./TurnView";
+import { shownRun, statsOf } from "./turns";
 import { useSessionChat } from "./useSessionChat";
 
 function greeting(now = new Date()): string {
@@ -108,10 +110,11 @@ export function ChatPage() {
   const lastReply = run ? -1 : turns.map((turn) => turn.role).lastIndexOf("assistant");
   const asked = turns.slice(0, Math.max(lastReply, 0)).filter((turn) => turn.role === "user").at(-1);
   const said = turns.filter((turn) => turn.role === "user").length;
+  const shown = run ? shownRun(run) : null;
 
   return (
     <div className="chat-page">
-      <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (run ? 1 : 0)} following={running}>
+      <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (shown?.user != null ? 1 : 0)} following={running}>
         <Conversation className="thread">
           {chat.loading && <ThreadSkeleton />}
           {session === null && (
@@ -132,22 +135,33 @@ export function ChatPage() {
             const day = turn.at ? new Date(turn.at) : null;
             const before = turns[index - 1]?.at;
             const newDay = day !== null && (!before || dayKey(new Date(before)) !== dayKey(day));
+            const newest = index === lastReply;
+            // The footer measured on this page while it is open, else the one stored with the reply.
+            const stats = turn.role === "assistant" ? ((newest ? chat.stats : undefined) ?? statsOf(turn.reply)) : undefined;
+            const cut = newest && turn.role === "assistant" && turn.reply?.truncated === true;
             return (
               <Fragment key={index}>
                 {newDay && <ThreadDay date={day} />}
                 <TurnView
                   turn={turn}
-                  last={index === lastReply}
-                  stats={index === lastReply ? chat.stats : undefined}
-                  onAgain={index === lastReply && asked?.role === "user" ? () => send(asked.text) : undefined}
+                  last={newest}
+                  stats={stats}
+                  onAgain={newest && asked?.role === "user" ? () => send(asked.text) : undefined}
+                  onContinue={cut ? chat.resume : undefined}
                 />
               </Fragment>
             );
           })}
-          {run && (
+          {run && shown && (
             <>
-              <UserBubble text={run.user} live />
-              <AssistantReply parts={run.parts} pending live error={run.error} onAgain={run.error ? () => send(run.user) : undefined} />
+              {shown.user !== null && <UserBubble text={shown.user} live />}
+              <AssistantReply
+                parts={shown.parts}
+                pending
+                live
+                error={run.error && friendlyIds(run.error)}
+                onAgain={run.error && run.user !== null ? () => send(run.user ?? "") : undefined}
+              />
               {run.error && choice.private && (
                 <p className="quiet private-offer" role="note">
                   This chat is locked to this machine, so only GLM can answer it.{" "}

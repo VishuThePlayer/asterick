@@ -48,10 +48,12 @@ type ReplyProps = {
   stats?: ReplyStats;
   /** Sends the question again. */
   onAgain?: () => void;
+  /** Carries on a reply the output limit cut off. */
+  onContinue?: () => void;
 };
 
 /** An assistant reply: tool calls and serif markdown in the order they happened, then what can be done with it. */
-export function AssistantReply({ parts, at, pending = false, error, live = false, last = false, stats, onAgain }: ReplyProps) {
+export function AssistantReply({ parts, at, pending = false, error, live = false, last = false, stats, onAgain, onContinue }: ReplyProps) {
   const blocks = blocksOf(parts);
   const text = parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
   const actions: MessageActionKey[] = [...(text ? (["copy"] as const) : []), ...(onAgain ? (["regenerate"] as const) : [])];
@@ -67,6 +69,14 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
         ),
       )}
       {pending && !error && awaitingModel(parts) && <ChatWait />}
+      {onContinue && (
+        <p className="quiet reply-cut" role="note">
+          <span>The answer stopped at the output limit.</span>{" "}
+          <Button size="sm" variant="ghost" onClick={onContinue}>
+            Continue
+          </Button>
+        </p>
+      )}
       {error && (
         <p className="error reply-error" role="alert">
           <span>{error}</span>
@@ -123,12 +133,12 @@ function awaitingModel(parts: Part[]): boolean {
   return last === undefined || (last.kind === "tool" && last.state !== "running");
 }
 
-type TurnProps = { turn: Turn; last?: boolean; stats?: ReplyStats; onAgain?: () => void };
+type TurnProps = { turn: Turn; last?: boolean; stats?: ReplyStats; onAgain?: () => void; onContinue?: () => void };
 
-export function TurnView({ turn, last, stats, onAgain }: TurnProps) {
+export function TurnView({ turn, last, stats, onAgain, onContinue }: TurnProps) {
   return turn.role === "user" ? (
     <UserBubble text={turn.text} at={turn.at} />
   ) : (
-    <AssistantReply parts={turn.parts} at={turn.at} last={last} stats={stats} onAgain={onAgain} />
+    <AssistantReply parts={turn.parts} at={turn.at} last={last} stats={stats} onAgain={onAgain} onContinue={onContinue} />
   );
 }
