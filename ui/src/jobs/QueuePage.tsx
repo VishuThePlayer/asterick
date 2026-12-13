@@ -115,7 +115,7 @@ function NeedsYou({ items }: { items: NeedsYouItem[] }) {
             title={item.item.run.title}
             meta={<span>{needsPhrase(item.item)}</span>}
             time={item.at}
-            actions={<HandoffAction item={item.item} variant="primary" />}
+            actions={<HandoffAction item={item.item} />}
           />
         ) : (
           <FeedRow

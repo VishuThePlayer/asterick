@@ -13,6 +13,7 @@
 .fit-word { color: var(--text-2); font: var(--t-caption); }
 .fit-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); margin-bottom: var(--s-2); }
 .run-section, .stage { display: grid; gap: 2px; }
+.run-section + .run-section { margin-top: var(--s-3); }
 .stage-heading { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-2); margin-top: var(--s-4); padding: 0 var(--s-3) var(--s-1); border-bottom: 1px solid var(--line); font: var(--t-ui); font-weight: 500; color: var(--text); }
 .stage-heading span { color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; }
 .stage-wait { display: grid; gap: var(--s-2); padding: 10px var(--s-3); }
@@ -49,6 +50,8 @@
 .run-view-head { display: flex; align-items: center; gap: var(--s-3); }
 .run-view-head .btn { margin-left: auto; }
 .run-pinned { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); color: var(--attention); font: var(--t-ui); }
+.run-pinned > span { display: inline-flex; align-items: center; gap: var(--s-2); }
+.run-pinned i { flex: none; width: 7px; height: 7px; border-radius: 1px; background: currentColor; }
 .run-result { padding-left: var(--s-3); border-left: 1px solid var(--line); color: var(--text-2); font: var(--t-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* screenshot */
@@ -62,22 +65,9 @@
 .screenshot-empty { display: grid; place-content: center; justify-items: center; gap: var(--s-2); border: 1px dashed var(--line); }
 .screenshot-zoom { display: block; width: 100%; height: auto; border-radius: var(--r-sm); }
 
-/* step log */
+/* The step log is kit/arc/StepLog (Arc stepper, MIT). */
 .run-log { display: grid; gap: var(--s-1); }
 .run-log > .btn { justify-self: start; }
-.step { font: var(--t-caption); color: var(--text-2); }
-.step-head { display: flex; align-items: center; gap: var(--s-2); min-height: 28px; list-style: none; cursor: default; }
-summary.step-head { cursor: pointer; }
-summary.step-head::-webkit-details-marker { display: none; }
-.step-icon { flex: none; width: 14px; height: 14px; color: var(--text-3); }
-.step[data-state="ok"] .step-icon { color: var(--text-3); }
-.step[data-state="busy"] .step-icon { color: var(--accent); }
-.step[data-state="fail"], .step[data-state="error"] { color: var(--danger); }
-.step[data-state="fail"] .step-icon, .step[data-state="error"] .step-icon { color: var(--danger); }
-.step-chevron { flex: none; width: 14px; height: 14px; margin-right: calc(-1 * var(--s-1)); color: var(--text-3); transition: transform var(--dur-panel) var(--ease); }
-details[open] > summary .step-chevron { transform: rotate(90deg); }
-.step-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.step-detail { margin: 0 0 var(--s-2) var(--s-5); padding-left: var(--s-3); border-left: 1px solid var(--line); overflow-wrap: anywhere; white-space: pre-wrap; }
 
 /* queue cards */
 .job-deck { display: grid; gap: var(--s-2); }

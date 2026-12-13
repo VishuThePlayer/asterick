@@ -159,6 +159,18 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** Select one or all, the bulk bar (Apply, Skip, Remove, Clear), every status in the menu, Apply, open posting, remove with its dialog, Hide poor fits, keys 1 to 6 in the tracker, the stage menu, notes, last activity, Direct apply, the facts, past runs, Esc to close the panel.
 - **Changed place.** The status and verdict words at the top of the panel moved into the facts list ("Status") and into the fit line. A fit's reasons are also the title of its cell in the table.
 
+## 6. Job Manager › Runs: the run rows and an opened run
+
+- **Job.** See what the agent is doing now and what it did; open one run to follow its steps and its browser tab; stop it or give it what it asks for.
+- **Seen first.** The rows with an amber edge: runs that wait for him, each with its one button. In an opened run, the step in progress (a green ring) or the step that failed (red, with its output already open).
+- **Space.** Groups by time (Now, Queued, Today, Yesterday, a date), 12 px apart, each a quiet label and rows of two lines. The panel: state, elapsed time and Stop on one line; what the run waits for; the tab at 16:10; then the log. A step is 28 px: an 18 px marker, the words, the duration at the right edge, a chevron when there is output. Markers are joined by a 2 px track.
+- **Colour.** A done step is an ink tick in a hairline circle; the track behind finished steps is ink at 30%. In progress: green ring and dot, the one green in the panel besides "Live". Failed: red marker, red words, output in `--text-3`. A note the agent wrote has no circle, only a dot, and is `--text-3`. Before, a live row was filled grey and a done run printed "done"; now only a run that waits is marked, and "done" is the tick alone. The buttons in rows are outlined: with three runs waiting there were three filled buttons.
+- **States.** Loading: four rows of two lines. Empty: one sentence. Error: a red line with "Try again". No steps yet: one sentence. More than twelve steps: "Show 9 earlier steps" above the log. Stop: "Stopping", then "Stopped". No tab: the dashed frame with Retry, as before.
+- **Motion.** A marker's glyph changes in place: the dot shrinks away, the tick pops in and draws its stroke. The ring grows from behind the marker. The track's fill scales down from the finished step on the smooth spring. Output opens on the grid-row fold. Reduced motion: all in one step.
+- **Library.** `kit/arc/StepLog.tsx`: Arc's Stepper (MIT) in its vertical form, turned from a path into a log. `kit/arc/ActionButton.tsx` for Stop, `kit/arc/Alert.tsx` for the error. `ui/FeedRow`, `ui/ContextPanel` and `jobs/Screenshot` as they are. affectUI's progress tracker was read and not taken: Arc's stepper already had the marker, the track and the drawn glyphs on our stack.
+- **Kept.** Selecting a row opens the run and selecting it again closes it; the step a live run is on and its elapsed time in the row; the first line of a failure; Review, Enter code, Enter password, Answer, Open; Stop; the live tab with zoom and refresh; every step with its duration and output; hidden output for steps that typed something; the run's result.
+- **Changed place.** Live runs gained the label "Now". "done" is no longer printed under a finished run; "queued" and "stopped" became "Waits for the run before it" and "Stopped by you".
+
 ---
 
 # Left over, and sign-ups not made
