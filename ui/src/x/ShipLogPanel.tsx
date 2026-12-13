@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, type Made } from "../api";
 import { ago } from "../format";
-import { Button } from "../ui/Button";
+import { ActionButton } from "../kit/arc/ActionButton";
 import { useToast } from "../ui/Toast";
 
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -16,17 +16,34 @@ const KIND: Record<Made["kind"], string> = {
   remix: "Remix (beta)",
 };
 
-/** When posts go out, and what was made from his own work lately. */
-export function ShipLogPanel() {
+/** "Make today's ship log": at the right end of the Story history head. Errors go to the toast, as before. */
+export function ShipLogButton() {
   const queryClient = useQueryClient();
   const toast = useToast();
+  const run = useMutation({
+    mutationFn: api.runShipLog,
+    onSuccess: () => {
+      toast.show({ message: "Drafting today's ship log. It shows on Today.", duration: 5000 });
+      return queryClient.invalidateQueries({ queryKey: ["ship-log"] });
+    },
+    onError: (error: Error) => toast.show({ message: error.message, tone: "error" }),
+  });
+  return (
+    <ActionButton
+      size="sm"
+      variant="secondary"
+      label="Make today's ship log"
+      pendingLabel="Reading today's commits"
+      successLabel="Story below"
+      onAction={() => run.mutateAsync()}
+      onActionError={() => undefined}
+    />
+  );
+}
+
+/** When posts go out, and what was made from his own work lately. */
+export function ShipLogPanel() {
   const ship = useQuery({ queryKey: ["ship-log"], queryFn: api.shipLog, refetchInterval: 60_000 });
-  const done = (message: string) => {
-    toast.show({ message, duration: 5000 });
-    return queryClient.invalidateQueries({ queryKey: ["ship-log"] });
-  };
-  const fail = (error: Error) => toast.show({ message: error.message, tone: "error" });
-  const run = useMutation({ mutationFn: api.runShipLog, onSuccess: () => done("Drafting today's ship log. It shows on Today."), onError: fail });
   const data = ship.data;
   if (ship.error) return <p className="error">{ship.error.message}</p>;
   if (!data) return null;
@@ -34,14 +51,7 @@ export function ShipLogPanel() {
   const days = data.timing.days.map((day) => DAY_NAMES[day] ?? "?");
   return (
     <section className="x-sub ship" aria-label="Posts from your own work">
-      <div className="section-head">
-        <h3 className="x-sub-title">From your own work</h3>
-        <div className="ship-actions">
-          <Button size="sm" loading={run.isPending} onClick={() => run.mutate()}>
-            Make today's ship log
-          </Button>
-        </div>
-      </div>
+      <h3 className="x-sub-title">From your own work</h3>
       <p className="quiet">
         Posts go out at {hours.join(", ")}
         {data.timing.hours_learned ? " (learned from your posts)" : " (mornings until your posts say otherwise)"}; full days on {days.join(", ")}

@@ -207,9 +207,9 @@ a.xp-time:hover { text-decoration: underline; }
 .made-breakdown dd { margin: 0; color: var(--text-2); }
 .made-thread { display: grid; gap: var(--s-2); justify-items: start; }
 .ship { display: grid; gap: var(--s-2); }
-.ship-actions { display: flex; gap: var(--s-2); }
+.x-section-action { margin-left: auto; align-self: center; }
 .ship-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-1); }
-.ship-row { display: grid; grid-template-columns: 8rem 1fr auto; gap: var(--s-3); align-items: baseline; min-width: 0; }
+.ship-row { display: grid; grid-template-columns: 8rem 1fr auto; font: var(--t-caption); gap: var(--s-3); align-items: baseline; min-width: 0; }
 .ship-row[data-skipped="true"] { color: var(--text-3); }
 .an-warning { color: var(--attention); font: var(--t-ui); }
 .shot { width: 1200px; padding: var(--s-5); background: var(--bg); min-height: 100vh; }

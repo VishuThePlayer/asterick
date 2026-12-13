@@ -187,6 +187,24 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** transitions.dev "Tabs sliding" (`.t-tabs`, `.t-tab`, `.t-tabs-pill` in `kit/transitions/transitions.css`), measured as `ui/Tabs.tsx` does; an IntersectionObserver on `.scroll` picks the section.
 - **Kept.** A link scrolls to its section and moves the focus there; the scheduled count.
 
+## 7. Story history
+
+- **Job.** See what each earlier story came to, and open one to its card.
+- **Seen first.** The day heading and its tally ("2 posted, 1 nothing posted"), then the rows.
+- **Space.** The Log's timeline: day groups, 40 px rows, the mark on the line; a row is the title (`--t-ui`), the project (`--t-meta`), the views (tabular, right) and the time. The posted-only view keeps its list, with the 72 by 48 thumbnail now at the row's end.
+- **Colour.** Tick = posted (grey, no word), square = it can still go out, ring = nothing posted. The standing ("Rejected by you", "Held") is a word before the title in `--text-2`; amber when it needs him. No chips.
+- **Motion.** The timeline's: rows open in place on its spring; reduced motion jumps.
+- **Library.** `kit/arc/Timeline.tsx` (Arc timeline, MIT), built exactly as `x/posts/Log.tsx` builds its events; the opened body is the existing `StoryCard`, built only when opened.
+- **Kept.** The Posts / Earlier stories switch, the 30-day sentence, every action of the story card, the empty sentences.
+
+## 8. "Make today's ship log"
+
+- **Job.** Draft today's ship log now instead of waiting for the evening.
+- **Seen first.** A secondary button at the right end of the Story history head.
+- **States.** "Make today's ship log" → "Reading today's commits" → "Story below"; an error goes to the red toast as before and the button returns.
+- **Library.** `kit/arc/ActionButton` (Arc action-button, MIT).
+- **Kept.** The toast on success and on failure, the "From your own work" list under the history (its rows now `--t-caption`).
+
 ## Status of this tab (stopped early on the owner's word)
 
 - **Done and committed:** 1 Scheduled list, 2 Log rows (and the steps inside a row), 3 Views chart, 4 Tables.

@@ -12,12 +12,12 @@ import { Log } from "./posts/Log";
 import { Numbers } from "./posts/Numbers";
 import { PostTable } from "./posts/PostTable";
 import { Scheduled } from "./posts/Scheduled";
-import { ShipLogPanel } from "./ShipLogPanel";
+import { ShipLogButton, ShipLogPanel } from "./ShipLogPanel";
 import { buildQueue } from "./stories";
 import { pastStories, useBuildInPublic } from "./today/BuildInPublicSection";
 import { useDraftTriage } from "./useDraftTriage";
 
-function Section({ id, title, note, children }: { id: string; title: string; note?: ReactNode; children: ReactNode }) {
+function Section({ id, title, note, action, children }: { id: string; title: string; note?: ReactNode; action?: ReactNode; children: ReactNode }) {
   return (
     <section id={id} className="x-section" aria-labelledby={`${id}-title`} tabIndex={-1}>
       <div className="x-section-head">
@@ -25,6 +25,7 @@ function Section({ id, title, note, children }: { id: string; title: string; not
           {title}
         </h2>
         {note && <span className="x-sub-note">{note}</span>}
+        {action && <span className="x-section-action">{action}</span>}
       </div>
       {children}
     </section>
@@ -60,7 +61,7 @@ export function Posts() {
         <Section id="your-posts" title="Your posts">
           <PostTable />
         </Section>
-        <Section id="stories" title="Story history">
+        <Section id="stories" title="Story history" action={<ShipLogButton />}>
           <Stories />
         </Section>
         <Section id="old-drafts" title="Old drafts">
