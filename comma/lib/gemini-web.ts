@@ -1,11 +1,11 @@
 import { browser } from 'wxt/browser';
-import { listTabs, openTab } from './agent-tabs';
+import { markBusy, openTab, reuseTab, sweepOrphans } from './agent-tabs';
 import { canActOn } from './allowed-sites';
 import { prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
 import { raise } from './requests';
 import { serial } from './serial';
 import { geminiAct, geminiFetchImages, geminiRead, geminiWatch, type GeminiActResult, type GeminiSample } from './gemini-page';
-import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, matchThinking, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, DEFAULT_POOL, MAX_POOL, MAX_WAITING, type GeminiArgs, type PauseState } from './gemini-web-rules';
+import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, matchThinking, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, isGeminiUrl, DEFAULT_POOL, MAX_POOL, MAX_WAITING, type GeminiArgs, type PauseState } from './gemini-web-rules';
 
 /**
  * The gemini_web and gemini_models tools: Gemini's web chat in the user's own signed-in browser. Up to `pool` requests
@@ -84,8 +84,10 @@ async function loaded(tabId: number, ms = 25_000) {
 
 /** This slot's own background tab on Gemini (opened once, then reused). */
 async function slotTab(owner: string, args: GeminiArgs, title: string, log: string[]): Promise<number> {
-  const mine = (await listTabs(owner)).find(tab => tab.open && tab.tabId !== null && tab.url.startsWith(`https://${GEMINI_HOST}/`));
-  if (mine?.tabId) return mine.tabId;
+  // The slot's open tab is reused whatever page it is on (a chat, a sign-in redirect): newChat steers it back.
+  // With none, a forgotten Gemini tab in the Comma group is adopted before a new one is opened.
+  const mine = await reuseTab(owner, isGeminiUrl, 'gemini web', title);
+  if (mine !== null) { log.push('tab:reuse'); return mine; }
   const entry = await openTab(owner, newChatUrl(args.user), 'gemini web', title);
   if (entry.tabId === null) throw new GeminiError('failed', 'Could not open a tab.');
   log.push('load:open');
@@ -325,6 +327,7 @@ export async function geminiWeb(context: Context, raw: Record<string, unknown>):
   if (slot < 0) return fail(new GeminiError('busy', `Gemini web is busy: ${MAX_POOL} tasks running and ${MAX_WAITING} waiting. Try again shortly.`));
   // Every caller shares the same tabs, so there are never more than MAX_POOL Gemini tabs in all.
   const owner = slotOwner('shared', slot);
+  const idle = markBusy(owner);
   const log: string[] = [`slot:${slot}`];
   let tabId: number | null = null;
   try {
@@ -344,7 +347,7 @@ export async function geminiWeb(context: Context, raw: Record<string, unknown>):
     const known = await settle(error, tabId, owner, path);
     console.info(`[gemini_web] slot ${slot} failed (${known.code}): ${log.filter(item => item.startsWith('load:')).length} page loads`);
     return fail(known);
-  } finally { pool.release(slot); }
+  } finally { idle(); pool.release(slot); }
 }
 
 /** The pause state and the paths that are backing off, for the bridge's status (reads storage only). */
@@ -453,6 +456,7 @@ export async function geminiModels(context: Context, raw: Record<string, unknown
   const slot = await pool.acquire().catch(() => -1);
   if (slot < 0) return fail(new GeminiError('busy', 'Gemini web is busy. Try again shortly.'));
   const owner = slotOwner('shared', slot);
+  const idle = markBusy(owner);
   const log: string[] = [];
   let tabId: number | null = null;
   try {
@@ -469,5 +473,8 @@ export async function geminiModels(context: Context, raw: Record<string, unknown
   } catch (error) {
     const known = error instanceof GeminiError && error.code === 'captcha_paused' ? error : await settle(error, tabId, owner, pathOf(args));
     return fail(known);
-  } finally { pool.release(slot); }
+  } finally { idle(); pool.release(slot); }
 }
+
+/** Adopts or closes tabs the registry forgot in the Comma group; a forgotten Gemini tab fills an empty pool slot first. */
+export const sweepCommaGroup = () => sweepOrphans({ owners: Array.from({ length: MAX_POOL }, (_, slot) => slotOwner('shared', slot)), isSlotTab: isGeminiUrl, purpose: 'gemini web' });

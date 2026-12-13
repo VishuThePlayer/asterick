@@ -2,29 +2,45 @@
 type Listener = (...args: any[]) => void; // eslint-disable-line @typescript-eslint/no-explicit-any
 const event = () => { const listeners = new Set<Listener>(); return { addListener: (fn: Listener) => listeners.add(fn), removeListener: (fn: Listener) => listeners.delete(fn), emit: (...args: unknown[]) => listeners.forEach(fn => fn(...args)) }; };
 
-export type FakeTab = { id: number; url: string; title: string; windowId: number; openerTabId?: number; active: boolean };
+export type FakeTab = { id: number; url: string; pendingUrl?: string; title: string; windowId: number; openerTabId?: number; active: boolean; groupId?: number };
 
 const tabs = new Map<number, FakeTab>();
 let nextId = 1;
+const groups = new Map<number, { id: number; title: string; windowId: number }>();
+let nextGroup = 100;
+/** Like Chrome, a tab just created reports url "" and the address as pendingUrl until `finishLoading`. */
+export const realism = { pendingUrls: false };
+export const finishLoading = () => { for (const tab of tabs.values()) if (tab.pendingUrl) { tab.url = tab.pendingUrl; delete tab.pendingUrl; } };
 const data: Record<string, unknown> = {};
 export const commands: Array<{ method: string; params: Record<string, unknown> }> = [];
 /** Reacts to debugger commands: tests set this to make the "page" respond. */
 export const pageReacts: { current: ((method: string, params: Record<string, unknown>) => unknown) | null } = { current: null };
 
-const tabEvents = { created: event(), removed: event() };
+const tabEvents = { created: event(), removed: event(), replaced: event() };
 export const fake = {
   tabs: {
     create: async (info: { url?: string; active?: boolean; openerTabId?: number }) => {
-      const tab: FakeTab = { id: nextId++, url: info.url ?? 'about:blank', title: '', windowId: 1, active: info.active ?? true, ...(info.openerTabId !== undefined ? { openerTabId: info.openerTabId } : {}) };
+      const url = info.url ?? 'about:blank';
+      const tab: FakeTab = { id: nextId++, url: realism.pendingUrls ? '' : url, ...(realism.pendingUrls ? { pendingUrl: url } : {}), title: '', windowId: 1, active: info.active ?? true, ...(info.openerTabId !== undefined ? { openerTabId: info.openerTabId } : {}) };
       tabs.set(tab.id, tab);
       tabEvents.created.emit(tab);
       return tab;
     },
     get: async (id: number) => { const tab = tabs.get(id); if (!tab) throw new Error(`No tab with id ${id}`); return tab; },
-    query: async () => [...tabs.values()].filter(tab => tab.active),
+    query: async (info: { groupId?: number } = {}) => [...tabs.values()].filter(tab => info.groupId !== undefined ? tab.groupId === info.groupId : tab.active),
+    group: async (info: { tabIds: number[]; groupId?: number }) => {
+      const groupId = info.groupId ?? nextGroup++;
+      if (!groups.has(groupId)) groups.set(groupId, { id: groupId, title: '', windowId: 1 });
+      for (const id of info.tabIds) { const tab = tabs.get(id); if (tab) tab.groupId = groupId; }
+      return groupId;
+    },
     remove: async (id: number) => { tabs.delete(id); tabEvents.removed.emit(id); },
     update: async (id: number, info: Partial<FakeTab>) => Object.assign(tabs.get(id) ?? {}, info),
-    onCreated: tabEvents.created, onRemoved: tabEvents.removed,
+    onCreated: tabEvents.created, onRemoved: tabEvents.removed, onReplaced: tabEvents.replaced,
+  },
+  tabGroups: {
+    query: async (info: { title?: string }) => [...groups.values()].filter(group => info.title === undefined || group.title === info.title),
+    update: async (id: number, info: { title?: string }) => Object.assign(groups.get(id) ?? {}, info),
   },
   windows: { update: async () => ({}) },
   storage: { local: {
@@ -38,9 +54,27 @@ export const fake = {
   },
 };
 
+/** A tab the user (or a page) opened, not Comma: optionally already in a group. */
+export function userTab(url: string, groupId?: number): FakeTab {
+  const tab: FakeTab = { id: nextId++, url, title: '', windowId: 1, active: false, ...(groupId !== undefined ? { groupId } : {}) };
+  tabs.set(tab.id, tab);
+  return tab;
+}
+/** Chrome swapping a tab for a new id (discard, prerender). */
+export function replaceTabId(oldId: number): number {
+  const tab = tabs.get(oldId)!;
+  tabs.delete(oldId);
+  const id = nextId++;
+  tabs.set(id, { ...tab, id });
+  tabEvents.replaced.emit(id, oldId);
+  return id;
+}
+export const fakeTabs = () => [...tabs.values()];
+
 /** Forget everything between tests. */
 export function resetFake() {
-  tabs.clear(); nextId = 1; commands.length = 0; pageReacts.current = null;
+  for (const id of [...tabs.keys()]) tabEvents.removed.emit(id);
+  tabs.clear(); groups.clear(); nextId = 1; realism.pendingUrls = false; commands.length = 0; pageReacts.current = null;
   for (const key of Object.keys(data)) delete data[key];
 }
 Object.assign(globalThis, { chrome: fake, browser: fake });

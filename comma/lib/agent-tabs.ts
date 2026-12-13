@@ -10,7 +10,7 @@ import { closeTab as closeTabById } from './cdp';
  * touching each other's tabs. Outside callers ("caller:<name>") are owners too. Internal calls
  * that are not part of a run (live view, search, system) share one default owner.
  */
-export type AgentTab = { key: string; tabId: number | null; url: string; title: string; purpose: string; lastUsed: string; runId: string; runTitle: string; /** When this tab joined the run (ISO time). */ openedAt?: string };
+export type AgentTab = { key: string; tabId: number | null; url: string; title: string; purpose: string; lastUsed: string; runId: string; runTitle: string; /** When this tab joined the run (ISO time). */ openedAt?: string; /** Comma opened this tab itself (not the user's own tab it adopted), so Comma may close it. */ made?: boolean };
 /** `current` maps an owner (a run id, or "default") to a short stack of tab keys it worked in; the last is the current tab. */
 type Registry = { tabs: AgentTab[]; current: Record<string, string[]> };
 const MAX_STACK = 5;
@@ -40,13 +40,51 @@ async function read(): Promise<Registry> {
   const tabs = (stored.tabs ?? []).map(tab => ({ ...tab, runId: tab.runId ?? DEFAULT_OWNER, runTitle: tab.runTitle ?? '' })) as AgentTab[];
   return { tabs, current };
 }
-async function write(registry: Registry) {
-  const inUse = new Set(Object.values(registry.current).flat());
-  const sorted = [...registry.tabs].sort((a, b) => b.lastUsed.localeCompare(a.lastUsed));
-  // Never forget a tab a run is currently working in, however old.
-  registry.tabs = [...sorted.filter(tab => inUse.has(tab.key)), ...sorted.filter(tab => !inUse.has(tab.key))].slice(0, MAX_TABS);
-  await browser.storage.local.set({ [STORE_KEY]: registry });
+/**
+ * Which entries survive a prune: tabs of an owner with a call running always; then tabs a run is currently
+ * working in, then the rest by most recent use, up to MAX_TABS. Pure, for tests.
+ */
+export function pruneTabs(tabs: AgentTab[], current: Record<string, string[]>, busy: ReadonlySet<string> = new Set(), max = MAX_TABS): { kept: AgentTab[]; dropped: AgentTab[] } {
+  const inUse = new Set(Object.values(current).flat());
+  const sorted = [...tabs].sort((a, b) => b.lastUsed.localeCompare(a.lastUsed));
+  const running = sorted.filter(tab => busy.has(tab.runId));
+  const rest = sorted.filter(tab => !busy.has(tab.runId));
+  const ordered = [...running, ...rest.filter(tab => inUse.has(tab.key)), ...rest.filter(tab => !inUse.has(tab.key))];
+  const keep = Math.max(max, running.length);
+  return { kept: ordered.slice(0, keep), dropped: ordered.slice(keep) };
 }
+async function write(registry: Registry) {
+  const { kept, dropped } = pruneTabs(registry.tabs, registry.current, busyOwners());
+  registry.tabs = kept;
+  await browser.storage.local.set({ [STORE_KEY]: registry });
+  // A forgotten tab must not stay open forever as an orphan: close the ones Comma opened itself.
+  if (cleanupEnabled) {
+    const keptIds = new Set(kept.map(tab => tab.tabId));
+    for (const tab of dropped) if (tab.made && tab.tabId !== null && !keptIds.has(tab.tabId)) await browser.tabs.remove(tab.tabId).catch(() => undefined);
+  }
+}
+
+// ---- busy owners and cleanup ----
+/** Owners with a call running right now, counted (one owner can have several unqueued calls). */
+const busy = new Map<string, number>();
+const busyOwners = () => new Set(busy.keys());
+/** Marks the owner busy until the returned function is called: its tabs are never pruned, closed or adopted meanwhile. */
+export function markBusy(runId: string): () => void {
+  const owner = ownerOf(runId);
+  busy.set(owner, (busy.get(owner) ?? 0) + 1);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const left = (busy.get(owner) ?? 1) - 1;
+    if (left > 0) busy.set(owner, left); else busy.delete(owner);
+  };
+}
+/** Only the background worker closes tabs (it alone knows which calls are running); the side panel never does. */
+let cleanupEnabled = false;
+export const enableTabCleanup = () => { cleanupEnabled = true; };
+/** The address a tab is on, or about to load: a tab just created reports an empty url and the address as pendingUrl. */
+export const liveUrl = (tab: { url?: string | undefined; pendingUrl?: string | undefined } | null | undefined) => tab?.url || tab?.pendingUrl || '';
 /** The key of the tab an owner is working in now. */
 const topKey = (registry: Registry, owner: string) => registry.current[owner]?.at(-1);
 /** Make `key` the owner's current tab, remembering the earlier ones. */
@@ -82,17 +120,40 @@ function exclusive<T>(work: () => Promise<T>): Promise<T> {
  * search (`temp`) is also in `temporary` and can never become anyone's current tab. Lost when the worker
  * restarts, which is fine: the tabs that matter are in the registry.
  */
-const extensionMade = new Set<number>();
+const extensionMade = new Map<number, number>();
 const temporary = new Set<number>();
 browser.tabs.onRemoved.addListener(id => { extensionMade.delete(id); temporary.delete(id); });
 export const isExtensionMade = (tabId: number | undefined) => tabId !== undefined && extensionMade.has(tabId);
+/** Ids of tabs Comma opened, kept in storage so a restarted worker can still tell its own orphans from the user's tabs. */
+const MADE_KEY = 'commaMadeTabs';
+const readMadeIds = async () => new Set(((await browser.storage.local.get(MADE_KEY))[MADE_KEY] ?? []) as number[]);
+const noteMadeId = (id: number) => exclusiveMade(async () => { const ids = [...await readMadeIds()].filter(item => item !== id); await browser.storage.local.set({ [MADE_KEY]: [...ids, id].slice(-200) }); });
+let madeLock: Promise<unknown> = Promise.resolve();
+function exclusiveMade<T>(work: () => Promise<T>): Promise<T> { const result = madeLock.then(work, work); madeLock = result.catch(() => undefined); return result; }
+/** Tab ids start again when the browser starts, so yesterday's ids say nothing about today's tabs. */
+export const forgetMadeIds = () => browser.storage.local.set({ [MADE_KEY]: [] });
+/**
+ * A discarded or prerendered tab can come back under a new id. Follow it, or the registry would
+ * think the tab closed and open a second copy while the first stays in the group.
+ */
+browser.tabs.onReplaced?.addListener((added: number, removed: number) => {
+  if (extensionMade.has(removed)) { extensionMade.set(added, extensionMade.get(removed)!); extensionMade.delete(removed); }
+  void exclusive(async () => {
+    const registry = await read();
+    const entries = registry.tabs.filter(item => item.tabId === removed);
+    if (!entries.length) return;
+    for (const entry of entries) entry.tabId = added;
+    await browser.storage.local.set({ [STORE_KEY]: registry });
+  }).catch(() => undefined);
+});
 
 /** The one way Comma opens a tab: in the background, and marked so click watchers never mistake it for a page's. */
 export async function createTab(url: string, options: { temp?: boolean; openerTabId?: number } = {}): Promise<number> {
   const created = await browser.tabs.create({ url, active: false, ...(options.openerTabId !== undefined ? { openerTabId: options.openerTabId } : {}) });
   if (created.id === undefined) throw new Error('Could not open a tab.');
-  extensionMade.add(created.id);
+  extensionMade.set(created.id, Date.now());
   if (options.temp) temporary.add(created.id);
+  else await noteMadeId(created.id).catch(() => undefined);
   return created.id;
 }
 
@@ -111,8 +172,10 @@ async function remember(registry: Registry, tabId: number, purpose: string, runI
   if (temporary.has(tabId)) throw new Error('A temporary search tab cannot become a current tab.');
   const tab = await browser.tabs.get(tabId);
   let entry = registry.tabs.find(item => item.tabId === tabId);
-  if (!entry) { entry = { key: newKey(), tabId, url: tab.url ?? '', title: tab.title ?? '', purpose, lastUsed: '', runId: owner, runTitle, openedAt: new Date().toISOString() }; registry.tabs.push(entry); }
-  entry.url = tab.url || entry.url; entry.title = tab.title || entry.title; entry.lastUsed = new Date().toISOString();
+  if (!entry) { entry = { key: newKey(), tabId, url: liveUrl(tab), title: tab.title ?? '', purpose, lastUsed: '', runId: owner, runTitle, openedAt: new Date().toISOString(), made: extensionMade.has(tabId) }; registry.tabs.push(entry); }
+  // A tab just opened has no url yet, only a pendingUrl: without it the entry is stored with no address,
+  // so it can neither be recognised for reuse (the Gemini slot check) nor reopened.
+  entry.url = liveUrl(tab) || entry.url; entry.title = tab.title || entry.title; entry.lastUsed = new Date().toISOString();
   if (purpose) entry.purpose = purpose;
   if (runTitle) entry.runTitle = runTitle;
   entry.runId = owner;
@@ -134,7 +197,7 @@ export const touchTab = (tabId: number) => exclusive(async () => {
   const entry = registry.tabs.find(item => item.tabId === tabId);
   const tab = await tabExists(tabId);
   if (!entry || !tab) return;
-  entry.url = tab.url || entry.url; entry.title = tab.title || entry.title; entry.lastUsed = new Date().toISOString();
+  entry.url = liveUrl(tab) || entry.url; entry.title = tab.title || entry.title; entry.lastUsed = new Date().toISOString();
   await write(registry);
 });
 
@@ -145,6 +208,7 @@ const createBackgroundTab = (url: string) => createTab(url);
 async function reopenEntry(entry: AgentTab): Promise<number> {
   const id = await createBackgroundTab(entry.url || 'about:blank');
   entry.tabId = id;
+  entry.made = true;
   void addToGroup(id);
   return id;
 }
@@ -213,8 +277,97 @@ export const openTab = (runId: string, url: string, purpose: string, runTitle = 
   const registry = await read();
   const id = await createBackgroundTab(url);
   const entry = await remember(registry, id, purpose, runId, runTitle);
+  if (!entry.url) entry.url = url;
   await write(registry);
   return entry;
+});
+
+/**
+ * The one open tab an owner keeps for a single purpose (a Gemini slot): its open tab if it has one, else an orphan
+ * in the Comma group that `fits` (adopted), else null. Extra open tabs of the owner are closed, since a slot owner
+ * only ever works in one. Never touches another owner's tabs.
+ */
+export const reuseTab = (runId: string, fits: (url: string) => boolean, purpose: string, runTitle = ''): Promise<number | null> => exclusive(async () => {
+  const registry = await read();
+  const owner = ownerOf(runId);
+  const mine = registry.tabs.filter(item => item.runId === owner).sort((a, b) => b.lastUsed.localeCompare(a.lastUsed));
+  let chosen: number | null = null;
+  for (const entry of mine) {
+    const tab = await tabExists(entry.tabId);
+    if (!tab?.id) continue;
+    if (chosen === null) { chosen = tab.id; continue; }
+    // A slot owner's tabs are all Comma's own (opened by it or adopted for it): a second open one is a leak.
+    await browser.tabs.remove(tab.id).catch(() => undefined);
+    registry.tabs = registry.tabs.filter(item => item.key !== entry.key);
+    dropCurrent(registry, entry.key);
+  }
+  if (chosen === null) {
+    const orphan = (await orphanTabs(registry)).find(tab => fits(liveUrl(tab)));
+    if (orphan?.id !== undefined) chosen = orphan.id;
+  }
+  if (chosen === null) { await write(registry); return null; }
+  const entry = await remember(registry, chosen, purpose, runId, runTitle);
+  entry.url = liveUrl(await tabExists(chosen)) || entry.url;
+  await write(registry);
+  return chosen;
+});
+
+/** Tabs in the Comma group that no registry entry knows. A temporary search tab, or one made in the last minute, is not one. */
+async function orphanTabs(registry: Registry): Promise<chrome.tabs.Tab[]> {
+  const groups = await chrome.tabGroups?.query({ title: 'Comma' }).catch(() => []) ?? [];
+  if (!groups.length) return [];
+  const known = new Set(registry.tabs.map(item => item.tabId).filter(id => id !== null));
+  const grouped = (await Promise.all(groups.map(group => chrome.tabs.query({ groupId: group.id }).catch(() => [] as chrome.tabs.Tab[])))).flat();
+  return grouped.filter(tab => tab.id !== undefined && !known.has(tab.id) && !temporary.has(tab.id) && Date.now() - (extensionMade.get(tab.id) ?? 0) > 60_000);
+}
+
+/**
+ * What to do with each orphan in the Comma group, decided from plain data so it can be tested.
+ * A Gemini tab is adopted into a free slot; any other orphan Comma made is closed; a tab Comma did not make
+ * (the user's own, adopted once and forgotten) is closed only when it is a plain duplicate of another tab
+ * in the group, so nothing the user has is lost. The focused tab is never touched.
+ */
+export function planOrphans(orphans: Array<{ id: number; url: string; active?: boolean }>, options: { made: ReadonlySet<number>; others: ReadonlySet<string>; freeSlots: string[]; isSlotTab: (url: string) => boolean }): { adopt: Array<{ id: number; owner: string }>; close: number[] } {
+  const adopt: Array<{ id: number; owner: string }> = [];
+  const close: number[] = [];
+  const free = [...options.freeSlots];
+  const seen = new Set(options.others);
+  for (const tab of orphans) {
+    if (tab.active) { seen.add(tab.url); continue; }
+    if (options.isSlotTab(tab.url) && free.length) { adopt.push({ id: tab.id, owner: free.shift()! }); seen.add(tab.url); continue; }
+    if (options.made.has(tab.id) || seen.has(tab.url)) close.push(tab.id);
+    else seen.add(tab.url);
+  }
+  return { adopt, close };
+}
+
+/**
+ * Clean up the Comma group: adopt or close tabs the registry has forgotten. Runs on startup and every minute
+ * from the background worker. `slots` are the owners of single-purpose tabs (the Gemini pool), each adopting
+ * one orphan that `isSlotTab` when it has no open tab of its own and no call running.
+ */
+export const sweepOrphans = (slots: { owners: string[]; isSlotTab: (url: string) => boolean; purpose: string }): Promise<{ adopted: number; closed: number }> => exclusive(async () => {
+  if (!cleanupEnabled) return { adopted: 0, closed: 0 };
+  const registry = await read();
+  const orphans = await orphanTabs(registry);
+  if (!orphans.length) return { adopted: 0, closed: 0 };
+  const busyNow = busyOwners();
+  const freeSlots: string[] = [];
+  for (const owner of slots.owners) {
+    if (busyNow.has(owner)) continue;
+    const opened = await Promise.all(registry.tabs.filter(item => item.runId === owner).map(item => tabExists(item.tabId)));
+    if (!opened.some(Boolean)) freeSlots.push(owner);
+  }
+  const others = new Set((await Promise.all(registry.tabs.map(item => tabExists(item.tabId)))).filter(Boolean).map(tab => liveUrl(tab)));
+  const made = new Set([...await readMadeIds(), ...extensionMade.keys()]);
+  const plan = planOrphans(orphans.map(tab => ({ id: tab.id!, url: liveUrl(tab), active: tab.active })), { made, others, freeSlots, isSlotTab: slots.isSlotTab });
+  for (const { id, owner } of plan.adopt) {
+    const entry = await remember(registry, id, slots.purpose, owner, '');
+    entry.made = true;
+  }
+  for (const id of plan.close) await browser.tabs.remove(id).catch(() => undefined);
+  await write(registry);
+  return { adopted: plan.adopt.length, closed: plan.close.length };
 });
 
 /**
