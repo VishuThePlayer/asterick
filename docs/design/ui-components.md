@@ -110,6 +110,23 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/evil/BarChart.tsx`, `kit/evil/chart.tsx`, `kit/evil/tooltip.tsx`: EvilCharts' Recharts bar chart with its container and tooltip (MIT, (c) Gurbinder), Tailwind classes kept and read through our theme.
 - **Kept.** The title and the best-day note, the tooltip's facts, the same numbers as a folded table, the empty sentence.
 
+## 4. Post table and the breakdown tables
+
+- **Job.** Order his posts by any figure (views, standing, likes, replies, when, who wrote it) and open one for its numbers; the same for the small tables of the breakdown.
+- **Seen first.** The sorted column: its heading turns to ink with an arrow and a faint tint runs down it.
+- **Space.** Ruled rows as before (40 px, 36 in the breakdown). "Your posts" shows twelve rows in the order in force, then "Show all N". The breakdown is two tables across, each under a small heading; the three lists (top posts, follows, mix) are tables too.
+- **Colour.** Ink. Headings `--text-3`, the sorted one `--text`; the tint is 3.5% of ink on the ground; a hovered, focused or open row 5.5%.
+- **Motion.** The arrow fades in and flips on a spring; rows glide to their places (up to sixty rows, above that they swap); column widths are held while they move. Reduced motion: no glide.
+- **Library.** `kit/arc/SortableTable.tsx` (Arc Sortable Data Table, MIT) is the engine of `ui/DataTable.tsx`; a column opts in with `sort`. Tables without it (Job Manager, Settings) look as they did.
+- **Kept.** Row click and Enter to open a post, Refresh from X, loading, error with Retry, the empty sentence, every figure and tooltip of the old tables.
+
+## Status of this tab (stopped early on the owner's word)
+
+- **Done and committed:** 1 Scheduled list, 2 Log rows (and the steps inside a row), 3 Views chart, 4 Tables.
+- **Entry 4 was not polished after its first screenshot:** the breakdown's small headings come out too heavy (they should be `--t-ui` 500), and the note under "Follows gained" needs a check.
+- **Not started:** 5 Stat figures (Arc metric-card, animated-counter, sparkline: nothing is in `kit/` yet); 6 the jump nav, Story history, Old drafts (its two-column grid overlaps: `.sg-item` needs `grid-template-columns: minmax(0, 1fr)`), the ship-log button.
+- **For the merge:** x.css no longer has the old `.step` rules. They also matched Job Manager's run log (`li.step`), so that list changes once this lands.
+
 <!-- posts: entries go under this heading -->
 
 ---

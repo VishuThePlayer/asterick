@@ -217,159 +217,18 @@ a.ap-chip:hover { color: var(--text); }
 .an-delta { color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; }
 .an-delta[data-tone="up"] { color: var(--accent); }
 .an-delta[data-tone="down"] { color: var(--attention); }
-.an-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: var(--s-5); align-items: start; }
+.an-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: var(--s-6) var(--s-7); align-items: start; }
 .an-more[open] { display: grid; gap: var(--s-5); }
 .an-more > .an-stats { margin-top: var(--s-3); }
-.an-table { align-self: start; width: 100%; border-collapse: collapse; font: var(--t-caption); font-variant-numeric: tabular-nums; }
-.an-table caption { text-align: left; margin-bottom: var(--s-1); color: var(--text-3); font: var(--t-caption); }
-.an-table th, .an-table td { padding: 6px var(--s-2) 6px 0; border-bottom: 1px solid var(--line); text-align: right; }
-.an-table th:last-child, .an-table td:last-child { padding-right: 0; }
-.an-table th:first-child { text-align: left; font-weight: 400; color: var(--text); }
-.an-table thead th { color: var(--text-3); font-weight: 400; }
-.an-top { display: grid; gap: var(--s-1); align-content: start; }
-.an-top ol { display: grid; gap: var(--s-1); margin: 0; font: var(--t-caption); }
-.an-top li { display: flex; gap: var(--s-3); justify-content: space-between; align-items: baseline; min-width: 0; }
-.an-top li > .mono { flex: none; }
-.an-top li .link { min-width: 0; }
-
-/* ---------- ship log, made stories, formats ---------- */
-.made-media { display: grid; gap: var(--s-2); }
-.made-media-choices { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
-.made-thumb { width: 96px; height: 64px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; background: var(--surface); cursor: pointer; }
-.made-thumb[data-on="true"] { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
-.made-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.made-source { display: grid; gap: var(--s-2); }
-.made-breakdown { display: grid; gap: var(--s-1); margin: 0; }
-.made-breakdown div { display: grid; grid-template-columns: 6rem 1fr; gap: var(--s-2); }
-.made-breakdown dd { margin: 0; color: var(--text-2); }
-.made-thread { display: grid; gap: var(--s-2); justify-items: start; }
-.ship { display: grid; gap: var(--s-2); }
-.ship-actions { display: flex; gap: var(--s-2); }
-.ship-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-1); }
-.ship-row { display: grid; grid-template-columns: 8rem 1fr auto; gap: var(--s-3); align-items: baseline; min-width: 0; }
-.ship-row[data-skipped="true"] { color: var(--text-3); }
-.an-warning { color: var(--attention); font: var(--t-ui); }
-.shot { width: 1200px; padding: var(--s-5); background: var(--bg); min-height: 100vh; }
-
-/* ---------- X Manager in three tabs: Today, Posts, Setup ---------- */
-
-/* The header: the state of the whole pipeline as a line of words, and the one button that stops it. No pill, no boxes. */
-.pilot-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2) var(--s-3); min-width: 0; }
-/* The readout: one hairline capsule the height of the button beside it. A filled track is kept for controls. */
-.pilot-pill { display: inline-flex; align-items: center; height: 32px; padding: 0 var(--s-1); border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--line); font: var(--t-caption); }
-.pill-part { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 var(--s-2); color: var(--text-2); white-space: nowrap; border-radius: var(--r-xs); transition: color var(--dur-exit) var(--ease-out), background-color var(--dur-exit) var(--ease-out); }
-a.pill-part:hover { background: var(--hover); color: var(--text); }
-.pill-word { color: var(--text); font-weight: 500; }
-/* Shape first, so colour is never the only signal: ring = off, square = waits for you, dot = runs by itself, diamond = paused. */
-.pill-part > i { flex: none; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--text-3); transition: background-color var(--dur-enter) var(--ease-out), border-radius var(--dur-enter) var(--ease-out), rotate var(--dur-enter) var(--ease-out); }
-.pill-part[data-state="off"] .pill-word { color: var(--text-2); font-weight: 400; }
-.pill-part[data-state="draft"] > i { border-radius: 1.5px; background: var(--text-2); box-shadow: none; }
-.pill-part[data-state="auto"] > i { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.pill-part[data-state="paused"] > i { border-radius: 1px; background: var(--attention); box-shadow: none; rotate: 45deg; }
-.pill-part[data-state="paused"], .pill-part[data-state="paused"] .pill-word { color: var(--attention); }
-/* Dashed, because nothing in a dry run is real. */
-.pill-dry { display: inline-flex; align-items: center; height: 24px; padding: 0 var(--s-2); border: 1px dashed var(--text-3); border-radius: var(--r-sm); color: var(--text-2); font: var(--t-meta); font-weight: 500; white-space: nowrap; transition: color var(--dur-exit) var(--ease-out), border-color var(--dur-exit) var(--ease-out); }
-.pill-dry:hover { border-color: var(--text-2); color: var(--text); }
-.pill-reason { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--attention); font: var(--t-caption); }
-.pill-reason > .btn { height: 24px; }
-/* With everything already off the button has nothing to stop: it stays, in ink, and turns red under the pointer. */
-.pilot-stop[data-idle]:not(:hover, :focus-visible, [data-state="pending"]) { color: var(--text-2); }
-
-/* A page is a run of sections; a section is a ruled head and what stands under it. */
-.x-page { display: grid; gap: var(--s-7); min-width: 0; }
-.x-section { display: grid; gap: var(--s-4); min-width: 0; scroll-margin-top: var(--s-4); }
-.x-section:focus-visible { outline: none; }
-.x-section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s-1) var(--s-4); padding-bottom: var(--s-2); border-bottom: 1px solid var(--line); }
-/* A section with nothing in it is not drawn at all (On X now, when nothing of his is live). */
-.x-section:has(> .x-section-head + .x-onx-empty) { display: none; }
-.x-sub { display: grid; gap: var(--s-3); min-width: 0; margin-top: var(--s-3); }
-.x-sub-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-3); margin: 0; font: var(--t-ui); font-weight: 500; }
-.x-sub-note, .x-sub-title .mono { color: var(--text-3); font: var(--t-caption); font-weight: 400; }
-.x-sub > .section-head { align-items: center; }
-.x-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
-.x-fold > summary { padding: var(--s-1) 0; }
-.x-fold > .sg-list { margin-top: var(--s-3); }
-.x-onx-empty { display: none; }
-.x-section-head + .x-onx-empty { display: block; }
-.attention-text { display: inline-flex; align-items: center; gap: var(--s-1); color: var(--attention); }
-p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
-.attention-text svg { width: 14px; height: 14px; }
-
-/* The one "thinking" mark: a short beam with a light passing through it. Used only while a writer is at work. */
-.thinking-beam { position: relative; display: inline-block; width: 28px; height: 2px; overflow: hidden; border-radius: 1px; background: var(--line); }
-.thinking-beam::after { content: ""; position: absolute; inset: 0; width: 40%; border-radius: 1px; background: var(--accent); animation: beam 1.2s var(--ease-out) infinite; }
-@keyframes beam { from { translate: -100% 0; } to { translate: 250% 0; } }
-
-/* Today: reply drafts two across when there is room. The other fresh posts are lines that open. */
-.ready-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr)); gap: var(--s-4); align-items: start; margin: 0; padding: 0; list-style: none; }
-.ready-grid > li { min-width: 0; }
-.sg-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 28rem), 1fr)); align-items: start; }
-.sg-grid > li { min-width: 0; }
-.x-sub .reply-form { max-width: var(--col); }
-.bip-story-title { font: 500 17px/24px var(--serif); }
-.fresh-list { display: grid; margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--line); }
-.fresh-row { border-top: 1px solid var(--line); }
-.fresh-line { display: flex; align-items: center; gap: var(--s-3); min-height: 44px; }
-.fresh-hit { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s-2); height: 44px; padding: 0; border: 0; border-radius: var(--r-xs); background: none; text-align: left; font: var(--t-ui); color: var(--text-2); }
-.fresh-hit > svg { flex: none; width: 14px; height: 14px; color: var(--text-3); transition: rotate var(--dur-enter) var(--ease-out); }
-.fresh-hit[aria-expanded="true"] > svg { rotate: 90deg; }
-.fresh-who { flex: none; color: var(--text); font-weight: 500; }
-.fresh-hit:hover .fresh-text { color: var(--text); }
-.fresh-text { transition: color var(--dur-fast); }
-.fresh-row.late .fresh-hit { opacity: 0.6; }
-.fresh-end { display: inline-flex; align-items: center; gap: var(--s-2); flex: none; }
-.fresh-left { min-width: 5.5rem; text-align: right; justify-content: flex-end; color: var(--text-3); font: var(--t-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.fresh-actions-quiet { opacity: 0; transition: opacity var(--dur-fast); }
-.fresh-row:hover .fresh-actions-quiet, .fresh-row:focus-within .fresh-actions-quiet { opacity: 1; }
-@media (hover: none) { .fresh-actions-quiet { opacity: 1; } }
-.fresh-body { display: grid; gap: var(--s-3); max-width: 42rem; padding: var(--s-1) 0 var(--s-5) 22px; }
-.reply-details { display: grid; gap: var(--s-2); padding-top: var(--s-1); }
-.reply-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font: var(--t-caption); color: var(--text-2); }
-/* Which of several drafts: plain words, the one in force in the text ink. */
-.pick { display: inline-flex; gap: 2px; }
-.pick button { height: 24px; padding: 0 var(--s-2); border: 0; border-radius: var(--r-xs); background: none; color: var(--text-3); font: var(--t-caption); }
-.pick button:hover { color: var(--text); }
-.pick button[aria-checked="true"] { background: var(--hover); color: var(--text); }
-@media (max-width: 639px) { .fresh-left { min-width: 0; } .fresh-line { flex-wrap: wrap; padding-bottom: var(--s-2); } .fresh-hit { flex-basis: 100%; } .fresh-end { margin-left: auto; } }
-
-/* Posts: jump links as plain words, scheduled posts, and the log as lines that open. */
-.jump-nav { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin-bottom: calc(-1 * var(--s-5)); }
-.jump-nav a { display: inline-flex; align-items: baseline; gap: 6px; color: var(--text-3); font: var(--t-caption); transition: color var(--dur-exit) var(--ease-out); }
-.jump-nav a:hover { color: var(--text); }
-/* Scheduled on X (kit/arc/Timeline, soonest first): the time, then the words as they will be published, then the two ways out. */
-.sched { --timeline-row: 18px; --timeline-marker-top: 10px; }
-.sched-row { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: var(--s-1) var(--s-4); align-items: start; padding: var(--s-2) 0 var(--s-3); }
-.sched-when { display: grid; gap: 2px; padding-top: 2px; font: var(--t-ui); font-variant-numeric: tabular-nums; }
-.sched-when strong { color: var(--text); font-weight: 500; }
-.sched-when span { color: var(--text-3); font: var(--t-caption); }
-.sched-text { max-width: var(--col); color: var(--text); font: var(--t-serif); line-height: 24px; white-space: pre-wrap; }
-.sched-actions { display: inline-flex; flex-wrap: wrap; gap: var(--s-1); }
-.sched .sched-actions { margin-top: 6px; }
-.sched-loading { display: grid; grid-template-columns: 9rem minmax(0, 28rem); gap: var(--s-4); padding: var(--s-3) 0 var(--s-3) var(--s-5); }
-/* The log (kit/arc/Timeline): one line per thing done, under its day. The usual outcome is a grey tick and no word;
-   a failure is the only red on the page and a draft that waits for him the only amber. */
-.log { --timeline-top: var(--x-sticky, 0px); }
-.log-line { display: grid; grid-template-columns: 11rem minmax(0, 1fr) auto; gap: var(--s-3); align-items: center; min-width: 0; }
-.log-mark { display: grid; place-items: center; width: 20px; height: 20px; }
-.log-mark .status-done { color: var(--text-3); }
-.log-what { color: var(--text); }
-.log-line[data-quiet] .log-what { color: var(--text-2); }
-.log-text { color: var(--text-2); transition: color var(--dur-exit) var(--ease-out); }
-.log button:hover .log-text, .log button[aria-expanded="true"] .log-text { color: var(--text); }
-.log-state { color: var(--text-2); font-weight: 500; }
-.log-state::after { content: "\00a0\00b7\00a0"; color: var(--text-3); font-weight: 400; }
-.log-state[data-tone="danger"] { color: var(--danger); }
-.log-state[data-tone="attention"] { color: var(--attention); }
-.log-by { color: var(--text-3); font: var(--t-meta); white-space: nowrap; }
-.log-body { display: grid; gap: var(--s-4); max-width: var(--col); }
-/* Used by bip.css too. */
-@keyframes body-in { from { opacity: 0; translate: 0 calc(-1 * var(--move-micro)); } }
-.log-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
-.log-more { margin-top: calc(-1 * var(--s-3)); padding-left: var(--s-5); }
-.log-loading { display: grid; padding-left: var(--s-6); }
-.log-loading > span { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: var(--s-3); align-items: center; height: 40px; }
-.x-error-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); }
-.an-top ul { display: grid; gap: 2px; font: var(--t-caption); }
+/* The breakdown: each table (ui/DataTable, sortable) under a small heading; at most two across. */
+.an-block { display: grid; gap: var(--s-1); align-content: start; min-width: 0; }
+.an-block .data-table th:first-child, .an-block .data-table td:first-child, .chart-table .data-table th:first-child, .chart-table .data-table td:first-child { padding-left: 0; }
+.an-block .data-table th:first-child button, .chart-table .data-table th:first-child button { padding-left: 0; }
+.an-block .data-table th:last-child, .an-block .data-table td:last-child, .chart-table .data-table th:last-child, .chart-table .data-table td:last-child { padding-right: var(--s-2); }
+.an-block .data-table th:last-child button, .chart-table .data-table th:last-child button { padding-right: var(--s-2); }
+.an-block .data-table, .chart-table .data-table { font: var(--t-caption); }
+.an-kind { color: var(--text-2); white-space: nowrap; }
+.an-note { margin-top: var(--s-1); color: var(--text-3); font: var(--t-meta); }
 
 /* Setup: a rail of four sections as plain words, one open. */
 .setup { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: var(--s-7); align-items: start; }

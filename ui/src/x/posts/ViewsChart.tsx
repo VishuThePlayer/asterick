@@ -2,6 +2,7 @@ import type { Analytics } from "../../api";
 import { count } from "../../format";
 import { EvilBarChart } from "../../kit/evil/BarChart";
 import type { ChartConfig } from "../../kit/evil/chart";
+import { DataTable } from "../../ui/DataTable";
 
 type Day = Analytics["daily"][number];
 
@@ -48,24 +49,20 @@ export default function ViewsChart({ daily }: { daily: Day[] }) {
           </div>
           <details className="x-fold">
             <summary>As a table</summary>
-            <table className="an-table chart-table">
-              <thead>
-                <tr>
-                  <th scope="col">Day posted</th>
-                  <th scope="col">Posts</th>
-                  <th scope="col">Views</th>
-                </tr>
-              </thead>
-              <tbody>
-                {posted.map((day) => (
-                  <tr key={day.date}>
-                    <th scope="row">{shortDate(day.date)}</th>
-                    <td>{day.posts}</td>
-                    <td>{count(day.views)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="chart-table">
+              <DataTable
+                compact
+                label="Views by day posted"
+                rows={posted}
+                rowKey={(day) => day.date}
+                empty="No post in the last 28 days has views read yet."
+                columns={[
+                  { key: "date", header: "Day posted", grow: true, sort: (day) => day.date, cell: (day) => shortDate(day.date) },
+                  { key: "posts", header: "Posts", numeric: true, sort: (day) => day.posts, cell: (day) => day.posts },
+                  { key: "views", header: "Views", numeric: true, sort: (day) => day.views, cell: (day) => day.views.toLocaleString() },
+                ]}
+              />
+            </div>
           </details>
         </>
       )}

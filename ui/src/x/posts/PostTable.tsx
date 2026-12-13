@@ -32,11 +32,12 @@ export function PostTable() {
   const selected = all.find((post) => post.id === selectedId);
 
   const columns: Column<Post>[] = [
-    { key: "posted", header: "Posted", cell: (post) => <span className="mono">{post.created_at ? relativeTime(post.created_at) : "–"}</span> },
+    { key: "posted", header: "Posted", sort: (post) => post.created_at, cell: (post) => <span className="mono">{post.created_at ? relativeTime(post.created_at) : "–"}</span> },
     {
       key: "post",
       header: "Post",
       grow: true,
+      sort: (post) => post.text,
       cell: (post) => (
         <>
           {post.is_reply && <span className="mono">reply{post.reply_to_handle && ` to @${post.reply_to_handle}`} · </span>}
@@ -44,11 +45,11 @@ export function PostTable() {
         </>
       ),
     },
-    { key: "by", header: "By", cell: (post) => <span className="mono">{writerText(post.outcome)}</span> },
-    { key: "views", header: "Views", numeric: true, cell: (post) => count(post.views) },
-    { key: "standing", header: "Standing", numeric: true, cell: (post) => standingText(post.outcome) },
-    { key: "likes", header: "Likes", numeric: true, cell: (post) => count(post.likes) },
-    { key: "replies", header: "Replies", numeric: true, cell: (post) => count(post.replies) },
+    { key: "by", header: "By", sort: (post) => writerText(post.outcome), cell: (post) => <span className="mono">{writerText(post.outcome)}</span> },
+    { key: "views", header: "Views", numeric: true, sort: (post) => post.views, cell: (post) => count(post.views) },
+    { key: "standing", header: "Standing", numeric: true, sort: (post) => post.outcome?.standing, cell: (post) => standingText(post.outcome) },
+    { key: "likes", header: "Likes", numeric: true, sort: (post) => post.likes, cell: (post) => count(post.likes) },
+    { key: "replies", header: "Replies", numeric: true, sort: (post) => post.replies, cell: (post) => count(post.replies) },
   ];
 
   return (
@@ -62,6 +63,7 @@ export function PostTable() {
         error={posts.error?.message}
         onRetry={() => void posts.refetch()}
         empty="Nothing tracked yet. Refresh from X to read your posts."
+        first={12}
         selectedKey={selectedId}
         onRowClick={(post) => setSelectedId(post.id === selectedId ? null : post.id)}
         toolbar={
