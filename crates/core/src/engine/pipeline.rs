@@ -11,6 +11,7 @@ use super::editor;
 use super::guidance::Guidance;
 use super::material;
 use super::media;
+use super::moves;
 use super::news;
 use super::review::{self, MEDIA_GATE, Review, ReviewError};
 use super::seen;
@@ -239,9 +240,16 @@ async fn write_story(
     // A post about his own work does not take the lessons of his news posts.
     let own_work = material_episode || made.as_ref().is_some_and(project::planned);
     let learned = store.learned_prompt_for(kind, topic, own_work).await?;
+    let moves_for = if kind == "quote" {
+        moves::For::Reply
+    } else {
+        moves::For::Post
+    };
     let guidance = Guidance::load(store, kind, topic, &[])
         .await?
         .with_voice_lines(store, &source)
+        .await?
+        .with_moves(store, moves_for, &source, &format!("story:{story_id}"))
         .await?;
     let never = store.never_mention().await?;
     let context = guidance.context(learned.rule_ids.clone(), &write::writer_prompt(&guidance));

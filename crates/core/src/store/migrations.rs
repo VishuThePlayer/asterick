@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0036_story_versions.sql"),
     include_str!("../../migrations/0037_story_retries.sql"),
     include_str!("../../migrations/0038_autopilot_safety.sql"),
+    include_str!("../../migrations/0039_voice_moves.sql"),
 ];
 
 /// What had to be copied before migrating: nothing, or where the copy went.
@@ -595,7 +596,7 @@ mod tests {
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("asterick-pre-0038-")
+                .starts_with(&format!("asterick-pre-{:04}-", MIGRATIONS.len()))
         );
         // The copy is the database as it was: version 37, its row, none of the new columns.
         let copy = Connection::open(&copies[0]).unwrap();

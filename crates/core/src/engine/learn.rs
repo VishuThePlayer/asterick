@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
+use super::moves;
 use super::profile::{self, ProfileError};
 use super::voice;
 use crate::model::{Labelled, Lane, ModelClient, Purpose};
@@ -36,6 +37,8 @@ pub struct Report {
     pub voice: bool,
     pub rules_promoted: usize,
     pub rules_retired: usize,
+    /// His X lines that got the move they make written down.
+    pub moves: usize,
     /// Steps that could not run, in plain words. The rest of the pass still ran.
     pub failed: Vec<String>,
 }
@@ -44,7 +47,7 @@ impl Report {
     /// Whether anything the writer reads changed.
     #[must_use]
     pub fn changed(&self) -> bool {
-        self.defaults + self.rules_promoted + self.rules_retired > 0 || self.voice
+        self.defaults + self.rules_promoted + self.rules_retired + self.moves > 0 || self.voice
     }
 
     /// The pass in one or two plain sentences.
@@ -85,6 +88,13 @@ impl Report {
                 "lines became standing rules",
             ));
         }
+        if self.moves > 0 {
+            parts.push(count(
+                self.moves,
+                "line of yours got its move written down",
+                "lines of yours got their move written down",
+            ));
+        }
         if self.rules_retired > 0 {
             parts.push(count(self.rules_retired, "rule retired", "rules retired"));
         }
@@ -104,6 +114,9 @@ fn capitalised(text: &str) -> String {
         first.to_uppercase().chain(chars).collect()
     })
 }
+
+/// The most calls one pass spends writing the moves of his lines: about his 77 X lines.
+const MOVE_CALLS: usize = 4;
 
 /// Runs one pass. `on_step` is told what the pass is doing, for the screen. Only the database
 /// failing ends a pass early: a model that cannot answer is noted and the pass goes on.
@@ -140,6 +153,21 @@ pub async fn run(
                 report
                     .failed
                     .push(format!("could not describe how you write ({error})"));
+            }
+        }
+    }
+    if !store.lines_without_moves(1).await?.is_empty() {
+        on_step("Writing down how you make a point");
+        let model = Labelled::new(ctx.model, ctx.lane, "Writing down the move of each line")
+            .task(Purpose::ShipLog);
+        match moves::annotate(&model, store, MOVE_CALLS).await {
+            Ok(count) => report.moves = count,
+            Err(moves::AnnotateError::Store(error)) => return Err(error),
+            Err(moves::AnnotateError::Write(error)) => {
+                tracing::warn!(%error, "could not write down the moves of his lines");
+                report
+                    .failed
+                    .push(format!("could not write down how you make a point ({error})"));
             }
         }
     }

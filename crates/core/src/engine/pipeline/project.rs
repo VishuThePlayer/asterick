@@ -290,7 +290,20 @@ fn check_one(version: &Version, writing: &Writing<'_>) -> Result<(), String> {
         return Err(reason);
     }
     craft::humanized(&version.text)?;
+    lifts_his_words(&version.text, writing.guidance)?;
     craft::introduced(&version.text, &writing.ask)
+}
+
+/// A version that shares [`crate::engine::moves::LIFTED_WORDS`] words in a row with a line of his it was shown
+/// stamped his words instead of making his move.
+fn lifts_his_words(text: &str, guidance: &Guidance) -> Result<(), String> {
+    match crate::engine::moves::lifted(text, &guidance.moves) {
+        Some(line) => Err(format!(
+            "lifts {} words in a row from a line of his it was shown (\"{line}\"): make his move, not his words",
+            crate::engine::moves::LIFTED_WORDS
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Thinks the post through, as a step on the story's timeline.
@@ -905,6 +918,13 @@ async fn rewrite(
     let guidance = Guidance::load(store, "original", topic, &[])
         .await?
         .with_voice_lines(store, &source)
+        .await?
+        .with_moves(
+            store,
+            crate::engine::moves::For::Post,
+            &source,
+            &format!("story:{story_id}:again:{}", old.id),
+        )
         .await?;
     let never = store.never_mention().await?;
     let summary = store.story_plan(story_id).await?.unwrap_or_default();
@@ -1012,6 +1032,7 @@ async fn judged_alone(
     .and_then(|()| checks::check_subject(text).map_err(|reason| reason.to_string()))
     .and_then(|()| privacy::violation(text, never).map_or(Ok(()), Err))
     .and_then(|()| craft::humanized(text))
+    .and_then(|()| lifts_his_words(text, guidance))
     .and_then(|()| craft::introduced(text, ask));
     let copy = others
         .iter()

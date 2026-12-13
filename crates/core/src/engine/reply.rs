@@ -373,6 +373,8 @@ pub async fn write_options(
         .with_voice_lines(store, &post.text)
         .await?
         .with_his_replies(store)
+        .await?
+        .with_moves(store, crate::engine::moves::For::Reply, &post.text, &post.id)
         .await?;
     let learned = learned_block(store, topic).await?;
     let openers = if openers.is_empty() {

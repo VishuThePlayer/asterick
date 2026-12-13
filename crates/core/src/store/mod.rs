@@ -54,7 +54,7 @@ pub use autopilot::{
     ChannelState, DraftAuto, LogRow, LowReach, NewEntryOwned, PostCandidate, Settled,
 };
 pub use bip::{BipDraft, BipStory, ProjectPosts, StoryVerdict};
-pub use corpus::{Collected, SampleLine, SourceView, VoicePanel};
+pub use corpus::{Collected, MovedLine, SampleLine, SourceView, VoicePanel};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
 pub use feed::{FeedItem, FeedKind};

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 use super::checks::Style;
 use super::corpus::{self, Candidate};
+use super::moves::{self, For, Move};
 use super::{his_voice, voice};
 use crate::providers::guard;
 use crate::store::{DraftContext, Exemplars, Store, StoreError, Voice};
@@ -28,6 +29,10 @@ pub struct Guidance {
     pub voice_lines: Vec<Candidate>,
     /// His own replies, word for word, that open a reply prompt. Empty for other kinds of draft.
     pub his_replies: Vec<String>,
+    /// Lines of his with the move each makes, shown as how he makes a point.
+    pub moves: Vec<Move>,
+    /// How many of his originals start with a capital, of how many.
+    pub capitals: (usize, usize),
 }
 
 impl Guidance {
@@ -42,6 +47,8 @@ impl Guidance {
             length: String::new(),
             voice_lines: Vec::new(),
             his_replies: Vec::new(),
+            moves: Vec::new(),
+            capitals: (0, 0),
         }
     }
 
@@ -67,6 +74,17 @@ impl Guidance {
                 .filter(|table| !table.is_empty())
                 .unwrap_or_else(|| PLAIN_VOICE.to_owned()),
         };
+        let originals: Vec<_> = samples
+            .iter()
+            .filter(|sample| sample.kind == "original")
+            .collect();
+        let capitals = (
+            originals
+                .iter()
+                .filter(|sample| sample.features.capital)
+                .count(),
+            originals.len(),
+        );
         let length_kind = if kind == "original" {
             "original"
         } else {
@@ -80,7 +98,23 @@ impl Guidance {
             length: voice::length_line(&samples, length_kind).unwrap_or_default(),
             voice_lines: Vec::new(),
             his_replies: Vec::new(),
+            moves: Vec::new(),
+            capitals,
         })
+    }
+
+    /// Adds the lines of his shown with their moves: six for a post, eight for a reply, two of
+    /// them nearest to `about`, rotated by `seed` (a story or post id).
+    pub async fn with_moves(
+        mut self,
+        store: &Store,
+        kind: For,
+        about: &str,
+        seed: &str,
+    ) -> Result<Self, StoreError> {
+        let lines = store.moved_lines().await?;
+        self.moves = moves::pick(&lines, kind, about, moves::seed_of(seed));
+        Ok(self)
     }
 
     /// Adds his own replies, verbatim, for a reply prompt to open with: his X replies first, his
@@ -130,6 +164,7 @@ impl Guidance {
     pub fn fill(&self, prompt: &str) -> String {
         prompt
             .replace("{{HIS_REPLIES}}", &self.his_block())
+            .replace("{{HIS_MOVES}}", moves::render(&self.moves).trim_end())
             .replace("{{VOICE}}", self.how_he_writes.trim_end())
             .replace("{{EXEMPLARS}}", self.examples().trim_end())
             .replace("{{LENGTH}}", &self.length)

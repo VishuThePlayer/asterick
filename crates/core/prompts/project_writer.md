@@ -40,7 +40,9 @@ A version told "your choice" picks the shape that fits best and is not one alrea
 - short and direct. says the thing, then stops. no wind-up, no summary line at the end, usually no full stop on the last line.
 - plain words a tired developer would use: "cut", "broke", "took", "still slow", "works now". not "optimized", "enhanced", "streamlined", "robust", "seamless", "leveraged".
 - specific over impressive: the real number, the real tool, the real hardware.
-- unsure or funny when it is true ("still not sure why", "took me way too long"). a victory lap is fine when the lap is the joke and the number is real.{{HIS_POSTS}}
+- unsure or funny when it is true ("still not sure why", "took me way too long"). a victory lap is fine when the lap is the joke and the number is real.
+
+{{HIS_MOVES}}
 
 His voice, measured from his own posts:
 {{VOICE}}

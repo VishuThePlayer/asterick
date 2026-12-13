@@ -56,21 +56,6 @@ const STOP: [&str; 40] = [
     "or", "for", "with", "you", "i", "we", "he", "she", "they", "be", "was", "can", "so", "at",
     "as", "by", "my", "me", "do", "does", "not", "but", "if", "have", "has", "will",
 ];
-/// Formats his replies take: the phrase to look for and how to name it.
-const FORMATS: [(&str, &str); 6] = [
-    (" moment", "\"<thing> ahh moment\" or \"<thing> moment\""),
-    ("uncles who", "\"uncles who <do a thing>\""),
-    (
-        "anyone in chat",
-        "\"Anyone in chat <asks a plain question>\"",
-    ),
-    ("what's happening", "\"What's happening brah ...\""),
-    (
-        "am curious",
-        "asking a plain question about himself or the thing (\"am curious lol\")",
-    ),
-    ("pov", "\"POV: ...\""),
-];
 
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
@@ -134,7 +119,8 @@ fn median(mut values: Vec<usize>) -> usize {
     values.get(values.len() / 2).copied().unwrap_or(0)
 }
 
-/// A short card of how he writes, from his lines: length, phrases, formats and habits.
+/// A short card of how he writes, from his lines: length and habits. His phrases and formats are
+/// not listed: shown as phrases, they were stamped into every reply (P3). His moves teach instead.
 #[must_use]
 pub fn card(lines: &[String]) -> String {
     if lines.is_empty() {
@@ -149,29 +135,6 @@ pub fn card(lines: &[String]) -> String {
         .iter()
         .filter(|line| !line.trim_end().ends_with(['.', '!']))
         .count();
-    let mut phrases: Vec<String> = SLANG
-        .iter()
-        .filter(|slang| {
-            lines
-                .iter()
-                .any(|line| words(line).iter().any(|word| word == *slang))
-        })
-        .map(|slang| (*slang).to_owned())
-        .collect();
-    for word in reused(lines) {
-        if !phrases.contains(&word) {
-            phrases.push(word);
-        }
-    }
-    let formats: Vec<&str> = FORMATS
-        .iter()
-        .filter(|(needle, _)| {
-            lines
-                .iter()
-                .any(|line| line.to_lowercase().contains(needle))
-        })
-        .map(|(_, name)| *name)
-        .collect();
     let mut card = String::from("His voice, read from those lines:\n");
     let _ = writeln!(
         card,
@@ -180,12 +143,6 @@ pub fn card(lines: &[String]) -> String {
         counts.iter().min().copied().unwrap_or(0),
         counts.iter().max().copied().unwrap_or(0)
     );
-    if !phrases.is_empty() {
-        let _ = writeln!(card, "- Words he reuses: {}.", phrases.join(", "));
-    }
-    if !formats.is_empty() {
-        let _ = writeln!(card, "- Formats: {}.", formats.join("; "));
-    }
     let _ = writeln!(
         card,
         "- Habits: {lower} of {} start in lowercase; {open_end} of {} end without a full stop; \"???\" and \"lol\" are fine where they fit.",
@@ -260,14 +217,13 @@ mod tests {
     }
 
     #[test]
-    fn the_card_names_his_phrases_formats_and_habits() {
+    fn the_card_keeps_length_and_habits_and_lists_no_phrases() {
         let card = card(&his());
-        for word in ["brah", "lol", "ahh", "tryna", "wadu", "uncles"] {
-            assert!(card.contains(word), "{word}\n{card}");
-        }
-        assert!(card.contains("moment"), "{card}");
-        assert!(card.contains("Anyone in chat"), "{card}");
+        assert!(card.contains("- Length: "), "{card}");
+        assert!(card.contains("- Habits: "), "{card}");
         assert!(card.contains("Spelling stays correct"), "{card}");
+        assert!(!card.contains("Words he reuses") && !card.contains("Formats:"));
+        assert!(!card.contains("wadu") && !card.contains("Anyone in chat"));
         assert_eq!(super::card(&[]), "");
     }
 

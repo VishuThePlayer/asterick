@@ -31,8 +31,6 @@ const OPENING_WORDS: usize = 5;
 const GLOSS_WORDS: std::ops::RangeInclusive<usize> = 3..=15;
 /// The most earlier reasons the plan is shown as "things he asked for before".
 pub const ASKED_BEFORE: usize = 5;
-/// The most of his own posts the writer quotes for his sound.
-const HIS_POSTS: usize = 2;
 /// The most corrections of his the prompts are shown.
 pub const CORRECTIONS: usize = 4;
 
@@ -538,43 +536,33 @@ struct WriterReply {
     posts: Vec<PostReply>,
 }
 
-/// How the first letter is typed: his house rule when it is enforced, his lowercase otherwise.
-fn case_line(style: Style) -> &'static str {
+/// His originals start with a capital this often, or more, and the writer is told so.
+const CAPITAL_SHARE: f64 = 0.6;
+
+/// How the first letter is typed: his house rule when it is enforced, his own habit when most of
+/// his originals start with a capital, his lowercase otherwise.
+fn case_line(style: Style, (capitals, originals): (usize, usize)) -> String {
     match style.capital {
         Some((Mode::Block, true)) => {
-            "his own rule: the first letter of the post is a capital. after that, type the way he does when he is not trying: a lowercase \"i\" is fine."
+            "his own rule: the first letter of the post is a capital. after that, type the way he does when he is not trying: a lowercase \"i\" is fine.".to_owned()
         }
-        _ => "lowercase, the way he types when he is not trying. a lowercase \"i\" is fine.",
+        #[allow(clippy::cast_precision_loss, reason = "he has a few hundred posts at most")]
+        _ if originals > 0 && capitals as f64 / originals as f64 >= CAPITAL_SHARE => format!(
+            "{capitals} of his {originals} posts start with a capital, so start with one. after that, type the way he does when he is not trying: a lowercase \"i\" is fine."
+        ),
+        _ => "lowercase, the way he types when he is not trying. a lowercase \"i\" is fine.".to_owned(),
     }
 }
 
-/// The writer's prompt, with his voice, his examples and his profile (private, for the guard).
+/// The writer's prompt, with his voice, his moves and his profile (private, for the guard).
 #[must_use]
 pub fn writer_prompt(guidance: &Guidance) -> String {
     guidance.fill(
         &WRITER
-            .replace("{{CASE}}", case_line(guidance.style))
-            .replace("{{HIS_POSTS}}", &his_posts(&guidance.exemplars))
+            .replace("{{CASE}}", &case_line(guidance.style, guidance.capitals))
             .replace("{{LARP_RULE}}", LARP_RULE.trim_end())
             .replace("{{PROFILE}}", &guard::private(PROFILE.trim_end())),
     )
-}
-
-/// His best originals, for the sound of them: only posts he wrote himself (`own_exemplars` keeps
-/// to his), never an engine draft. Nothing when he has none measured yet.
-fn his_posts(exemplars: &crate::store::Exemplars) -> String {
-    let mut block = String::new();
-    for exemplar in exemplars.top.iter().take(HIS_POSTS) {
-        if block.is_empty() {
-            block.push_str("\n- his real posts, for the sound of them (never copy their words):");
-        }
-        let _ = write!(
-            block,
-            "\n  \"{}\"",
-            exemplar.text.trim().replace('\n', "\\n")
-        );
-    }
-    block
 }
 
 /// What the writer is told about the post: the brief (never the owner's "about"), then one
@@ -1214,28 +1202,30 @@ mod tests {
     }
 
     #[test]
-    fn the_writers_examples_are_only_posts_he_wrote() {
+    fn the_writer_learns_his_moves_not_his_posts() {
         let prompt = writer_prompt(&Guidance::plain());
-        assert!(!prompt.contains("running GLM-4.7-Flash locally"));
         assert!(!prompt.contains("his real posts"));
+        assert!(!prompt.contains("HOW HE MAKES A POINT"));
         assert!(!prompt.contains("{{"));
         let mut guidance = Guidance::plain();
-        guidance.exemplars.top = vec![crate::store::Exemplar {
-            post_id: "1".to_owned(),
-            kind: "original".to_owned(),
+        guidance.moves = vec![crate::engine::moves::Move {
+            label: "bravado".to_owned(),
             text: "I am 22\nNow building in public".to_owned(),
-            views: Some(900),
-            standing: Some(95.0),
-            answered: None,
+            said: "he states it flat and stops".to_owned(),
         }];
         let prompt = writer_prompt(&guidance);
-        assert!(prompt.contains("his real posts, for the sound of them"));
-        assert!(prompt.contains("\"I am 22\\nNow building in public\""));
+        assert!(prompt.contains("HOW HE MAKES A POINT"));
+        assert!(prompt.contains("- [bravado] \"I am 22 / Now building in public\"\n  move: he states it flat"));
     }
 
     #[test]
     fn the_writer_is_told_his_case_rule_and_reads_his_voice() {
         let mut guidance = Guidance::plain();
+        assert!(writer_prompt(&guidance).contains("- lowercase, the way he types"));
+        // His own habit: 25 of 33 originals start with a capital.
+        guidance.capitals = (25, 33);
+        assert!(writer_prompt(&guidance).contains("25 of his 33 posts start with a capital"));
+        guidance.capitals = (10, 33);
         assert!(writer_prompt(&guidance).contains("- lowercase, the way he types"));
         guidance.style.capital = Some((Mode::Block, true));
         let prompt = writer_prompt(&guidance);

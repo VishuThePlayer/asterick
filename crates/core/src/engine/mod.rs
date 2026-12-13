@@ -12,6 +12,7 @@ pub mod learn;
 pub mod material;
 pub mod media;
 pub mod mix;
+pub mod moves;
 pub mod news;
 pub mod pipeline;
 pub mod profile;

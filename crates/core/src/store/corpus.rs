@@ -427,6 +427,84 @@ impl Store {
     }
 }
 
+/// One of his X lines with the move it makes, as the moves picker reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovedLine {
+    pub id: i64,
+    /// `x_post` or `x_reply`.
+    pub source: String,
+    pub text: String,
+    pub label: String,
+    pub said: String,
+    /// Where the post stands among his own, 0 to 100, when it is measured.
+    pub standing: Option<f64>,
+}
+
+impl Store {
+    /// His X lines with no move written yet, oldest first, at most `limit`.
+    pub async fn lines_without_moves(&self, limit: usize) -> Result<Vec<(i64, String)>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, text FROM voice_corpus
+                 WHERE source IN ('x_post', 'x_reply') AND move IS NULL ORDER BY id LIMIT ?1",
+            )?;
+            let rows = statement
+                .query_map([limit], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    /// Keeps the move a line makes and its label.
+    pub async fn save_move(&self, id: i64, label: String, said: String) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            conn.execute(
+                "UPDATE voice_corpus SET move = ?2, move_label = ?3 WHERE id = ?1",
+                params![id, said, label],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// His X lines that have a move, from sources that are on, with the standing of the post
+    /// each came from.
+    pub async fn moved_lines(&self) -> Result<Vec<MovedLine>, StoreError> {
+        let standing: HashMap<String, f64> = self
+            .outcomes()
+            .await?
+            .into_iter()
+            .filter_map(|outcome| Some((outcome.post_id, outcome.standing?)))
+            .collect();
+        self.call(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT c.id, c.source, c.text, c.move_label, c.move, c.origin FROM voice_corpus c
+                 JOIN voice_sources s ON s.source = c.source
+                 WHERE s.enabled = 1 AND c.source IN ('x_post', 'x_reply')
+                   AND c.move IS NOT NULL AND c.move != ''
+                 ORDER BY c.id",
+            )?;
+            let rows = statement
+                .query_map([], |row| {
+                    let origin: Option<String> = row.get(5)?;
+                    Ok(MovedLine {
+                        id: row.get(0)?,
+                        source: row.get(1)?,
+                        text: row.get(2)?,
+                        label: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        said: row.get(4)?,
+                        standing: origin.and_then(|origin| standing.get(&origin).copied()),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+}
+
 /// A reply starts with the handles it answers; they are not how he talks.
 fn without_mentions(text: &str) -> String {
     let mut words = text.split_whitespace().peekable();
