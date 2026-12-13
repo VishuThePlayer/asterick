@@ -1,14 +1,14 @@
 import { BarChart3, BookmarkPlus, BookOpen, FilePen, FileText, FolderGit2, GitCommitHorizontal, Globe, Newspaper, Wrench, type LucideIcon } from "lucide-react";
 import type { ReactElement } from "react";
 
-import { ToolCallCard, ToolCallGroup } from "../kit/affect/ToolCall";
+import { ToolCallCard, ToolCallGroup, ToolCode } from "../kit/affect/ToolCall";
 import type { ToolPart } from "./turns";
 
-type Label = { running: string; done: string; icon: LucideIcon };
+type Label = { running: string; done: string; icon: LucideIcon; failed?: string };
 
 const LABELS: Record<string, Label> = {
-  web_search: { running: "Searching the web", done: "Searched the web", icon: Globe },
-  read_web_page: { running: "Reading a page", done: "Read a page", icon: FileText },
+  web_search: { running: "Searching the web", done: "Searched the web", icon: Globe, failed: "The search did not work, so this answer does not use it." },
+  read_web_page: { running: "Reading a page", done: "Read a page", icon: FileText, failed: "The page could not be opened, so this answer does not use it." },
   x_read_timeline: { running: "Reading X", done: "Read X", icon: Newspaper },
   save_draft: { running: "Saving a draft", done: "Saved a draft", icon: FilePen },
   x_news_top: { running: "Checking the news", done: "Checked the news", icon: Newspaper },
@@ -22,7 +22,12 @@ const LABELS: Record<string, Label> = {
 };
 
 function labelFor(name: string): Label {
-  return LABELS[name] ?? { running: `Running ${name}`, done: `Ran ${name}`, icon: Wrench };
+  return LABELS[name] ?? { running: `Running ${humanise(name)}`, done: `Ran ${humanise(name)}`, icon: Wrench };
+}
+
+/** "x_post_stats" reads "x post stats", for a tool this file has no label for. */
+function humanise(name: string): string {
+  return name.replace(/[_-]+/g, " ").trim().toLowerCase() || "a step";
 }
 
 /** The first argument that is a word or a number says what the call was about: the search query, the story. */
@@ -65,12 +70,16 @@ function toolCard(tool: ToolPart): ReactElement {
   // A call with no stored result did not fail with a message: the reply stopped before it came back.
   const unanswered = failed && tool.output === null;
   const sources = tool.sources.length;
+  const args = argumentsOf(tool.arguments);
+  const output = failed ? undefined : (tool.output ?? undefined);
+  // The tool's own words on a failure ("browser tool failed: []") are kept for Details, never the headline.
+  const raw = failed && !unanswered ? (tool.output ?? "").replace(/^error:\s*/, "").trim() || undefined : undefined;
+  const maxCode = sources > 0 ? 132 : 220;
 
   return (
     <ToolCallCard
       key={tool.id}
       name={tool.state === "running" ? label.running : label.done}
-      callName={tool.name}
       icon={<Icon aria-hidden="true" />}
       summary={
         hint || sources > 0 ? (
@@ -81,14 +90,10 @@ function toolCard(tool: ToolPart): ReactElement {
         ) : undefined
       }
       status={tool.state === "running" ? "running" : failed ? "error" : "success"}
-      args={argumentsOf(tool.arguments)}
-      result={failed ? undefined : (tool.output ?? undefined)}
-      error={unanswered ? "Nothing came back. The reply was stopped or cut off before this call finished." : (tool.output ?? "").replace(/^error:\s*/, "")}
+      error={unanswered ? "Nothing came back: the reply stopped before this step finished." : (label.failed ?? "This step did not work, so this answer does not use it.")}
       errorLabel={unanswered ? "No result" : "Failed"}
       startedAt={tool.startedAt ? new Date(tool.startedAt).getTime() : undefined}
       duration={tool.ms ?? undefined}
-      defaultOpen={failed && !unanswered}
-      maxCodeHeight={sources > 0 ? 132 : 220}
     >
       {sources > 0 && (
         <div className="ui-tclc__section">
@@ -106,6 +111,15 @@ function toolCard(tool: ToolPart): ReactElement {
             ))}
           </ul>
         </div>
+      )}
+      {(raw || args || output) && (
+        // What the tool was sent and what it said, for whoever wants it; folded away by default.
+        <details className="tool-details">
+          <summary>Details</summary>
+          {raw && <pre className="tool-details-error">{raw}</pre>}
+          {args && <ToolCode label="Sent" note={tool.name} value={args} cap={maxCode} />}
+          {output && <ToolCode label="Result" value={output} cap={maxCode} />}
+        </details>
       )}
     </ToolCallCard>
   );

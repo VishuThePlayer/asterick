@@ -180,7 +180,7 @@ export function ToolCallCard({
             ) : status === "running" ? (
               <p className="ui-tclc__pending">Waiting for the result…</p>
             ) : null}
-            {args === undefined && !callName && result === undefined && status === "success" && <p className="ui-tclc__pending">No arguments or result.</p>}
+            {args === undefined && !callName && result === undefined && status === "success" && !children && <p className="ui-tclc__pending">No arguments or result.</p>}
           </div>
         </div>
       </div>
@@ -269,6 +269,9 @@ export function ToolCallGroup({ children, label, duration, defaultOpen = false, 
 /* ---------- Pieces ---------- */
 
 const OPEN_MAX = 640;
+
+/** A labelled block of code with copy and "Show all", for callers that build their own sections. */
+export { CodeSection as ToolCode };
 
 function CodeSection({ label, note, value, cap }: { label: string; note?: string; value: unknown; cap: number }) {
   const { text, json } = toText(value);

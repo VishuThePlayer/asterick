@@ -210,6 +210,10 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .source-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: var(--t-caption); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color var(--dur-fast); }
 .source-list a:hover { text-decoration-color: var(--text-3); }
 .source-list span { flex: none; color: var(--text-3); font: var(--t-meta); }
+.tool-details > summary { width: fit-content; color: var(--text-3); font: var(--t-meta); cursor: pointer; list-style-position: inside; }
+.tool-details > summary:hover { color: var(--text-2); }
+.tool-details[open] > summary { margin-bottom: var(--s-2); }
+.tool-details-error { margin: 0 0 var(--s-2); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-3); font: var(--t-code); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
