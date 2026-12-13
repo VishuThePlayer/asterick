@@ -110,7 +110,16 @@ pub struct Review {
     /// Misspelt words, names or handles the reviewer found; empty when the draft is clean.
     #[serde(default)]
     pub spelling: String,
+    /// Who would forward it to a friend, or "" when the reviewer could name nobody.
+    #[serde(default)]
+    pub sent_to: String,
+    /// Which of the draft's HOOKS reads best as its first line; 0 or none keeps its own.
+    #[serde(default)]
+    pub best_hook: Option<usize>,
 }
+
+/// The most shareability a draft gets when the reviewer can name nobody who would send it on.
+const NOBODY_TO_SEND_TO: u8 = 3;
 
 #[derive(Deserialize)]
 struct Reply {
@@ -143,11 +152,34 @@ pub async fn review(
     review_with(model, material, versions, REVIEWER_TOKENS, guidance).await
 }
 
+/// The same, with the first lines each draft could open with (`hooks[i][0]` is its own): the
+/// reviewer names the best one in the same call.
+pub async fn review_hooked(
+    model: &dyn ModelClient,
+    material: &str,
+    versions: &[Version],
+    hooks: &[Vec<String>],
+    guidance: &Guidance,
+) -> Result<Vec<Review>, ReviewError> {
+    reviewed(model, material, versions, hooks, REVIEWER_TOKENS, guidance).await
+}
+
 /// The same, with room for more drafts than the engine ever sends at once.
 pub async fn review_with(
     model: &dyn ModelClient,
     material: &str,
     versions: &[Version],
+    max_tokens: u32,
+    guidance: &Guidance,
+) -> Result<Vec<Review>, ReviewError> {
+    reviewed(model, material, versions, &[], max_tokens, guidance).await
+}
+
+async fn reviewed(
+    model: &dyn ModelClient,
+    material: &str,
+    versions: &[Version],
+    hooks: &[Vec<String>],
     max_tokens: u32,
     guidance: &Guidance,
 ) -> Result<Vec<Review>, ReviewError> {
@@ -165,6 +197,12 @@ pub async fn review_with(
             "\nDRAFT {index} [{}]\n{}\nMEDIA: {media}\n",
             version.format, version.text
         );
+        if let Some(lines) = hooks.get(index).filter(|lines| lines.len() > 1) {
+            prompt.push_str("HOOKS\n");
+            for (number, line) in lines.iter().enumerate() {
+                let _ = writeln!(prompt, "{number}. {line}");
+            }
+        }
     }
     let messages = [
         Message::System {
@@ -187,7 +225,13 @@ fn reviewer_prompt(guidance: &Guidance) -> String {
 /// later dropped; the call only fails when nothing usable came back.
 fn validate(reviews: Vec<Review>, expected: usize) -> Result<Vec<Review>, ReviewError> {
     let mut kept: Vec<Review> = Vec::new();
-    for review in reviews {
+    for mut review in reviews {
+        let sent_to = review.sent_to.trim().to_owned();
+        review.sent_to = sent_to;
+        // The cap is code, so it holds whether or not the model obeyed it.
+        if review.sent_to.is_empty() {
+            review.scores.shareability = review.scores.shareability.min(NOBODY_TO_SEND_TO);
+        }
         if review.index < expected
             && review.scores.in_range()
             && !kept.iter().any(|other| other.index == review.index)
@@ -204,6 +248,23 @@ fn validate(reviews: Vec<Review>, expected: usize) -> Result<Vec<Review>, Review
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_one_to_send_it_to_caps_shareability() {
+        let reviews: Vec<super::Review> = serde_json::from_value(serde_json::json!([
+            {"index": 0, "hook": 8, "specificity": 8, "context": 8, "voice": 8,
+             "shareability": 9, "replyability": 5, "risk": 0, "grounding": 9, "media": 0,
+             "sent_to": "  "},
+            {"index": 1, "hook": 8, "specificity": 8, "context": 8, "voice": 8,
+             "shareability": 9, "replyability": 5, "risk": 0, "grounding": 9, "media": 0,
+             "sent_to": "a friend running a local model on 12 GB"}
+        ]))
+        .unwrap();
+        let kept = super::validate(reviews, 2).unwrap();
+        assert_eq!(kept[0].scores.shareability, 3);
+        assert_eq!(kept[1].scores.shareability, 9);
+        assert_eq!(kept[1].sent_to, "a friend running a local model on 12 GB");
+    }
+
     #[test]
     fn the_reviewer_reads_the_larp_rule_and_his_moves() {
         let mut guidance = super::Guidance::plain();

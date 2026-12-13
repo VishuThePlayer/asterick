@@ -730,6 +730,21 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
         .find(|author| author["handle"] == "xenovacom")
         .unwrap();
     assert_eq!(xenova["auto_reply"], true);
+    assert_eq!(xenova["follows_me"], false);
+    assert_eq!(
+        put("/api/authors/xenovacom/follows", json!({"on": true}))
+            .await
+            .status(),
+        204
+    );
+    let authors = get(&app, "/api/authors").await;
+    assert!(
+        authors["authors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|author| author["handle"] == "xenovacom" && author["follows_me"] == true)
+    );
     assert_eq!(
         put("/api/authors/nobody/auto", json!({"on": true}))
             .await

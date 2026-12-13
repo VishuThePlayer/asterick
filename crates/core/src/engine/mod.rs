@@ -7,6 +7,7 @@ pub mod dedupe;
 pub mod editor;
 pub mod guidance;
 pub mod his_voice;
+pub mod hook;
 pub mod imports;
 pub mod learn;
 pub mod material;

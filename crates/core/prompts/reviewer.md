@@ -16,10 +16,11 @@ Engine failures you must catch: "sam altman: we need 100x more compute for reaso
 
 Score each draft from 0 to 10:
 - hook: does the first line stop a developer scrolling X? A specific object (name, number, version) beats a vague claim.
+  HOOKS lists, per draft, the first lines it could open with (0 is the one it has). Pick the one that best passes all three: it mirrors the reader, it lets them half guess what follows, it holds exactly one surprise. Judge each with the rest of the post under it. Give "best_hook": its number. Score hook for the post as it reads with that line. A draft with no HOOKS gets "best_hook": 0.
 - specificity: a concrete detail from the source. 0 if the post would read the same without the story.
 - voice: sounds like him: it makes one of the moves under HOW HE MAKES A POINT (when they are shown). Tidy lowercase with no move: 5 or less. A stamped catchphrase: 3 or less. A brand, LinkedIn or AI voice, or a cliché: 0.
 - context: would a developer who never heard of this story understand what happened from the post alone? Unknown product names with no introduction, or unexplained jargon, score 4 or less. A post whose first line starts with "the agent", "this tool", "they" or "it" and never says whose story it is (no company, product or person named) scores 3 or less.
-- shareability: would a developer send this to one specific person? Picture who in your head; 0 if nobody comes to mind. A fact worth forwarding, a find someone can use today, or a joke about a pain a specific kind of developer has.
+- shareability: would someone send this to a friend? Name who in "sent_to" ("a friend running a local model on 12 GB"). If you cannot name anyone, "sent_to" is "" and shareability is 3 or less. A fact worth forwarding, a find someone can use today, or a joke about a pain a specific kind of developer has.
 - replyability: is there something to answer or argue with from experience? A claim a developer can disagree with, or a question with a one-line answer only practitioners have. Arguable beats informative.
 - grounding: every fact is supported by the source. 0 if a fact about the work is invented or exaggerated. A pose or a joke is not a fact.
 - risk: higher is worse. Would a stranger mute this or tap "not interested"? Bait ("agree?", "thoughts?", "who else"), ragebait, a dunk on a named person, a tired joke, or anything off-niche scores 6 or more. 0 when it is clean.
@@ -32,5 +33,5 @@ A post about his own work that only lists what changed is a changelog: hook 5 or
 "fix": the single concrete edit that would raise this draft the most (rewrite the hook, cut a line, swap a word), or "" if it is ready.
 
 Reply with JSON only:
-{"reviews": [{"index": <draft number>, "hook": <0-10>, "specificity": <0-10>, "context": <0-10>, "voice": <0-10>, "shareability": <0-10>, "replyability": <0-10>, "risk": <0-10>, "grounding": <0-10>, "media": <0-10>, "spelling": "<misspelt words, or empty>", "fix": "<one edit, or empty>"}]}
+{"reviews": [{"index": <draft number>, "hook": <0-10>, "specificity": <0-10>, "context": <0-10>, "voice": <0-10>, "shareability": <0-10>, "replyability": <0-10>, "risk": <0-10>, "grounding": <0-10>, "media": <0-10>, "best_hook": <the HOOKS number, or 0>, "sent_to": "<who would forward it, or empty>", "spelling": "<misspelt words, or empty>", "fix": "<one edit, or empty>"}]}
 Every score is your own judgement as an integer; never copy a placeholder.

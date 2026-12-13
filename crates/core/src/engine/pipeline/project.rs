@@ -12,6 +12,7 @@ use super::{
 use crate::engine::checks;
 use crate::engine::dedupe::Corpus;
 use crate::engine::guidance::Guidance;
+use crate::engine::hook::{self, Hooks};
 use crate::engine::project::{
     self as craft, ASKED_BEFORE, Ask, Brief, CORRECTIONS, Plan, Planned, PostMode, Take,
 };
@@ -161,15 +162,41 @@ struct Entry {
     fail: Option<String>,
     /// The file that goes with it, when the plan said its content has to be seen.
     picture: Option<MediaFile>,
+    /// The first lines it was offered with and which one it opens with, for its notes.
+    first_line: String,
 }
 
 impl Entry {
+    /// The writer's note, then who the reviewer said would forward it.
+    fn notes(&self) -> String {
+        let mut notes = self.take.why.clone();
+        if let Some(review) = &self.review {
+            let sent_to = if review.sent_to.is_empty() {
+                "nobody named, so shareability is capped at 3"
+            } else {
+                &review.sent_to
+            };
+            if !notes.is_empty() {
+                notes.push('\n');
+            }
+            notes.push_str("sent to: ");
+            notes.push_str(sent_to);
+        }
+        if !self.first_line.is_empty() {
+            if !notes.is_empty() {
+                notes.push('\n');
+            }
+            notes.push_str(&self.first_line);
+        }
+        notes
+    }
+
     fn stored(&self) -> NewVersion {
         NewVersion {
             angle: self.take.angle.clone(),
             format: self.take.version.format.clone(),
             text: self.take.version.text.clone(),
-            why: self.take.why.clone(),
+            why: self.notes(),
             score: self.total,
             scores: self.review.as_ref().map(|review| review.scores),
             verdict: if self.fail.is_none() {
@@ -365,6 +392,7 @@ async fn plan_step(
                 Line::new(None, "the one fact", summary.number.clone()),
                 Line::new(None, "context", summary.intro.clone()),
                 Line::new(None, "leave out", plan.leave_out.clone()),
+                Line::new(None, "send to", plan.send_to.clone()),
                 Line::new(None, "picture", summary.picture.clone()),
             ];
             lines.extend(
@@ -426,8 +454,24 @@ async fn mark(
         .iter()
         .map(|index| entries[*index].take.version.clone())
         .collect();
+    let hooks: Vec<Hooks> = passing
+        .iter()
+        .map(|index| {
+            let take = &entries[*index].take;
+            Hooks::of(&take.version.text, &take.hooks, writing.source)
+        })
+        .collect();
+    let lines_offered: Vec<Vec<String>> = hooks.iter().map(|hooks| hooks.lines.clone()).collect();
     let step = trace::begin(Kind::Checks).await;
-    let reviews = match review::review(model, writing.source, &versions, writing.guidance).await {
+    let reviews = match review::review_hooked(
+        model,
+        writing.source,
+        &versions,
+        &lines_offered,
+        writing.guidance,
+    )
+    .await
+    {
         Ok(reviews) => reviews,
         Err(error) => {
             step.end(State::Failed, "The editor could not run", None, vec![])
@@ -442,6 +486,9 @@ async fn mark(
             entry.fail = Some("the reviewer skipped it".to_owned());
             continue;
         };
+        if let Some(hooks) = hooks.get(place) {
+            entry.first_line = pick_first_line(entry, hooks, review.best_hook, writing);
+        }
         entry.fail = shortfall(review, writing.standalone);
         // The marks still show beside a version a gate dropped.
         entry.total = Some(
@@ -468,6 +515,50 @@ async fn mark(
     )
     .await;
     Ok(())
+}
+
+/// Opens the version with the first line the reviewer picked, unless the swapped post fails a
+/// check, and says which of the lines it was offered it opens with.
+fn pick_first_line(
+    entry: &mut Entry,
+    hooks: &Hooks,
+    pick: Option<usize>,
+    writing: &Writing<'_>,
+) -> String {
+    if hooks.offered() <= 1 {
+        return String::new();
+    }
+    let mut note = format!("first lines ({} offered):", hooks.offered());
+    for (number, line) in hooks.lines.iter().enumerate() {
+        let _ = write!(note, "\n{number}. {line}");
+    }
+    for (line, why) in &hooks.dropped {
+        let _ = write!(note, "\n- dropped, {why}: {line}");
+    }
+    let chosen = pick
+        .filter(|pick| *pick > 0)
+        .and_then(|pick| Some((pick, hooks.lines.get(pick)?)));
+    let Some((pick, line)) = chosen else {
+        note.push_str("\nopens with 0, its own");
+        return note;
+    };
+    let swapped = Version {
+        text: hook::with_first_line(&entry.take.version.text, line),
+        ..entry.take.version.clone()
+    };
+    match check_one(&swapped, writing) {
+        Ok(()) => {
+            entry.take.version = swapped;
+            let _ = write!(note, "\nopens with {pick}, the reviewer's pick");
+        }
+        Err(reason) => {
+            let _ = write!(
+                note,
+                "\nthe reviewer picked {pick}, but the post with it failed a check ({reason}), so it opens with 0, its own"
+            );
+        }
+    }
+    note
 }
 
 /// Writes a round's versions and runs the checks on each: his rules, the read-like-him check,
@@ -531,6 +622,7 @@ async fn write_round(
             total: None,
             fail,
             picture: None,
+            first_line: String::new(),
         });
     }
     picture_step(pictures, &mut entries).await;
@@ -968,6 +1060,7 @@ async fn rewrite(
     let plan = Plan {
         summary,
         leave_out: String::new(),
+        send_to: String::new(),
         angles: vec![craft::Angle {
             format: old.format.clone(),
             angle: old.angle.clone(),
@@ -1152,6 +1245,10 @@ mod tests {
         pictured: bool,
         /// Every prompt asked: the system prompt and the message.
         prompts: std::sync::Mutex<Vec<(String, String)>>,
+        /// The other first lines the writer offers with every version.
+        hooks: Vec<&'static str>,
+        /// The first line the reviewer picks for every draft.
+        best_hook: Option<usize>,
     }
 
     impl Script {
@@ -1166,6 +1263,8 @@ mod tests {
                 bare: false,
                 pictured: false,
                 prompts: std::sync::Mutex::default(),
+                hooks: Vec::new(),
+                best_hook: None,
             }
         }
 
@@ -1223,17 +1322,25 @@ mod tests {
                                      Self::post(1, "question", RETRIED[1]),
                                      Self::post(2, "story", RETRIED[2])]})
                 } else {
+                    let posts = [
+                        Self::post(0, "measured", if self.bare { BARE } else { MEASURED }),
+                        Self::post(1, "question", QUESTION),
+                        Self::post(2, "story", HYPE),
+                    ]
+                    .map(|mut post| {
+                        post["hooks"] = json!(self.hooks);
+                        post
+                    });
                     json!({"reasoning": "The first leads with the number, the second asks.",
-                           "posts": [Self::post(0, "measured", if self.bare { BARE } else { MEASURED }),
-                                     Self::post(1, "question", QUESTION),
-                                     Self::post(2, "story", HYPE)]})
+                           "posts": posts})
                 }
             } else if system.starts_with("You are a blunt X editor") {
                 let reviews: Vec<Value> = (0..asked.matches("\nDRAFT ").count())
                     .map(|index| {
                         json!({"index": index, "hook": 9, "specificity": 9, "context": 9,
                                "voice": 9, "shareability": 9, "replyability": 9, "risk": 1,
-                               "grounding": 9, "fix": ""})
+                               "grounding": 9, "fix": "", "best_hook": self.best_hook,
+                               "sent_to": "a dev fighting a slow local model"})
                     })
                     .collect();
                 json!({ "reviews": reviews })
@@ -1565,6 +1672,61 @@ mod tests {
         assert_eq!(pictures.find(MEASURED).await, None);
     }
 
+    /// The stored first-round version written in `format`.
+    async fn first_version(store: &Store, story_id: i64, format: &str) -> StoryVersion {
+        store
+            .story_versions(story_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|version| version.format == format)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_reviewers_pick_becomes_the_first_line() {
+        const HOOK: &str = "My local AI app Asterick cut its prompt from 4,000 to 1,155 tokens";
+        let store = Store::open_in_memory().unwrap();
+        let model = Script {
+            hooks: vec![HOOK, "about 1,000 tokens gone from my prompt"],
+            best_hook: Some(1),
+            ..Script::picking(None)
+        };
+        let (story_id, _) = drafted(&store, &model).await;
+        // The reviewer saw the lines that passed, the post's own first.
+        let asked = model.asked("You are a blunt X editor");
+        let own = "Cut the system prompt in Asterick (my local AI app) from 4,000 to 1,155 tokens";
+        assert!(asked[0].contains(&format!("HOOKS\n0. {own}\n1. {HOOK}\n")));
+        assert!(!asked[0].contains("about 1,000"));
+        let measured = first_version(&store, story_id, "measured").await;
+        assert_eq!(
+            measured.text,
+            format!("{HOOK}\n\ndrafts on my local model went from 40 s to 12 s")
+        );
+        assert!(measured.why.contains("first lines (3 offered):"), "{}", measured.why);
+        assert!(measured.why.contains("dropped, a rounded number"));
+        assert!(measured.why.contains("opens with 1, the reviewer's pick"));
+    }
+
+    #[tokio::test]
+    async fn a_swap_that_breaks_a_check_is_undone() {
+        const DASHED: &str = "Cut the prompt from 4,000 to 1,155 tokens \u{2014} drafts fly now";
+        let store = Store::open_in_memory().unwrap();
+        let model = Script {
+            hooks: vec![DASHED],
+            best_hook: Some(1),
+            ..Script::picking(None)
+        };
+        let (story_id, _) = drafted(&store, &model).await;
+        let measured = first_version(&store, story_id, "measured").await;
+        assert_eq!(measured.text, MEASURED);
+        assert!(
+            measured.why.contains("failed a check") && measured.why.contains("opens with 0"),
+            "{}",
+            measured.why
+        );
+    }
+
     #[tokio::test]
     async fn no_screenshot_unless_the_plan_asks() {
         let store = Store::open_in_memory().unwrap();
@@ -1597,11 +1759,13 @@ mod tests {
                     specifics: Vec::new(),
                     media: crate::engine::write::Media::NONE,
                 },
+                hooks: Vec::new(),
             },
             review: None,
             total: None,
             fail: None,
             picture: None,
+            first_line: String::new(),
         };
         let mut pictures = Pictures {
             store: &store,

@@ -1106,7 +1106,7 @@ mod pass_tests {
         }
     }
 
-    const SCORES: &str = r#"{"hook":9,"specificity":9,"context":9,"voice":9,"shareability":8,"replyability":8,"risk":1,"grounding":10,"media":0}"#;
+    const SCORES: &str = r#"{"hook":9,"specificity":9,"context":9,"voice":9,"shareability":8,"replyability":8,"risk":1,"grounding":10,"media":0,"sent_to":"a dev on a laptop gpu"}"#;
 
     async fn episode_draft(store: &Store, text: &str) -> i64 {
         let text = text.to_owned();

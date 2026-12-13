@@ -1,7 +1,10 @@
 //! Reply suggestions for someone else's post. The user picks one and sends it from X's own
 //! compose window; nothing here posts.
 
+use std::sync::LazyLock;
+
 use chrono::TimeDelta;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -23,6 +26,20 @@ use crate::trace::{self, Kind, Line, State};
 use crate::xlab::{Post, Timeline};
 
 const REPLY: &str = include_str!("../../prompts/reply.md");
+/// What X's published ranking code weighs, shown only under a post about growth on X.
+const RANKING: &str = include_str!("../../prompts/x_ranking_notes.md");
+static GROWTH: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(algorithm|algo|for you|impressions|bookmarks?|shadow ?ban|reach on x|grow(ing|th)? on (x|twitter)|x growth|reply guy|engagement farming|creator (rewards|payouts?))\b",
+    )
+    .ok()
+});
+
+/// Whether a post is about growth on X, the one kind the ranking notes are shown under.
+#[must_use]
+pub fn about_growth(post: &str) -> bool {
+    GROWTH.as_ref().is_some_and(|growth| growth.is_match(post))
+}
 /// The skill the reply writer follows.
 const REPLY_SKILL: &str = "reply-on-big-accounts";
 const REPLY_TOKENS: u32 = 700;
@@ -298,6 +315,10 @@ pub fn user_prompt(
     prompt.push_str("\nCONTEXT FROM WEB SEARCH\n");
     for result in context.iter().take(SEARCH_RESULTS) {
         prompt.push_str(&["- ", &result.title, ": ", &result.snippet, "\n"].concat());
+    }
+    if about_growth(text) {
+        prompt.push('\n');
+        prompt.push_str(RANKING);
     }
     prompt
 }
@@ -1053,6 +1074,23 @@ pub(crate) mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[test]
+    fn a_growth_post_gets_the_ranking_notes_and_a_stove_post_does_not() {
+        let growth = user_prompt("a", "the algorithm hates my replies", "", &[], &[]);
+        assert!(growth.contains("RANKING NOTES"));
+        let stove = user_prompt("a", "my new stove boils water in 3 minutes", "", &[], &[]);
+        assert!(!stove.contains("RANKING NOTES"));
+        assert!(about_growth("How I'm growing on X this year"));
+        assert!(!about_growth("growing tomatoes"));
+    }
+
+    #[test]
+    fn the_notes_are_nine_lines_or_fewer() {
+        let notes = RANKING.lines().filter(|line| line.starts_with("- ")).count();
+        assert!(notes <= 9, "{notes} notes");
+        assert!(RANKING.lines().count() <= 10);
     }
 
     fn post_saying(text: &str) -> Post {

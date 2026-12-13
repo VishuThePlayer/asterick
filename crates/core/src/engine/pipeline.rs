@@ -1261,7 +1261,8 @@ mod tests {
             } else if system.starts_with("You are a blunt X editor") {
                 serde_json::json!({"reviews": [{
                     "index": 0, "hook": 9, "specificity": 9, "context": 9, "voice": 9,
-                    "shareability": 8, "replyability": 6, "risk": 9, "grounding": 9, "fix": ""
+                    "shareability": 8, "replyability": 6, "risk": 9, "grounding": 9, "fix": "",
+                    "sent_to": "a dev fighting a slow local model"
                 }]})
             } else {
                 serde_json::json!({"claims": []})

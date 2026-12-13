@@ -360,6 +360,8 @@ export type FreshPost = {
   held: { fail: string | null; why: string } | null;
   /** Its account or the search that found it has the Auto flag: only then may Auto send under it. Absent on an older server. */
   auto_ok?: boolean;
+  /** Its author follows him back: a reply between mutuals counts most on X, so these sort first. Absent on an older server. */
+  follows_me?: boolean;
   /** The pictures the vision model reads (three of the post's, one of its quote's) and what it said. */
   pictures: { url: string; frame: boolean; description: string | null; by: string | null }[];
   /** The newest request to have its pictures read. */
@@ -432,6 +434,8 @@ export type Author = {
   max_views: number | null;
   /** Autopilot may send a reply under this account's posts without him. Absent on a server without the safety layer. */
   auto_reply?: boolean;
+  /** The account follows him back, as he set it in Setup. Absent on an older server. */
+  follows_me?: boolean;
 };
 
 type SuggestedAuthor = { handle: string; reason: string };
@@ -1125,6 +1129,8 @@ export const api = {
   autopilotSeen: () => post<unknown>("/api/autopilot/seen"),
   setAuthorAuto: (handle: string, on: boolean) =>
     request<unknown>(`/api/authors/${encodeURIComponent(handle)}/auto`, { method: "PUT", body: JSON.stringify({ on }) }),
+  setAuthorFollows: (handle: string, on: boolean) =>
+    request<unknown>(`/api/authors/${encodeURIComponent(handle)}/follows`, { method: "PUT", body: JSON.stringify({ on }) }),
   setSearchAuto: (id: number, on: boolean) => request<unknown>(`/api/searches/${id}/auto`, { method: "PUT", body: JSON.stringify({ on }) }),
   /** "I deleted it on X": noted at once as a cancellation, which the learner reads as a strong no. */
   autopilotCancelled: (id: number) => post<null>(`/api/autopilot/log/${id}/cancelled`),

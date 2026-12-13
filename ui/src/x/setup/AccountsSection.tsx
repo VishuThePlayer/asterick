@@ -56,7 +56,8 @@ export function AccountsSection() {
   const pinned = reading.filter((author) => author.pinned);
   const inTurn = reading.filter((author) => !author.pinned);
   const failure = add.error ?? change.error ?? authors.error;
-  const columns = flagged ? 6 : 5;
+  const mutuals = data?.authors.some((author) => author.follows_me !== undefined) ?? false;
+  const columns = 5 + (flagged ? 1 : 0) + (mutuals ? 1 : 0);
 
   return (
     <>
@@ -109,6 +110,11 @@ export function AccountsSection() {
                     <th scope="col" className="act">
                       <span className="sr-only">Pin or remove</span>
                     </th>
+                    {mutuals && (
+                      <th scope="col" className="ctl" title="Set it by hand: X does not say who follows you back">
+                        Follows you
+                      </th>
+                    )}
                     {flagged && (
                       <th scope="col" className="ctl">
                         Auto
@@ -120,7 +126,7 @@ export function AccountsSection() {
                   <tbody>
                     {inTurn.length > 0 && <GroupRow columns={columns}>Pinned: read first</GroupRow>}
                     {pinned.map((author) => (
-                      <AuthorRow key={author.handle} author={author} flagged={flagged} onChange={act} />
+                      <AuthorRow key={author.handle} author={author} flagged={flagged} mutuals={mutuals} onChange={act} />
                     ))}
                   </tbody>
                 )}
@@ -128,7 +134,7 @@ export function AccountsSection() {
                   <tbody>
                     {pinned.length > 0 && <GroupRow columns={columns}>Read in turn</GroupRow>}
                     {inTurn.map((author) => (
-                      <AuthorRow key={author.handle} author={author} flagged={flagged} onChange={act} />
+                      <AuthorRow key={author.handle} author={author} flagged={flagged} mutuals={mutuals} onChange={act} />
                     ))}
                   </tbody>
                 )}
@@ -337,7 +343,7 @@ function RowActions({ children }: { children: ReactNode }) {
   );
 }
 
-function AuthorRow({ author, flagged, onChange }: { author: Author; flagged: boolean; onChange: Act }) {
+function AuthorRow({ author, flagged, mutuals, onChange }: { author: Author; flagged: boolean; mutuals: boolean; onChange: Act }) {
   const replied = author.replies_sent > 0;
   return (
     <tr>
@@ -358,6 +364,18 @@ function AuthorRow({ author, flagged, onChange }: { author: Author; flagged: boo
         <IconButton icon={author.pinned ? PinOff : Pin} size="sm" label={author.pinned ? "Unpin" : "Pin: read this account first"} onClick={() => onChange(() => api.pinAuthor(author.handle, !author.pinned))} />
         <IconButton icon={X} size="sm" label={`Remove @${author.handle}`} onClick={() => onChange(() => api.removeAuthor(author.handle))} />
       </RowActions>
+      {mutuals && (
+        <td className="ctl">
+          {author.follows_me !== undefined && (
+            <Switch
+              checked={author.follows_me}
+              label={`@${author.handle} follows you`}
+              title={author.follows_me ? "Follows you back: their posts come first" : "Does not follow you back, as far as you set it"}
+              onChange={(on) => onChange(() => api.setAuthorFollows(author.handle, on))}
+            />
+          )}
+        </td>
+      )}
       {flagged && (
         <td className="ctl">
           {author.auto_reply !== undefined && (

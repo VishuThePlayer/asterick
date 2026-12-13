@@ -22,6 +22,8 @@ You do not write the post or any line of it. You choose what it is about.
   A shape that appears twice in RECENT SHAPES is not available. Do not default to number.
 - "other_shape": a different shape that could also carry it, or "".
 - "leave_out": what else in the FACTS is true and stays out of this post. One post, one fact.
+- "send_to": the one kind of person who would forward this to a friend, and why (a number that settles
+  an argument, a setting they can use today, a joke about their pain). "nobody" is an allowed answer.
 - "about": one plain sentence for the owner on what the post will be about. The writer never sees it.
 - "needs_picture", "picture", "picture_why": decided once for the post. "picture" says which of the
   PICTURES would prove the fact and what it shows, or "none" and why. It needs one ONLY when the fact
@@ -45,4 +47,4 @@ A HIS NOTE block is his reason for asking for this post again. It is the top-pri
 Write for the owner to read: plain words, short sentences, no jargon, no praise of the work.
 
 Reply with JSON only:
-{"fact": "...", "tension": "...", "context": "...", "shape": "story|number|hot take|question|larp", "other_shape": "<another shape, or empty>", "leave_out": "...", "about": "...", "picture": "...", "needs_picture": true|false, "picture_why": "<why it needs one, or why the words are enough>"}
+{"fact": "...", "tension": "...", "context": "...", "shape": "story|number|hot take|question|larp", "other_shape": "<another shape, or empty>", "leave_out": "...", "send_to": "...", "about": "...", "picture": "...", "needs_picture": true|false, "picture_why": "<why it needs one, or why the words are enough>"}

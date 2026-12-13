@@ -262,6 +262,7 @@ fn best_targets(
                 post.replies.unwrap_or(0),
                 (now - post.posted_at).num_minutes(),
                 to_author,
+                post.follows_me,
             );
             (score, post)
         })
@@ -1350,6 +1351,7 @@ mod tests {
             pictures: Vec::new(),
             describe: None,
             auto_ok: true,
+            follows_me: false,
         }
     }
 
@@ -2295,6 +2297,25 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_mutual_without_the_auto_flag_still_only_gets_a_draft() {
+        let setup = Setup::new(answers(false, false));
+        let mut post = post_numbered("500");
+        post.follows_me = true;
+        setup.arm(&["500"]).await;
+        setup.flag("xenovacom", false).await;
+        setup
+            .store
+            .set_follows_me("xenovacom".into(), true)
+            .await
+            .unwrap();
+        let tick = setup
+            .judge_as(&post, &suggestions(&post, "add", GOOD, &[]))
+            .await;
+        assert!(matches!(tick, Tick::Drafted { .. }), "{tick:?}");
+        assert!(setup.fake.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

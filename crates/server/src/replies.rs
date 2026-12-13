@@ -25,6 +25,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/authors/{handle}", delete(remove_author))
         .route("/api/authors/{handle}/pin", put(pin_author))
         .route("/api/authors/{handle}/auto", put(auto_author))
+        .route("/api/authors/{handle}/follows", put(follows_author))
         .route("/api/skipped-authors", get(skipped).post(skip))
         .route("/api/skipped-authors/{handle}", delete(unskip))
         .route("/api/replies/loop", put(switch_loop))
@@ -185,6 +186,17 @@ async fn auto_author(
     Json(body): Json<Auto>,
 ) -> Result<StatusCode, ApiError> {
     state.agent.store.set_author_auto(handle, body.on).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/authors/{handle}/follows {"on": bool}`: the account follows him back, set by hand.
+/// Its posts sort first and score higher, since a reply between mutuals counts most on X.
+async fn follows_author(
+    State(state): State<AppState>,
+    Path(handle): Path<String>,
+    Json(body): Json<Auto>,
+) -> Result<StatusCode, ApiError> {
+    state.agent.store.set_follows_me(handle, body.on).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
