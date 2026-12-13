@@ -147,6 +147,18 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** Arrows up and down, right to apply, left to skip, S, O, Ctrl Z, the swipe, Open posting, Save, Skip, Apply; the confirmation dialog whose focus starts on Cancel; Decline; the live picture with zoom and refresh; every prompt's button and dialog; Dismiss on a failed run and its run view; all four fields, both source switches (remembered), the LinkedIn note; the four strip numbers as links.
 - **Changed place.** The keys moved from the legend under the deck onto their buttons (O, S, ←, →); the legend keeps the two without a button. The source of a job moved from the card's foot into its facts line, with the pay. The LinkedIn note is the line under the bar until a search has run, then the switch's title. The result of a search moved from its own line to that same line.
 
+## 5. Job Manager › Jobs and Tracker: the tables and the job panel
+
+- **Job.** Find a job among all tracked ones, change its status, apply; follow the ones in the pipeline by stage; read one job in full beside the list.
+- **Seen first.** The role, in the only column at weight 500. Then the fit number, right-aligned. Controls are not seen until a row is under the pointer.
+- **Space.** Jobs: the search bar, the status filter with counts, then rows of 40 px: checkbox, role over company and place, posted, fit, status, actions. Tracker: one group per stage, the stage's name on a hairline with its count at the right edge, rows under it, 16 px between groups; Closed is folded. The panel (440 px): the buttons, the fit with its bar and reasons, facts as a two-column list (label 112 px), runs, the posting.
+- **Colour.** Ink. The fit is a number, with "Stretch" or "Poor fit" as a quiet word before it; before, every row had a chip that mostly said "Apply". The status menu is a word in `--text-2` with no outline until its row is hovered or it is focused. Apply in a row is an outlined button; the one filled Apply is in the panel (and in the bulk bar while rows are ticked).
+- **States.** Loading, empty and error are the table's own. Tracker: rows of two lines while loading, one sentence when empty, a red line with "Try again". Row actions (Apply, open posting, remove) appear on hover, on keyboard focus inside the row, and on the selected row; always on touch. "Fetch full details" says "Fetching", then "Fetched" with the tick.
+- **Motion.** The Closed fold on Arc's accordion springs. The panel's own slide is unchanged. Reduced motion: none.
+- **Library.** `ui/DataTable` as it is (another branch rebuilds it on Arc's sortable table with the same props). `kit/arc/Accordion.tsx` for Closed; `kit/arc/Progress.tsx` through `ui/Score` in the panel; `kit/arc/ActionButton.tsx` for Fetch full details; `kit/arc/Alert.tsx`. `ui/ContextPanel` is unchanged.
+- **Kept.** Select one or all, the bulk bar (Apply, Skip, Remove, Clear), every status in the menu, Apply, open posting, remove with its dialog, Hide poor fits, keys 1 to 6 in the tracker, the stage menu, notes, last activity, Direct apply, the facts, past runs, Esc to close the panel.
+- **Changed place.** The status and verdict words at the top of the panel moved into the facts list ("Status") and into the fit line. A fit's reasons are also the title of its cell in the table.
+
 ---
 
 # Left over, and sign-ups not made
