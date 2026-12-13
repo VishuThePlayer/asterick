@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { isInternalTestOrUiUrl } from './agent-tabs';
+import { isOwnWorkbench } from './message-box';
 import { autoDownloadHosts, setAutoDownloads } from './downloads';
 import { closeSiteRequests } from './requests';
 
@@ -39,7 +40,7 @@ export async function removeSite(host: string) {
 }
 
 export async function canActOn(url: string): Promise<boolean> {
-  if (isInternalTestOrUiUrl(url)) return true;
+  if (isInternalTestOrUiUrl(url) || isOwnWorkbench(url)) return true;
   const host = hostOf(url);
   return host !== '' && host in await listAllowedSites();
 }
