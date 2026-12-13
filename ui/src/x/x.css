@@ -308,7 +308,10 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .sched-when strong { color: var(--text); font-weight: 500; }
 .sched-when span { color: var(--text-3); font: var(--t-caption); }
 .sched-text { max-width: var(--col); color: var(--text); font: var(--t-serif); line-height: 24px; white-space: pre-wrap; }
-.sched-actions { display: inline-flex; flex-wrap: wrap; gap: var(--s-1); }
+.sched-actions { display: inline-flex; flex-wrap: wrap; gap: var(--s-1); min-width: 0; max-width: 100%; }
+/* In the narrow aside the time stands over the text, and the actions wrap inside the column (U7). */
+.page-aside .sched-row { grid-template-columns: minmax(0, 1fr); }
+.sched-row > * { min-width: 0; }
 .sched .sched-actions { margin-top: 6px; }
 .sched-loading { display: grid; grid-template-columns: 9rem minmax(0, 28rem); gap: var(--s-4); padding: var(--s-3) 0 var(--s-3) var(--s-5); }
 /* The log (kit/arc/Timeline): one line per thing done, under its day. The usual outcome is a grey tick and no word;
