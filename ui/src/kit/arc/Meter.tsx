@@ -56,6 +56,23 @@ function partsFor(value: number, decimals: number): Part[] {
     return [{ key: part.type === "group" ? `g${place}` : part.type === "decimal" ? "d" : `${part.type}${index}`, text: part.value }];
   });
 }
+/**
+ * Arc's animated-counter keys a formatted string the same way: "32.4K" → the ones and tens columns, the decimal, one
+ * fraction column and the suffix. Digits are keyed by place around the decimal point, everything else by what it is.
+ */
+function partsOfText(text: string): Part[] {
+  const dot = text.indexOf(".");
+  const end = dot < 0 ? text.length : dot;
+  let place = [...text.slice(0, end)].filter((char) => char >= "0" && char <= "9").length;
+  let fraction = 0;
+  return [...text].map((char, index): Part => {
+    const digit = char >= "0" && char <= "9";
+    if (digit && index < end) return { key: `i${--place}`, digit: Number(char) };
+    if (digit) return { key: `f${fraction++}`, digit: Number(char) };
+    if (char === ".") return { key: "d", text: char };
+    return { key: index < end ? `p${place}${char}` : `s${char}`, text: char };
+  });
+}
 const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /** One digit on a wheel; its distance from the wheel position sets where it sits and how clearly it shows. */
@@ -104,14 +121,15 @@ function Column({ digit, direction, reduced }: { digit: number; direction: numbe
 }
 
 /** A number that rolls to each new value. It is decoration over text that screen readers get elsewhere. */
-export function Ticker({ value, decimals = 0, className }: { value: number; decimals?: number; className?: string }) {
+export function Ticker({ value, decimals = 0, text, className }: { value: number; decimals?: number; /** A formatted value ("32.4K", "0.2%") to roll instead of `value` formatted here; `value` still sets the direction. */ text?: string; className?: string }) {
   const reduced = useReducedMotion() ?? false;
   const [trend, setTrend] = useState({ value, direction: 1 });
   if (trend.value !== value) setTrend({ value, direction: value > trend.value ? 1 : -1 });
+  const parts = text === undefined ? partsFor(value, decimals) : partsOfText(text);
   return (
     <span className={className ? `${styles.ticker} ${className}` : styles.ticker} aria-hidden="true">
       <AnimatePresence initial={false}>
-        {partsFor(value, decimals).map((part) =>
+        {parts.map((part) =>
           "digit" in part ? (
             <Column key={part.key} digit={part.digit} direction={trend.direction} reduced={reduced} />
           ) : (

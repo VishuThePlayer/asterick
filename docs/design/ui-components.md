@@ -166,6 +166,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/arc/SortableTable.tsx` (Arc Sortable Data Table, MIT) is the engine of `ui/DataTable.tsx`; a column opts in with `sort`. Tables without it (Job Manager, Settings) look as they did.
 - **Kept.** Row click and Enter to open a post, Refresh from X, loading, error with Retry, the empty sentence, every figure and tooltip of the old tables.
 
+## 5. Stat figures
+
+- **Job.** Say at a glance how his posts are doing: median views, impressions, engagement, followers.
+- **Seen first.** The four figures in one row, 24/28 500 tabular.
+- **Space.** No boxes and no rules: label (`--t-meta`) over figure over one caption line; columns `minmax(11rem, 1fr)`, 24 by 32 px gaps. Followers carries a 72 by 28 sparkline at the right of its figure.
+- **Colour.** Label `--text-3`, figure `--text`, change `--text-2`. The direction is an arrow (▲ ▼) and words ("up 12% on the previous 28 days"), never green or red; the median's change turns amber only when reach fell. Sparkline 1.5 px in `--text-2`, 3 px end dot.
+- **States.** A figure that is missing prints "–" and no change; a change without a base prints nothing. Loading: the four real labels over 24 px skeletons, then the chart's skeleton.
+- **Motion.** Figures roll on digit wheels to a new value; the sparkline draws once when seen, then the dot lands. Reduced motion: both are simply there.
+- **Library.** `kit/arc/MetricCard.tsx` (Arc metric-card, MIT) and `kit/arc/Sparkline.tsx` (Arc sparkline, MIT); the wheels are `Ticker` in `kit/arc/Meter.tsx`, which now rolls a formatted string ("32K", "0.2%") the way Arc's animated-counter keys one.
+- **Kept.** Every figure, its tooltip and the reach-fell sentence; the breakdown's second row of figures uses the same piece. The breakdown's table headings are now `--t-ui` 500 in ink.
+
 ## Status of this tab (stopped early on the owner's word)
 
 - **Done and committed:** 1 Scheduled list, 2 Log rows (and the steps inside a row), 3 Views chart, 4 Tables.

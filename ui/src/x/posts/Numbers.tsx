@@ -3,8 +3,9 @@ import { lazy, Suspense, type ReactNode } from "react";
 
 import { api, type GroupMedian, type ImpressionKind } from "../../api";
 import { count } from "../../format";
+import { Metric } from "../../kit/arc/MetricCard";
 import { DataTable } from "../../ui/DataTable";
-import { Skeleton, SkeletonList } from "../../ui/Skeleton";
+import { Skeleton } from "../../ui/Skeleton";
 
 /** The chart library loads only when Posts is opened. */
 const ViewsChart = lazy(() => import("./ViewsChart"));
@@ -28,26 +29,21 @@ function change(now: number | null, before: number | null): { text: string; tone
 /** The same change as a number, for sorting; null when there is no base. */
 const ratio = (now: number | null, before: number | null) => (now === null || before === null || before === 0 ? null : (now - before) / before);
 
-/** The change against the period before. Nothing at all when there is no base to compare with: an absent fact is not printed. */
-function Delta({ now, before, label }: { now: number | null; before: number | null; label: string }) {
-  const delta = change(now, before);
-  if (!delta) return null;
+/** The change against the period before, as an arrow and words ("▲ up 12% on the previous 4 weeks"), never as a colour.
+ *  Null when there is no base to compare with: an absent fact is not printed. */
+function delta(now: number | null, before: number | null, label: string): ReactNode {
+  const moved = change(now, before);
+  if (!moved) return null;
+  if (moved.tone === "flat") return `level with the previous ${label}`;
+  const up = moved.tone === "up";
   return (
-    <span className="an-delta" data-tone={delta.tone}>
-      {delta.text} vs previous {label}
-    </span>
+    <>
+      <span aria-hidden="true">{up ? "▲" : "▼"}</span> {up ? "up" : "down"} {moved.text.slice(1)} on the previous {label}
+    </>
   );
 }
 
-function Stat({ label, value, children, title }: { label: string; value: string; children?: ReactNode; title?: string }) {
-  return (
-    <div className="an-stat" title={title}>
-      <span className="an-label">{label}</span>
-      <span className="an-number">{value}</span>
-      {children}
-    </div>
-  );
-}
+const HEADLINES = ["Median views, 7 days", "Impressions, 28 days", "Engagement, 28 days", "Followers"];
 
 const percent = (value: number | null) => (value === null ? "–" : `${(value * 100).toFixed(1)}%`);
 
@@ -55,11 +51,27 @@ const percent = (value: number | null) => (value === null ? "–" : `${(value * 
 export function Numbers() {
   const numbers = useQuery({ queryKey: ["my-analytics"], queryFn: api.myAnalytics });
   if (numbers.error) return <p className="error">Your numbers could not load: {numbers.error.message}</p>;
-  if (!numbers.data) return <SkeletonList rows={2} height={64} />;
+  if (!numbers.data)
+    return (
+      <div className="an" aria-busy="true">
+        <dl className="an-stats">
+          {HEADLINES.map((label) => (
+            <div key={label} className="metric">
+              <dt>{label}</dt>
+              <dd>
+                <Skeleton width="60%" height={24} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <Skeleton height={220} />
+      </div>
+    );
   const data = numbers.data;
   const [week, month] = data.impressions;
   const followers = data.followers;
-  const lastWeek = followers.length > 0 ? followers[followers.length - 1]!.change : null;
+  const latest = followers[followers.length - 1];
+  const lastWeek = latest?.change ?? null;
   const shortTotal = (kind: ImpressionKind) => week?.by_kind.find((other) => other.kind === kind)?.total ?? 0;
 
   return (
@@ -69,27 +81,38 @@ export function Numbers() {
           Your reach fell sharply: {data.reach.detail}. Posts pauses itself when this happens; the reason and Resume are in the header.
         </p>
       )}
-      <div className="an-stats">
-        <Stat label="Median views, 7 days" value={data.reach.median_7d === null ? "–" : count(Math.round(data.reach.median_7d))}>
-          <Delta now={data.reach.median_7d} before={data.reach.baseline} label="4 weeks" />
-        </Stat>
-        {month && (
-          <Stat label="Impressions, 28 days" value={count(month.total)}>
-            <Delta now={month.total} before={month.previous} label="28 days" />
-          </Stat>
-        )}
-        <Stat label="Engagement, 28 days" value={percent(data.engagement.rate_28d)} title="Likes, replies and reposts over views">
-          <Delta now={data.engagement.rate_28d} before={data.engagement.previous_28d} label="28 days" />
-        </Stat>
-        <Stat label="Followers" value={followers.length > 0 ? count(followers[followers.length - 1]!.followers) : "–"}>
-          {lastWeek !== null && (
-            <span className="an-delta" data-tone={lastWeek > 0 ? "up" : lastWeek < 0 ? "down" : "flat"}>
-              {lastWeek >= 0 ? "+" : "−"}
-              {Math.abs(lastWeek)} this week
-            </span>
-          )}
-        </Stat>
-      </div>
+      <dl className="an-stats">
+        <Metric
+          label={HEADLINES[0]!}
+          value={data.reach.median_7d}
+          text={count(data.reach.median_7d === null ? null : Math.round(data.reach.median_7d))}
+          change={delta(data.reach.median_7d, data.reach.baseline, "4 weeks")}
+          tone={data.reach.fell ? "attention" : undefined}
+        />
+        {month && <Metric label={HEADLINES[1]!} value={month.total} text={count(month.total)} change={delta(month.total, month.previous, "28 days")} />}
+        <Metric
+          label={HEADLINES[2]!}
+          value={data.engagement.rate_28d}
+          text={percent(data.engagement.rate_28d)}
+          title="Likes, replies and reposts over views"
+          change={delta(data.engagement.rate_28d, data.engagement.previous_28d, "28 days")}
+        />
+        <Metric
+          label={HEADLINES[3]!}
+          value={latest?.followers ?? null}
+          text={count(latest?.followers ?? null)}
+          series={followers.map((week) => week.followers)}
+          change={
+            lastWeek === null ? null : lastWeek === 0 ? (
+              "none gained last week"
+            ) : (
+              <>
+                <span aria-hidden="true">{lastWeek > 0 ? "▲" : "▼"}</span> {lastWeek > 0 ? `${lastWeek} gained` : `${-lastWeek} lost`} last week
+              </>
+            )
+          }
+        />
+      </dl>
 
       <Suspense fallback={<Skeleton height={220} />}>
         <ViewsChart daily={data.daily} />
@@ -97,17 +120,17 @@ export function Numbers() {
 
       <details className="x-fold an-more">
         <summary>The breakdown: by kind, by who wrote it, top posts, follows and this week's mix</summary>
-      <div className="an-stats">
-        {week && (
-          <Stat label="Impressions, 7 days" value={count(week.total)}>
-            <Delta now={week.total} before={week.previous} label="7 days" />
-          </Stat>
-        )}
-        <Stat label="Engagement, 7 days" value={percent(data.engagement.rate_7d)} title="Likes, replies and reposts over views" />
-        <Stat label="Reply share" value={data.reply_share ? percent(data.reply_share.median) : "–"} title="Autopilot replies' views over their parent's">
-          <span className="an-delta">{data.reply_share ? `of the parent's views, median of ${data.reply_share.n}` : "no autopilot reply measured yet"}</span>
-        </Stat>
-      </div>
+      <dl className="an-stats">
+        {week && <Metric label="Impressions, 7 days" value={week.total} text={count(week.total)} change={delta(week.total, week.previous, "7 days")} />}
+        <Metric label="Engagement, 7 days" value={data.engagement.rate_7d} text={percent(data.engagement.rate_7d)} title="Likes, replies and reposts over views" />
+        <Metric
+          label="Reply share"
+          value={data.reply_share?.median ?? null}
+          text={percent(data.reply_share?.median ?? null)}
+          title="Autopilot replies' views over their parent's"
+          change={data.reply_share ? `of the parent's views, median of ${data.reply_share.n}` : "no autopilot reply measured yet"}
+        />
+      </dl>
       <div className="an-grid">
         <Block title="Median views per post">
           <DataTable
