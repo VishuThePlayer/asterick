@@ -300,7 +300,65 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 
 # Chat
 
-<!-- chat: entries go under this heading -->
+## 1. Tool calls
+
+- **Job.** Between the words of a reply: say what the model looked up, how long it took and whether it worked, without taking the reply's place. The detail is there when an answer looks wrong.
+- **Seen first.** The reply's prose. A call is one 28 px line in the caption size: the tool's icon, what it did ("Searched the web"), what about (the query, the story) and, only when there is something to say, its state. Several calls in a row are one line: "Searched the web 4 times", or "Used 5 tools" when they differ, with the icons of the tools used.
+- **Space.** The line hugs its words and is not stretched over the column, so the eye does not travel to a far edge for a chevron. Opened, a call's detail starts under its name (22 px in): the arguments, the sources as links with the site at the right edge, then the result. A group's calls hang from a hairline under the group's first icon. Before, a call with sources showed the links instead of the result and never its arguments; now all three are there, and a long result stops at 220 px (132 px under a list of sources) with "Show all".
+- **Colour.** Ink only. The name is `--text-2` (7.2:1), the summary, the time and the labels `--text-3` (4.8:1), a source's title `--text`. Code sits on `--surface-2`, one step of tone and no frame, in `--text-2`; JSON keys are `--text`, so the highlight is weight of ink and no hue. Red is used for one thing: a cross with "Failed" or "No result", the count "1 failed" on a folded group, and the error sentence.
+- **States.** Running: the green running dot and whole seconds; a folded group shows the call in flight and the time of the whole stretch. Done while the page watched: a drawn tick and the duration ("2.3s"), kept after the log reloads; a call read from the stored log has no time and prints no state. Failed: the cross, "Failed", and the call opens by itself with the error as one red sentence above its arguments (when it fails live it shuts again if the call is run again, unless he toggled it). No stored result (the reply was stopped or cut off): the cross and "No result", shut, with the sentence inside. Hover: the `--hover` wash and full ink. Focus: the 2 px ring on the line, the copy buttons, "Show all" and a block that scrolls.
+- **Motion.** The detail grows on `grid-template-rows` in 250 ms with its content fading in; the chevron turns half a circle. A change of state arrives from 3 px below with a 2 px blur; the tick draws once. The group's label changes with the text swap when the next tool starts. Copy: the sheets blur out and a tick draws in for 1.4 s. Nothing loops but the running dot. Reduced motion lands everything in one step.
+- **Library.** `kit/affect/ToolCall.tsx` and `tool-call.css`: affectUI's Tool Call Card and ToolCallGroup, the clean variant (MIT). Its card, tiles, shadows, blue and the shine over "Using tools…" are not taken; its mechanics are.
+- **Kept.** One line per call with its icon and words, the first argument as the hint, the count of sources, the links to the sources (new tab), the raw result, the live timer, opening and closing by click, Enter or Space.
+- **Changed place.** The spinner and the failure mark were in the icon's place at the left; the state now follows the words (dot, tick or cross, then the time or the word) and the tool's icon stays put. Calls made one after another are folded into one line; each is one click away. The chevron points down and turns up, as in the library, where it pointed right and turned down.
+
+## 2. The thread: questions, replies, what can be done with them
+
+- **Job.** Read a conversation that may be days old or still being written: who said what, when, and get back a reply's words.
+- **Seen first.** The reply's serif prose at a reading measure. His own words are a quiet bubble on his side; nothing else has a fill. The only controls on show are under the newest reply.
+- **Space.** One column of 45 rem. A question and its reply are 24 px apart; a reply's parts 12 px; the next question starts 48 px under the last line of the reply, and the reply's line of actions lives inside that gap, so showing it moves nothing. Two questions in a row close up to 6 px and share a tighter corner. Paragraphs, lists and headings stop at 39 rem (about 80 characters); tables and code may use the whole column. A new day is its name between two hairlines ("Friday", "Yesterday"), level between what ended and what begins. Before, every gap was 24 px plus an invisible row, a rule was a full-ink line and a table was a grid of boxes.
+- **Colour.** Ink only. The bubble is `--surface` with `--text` (15.7:1 light, 14.2:1 dark). The times, the day names and the resting icons are `--text-3` (4.8:1); a hovered icon and the tick after Copy are `--text`. A table has no box: rows on hairlines, the heading row in `--text-2` 500. A rule is a hairline. Code is on `--surface-2` and told apart by ink: names keep the full ink, strings, numbers and keywords step back, comments step back twice and lean. Red is for a reply that failed, as one sentence.
+- **States.** Loading: lines in the shape of a short exchange. Could not load: one red sentence with "Try again". Arriving: each word resolves in; the log is marked busy, so a screen reader reads the reply once it is whole. Failed while arriving: what came stays, then the red sentence with "Try again", which sends the question again. Scrolled away from the end: a pill, "Jump to latest", or "New reply" when something landed out of view. Hover or focus on a message: its time and its actions; on touch they are always shown. After Copy: the icon is a tick and the tip says "Copied" for 1.6 s.
+- **Motion.** A message just sent, and the reply that follows, come in from 8 px with a 4 px blur in 320 ms; messages read from the log are simply there. Arriving words fade through a 1 px blur in 350 ms, 60 ms apart, in order; when the model writes faster the gap closes instead of the words falling behind. While a reply arrives and he is at the end, the thread stays pinned: the scroll jumps before paint and the content springs up from where it was. The pill rises on a spring and its two labels crossfade. Reduced motion lands all of it in one step.
+- **Library.** `kit/arc/ChatThread.tsx`: the scrolling half of Arc's Chat Thread (MIT): pinning, the pill, the day names. `kit/kobra/Conversation.tsx`: Kobra's free Conversation (personal use): the bubble on the sender's side with its tail corner, the bare variant for the reply, the arrival. `kit/affect/MessageActions.tsx`: affectUI's Message Actions (MIT): the quiet bar, Copy with its tick and tip, the arrow that turns once. `kit/affect/CodeBlock.tsx`: affectUI's Code Block (MIT) with its colorizer. `kit/transitions/StreamingText.tsx`: transitions.dev "Streaming text", as a rehype step so it works on markdown that is still arriving.
+- **Kept.** Copy a reply; the speed and the time a reply took, under the newest reply; staying at the end while a reply arrives and not being pulled back after scrolling up; the reply's error; markdown with tables.
+- **Changed place.** Copy and the speed line were two rows; they are one line under the reply, with the time it was said. New: Copy and the time for his own messages (beside the bubble, on hover or focus), "Ask again" under the newest reply and "Try again" after a failure (both send the same question again, as he did by hand), a copy button on every code block, the day names, the pill. Not taken from the libraries: thumbs, versions and read aloud (the server keeps none of them), reactions, avatars, typing dots.
+
+## 3. Waiting for the first word
+
+- **Job.** Between sending and the first word, and between two tool steps: say what the reply is waiting for, truthfully.
+- **Seen first.** One line where the reply will start: the thinking beam, the reason, and a count in quieter ink.
+- **Space.** 28 px, the height of a tool line, so a call that starts next takes its place without a jump. The beam is 14 px wide, the width of a tool's icon, and the words start on the same edge as a tool's name.
+- **Colour.** The reason in `--text-2` (7.2:1), the count in `--text-3` (4.8:1). The beam is the only green, and it means what green means here: something is working.
+- **States.** "Waiting for the model" (nothing known yet); "Reading the conversation" with the time so far; "Waiting for the reply drafts to finish" with how long he has waited; "The GPU is cooling" with "starts in 42 s". The words come from the server's queue, not from a timer that invents phases.
+- **Motion.** A new reason rolls in from below through a 3 px blur while the old one rolls out above (460 ms in, 320 ms out). The beam is the app's one looping mark; the library's spinner and the band that swept over its label were not taken, so there is still one kind. Reduced motion: no roll, the beam stands still.
+- **Library.** `kit/affect/ThinkingLoader.tsx`: affectUI's Thinking Loader, clean, in its plain form (MIT). transitions.dev's thinking-states and reasoning-stream were read and not taken: both add a shimmer over the text, a second looping mark, and the model sends no reasoning to stream.
+- **Kept.** All four reasons, the elapsed clock and the countdown, the live status for screen readers.
+
+## 4. Composer
+
+- **Job.** Write the next message and send it; stop a reply that is being written.
+- **Seen first.** His own words, in serif, in the one filled field of the page. The button is a faint arrow until there is something to send, then the view's one ink button.
+- **Space.** One rounded box (radius 20) of 46 px at rest: 24 px lines with 11 px above and below, 16 px of inset, the 32 px button 7 px from the right and bottom edges, so it rides the bottom edge while the text grows to eight lines and then scrolls.
+- **Colour.** `--surface` with a hairline that becomes `--text-3` when the field has focus (the caret shows where he is; the button keeps the 2 px ring). Placeholder `--text-3` (4.7:1 on the field). Ready: ink with `--on-solid`. Stop: the `--hover` ground with a red square, the app's one red control, and a red wash under the pointer.
+- **States.** Empty (the arrow is a mark, not a button: `aria-disabled`), ready, running (Stop), disabled (60%). The tip says "Send (Enter). Shift+Enter starts a new line".
+- **Motion.** The field follows the text's height on a spring with no overshoot. On send the arrow leaves upward and a new mark rises in: the square when a reply starts, the arrow again when it ends. Reduced motion: a plain fade and no spring.
+- **Library.** `kit/arc/ChatComposer.tsx`: the composer of Arc's Chat Thread (MIT), with its mirror autosize; Stop taking Send's place is BoardUI's agent composer (MIT), whose attach button, model chip and status row have nothing to show here.
+- **Kept.** Enter sends, Shift+Enter breaks the line, a composition in progress (IME) is left alone, eight lines then scroll, Stop while running, sending is refused while a reply is written, focus stays in the field.
+
+## 5. The empty chat and the page frame
+
+- **Job.** Start a conversation; and say plainly when there is nothing to show.
+- **Seen first.** The greeting in serif 28, then the composer with the caret already in it. One quiet line under it gives the two keys; the same line turns into the red sentence if the chat could not be started, so nothing moves.
+- **States.** A session with no messages: "Nothing has been said here yet." An address that is no session: one sentence with a link to a new chat, and the composer disabled. Starting: the composer is disabled until the session exists.
+- **Library.** None new: the composer of entry 4. Arc's empty-state belongs to the shell's agent and was not needed for one sentence.
+- **Kept.** The greeting by time of day, the first message creating the session and moving to it.
+
+## Chat: done and left (stopped early at the owner's request)
+
+- Done, one commit each: tool calls, the thread (bubbles, actions, pinning, streaming words, code blocks, tables), the wait line, the composer, the empty chat and frame. `tsc` and the build are clean; dark and light were checked for entries 1 to 4.
+- Left: the empty chat and the two empty-thread sentences were checked in dark only; reduced motion and a touch screen were not looked at in a browser (their rules are in the CSS); Skills uses the same `Markdown`, so its code blocks and tables changed with it and were not screenshotted.
+- Not taken though assigned: Arc `copy-button` and `text-shimmer`, BoardUI `agent-thinking`, `agent-log`, `composer-loader`, beUI `agents/*`, transitions.dev `reasoning-stream`, `thinking-states`, `icon-swap`, `success-check`: each would have been a second copy of something already here or a second looping mark.
 
 ---
 

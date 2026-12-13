@@ -1,0 +1,216 @@
+/*
+ * affectUI Tool Call Card (clean), MIT, (c) 2026 Florian Höller. The library's rules on our tokens: its inks are
+ * --text, --text-2 and --text-3, its red is --danger, its curve is --ease-out. No card, tile or shadow is left:
+ * a call is a line, and its detail is indented under the line's words.
+ */
+.ui-tclc,
+.ui-tclc-group {
+  container-type: inline-size;
+  display: grid;
+  min-width: 0;
+  color: var(--text-2);
+  font: var(--t-caption);
+}
+.ui-tclc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Head: icon, name and summary, status, chevron. It hugs its words; everything truncates before it overflows. */
+.ui-tclc__head,
+.ui-tclc-group__head {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  justify-self: start;
+  max-width: calc(100% + 6px);
+  min-height: 28px;
+  margin-left: -6px;
+  padding: 0 var(--s-2) 0 6px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.ui-tclc__head:focus-visible,
+.ui-tclc-group__head:focus-visible,
+.ui-tclc__copy:focus-visible,
+.ui-tclc__more:focus-visible,
+.ui-tclc__code:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .ui-tclc__head:hover,
+  .ui-tclc-group__head:hover { background: var(--hover); color: var(--text); }
+  .ui-tclc__head:hover .ui-tclc__chevron,
+  .ui-tclc-group__head:hover .ui-tclc__chevron { stroke: var(--text); }
+  .ui-tclc__copy:hover { background: var(--hover); color: var(--text); }
+  .ui-tclc__more:hover { color: var(--text); }
+}
+
+/* The tool's icon: a plain 14 px glyph. */
+.ui-tclc__icon { display: grid; place-items: center; flex: none; width: 14px; height: 14px; color: var(--text-3); }
+.ui-tclc__icon > svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+.ui-tclc__main { display: flex; align-items: baseline; gap: var(--s-2); flex: 0 1 auto; min-width: 0; }
+.ui-tclc__name { flex: none; white-space: nowrap; }
+.ui-tclc__summary { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
+
+.ui-tclc__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  flex: none;
+  color: var(--text-3);
+  font: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: ui-tclc-in var(--dur-enter) var(--ease-out) backwards;
+}
+.ui-tclc[data-status="error"] > .ui-tclc__head .ui-tclc__status { color: var(--danger); }
+.ui-tclc__status > svg { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ui-tclc__mark { display: grid; place-items: center; flex: none; width: 12px; height: 12px; }
+/* Done: a tick that draws itself once. */
+.ui-tclc__ok path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: ui-tclc-draw var(--dur-enter) var(--ease-out) 120ms forwards; }
+
+.ui-tclc__chevron {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: var(--text-3);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--dur-enter) var(--ease-out), stroke var(--dur-fast) ease;
+}
+.ui-tclc[data-open] > .ui-tclc__head .ui-tclc__chevron,
+.ui-tclc-group[data-open] > .ui-tclc-group__head .ui-tclc__chevron { transform: rotate(180deg); }
+
+/* Body: grows from 0fr to 1fr, so the height animates without measuring. */
+.ui-tclc__body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--dur-enter) var(--ease-out), opacity var(--dur-enter) ease; }
+.ui-tclc[data-open] > .ui-tclc__body,
+.ui-tclc-group[data-open] > .ui-tclc__body { grid-template-rows: 1fr; opacity: 1; }
+.ui-tclc__clip { min-height: 0; overflow: hidden; }
+/* The detail starts under the name: 14 px of icon and 8 px of gap in from the head. */
+.ui-tclc__sections { display: grid; gap: var(--s-3); padding: var(--s-1) 0 var(--s-3) 22px; }
+
+.ui-tclc__section { display: grid; gap: var(--s-1); min-width: 0; }
+.ui-tclc__section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); min-height: 24px; }
+.ui-tclc__label { display: flex; align-items: baseline; gap: var(--s-2); min-width: 0; color: var(--text-3); font: var(--t-meta); }
+.ui-tclc__call { font: var(--t-code); color: var(--text-3); }
+.ui-tclc__pending { margin: 0; color: var(--text-3); font: var(--t-meta); }
+
+/* Copy: a small ghost button; the sheets blur out and a tick draws in. */
+.ui-tclc__copy {
+  all: unset;
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-sm);
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.ui-tclc__copy svg {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity var(--dur-exit) ease, transform var(--dur-enter) var(--ease-out), filter var(--dur-exit) ease;
+}
+.ui-tclc__copy-done { opacity: 0; transform: scale(0.6); filter: blur(2px); stroke-width: 1.7; }
+.ui-tclc__copy[data-copied] { color: var(--text); }
+.ui-tclc__copy[data-copied] .ui-tclc__copy-icon { opacity: 0; transform: scale(0.6); filter: blur(2px); }
+.ui-tclc__copy[data-copied] .ui-tclc__copy-done { opacity: 1; transform: none; filter: none; }
+
+/* Code: one step of tone, no frame. It wraps instead of scrolling sideways; a capped block fades out. */
+.ui-tclc__code {
+  position: relative;
+  margin: 0;
+  padding: 10px var(--s-3);
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font: 12px/18px var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  transition: max-height var(--dur-resize) var(--ease-out);
+}
+.ui-tclc__code code { display: block; font: inherit; color: var(--text-2); }
+.ui-tclc__code::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 48px;
+  border-radius: 0 0 var(--r-md) var(--r-md);
+  background: linear-gradient(to bottom, transparent, var(--surface-2));
+  opacity: 0;
+  transition: opacity var(--dur-enter) ease;
+  pointer-events: none;
+}
+.ui-tclc__code[data-capped]::after { opacity: 1; }
+.ui-tclc__code[data-scroll] { overflow-y: auto; overscroll-behavior: contain; }
+/* JSON in ink: the keys carry, the values step back. No hue. */
+.ui-tclc__t-key { color: var(--text); }
+.ui-tclc__t-str, .ui-tclc__t-num, .ui-tclc__t-lit { color: var(--text-2); }
+
+.ui-tclc__more {
+  all: unset;
+  justify-self: start;
+  padding: 2px var(--s-1);
+  margin-left: calc(-1 * var(--s-1));
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font: var(--t-meta);
+  cursor: pointer;
+  transition: color var(--dur-fast) ease;
+}
+
+/* Error: one red sentence. A stack trace stops at ten lines and scrolls. */
+.ui-tclc__error-text { max-height: 200px; margin: 0; overflow-y: auto; overscroll-behavior: contain; white-space: pre-line; color: var(--danger); font: var(--t-caption); overflow-wrap: anywhere; }
+
+/* Group: one quiet line with the icons of the tools it used; the calls hang from a hairline under it. */
+.ui-tclc-group__stack { display: flex; flex: none; gap: var(--s-1); }
+.ui-tclc-group__stack .ui-tclc__icon { animation: ui-tclc-pop var(--dur-enter) var(--ease-out) both; }
+.ui-tclc-group__title { display: flex; align-items: baseline; gap: var(--s-2); min-width: 0; white-space: nowrap; }
+.ui-tclc-group__title > .ui-tclc__status { align-self: center; }
+.ui-tclc-group__label { flex: none; }
+.ui-tclc-group__failed { flex: none; color: var(--danger); font: var(--t-meta); }
+.ui-tclc-group__list { display: grid; margin: 2px 0 var(--s-1) 6.5px; padding-left: 15.5px; border-left: 1px solid var(--line); }
+
+@keyframes ui-tclc-in {
+  from { opacity: 0; transform: translateY(3px); filter: blur(2px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes ui-tclc-pop {
+  from { opacity: 0; transform: scale(0.6); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ui-tclc-draw { to { stroke-dashoffset: 0; } }
+
+/* Touch screens: bigger tap targets. */
+@media (pointer: coarse) {
+  .ui-tclc__head, .ui-tclc-group__head { min-height: 44px; }
+  .ui-tclc__copy { width: 32px; height: 32px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-tclc *,
+  .ui-tclc-group *,
+  .ui-tclc *::after,
+  .ui-tclc-group *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+  .ui-tclc__ok path { stroke-dashoffset: 0; }
+}

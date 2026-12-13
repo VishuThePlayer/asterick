@@ -142,4 +142,23 @@
 
 @media (prefers-reduced-motion: reduce) {
   .t-check, .t-check svg path { transition: none !important; }
+
+/* Streaming text (chat): each word resolves through opacity and a small blur. The published recipe wipes a finished
+   paragraph and replays it with a transition and an .is-in class; a reply here really streams, so the same fade is
+   a keyframe that starts when the word is mounted. StreamingText.tsx gives each word a delay: later words of one
+   delivery follow at --stream-gap, and a word remounted mid-fade (the markdown around it changed) carries on from
+   where it was. */
+:root {
+  --stream-gap: 60ms;
+  --stream-fade: 350ms;
+  --stream-blur: 1px;
+  --stream-ease: var(--ease-out);
+}
+.t-stream-w { animation: t-stream-in var(--stream-fade) var(--stream-ease) backwards; }
+@keyframes t-stream-in {
+  from { opacity: 0; filter: blur(var(--stream-blur)); }
+  to { opacity: 1; filter: blur(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .t-stream-w { animation: none !important; filter: none !important; opacity: 1 !important; }
 }

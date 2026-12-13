@@ -1,0 +1,43 @@
+/*
+ * affectUI Code Block (clean), MIT, (c) 2026 Florian Höller. The library's rules on our tokens: the panel is
+ * --surface-2 with no hairline, and the colorizer's roles are told apart by ink.
+ */
+.ui-codec { position: relative; display: flex; flex-direction: column; min-width: 0; margin: 0; overflow: hidden; border-radius: var(--r-md); background: var(--surface-2); color: var(--text); font: var(--t-caption); }
+/* Head: the language on the left, copy on the right. */
+.ui-codec__head { display: flex; flex: none; align-items: center; gap: var(--s-2); height: 32px; padding: 0 var(--s-1) 0 var(--s-4); }
+.ui-codec__label { flex: 1; min-width: 0; overflow: hidden; font: var(--t-meta); color: var(--text-3); white-space: nowrap; text-overflow: ellipsis; }
+.ui-codec__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Copy: a quiet ghost button; the copy glyph blurs into a tick. */
+.ui-codec__copy { all: unset; position: relative; display: grid; flex: none; place-items: center; width: 24px; height: 24px; border-radius: var(--r-sm); color: var(--text-3); cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, opacity var(--dur-fast) ease; }
+.ui-codec__copy svg { position: absolute; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; transition: opacity var(--dur-exit) ease, transform var(--dur-resize) var(--ease-out), filter var(--dur-exit) ease; }
+.ui-codec__copy .ui-codec__copy-done { opacity: 0; transform: scale(0.6); filter: blur(2px); stroke-width: 1.7; }
+.ui-codec__copy[data-copied] { color: var(--text); }
+.ui-codec__copy[data-copied] .ui-codec__copy-icon { opacity: 0; transform: scale(0.6); filter: blur(2px); }
+.ui-codec__copy[data-copied] .ui-codec__copy-done { opacity: 1; transform: none; filter: none; }
+.ui-codec__copy:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (hover: hover) {
+  .ui-codec__copy:hover { background: var(--hover); color: var(--text); }
+}
+/* No language, no head: the button sits in the corner, on the panel's tone, and shows when the block is hovered or it is focused. */
+.ui-codec[data-bare] > .ui-codec__copy { position: absolute; top: var(--s-2); right: var(--s-2); z-index: 1; background: var(--surface-2); opacity: 0; }
+.ui-codec[data-bare]:hover > .ui-codec__copy,
+.ui-codec[data-bare] > .ui-codec__copy:focus-visible,
+.ui-codec[data-bare] > .ui-codec__copy[data-copied] { opacity: 1; }
+/* The code scrolls sideways, never wider than its container. */
+.ui-codec__scroll { position: relative; flex: 1 1 auto; min-width: 0; overflow: auto; overscroll-behavior-x: contain; }
+.ui-codec__scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ui-codec .ui-codec__pre { margin: 0; padding: var(--s-3) 0; border-radius: 0; background: none; overflow: visible; font: 13px/20px var(--mono); color: var(--text); tab-size: 2; text-align: left; }
+.ui-codec__head + .ui-codec__sr + .ui-codec__scroll .ui-codec__pre { padding-top: 2px; }
+.ui-codec .ui-codec__code { display: block; width: max-content; min-width: 100%; font: inherit; color: inherit; }
+.ui-codec__line { display: block; min-height: 20px; padding: 0 var(--s-4); white-space: pre; }
+/* Ink, not hue: what he named keeps the full ink; values and syntax step back; comments step back twice. */
+.ui-codec__t-com { color: var(--text-3); font-style: italic; }
+.ui-codec__t-str, .ui-codec__t-num, .ui-codec__t-lit, .ui-codec__t-kw { color: var(--text-2); }
+.ui-codec__t-fn, .ui-codec__t-key, .ui-codec__t-var { color: var(--text); }
+@media (pointer: coarse) {
+  .ui-codec__copy::after { content: ""; position: absolute; inset: -6px; }
+  .ui-codec[data-bare] > .ui-codec__copy { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-codec__copy, .ui-codec__copy svg { transition: none; }
+}

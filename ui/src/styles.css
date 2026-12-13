@@ -120,35 +120,39 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 
 /* chat */
 .chat-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.chat-page .column { gap: var(--s-5); }
+/* The thread: the reading column and its rhythm. A question and its reply are 24 apart; the next question starts
+   16 under the reply's line of actions, so an exchange ends 48 above the next; two questions in a row close up. */
+.thread { width: 100%; max-width: var(--col); margin: 0 auto; padding: var(--s-6) var(--s-4); }
+.thread > * + * { margin-top: var(--s-5); }
+.thread > [data-align="end"] + [data-align="end"] { margin-top: 6px; }
+.thread > .reply + * { margin-top: var(--s-4); }
+/* A day's name sits level between what ended and what begins. */
+.thread > .reply + :not([data-slot]) { margin-top: 0; }
+.thread > :not([data-slot]) + * { margin-top: var(--s-6); }
+.thread-loading { display: grid; gap: var(--s-3); }
+.thread-loading-said { justify-self: end; margin-bottom: var(--s-3); border-radius: var(--r-lg); }
 .dock-fade { position: relative; padding: 0 var(--s-4) var(--s-4); }
 .dock-fade::before { content: ""; position: absolute; inset: -24px 0 100% 0; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
 .chat-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s-5); padding: var(--s-4) var(--s-4) 12vh; }
 .chat-empty .composer, .dock-fade .composer { width: 100%; max-width: var(--col); margin: 0 auto; }
-.greeting { font: var(--t-greeting); }
+.greeting { font: var(--t-greeting); text-align: center; text-wrap: balance; }
+.chat-empty-note { min-height: 18px; margin-top: calc(-1 * var(--s-3)); color: var(--text-3); font: var(--t-meta); text-align: center; }
+.chat-empty-note.error { color: var(--danger); }
 
-.composer { display: flex; align-items: flex-end; gap: var(--s-2); padding: var(--s-2) var(--s-2) var(--s-2) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-composer); background: var(--surface); transition: border-color var(--dur-fast); }
-.composer:focus-within { border-color: var(--text-3); }
-.composer textarea { flex: 1; width: 100%; min-height: 32px; max-height: 12rem; padding: var(--s-1) 0; border: 0; border-radius: 0; background: none; resize: none; font: var(--t-serif); line-height: 24px; overflow-y: auto; }
-.composer textarea:focus-visible { outline: none; }
-.send { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--ink); color: var(--on-solid); transition: opacity var(--dur-fast); }
-.send svg { width: 16px; height: 16px; }
-.send:disabled { opacity: 0.25; }
-.send.stop svg { fill: currentColor; }
-
-.turn.user { display: flex; justify-content: flex-end; }
-.bubble { max-width: 80%; padding: var(--s-2) 14px; border-radius: var(--r-lg); background: var(--surface); font: var(--t-body); white-space: pre-wrap; overflow-wrap: anywhere; }
-.turn.assistant { position: relative; display: flex; flex-direction: column; gap: var(--s-3); }
-.reply-actions { display: flex; gap: var(--s-1); margin-top: calc(-1 * var(--s-1)); margin-left: calc(-1 * var(--s-2)); opacity: 0; transition: opacity var(--dur-fast); }
-.turn.assistant:hover .reply-actions, .reply-actions:focus-within { opacity: 1; }
-.chat-wait { color: var(--text-2); font: var(--t-ui); animation: wait-fade var(--dur-fast) var(--ease); }
-@keyframes wait-fade { from { opacity: 0; } }
-.reply-meta { margin-top: calc(-1 * var(--s-2)); }
+/* A reply's parts are 12 apart. Its actions hang 8 under the last line, their first icon on the text's left edge;
+   a question's time and Copy sit beside its bubble, level with its last line. */
+.reply { gap: var(--s-3); }
+.reply-actions { margin: calc(-1 * var(--s-1)) 0 0 -6px; }
+.said-actions { position: absolute; right: 100%; bottom: 5px; padding-right: var(--s-1); }
+.reply-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
 
 /* serif markdown */
 .prose { font: var(--t-serif); overflow-wrap: anywhere; }
 .prose > * + * { margin-top: 0.9em; }
-.prose h1, .prose h2, .prose h3 { font: 600 17px/24px var(--sans); margin-top: 1.4em; }
+.prose h1, .prose h2 { font: var(--t-section); margin-top: 1.5em; }
+.prose h3, .prose h4 { font: 600 16px/26px var(--serif); margin-top: 1.4em; }
+.prose > :first-child { margin-top: 0; }
+.prose hr { margin: 1.5em 0; border: 0; border-top: 1px solid var(--line); }
 .prose strong { font-weight: 600; }
 .prose a { text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 3px; }
 .prose ul, .prose ol { padding-left: 1.4rem; }
@@ -159,26 +163,21 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .prose blockquote { margin-left: 0; border-left: 2px solid var(--line); padding-left: 14px; color: var(--text-2); }
 .prose :not(pre) > code { border-radius: var(--r-xs); background: var(--surface); padding: 0.1em 0.35em; font: 0.85em var(--mono); color: inherit; }
 .prose pre { overflow-x: auto; border-radius: var(--r-md); background: var(--surface-2); padding: 14px var(--s-4); font: 13px/1.6 var(--mono); }
-.prose table { border-collapse: collapse; font: var(--t-ui); }
-.prose th, .prose td { padding: 6px var(--s-3); border: 1px solid var(--line); text-align: left; }
+/* A table is rows on hairlines: no box, no column rules; the heading row is quieter than the cells. */
+.prose table { width: 100%; border-collapse: collapse; font: var(--t-ui); }
+.prose th, .prose td { padding: var(--s-2) var(--s-4) var(--s-2) 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.prose th { color: var(--text-2); font: var(--t-caption); font-weight: 500; }
+.prose tr > :last-child { padding-right: 0; }
+.prose tbody tr:last-child > td { border-bottom: 0; }
+/* In a reply the words keep a reading measure; tables and code may use the whole column. */
+.reply .prose > :is(p, ul, ol, blockquote, h1, h2, h3, h4) { max-width: 39rem; }
 
-/* tool rows */
-.tool-row { font: var(--t-caption); color: var(--text-2); }
-.tool-summary { display: flex; align-items: center; gap: var(--s-2); max-width: 100%; padding: 2px var(--s-1); margin-left: calc(-1 * var(--s-1)); border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; text-align: left; }
-.tool-summary:hover:not(:disabled) { color: var(--text); }
-.tool-summary svg { width: 14px; height: 14px; flex: none; }
-.tool-failed { color: var(--danger); }
-.tool-label { flex: none; white-space: nowrap; }
-.tool-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
-.tool-count { flex: none; color: var(--text-3); }
-.tool-chevron { transition: transform var(--dur-panel) var(--ease); }
-.tool-chevron[data-open="true"] { transform: rotate(90deg); }
-.tool-detail { overflow: hidden; }
-.tool-detail pre { margin: var(--s-2) 0 0; max-height: 14rem; overflow: auto; padding-left: var(--s-3); border-left: 1px solid var(--line); font: var(--t-code); white-space: pre-wrap; word-break: break-word; color: var(--text-3); }
-.source-list { display: grid; gap: 6px; margin-top: var(--s-2); padding-left: var(--s-3); border-left: 2px solid var(--line); }
-.source-list li { display: flex; gap: var(--s-3); justify-content: space-between; min-width: 0; }
-.source-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.source-list a:hover { text-decoration: underline; }
+/* tool calls: the line and its detail are kit/affect/tool-call.css; these are the parts the chat adds to it */
+.tool-count { color: var(--text-3); }
+.source-list { display: grid; }
+.source-list li { display: flex; align-items: baseline; gap: var(--s-4); justify-content: space-between; min-width: 0; min-height: 24px; }
+.source-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: var(--t-caption); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color var(--dur-fast); }
+.source-list a:hover { text-decoration-color: var(--text-3); }
 .source-list span { flex: none; color: var(--text-3); font: var(--t-meta); }
 
 @media (prefers-reduced-motion: reduce) {
