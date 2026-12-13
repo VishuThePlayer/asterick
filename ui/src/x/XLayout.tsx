@@ -1,7 +1,7 @@
 import { useEffect } from "react";
-import { Outlet } from "react-router";
 
 import { WorkspaceHeader } from "../shell/WorkspaceHeader";
+import { TabPage } from "../ui/TabPage";
 import type { TabItem } from "../ui/Tabs";
 import { pruneEdits } from "./draftEdits";
 import { useDrafts, useFreshPosts, useReviewCount } from "./hooks";
@@ -30,7 +30,7 @@ export function XLayout() {
   return (
     <div className="x-layout">
       <WorkspaceHeader title="X Manager" tabs={tabs} action={<PilotHeader />} />
-      <Outlet />
+      <TabPage />
     </div>
   );
 }

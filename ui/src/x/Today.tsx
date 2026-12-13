@@ -1,7 +1,4 @@
-import { motion } from "motion/react";
-
 import { ScrollPage } from "../components/ScrollPage";
-import { pageIn } from "../ui/motion";
 import { useDrafts } from "./hooks";
 import { LivePosts } from "./LivePosts";
 import { OnXStrip } from "./OnX";
@@ -17,7 +14,7 @@ import { RepliesSection } from "./today/RepliesSection";
 export function Today() {
   return (
     <ScrollPage>
-      <motion.div className="x-page page-split" variants={pageIn} initial="hidden" animate="shown">
+      <div className="x-page page-split">
         <div className="x-page">
           <BuildInPublicSection candidates={false} />
           <RepliesSection paste={false} />
@@ -27,7 +24,7 @@ export function Today() {
           <PasteLink />
           <BipCandidates />
         </aside>
-      </motion.div>
+      </div>
     </ScrollPage>
   );
 }

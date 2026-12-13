@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Link } from "react-router";
 
 import { ScrollPage } from "../components/ScrollPage";
 import { Alert } from "../kit/arc/Alert";
+import { motionTokens } from "../kit/arc/motion-tokens";
 import { Button, buttonClass } from "../ui/Button";
 import { ContextPanel } from "../ui/ContextPanel";
 import { EmptyState } from "../ui/EmptyState";
@@ -10,6 +12,7 @@ import { FeedRow } from "../ui/FeedRow";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Skeleton } from "../ui/Skeleton";
 import { StatStrip } from "../ui/StatStrip";
+import { listItem } from "../ui/motion";
 import { StatusDot } from "../ui/Status";
 import { ApprovalCard } from "./ApprovalCard";
 import type { Job, Run } from "./api";
@@ -37,6 +40,7 @@ export function QueuePage() {
   const toDecide = (jobs.data ?? []).filter(isToDecide).sort((a, b) => (b.fit?.score ?? 0) - (a.fit?.score ?? 0));
   const open = toDecide.filter((job) => !triage.isHeld(job));
   const figures = useJobsFigures();
+  const reduced = useReducedMotion();
   const choice: Choice = chosen ?? (needs.length > 0 ? "needs" : approvals.length > 0 ? "approvals" : "jobs");
 
   return (
@@ -67,9 +71,21 @@ export function QueuePage() {
           {choice === "needs" && <NeedsYou items={needs} />}
           {choice === "approvals" && (
             <>
-              {approvals.map((item) => (
-                <ApprovalCard key={item.interaction.id} item={item} job={jobOfRun(item.run, jobs.data)} />
-              ))}
+              <AnimatePresence initial={false}>
+                {approvals.map((item) => (
+                  <motion.div
+                    key={item.interaction.id}
+                    layout={reduced ? false : "position"}
+                    variants={listItem}
+                    initial={reduced ? false : "hidden"}
+                    animate="shown"
+                    exit="gone"
+                    transition={{ layout: motionTokens.spring.smooth }}
+                  >
+                    <ApprovalCard item={item} job={jobOfRun(item.run, jobs.data)} />
+                  </motion.div>
+                ))}
+              </AnimatePresence>
               {approvals.length === 0 && <EmptyState title="No application is waiting for approval." />}
             </>
           )}

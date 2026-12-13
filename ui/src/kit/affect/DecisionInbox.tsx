@@ -8,8 +8,10 @@
  * is a server call that removes the row from the data. Opening is controlled, so a row can open by itself.
  */
 import { Check, ChevronRight } from "lucide-react";
+import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
+import { motionTokens } from "../arc/motion-tokens";
 import "./decision-inbox.css";
 
 export function DecisionList({ label, children }: { label: string; children: ReactNode }) {
@@ -69,9 +71,14 @@ function useFoldAway(answered: string | undefined, leaving: boolean, onGone: (()
 export function DecisionRow({ title, end, open, onOpenChange, answered, onGone, className, children }: Props) {
   const body = useId();
   const gone = useFoldAway(answered, false, onGone);
+  // The order changes at most once a minute; a row that moves glides to its new place.
+  const reduced = useReducedMotion();
 
   return (
-    <li className={className ? `decision ${className}` : "decision"} data-open={open || undefined} data-answered={answered ? "" : undefined} data-gone={gone || undefined} inert={gone}>
+    <motion.li
+      layout={reduced ? false : "position"}
+      transition={{ layout: motionTokens.spring.smooth }}
+      className={className ? `decision ${className}` : "decision"} data-open={open || undefined} data-answered={answered ? "" : undefined} data-gone={gone || undefined} inert={gone}>
       <div className="decision-inner">
         <div className="decision-line">
           <button type="button" className="decision-title" aria-expanded={open} aria-controls={body} onClick={() => onOpenChange(!open)}>
@@ -93,7 +100,7 @@ export function DecisionRow({ title, end, open, onOpenChange, answered, onGone, 
           <div className="decision-body-inner">{children}</div>
         </div>
       </div>
-    </li>
+    </motion.li>
   );
 }
 

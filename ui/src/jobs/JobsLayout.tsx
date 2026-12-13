@@ -1,8 +1,9 @@
-import { Link, Outlet } from "react-router";
+import { Link } from "react-router";
 
 import { WorkspaceHeader } from "../shell/WorkspaceHeader";
 import { buttonClass } from "../ui/Button";
 import { StatStrip, type StatItem } from "../ui/StatStrip";
+import { TabPage } from "../ui/TabPage";
 import type { TabItem } from "../ui/Tabs";
 import { appliedThisWeek, isLive, isToDecide, isToday, useJobs, useRuns } from "./hooks";
 import "./jobs.css";
@@ -28,7 +29,7 @@ export function JobsLayout() {
     <div className="workspace">
       <WorkspaceHeader title="Job Manager" tabs={tabs} action={<Link to="/jobs/jobs" className={buttonClass()}>Find jobs</Link>} />
       <StatStrip label="Job Manager today" items={figures} />
-      <Outlet />
+      <TabPage />
     </div>
   );
 }

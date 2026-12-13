@@ -22,15 +22,16 @@ export function ProfilePage() {
     <ScrollPage prose>
       <div className="profile-page">
       {profile.error && <p className="error">{profile.error.message}</p>}
-      {profile.isLoading && <SkeletonList />}
-      {profile.data && (
-        <>
-          <nav className="anchor-list" aria-label="Profile sections">
-            {SECTIONS.map((name) => <a key={name} href={`#${anchor(name)}`} className="quiet">{name}</a>)}
-          </nav>
-          <ProfileSections data={profile.data} memory={memory.data} />
-        </>
-      )}
+      <SkeletonList loading={profile.isLoading}>
+        {profile.data && (
+          <div className="profile-page">
+            <nav className="anchor-list" aria-label="Profile sections">
+              {SECTIONS.map((name) => <a key={name} href={`#${anchor(name)}`} className="quiet">{name}</a>)}
+            </nav>
+            <ProfileSections data={profile.data} memory={memory.data} />
+          </div>
+        )}
+      </SkeletonList>
       </div>
     </ScrollPage>
   );

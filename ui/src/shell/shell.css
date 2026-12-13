@@ -97,6 +97,8 @@ section:first-child > .keys-title { margin-top: 0; }
 @starting-style { .palette-dialog[open]::backdrop { opacity: 0; } }
 .palette-dialog[data-closing]::backdrop { opacity: 0; transition-duration: var(--dur-exit); }
 
+/* A workspace's open tab (ui/TabPage): keeps the height, so the scroller inside it keeps its own. */
+.tab-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 /* The asterisk is the one piece of brand colour. */

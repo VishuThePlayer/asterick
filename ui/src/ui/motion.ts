@@ -23,3 +23,13 @@ export const pageIn: Variants = {
   hidden: { opacity: 0, y: 4 },
   shown: { opacity: 1, y: 0, transition: enter },
 };
+
+/** `cardItem` for a list whose first load staggers: pass the delay as `custom` (see `stagger`). */
+export const listItem: Variants = {
+  hidden: { opacity: 0, y: 8 },
+  shown: (delay: number = 0) => ({ opacity: 1, y: 0, transition: { ...enter, delay } }),
+  gone: { opacity: 0, scale: 0.97, transition: exit },
+};
+
+/** The first load of a list staggers 40 ms a row, capped at 8 rows. */
+export const stagger = (index: number) => Math.min(index, 8) * DUR.stagger;

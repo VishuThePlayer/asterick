@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useEffect, useRef } from "react";
 import { Link } from "react-router";
 
 import { api } from "../../api";
 import { EmptyState } from "../../ui/EmptyState";
-import { cardItem } from "../../ui/motion";
+import { motionTokens } from "../../kit/arc/motion-tokens";
+import { listItem, stagger } from "../../ui/motion";
 import { SkeletonList } from "../../ui/Skeleton";
 import { DecisionList } from "../../kit/affect/DecisionInbox";
 import { ChannelCard } from "../ChannelCard";
@@ -46,6 +48,12 @@ export function RepliesSection({ paste = true }: { paste?: boolean }) {
   const others = targets.filter((post) => !isReady(post));
   const mode = autopilot ? modeOf(autopilot, "replies") : null;
   const waiting = autopilot?.today?.replies?.waiting ?? autopilot?.replies.waiting ?? ready.length;
+  const reduced = useReducedMotion();
+  // The first cards to arrive stagger in; after that a card enters on its own.
+  const firstLoad = useRef(true);
+  useEffect(() => {
+    if (ready.length > 0) firstLoad.current = false;
+  });
 
   return (
     <section className="x-section" aria-labelledby="today-replies">
@@ -80,9 +88,18 @@ export function RepliesSection({ paste = true }: { paste?: boolean }) {
             {waiting >= DRAFTS_WAITING_MAX && <span className="x-sub-note attention-text">{waiting} are waiting, so no new draft is written until you clear some</span>}
           </h3>
           <ul className="ready-grid">
-            <AnimatePresence initial={false}>
-              {ready.map((post) => (
-                <motion.li key={post.id} layout variants={cardItem} initial="hidden" animate="shown" exit="gone">
+            <AnimatePresence>
+              {ready.map((post, index) => (
+                <motion.li
+                  key={post.id}
+                  layout={reduced ? false : "position"}
+                  variants={listItem}
+                  custom={firstLoad.current ? stagger(index) : 0}
+                  initial={reduced ? false : "hidden"}
+                  animate="shown"
+                  exit="gone"
+                  transition={{ layout: motionTokens.spring.smooth }}
+                >
                   <ReadyReply post={post} now={now} onDismiss={triage.dismiss} />
                 </motion.li>
               ))}

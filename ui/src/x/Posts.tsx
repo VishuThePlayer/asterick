@@ -1,9 +1,7 @@
-import { motion } from "motion/react";
 import type { ReactNode } from "react";
 
 import { ScrollPage } from "../components/ScrollPage";
 import { Accordion } from "../kit/arc/Accordion";
-import { pageIn } from "../ui/motion";
 import { SkeletonList } from "../ui/Skeleton";
 import { History } from "./bip/History";
 import { DraftItem } from "./DraftItem";
@@ -41,7 +39,7 @@ export function Posts() {
   const scheduled = useAutopilot().data?.scheduled.length;
   return (
     <ScrollPage>
-      <motion.div className="x-page" variants={pageIn} initial="hidden" animate="shown">
+      <div className="x-page">
         <JumpNav
           label="On this page"
           items={[
@@ -77,7 +75,7 @@ export function Posts() {
             </Section>
           </aside>
         </div>
-      </motion.div>
+      </div>
     </ScrollPage>
   );
 }
@@ -88,9 +86,10 @@ function Stories() {
   const view = query.data;
   return (
     <>
-      {query.isLoading && <SkeletonList rows={3} height={48} />}
       {query.error && !view && <p className="error">Story history could not load: {query.error.message}</p>}
-      {view && <History stories={pastStories(view)} auto={view.auto} posting={view.posting} />}
+      <SkeletonList rows={3} height={48} loading={query.isLoading}>
+        {view && <History stories={pastStories(view)} auto={view.auto} posting={view.posting} />}
+      </SkeletonList>
       <ShipLogPanel />
     </>
   );
