@@ -58,6 +58,11 @@ fn clip(text: &str) -> String {
     text.chars().take(SOURCE_CHARS).collect()
 }
 
+/// The second reader's prompt for a post, with the owner's rule on play and facts.
+fn post_prompt() -> String {
+    POST_PROMPT.replace("{{LARP_RULE}}", crate::engine::write::LARP_RULE.trim_end())
+}
+
 /// Reads a post draft with its source: anything unsupported, mutable or embarrassing stops it.
 ///
 /// # Errors
@@ -69,7 +74,7 @@ pub async fn read_post(
 ) -> Result<Vec<Check>, WriteError> {
     let messages = [
         Message::System {
-            content: POST_PROMPT.to_owned(),
+            content: post_prompt(),
         },
         Message::User {
             content: format!("SOURCE\n{}\n\nDRAFT\n{draft}", clip(source)),
@@ -104,6 +109,13 @@ pub async fn read_post(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_second_reader_reads_the_larp_rule() {
+        let prompt = post_prompt();
+        assert!(prompt.contains("A pose is not a claim."));
+        assert!(!prompt.contains("{{"));
+    }
 
     #[test]
     fn a_missing_answer_counts_against_the_text() {

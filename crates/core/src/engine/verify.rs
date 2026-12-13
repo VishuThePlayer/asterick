@@ -37,6 +37,11 @@ struct Reply {
     claims: Vec<Claim>,
 }
 
+/// The claim check's prompt, with the owner's rule on play and facts.
+fn verify_prompt() -> String {
+    VERIFY.replace("{{LARP_RULE}}", super::write::LARP_RULE.trim_end())
+}
+
 /// `Ok(None)` when every claim is backed by a real quote, `Ok(Some(claim))` naming the first
 /// claim that is not.
 pub async fn unsupported_claim(
@@ -46,7 +51,7 @@ pub async fn unsupported_claim(
 ) -> Result<Option<String>, WriteError> {
     let messages = [
         Message::System {
-            content: VERIFY.to_owned(),
+            content: verify_prompt(),
         },
         Message::User {
             content: format!("SOURCE\n{source}\n\nPOST\n{post}"),
@@ -386,6 +391,13 @@ fn flatten(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_claim_check_reads_the_larp_rule() {
+        let prompt = super::verify_prompt();
+        assert!(prompt.contains("A pose is not a claim."));
+        assert!(!prompt.contains("{{"));
+    }
+
     use async_trait::async_trait;
     use futures_util::stream;
 
