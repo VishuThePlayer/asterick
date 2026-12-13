@@ -211,9 +211,37 @@ impl Pictures<'_> {
         }
         if !self.asked {
             self.asked = true;
-            self.taken = self.screenshot().await;
+            self.taken = match self.app_screen(text).await {
+                Some(file) => Some(file),
+                None => self.screenshot().await,
+            };
         }
         self.taken.clone()
+    }
+
+    /// For an Asterick story, the screen of the app the post is about, taken only now that the
+    /// plan says the post needs a picture.
+    async fn app_screen(&self, text: &str) -> Option<MediaFile> {
+        let config = shiplog::shots::published()?;
+        if !self
+            .made
+            .project
+            .as_deref()
+            .is_some_and(|project| project.eq_ignore_ascii_case("asterick"))
+        {
+            return None;
+        }
+        let screen = shiplog::shots::screen_for(&format!("{}\n{text}", self.made.thinking))
+            .unwrap_or(shiplog::shots::Screen::Automation);
+        let never = self.store.never_mention().await.ok()?;
+        let name = format!("story-{}-{}", self.story_id, screen.name());
+        match shiplog::shots::capture(config, screen, &name, &never).await {
+            Ok(file) => Some(file),
+            Err(error) => {
+                tracing::warn!(%error, "no screenshot of the app");
+                None
+            }
+        }
     }
 
     /// A screenshot of the project's public page, kept with his other shots.
@@ -1535,6 +1563,64 @@ mod tests {
         pictures.capture = None;
         pictures.asked = false;
         assert_eq!(pictures.find(MEASURED).await, None);
+    }
+
+    #[tokio::test]
+    async fn no_screenshot_unless_the_plan_asks() {
+        let store = Store::open_in_memory().unwrap();
+        let seeded = store.projects().await.unwrap();
+        let asterick = seeded.iter().find(|p| p.name == "Asterick").unwrap().id;
+        let patch = crate::store::ProjectPatch {
+            link: Some("https://github.com/vishu/asterick".into()),
+            ..crate::store::ProjectPatch::default()
+        };
+        store.update_project(asterick, patch).await.unwrap();
+        let story_id = story_with(&store, Vec::new()).await;
+        let made = store.made_for_story(story_id).await.unwrap().unwrap();
+        let shot = Shot {
+            file: std::env::temp_dir().join(format!("asterick-plan-shot-{story_id}.png")),
+            asked: AtomicUsize::new(0),
+        };
+        let entry = |needs_picture: bool| Entry {
+            take: Take {
+                plan: craft::Angle {
+                    format: "number".into(),
+                    angle: "shape: number".into(),
+                    needs_picture,
+                    picture_why: "the counter on screen".into(),
+                },
+                angle: "shape: number".into(),
+                why: String::new(),
+                version: Version {
+                    format: "number".into(),
+                    text: MEASURED.into(),
+                    specifics: Vec::new(),
+                    media: crate::engine::write::Media::NONE,
+                },
+            },
+            review: None,
+            total: None,
+            fail: None,
+            picture: None,
+        };
+        let mut pictures = Pictures {
+            store: &store,
+            story_id,
+            made: &made,
+            capture: Some(&shot),
+            asked: false,
+            taken: None,
+        };
+        // The plan said the words are enough: nothing is captured.
+        let mut entries = [entry(false), entry(false)];
+        picture_step(&mut pictures, &mut entries).await;
+        assert_eq!(shot.asked.load(Ordering::SeqCst), 0);
+        assert!(entries.iter().all(|entry| entry.picture.is_none()));
+        // The plan asked for one: the page is captured once for the story.
+        let mut entries = [entry(true), entry(true)];
+        picture_step(&mut pictures, &mut entries).await;
+        assert_eq!(shot.asked.load(Ordering::SeqCst), 1);
+        assert!(entries.iter().all(|entry| entry.picture.is_some()));
     }
 
     #[tokio::test]

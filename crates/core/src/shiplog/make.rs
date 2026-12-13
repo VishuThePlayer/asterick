@@ -11,7 +11,7 @@ use chrono::{
 
 use super::collect::{self, Work};
 use super::pick::{self, Story};
-use super::shots::{self, ShotConfig};
+use super::shots::ShotConfig;
 use super::timing::Timing;
 use crate::github::reads_through_github;
 use crate::store::{MediaFile, NewMade, OwnHandle, Project, Store, StoreError};
@@ -219,7 +219,7 @@ pub async fn ship_log_for(
             return Ok(None);
         }
     };
-    let media = media_for(maker, &story, &projects, &key).await?;
+    let media = media_for(&story, &projects);
     let brief = ship_brief(&story, media.first());
     let id = maker
         .store
@@ -270,14 +270,10 @@ fn ship_brief(story: &Story, media: Option<&MediaFile>) -> String {
 }
 
 /// The files a ship-log post may show, the one to attach first. Vider stories get a render;
-/// Asterick stories a screenshot of the screen the story is about; others what the day rendered.
+/// Asterick stories get the screen the story is about later, once the plan asks for a picture;
+/// others what the day rendered.
 /// None when nothing shows the point.
-async fn media_for(
-    maker: &Maker<'_>,
-    story: &Story,
-    projects: &[Project],
-    key: &str,
-) -> Result<Vec<MediaFile>, StoreError> {
+fn media_for(story: &Story, projects: &[Project]) -> Vec<MediaFile> {
     let mut media = story.media.clone();
     let repo = projects
         .iter()
@@ -291,37 +287,19 @@ async fn media_for(
     {
         media.push(sample);
     }
-    if story.project.eq_ignore_ascii_case("asterick")
-        && let Some(config) = maker.shots
-    {
-        let text = format!("{}\n{}", story.title, story.facts.join("\n"));
-        // Project posts almost always need a picture: the screen that shows the thing, else the
-        // autopilot's timeline.
-        let screen = shots::screen_for(&text).unwrap_or(shots::Screen::Automation);
-        let never = maker.store.never_mention().await?;
-        let name = format!("{}-{}", key.replace(':', "-"), screen.name());
-        match shots::capture(config, screen, &name, &never).await {
-            Ok(file) => media.insert(0, file),
-            Err(error) => tracing::warn!(%error, "ship log: no screenshot"),
-        }
-    }
+    // An Asterick screen is not taken here: the plan decides whether the post needs a picture,
+    // and the pipeline takes the screen then, and only then.
     media.truncate(3);
-    Ok(media)
+    media
 }
 
 /// The picture for a post about a stretch of work: from the project with the most real changes.
-async fn top_media(
-    maker: &Maker<'_>,
-    works: &[Work],
-    projects: &[Project],
-    facts: &[String],
-    key: &str,
-) -> Result<Vec<MediaFile>, StoreError> {
+fn top_media(works: &[Work], projects: &[Project], facts: &[String]) -> Vec<MediaFile> {
     let Some(top) = works
         .iter()
         .max_by_key(|work| work.changes.iter().filter(|c| !pick::is_chore(c)).count())
     else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     let story = Story {
         project: top.project.clone(),
@@ -333,7 +311,7 @@ async fn top_media(
         thinking: "The post is about the project with the most real changes in the stretch."
             .to_owned(),
     };
-    media_for(maker, &story, projects, key).await
+    media_for(&story, projects)
 }
 
 /// The morning slot for the weekly post: the best of Tuesday to Thursday, at his best morning
@@ -384,7 +362,7 @@ pub async fn weekly_post(
             .await?;
         return Ok(None);
     }
-    let media = top_media(maker, &works, &projects, &facts, &key).await?;
+    let media = top_media(&works, &projects, &facts);
     let id = maker
         .store
         .record_made(NewMade {
@@ -441,7 +419,7 @@ pub async fn week_plan(
         return Ok(Vec::new());
     }
     let hour = timing.hours.first().copied().unwrap_or(10);
-    let media = top_media(maker, &works, &projects, &facts, &prefix).await?;
+    let media = top_media(&works, &projects, &facts);
     let mut made = Vec::new();
     for (day, (slug, angle)) in ANGLES.iter().enumerate().take((real + 2).min(ANGLES.len())) {
         let date = monday + TimeDelta::days(i64::try_from(day).unwrap_or(0));
@@ -513,7 +491,7 @@ pub async fn encore(maker: &Maker<'_>, now: DateTime<Utc>) -> Result<Vec<i64>, S
     if real == 0 {
         return Ok(Vec::new());
     }
-    let media = top_media(maker, &works, &projects, &fresh, &format!("encore:{month}")).await?;
+    let media = top_media(&works, &projects, &fresh);
     let mut made = Vec::new();
     for post in top {
         if done + made.len() >= ENCORES {
@@ -575,7 +553,7 @@ mod tests {
                 })
                 .collect(),
             numbers: vec!["took 3 s".to_owned()],
-            media: Vec::new(),
+            ..Work::default()
         }
     }
 

@@ -5,12 +5,13 @@
 //! that held one is dropped rather than half-kept. File names are read only to find notes and
 //! media.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 use regex::Regex;
 use tokio::process::Command;
 
@@ -44,7 +45,7 @@ pub struct Change {
 }
 
 /// A project's work over one stretch of time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Work {
     pub project: String,
     /// The project's one line, in his words.
@@ -53,6 +54,124 @@ pub struct Work {
     /// Sentences with a number in them, from commit messages first and design notes after.
     pub numbers: Vec<String>,
     pub media: Vec<MediaFile>,
+    /// Sentences where a number moved: "427 to 656 tok/s", "from 40 s to 12 s".
+    pub before_after: Vec<String>,
+    /// What was wrong before, from the commit bodies: "the prompt was 4,000 tokens".
+    pub problems: Vec<String>,
+    /// The day in one line: how many commits, from when to when, and the same thing fixed again.
+    pub day: Option<String>,
+    /// The project has a public page a screenshot can show.
+    pub pageable: bool,
+}
+
+/// The most before-and-after lines and problems a stretch keeps.
+const MAX_MOVES: usize = 3;
+const MAX_PROBLEMS: usize = 2;
+/// Subjects sharing their first three content words this often are one thing fixed again.
+const SAME_THING: usize = 3;
+
+/// Two numbers of the same unit joined by "to", "from ... to", "was" or an arrow.
+static BEFORE_AFTER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let unit = r"(?:%|x|ms|s|sec|seconds?|minutes?|min|hours?|h|days?|mb|kb|gb|fps|tok/s|t/s|tokens?|calls?|requests?|lines?|tests?|steps?|frames?)";
+    Regex::new(&format!(
+        r"(?i)\b\d[\d,.]*\s?({unit})?[,\s]*(?:to|was|->|\u{{2192}}|=>)\s*\d[\d,.]*\s?({unit})\b"
+    ))
+    .ok()
+});
+
+/// Words a sentence about what went wrong uses.
+static TROUBLE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:was|used to|broke|broken|failed|fails|slow|stuck|instead of|because)\b").ok()
+});
+
+/// Whether a sentence moves a number: both sides of the same unit, or the first side bare.
+#[must_use]
+pub fn is_before_after(sentence: &str) -> bool {
+    BEFORE_AFTER.as_ref().is_some_and(|regex| {
+        regex.captures_iter(sentence).any(|found| {
+            match (found.get(1), found.get(2)) {
+                (Some(first), Some(second)) => {
+                    first.as_str().eq_ignore_ascii_case(second.as_str())
+                        || first.as_str().trim_end_matches('s')
+                            == second.as_str().trim_end_matches('s')
+                }
+                (None, Some(_)) => true,
+                _ => false,
+            }
+        })
+    })
+}
+
+/// The first sentence of a commit body that says what was wrong.
+#[must_use]
+pub fn problem_in(body: &str) -> Option<String> {
+    let trouble = TROUBLE.as_ref()?;
+    body.split(['\n', '.'])
+        .map(str::trim)
+        .filter(|sentence| (4..=40).contains(&sentence.split_whitespace().count()))
+        .find(|sentence| !sentence.contains('`') && trouble.is_match(sentence))
+        .map(str::to_owned)
+}
+
+/// Words too common to say what a commit is about.
+const STOP: [&str; 12] = [
+    "the", "a", "an", "to", "of", "in", "on", "and", "for", "with", "fix", "fixes",
+];
+
+fn content_words(subject: &str) -> Vec<String> {
+    subject
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|word| !word.is_empty() && !STOP.contains(&word.as_str()))
+        .take(3)
+        .collect()
+}
+
+/// The day in one line: the commit count, the first and last commit time, and "the same thing
+/// fixed N times" when three or more subjects share their first three content words.
+#[must_use]
+pub fn day_line(project: &str, subjects: &[String], times: &[DateTime<FixedOffset>]) -> Option<String> {
+    if subjects.is_empty() {
+        return None;
+    }
+    let mut line = format!(
+        "{project}: {} commit{}",
+        subjects.len(),
+        if subjects.len() == 1 { "" } else { "s" }
+    );
+    if let (Some(first), Some(last)) = (times.iter().min(), times.iter().max())
+        && first != last
+    {
+        let _ = write!(
+            line,
+            ", the first at {} and the last at {}",
+            first.format("%H:%M"),
+            last.format("%H:%M")
+        );
+    }
+    let mut groups: Vec<(Vec<String>, usize)> = Vec::new();
+    for subject in subjects {
+        let words = content_words(subject);
+        if words.len() < 3 {
+            continue;
+        }
+        match groups.iter_mut().find(|(known, _)| *known == words) {
+            Some((_, count)) => *count += 1,
+            None => groups.push((words, 1)),
+        }
+    }
+    if let Some((words, count)) = groups
+        .iter()
+        .filter(|(_, count)| *count >= SAME_THING)
+        .max_by_key(|(_, count)| *count)
+    {
+        let _ = write!(
+            line,
+            ", the same thing ({}) fixed {count} times",
+            words.join(" ")
+        );
+    }
+    Some(line)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -103,6 +222,8 @@ pub fn stored_work(
 ) -> Work {
     let mut changes = Vec::new();
     let mut numbers = Vec::new();
+    let mut before_after = Vec::new();
+    let mut times = Vec::new();
     for commit in commits
         .iter()
         .filter(|commit| commit.committed_at >= from && commit.committed_at < to)
@@ -110,23 +231,25 @@ pub fn stored_work(
         let Some(subject) = clean_line(&commit.subject, never) else {
             continue;
         };
-        for line in numbers_in(&subject) {
-            if !numbers.contains(&line) && numbers.len() < MAX_NUMBERS {
-                numbers.push(line);
-            }
-        }
+        times.push(commit.committed_at.fixed_offset());
+        sort_numbers(&subject, never, (&mut numbers, &mut before_after), MAX_NUMBERS);
         changes.push(Change {
             subject,
             added: commit.added,
             removed: commit.removed,
         });
     }
+    let subjects: Vec<String> = changes.iter().map(|change: &Change| change.subject.clone()).collect();
     Work {
         project: project.name.clone(),
         summary: project.summary.clone(),
+        day: day_line(&project.name, &subjects, &times),
         changes,
         numbers,
         media: Vec::new(),
+        before_after,
+        problems: Vec::new(),
+        pageable: pageable(project),
     }
 }
 
@@ -144,13 +267,15 @@ async fn project_work(
             "--no-merges".to_owned(),
             format!("--since={}", from.to_rfc3339()),
             format!("--until={}", to.to_rfc3339()),
-            "--pretty=format:%x1e%s%x1f%b%x1d".to_owned(),
+            "--pretty=format:%x1e%s%x1f%b%x1f%aI%x1d".to_owned(),
             "--numstat".to_owned(),
         ],
     )
     .await?;
     let commits = parse(&log);
     let mut numbers = Vec::new();
+    let mut before_after = Vec::new();
+    let mut problems = Vec::new();
     let mut changes = Vec::new();
     let mut docs = Vec::new();
     let mut media = Vec::new();
@@ -164,13 +289,9 @@ async fn project_work(
             });
         }
         // A blank line keeps the subject from running into the body's first sentence.
-        for line in numbers_in(&format!("{}\n\n{}", commit.subject, commit.body)) {
-            if let Some(line) = clean_line(&line, never)
-                && !numbers.contains(&line)
-            {
-                numbers.push(line);
-            }
-        }
+        let text = format!("{}\n\n{}", commit.subject, commit.body);
+        sort_numbers(&text, never, (&mut numbers, &mut before_after), usize::MAX);
+        note_problem(&commit.body, never, &mut problems);
         for file in &commit.files {
             if is_note(file) && !is_meta_note(file) && !docs.contains(file) {
                 docs.push(file.clone());
@@ -225,13 +346,61 @@ async fn project_work(
             media.push(media_file(&project.name, &file));
         }
     }
+    let subjects: Vec<String> = changes.iter().map(|change| change.subject.clone()).collect();
+    let times: Vec<DateTime<FixedOffset>> = commits.iter().filter_map(|commit| commit.at).collect();
     Ok(Work {
         project: project.name.clone(),
         summary: project.summary.clone(),
+        day: day_line(&project.name, &subjects, &times),
         changes,
         numbers,
         media,
+        before_after,
+        problems,
+        pageable: pageable(project),
     })
+}
+
+/// The numbered sentences of `text`, scrubbed: a number that moved is a before and after, the
+/// rest are measurements, at most `max_numbers` of them.
+fn sort_numbers(
+    text: &str,
+    never: &NeverMention,
+    (numbers, before_after): (&mut Vec<String>, &mut Vec<String>),
+    max_numbers: usize,
+) {
+    for line in numbers_in(text) {
+        let Some(line) = clean_line(&line, never) else {
+            continue;
+        };
+        if is_before_after(&line) {
+            if !before_after.contains(&line) && before_after.len() < MAX_MOVES {
+                before_after.push(line);
+            }
+        } else if !numbers.contains(&line) && numbers.len() < max_numbers {
+            numbers.push(line);
+        }
+    }
+}
+
+/// Keeps what a commit body says was wrong, scrubbed, up to [`MAX_PROBLEMS`].
+fn note_problem(body: &str, never: &NeverMention, problems: &mut Vec<String>) {
+    if problems.len() < MAX_PROBLEMS
+        && let Some(problem) = problem_in(body).and_then(|line| clean_line(&line, never))
+        && !problems.contains(&problem)
+    {
+        problems.push(problem);
+    }
+}
+
+/// Whether a screenshot of the project's public page can be had.
+fn pageable(project: &Project) -> bool {
+    super::capture::page_of(
+        project.link.as_deref(),
+        project.github_repo.as_deref(),
+        project.is_private,
+    )
+    .is_some()
 }
 
 /// The newest rendered sample of a repo, whenever it was made: for a story about the project when
@@ -272,6 +441,8 @@ async fn git(repo: &Path, args: &[String]) -> Result<String, CollectError> {
 struct Raw {
     subject: String,
     body: String,
+    /// When it was written, when the log said.
+    at: Option<DateTime<FixedOffset>>,
     files: Vec<String>,
     added: i64,
     removed: i64,
@@ -282,10 +453,16 @@ fn parse(log: &str) -> Vec<Raw> {
         .filter(|record| !record.trim().is_empty())
         .filter_map(|record| {
             let (head, stat) = record.split_once(END)?;
-            let (subject, body) = head.split_once(FIELD).unwrap_or((head, ""));
+            let (subject, rest) = head.split_once(FIELD).unwrap_or((head, ""));
+            // The author time comes last, after the body, when the log was asked for it.
+            let (body, at) = match rest.rsplit_once(FIELD) {
+                Some((body, at)) => (body, DateTime::parse_from_rfc3339(at.trim()).ok()),
+                None => (rest, None),
+            };
             let mut raw = Raw {
                 subject: subject.trim().to_owned(),
                 body: body.trim().to_owned(),
+                at,
                 ..Raw::default()
             };
             for line in stat.lines() {
@@ -590,6 +767,57 @@ mod tests {
                 "8 of 9 first-try passes on the agent test",
                 "Rendered 4 s of animation in 0.93 s"
             ]
+        );
+    }
+
+    #[test]
+    fn a_before_and_after_is_one_fact() {
+        for moved in [
+            "Decode went from 427 to 656 tok/s on the same laptop",
+            "Drafts from 40 s to 12 s",
+            "The system prompt is 1,155 tokens, was 4,000 tokens",
+            "Startup 240 s \u{2192} 81 s",
+        ] {
+            assert!(is_before_after(moved), "{moved}");
+        }
+        for not in [
+            "Rendered 4 s of animation in 0.93 s",
+            "8 of 9 first-try passes",
+            "went from 3 tests to 40 s of runtime",
+        ] {
+            assert!(!is_before_after(not), "{not}");
+        }
+        let log = "\u{1e}Speed up decode\u{1f}Decode went from 427 to 656 tok/s on the same laptop.\u{1f}2026-12-11T09:10:00+05:30\u{1d}\n40\t2\tsrc/a.rs\n";
+        let commits = parse(log);
+        assert_eq!(commits[0].body, "Decode went from 427 to 656 tok/s on the same laptop.");
+        assert!(commits[0].at.is_some());
+    }
+
+    #[test]
+    fn the_problem_comes_from_the_commit_body() {
+        assert_eq!(
+            problem_in("Cut the prompt.\nEvery draft was slow because the prompt held every rule. Now it is short."),
+            Some("Every draft was slow because the prompt held every rule".to_owned())
+        );
+        assert_eq!(problem_in("Adds a settings page. Two new toggles."), None);
+        let at = |time: &str| DateTime::parse_from_rfc3339(time).unwrap();
+        let subjects: Vec<String> = [
+            "Fix the reply route timeout",
+            "fix: the reply route timeout again",
+            "Fix reply route timeout for real",
+            "Add a page",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let day = day_line(
+            "Asterick",
+            &subjects,
+            &[at("2026-12-11T09:10:00+05:30"), at("2026-12-11T23:40:00+05:30")],
+        )
+        .unwrap();
+        assert_eq!(
+            day,
+            "Asterick: 4 commits, the first at 09:10 and the last at 23:40, the same thing (reply route timeout) fixed 3 times"
         );
     }
 

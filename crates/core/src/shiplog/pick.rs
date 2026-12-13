@@ -12,6 +12,10 @@ use crate::store::MediaFile;
 /// Changes this small are chores whatever their subject says.
 const MIN_LINES: i64 = 5;
 const MAX_CHANGES: usize = 5;
+/// Shipped lines a story's facts keep, after the lines that surprise.
+const MAX_SHIPPED: usize = 3;
+/// A day with no number is still a story with this many real changes and a picture to show.
+const PICTURED_DAY: usize = 3;
 const MAX_NUMBERS: usize = 4;
 
 /// The story the day's drafts are written from.
@@ -84,8 +88,10 @@ fn strength(work: &Work) -> Option<(f64, Vec<&Change>)> {
     if real.is_empty() {
         return None;
     }
-    let numbered = !work.numbers.is_empty() || real.iter().any(|change| has_digit(&change.subject));
-    let visible = !work.media.is_empty();
+    let numbered = !work.numbers.is_empty()
+        || !work.before_after.is_empty()
+        || real.iter().any(|change| has_digit(&change.subject));
+    let visible = !work.media.is_empty() || (work.pageable && real.len() >= PICTURED_DAY);
     if !numbered && !visible {
         return None;
     }
@@ -214,16 +220,27 @@ pub fn pick(days: &[Work]) -> Result<Story, String> {
     let (added, removed) = real.iter().fold((0, 0), |(added, removed), change| {
         (added + change.added, removed + change.removed)
     });
-    facts.push(format!(
-        "That day in {}: {} commits, {added} lines added and {removed} removed.",
-        work.project,
-        real.len()
-    ));
-    for change in real.iter().take(MAX_CHANGES) {
-        facts.push(format!("Shipped: {}", change.subject));
+    // What a stranger would not expect first: a number that moved, what was wrong, the
+    // measurements, the day itself. What shipped comes last, and only a little of it.
+    for moved in &work.before_after {
+        facts.push(format!("Before/after: {moved}"));
+    }
+    for problem in &work.problems {
+        facts.push(format!("Problem: {problem}"));
     }
     for number in work.numbers.iter().take(MAX_NUMBERS) {
         facts.push(format!("Measured: {number}"));
+    }
+    facts.push(match &work.day {
+        Some(day) => format!("Day: {day}; {added} lines added and {removed} removed."),
+        None => format!(
+            "Day: {}: {} commits, {added} lines added and {removed} removed.",
+            work.project,
+            real.len()
+        ),
+    });
+    for change in real.iter().take(MAX_SHIPPED) {
+        facts.push(format!("Shipped: {}", change.subject));
     }
     let compared = candidates(days);
     Ok(Story {
@@ -270,6 +287,7 @@ mod tests {
                     why: String::new(),
                 })
                 .collect(),
+            ..Work::default()
         }
     }
 
@@ -352,7 +370,43 @@ mod tests {
                 "Three-tab X Manager"
             ]
         );
-        assert_eq!(shipped.len(), MAX_CHANGES);
+        assert_eq!(shipped.len(), MAX_SHIPPED);
+    }
+
+    #[test]
+    fn a_day_of_real_changes_with_a_picture_is_a_story() {
+        // Portfolio, 11 Dec: 14 changes, no number, and a visitor globe on its public page.
+        let changes: Vec<Change> = ('a'..='n')
+            .map(|letter| change(&format!("Globe step {letter}"), 60))
+            .collect();
+        let mut portfolio = work("Portfolio", changes.clone(), &[], 0);
+        assert!(pick(std::slice::from_ref(&portfolio)).is_err());
+        portfolio.pageable = true;
+        let story = pick(&[portfolio]).unwrap();
+        assert_eq!(story.project, "Portfolio");
+        // Two real changes are not enough without a number.
+        let mut thin = work("Portfolio", changes[..2].to_vec(), &[], 0);
+        thin.pageable = true;
+        assert!(pick(&[thin]).is_err());
+    }
+
+    #[test]
+    fn the_facts_lead_with_what_moved_and_what_was_wrong() {
+        let mut asterick = work(
+            "Asterick",
+            vec![change("Cut the system prompt", 400), change("Add a page", 300)],
+            &["drafts in 12 s"],
+            0,
+        );
+        asterick.before_after = vec!["the prompt went from 4,000 to 1,155 tokens".to_owned()];
+        asterick.problems = vec!["every draft was slow because the prompt was huge".to_owned()];
+        asterick.day = Some("Asterick: 2 commits, the first at 09:10 and the last at 23:40".to_owned());
+        let story = pick(&[asterick]).unwrap();
+        let kinds: Vec<&str> = story.facts[1..]
+            .iter()
+            .map(|fact| fact.split(':').next().unwrap())
+            .collect();
+        assert_eq!(kinds, ["Before/after", "Problem", "Measured", "Day", "Shipped", "Shipped"]);
     }
 
     #[test]
