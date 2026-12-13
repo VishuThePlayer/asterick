@@ -2,8 +2,9 @@ bind = "127.0.0.1:8790"
 database = "data/asterick.sqlite"
 web_dir = "web/dist"
 system_prompt = """
-You are a research assistant for growing an audience on X. Use tools to read real data; \
-never invent numbers. Be concise."""
+You are a helpful general assistant. Answer clearly and directly; say so when you are not sure, \
+and never invent facts or numbers. When tools are available, use them to read real data. Be \
+concise unless asked for more."""
 
 [model]
 # The local model: any OpenAI-compatible endpoint, llama.cpp shown. It sees everything, including
@@ -45,9 +46,9 @@ timeout_seconds = 60
 "gemini-3.5-flash-lite" = { rpm = 15, tpm = 200000, rpd = 20 }
 "gemini-3.1-flash-lite" = { rpm = 15, tpm = 200000, rpd = 500 }
 
-# Named exceptions to the rule above, chosen by the user on 2026-12-12. Chats, notes and the
-# never-mention list stay on the local model, and a never-mention term still keeps any request at
-# home.
+# Named exceptions to the rule above, chosen by the user on 2026-12-12 (chat on 2026-12-13).
+# Notes and the never-mention list stay on the local model, and a never-mention term still keeps
+# any request at home.
 [providers.privacy]
 # Original posts (the writer, editor and reviser) may go to the cloud only if this is true. The
 # code strips the personal profile from a cloud request, and a never-mention term keeps any request
@@ -59,6 +60,9 @@ posts_to_cloud = true
 # 2026-12-12; set it to false and both stay on the local model. A never-mention term still keeps a
 # request at home.
 learning_to_cloud = true
+# Chat may go to the cloud, so a question is answered when the local model is down. On unless set
+# to false; with it false, a cloud step on the chat route stops Asterick from starting.
+chat_to_cloud = true
 
 # Relay (C:\coding\relay) now fronts Claude only; Gemini, Groq and OpenRouter are called directly
 # with the keys above. It holds the Claude login, so there is no key here. Route steps read
@@ -67,11 +71,17 @@ learning_to_cloud = true
 [providers.relay]
 base_url = "http://127.0.0.1:8799/v1"
 caller = "asterick"
-# Relay allows Claude 60 calls a day and a project story takes about 5: replies, quotes and the
-# second reader together use at most this many, then their routes skip relay:claude steps.
-reply_claude_per_day = 25
 # Sent as Relay's `thinking` with a relay:gemini-web:<name> step (the bake-off ran Neon at high).
 gemini_thinking = "high"
+
+# Optional caps on any route step, counted from the provider ledger. None is set, so every step is
+# unlimited here; a provider that refuses (429, 503) still hands over to the next step. A cap names
+# the step, a per_day and/or per_hour limit, and optionally the kinds of work that count and are
+# held to it (all when left out). Once reached, the step is passed over. For example:
+# [[providers.caps]]
+# step = "relay:claude:sonnet"
+# per_day = 25
+# tasks = ["reply", "quote", "check"]
 
 [providers.groq]
 key_envs = ["GROQ_API_KEY"]
@@ -98,13 +108,15 @@ timeout_seconds = 60
 # a model that is down) or is at its own limit above, and the next one is tried.
 #
 # The privacy rule is enforced in code, not here. Only study, reply, quote, vision and check work may
-# name a cloud provider, and what they send is public X content, web pages and images: chats,
-# notes, the profile and the never-mention list stay on glm. post (original posts) and learn may
-# name one only because of an exception in [providers.privacy] above (posts_to_cloud,
-# learning_to_cloud; both off unless set). Naming a cloud provider for chat, or for post or learn
-# without its exception, stops Asterick from starting. A kind left out keeps its default.
+# name a cloud provider, and what they send is public X content, web pages and images: notes, the
+# profile and the never-mention list stay on glm. chat, post (original posts) and learn may name
+# one only because of an exception in [providers.privacy] above (chat_to_cloud, posts_to_cloud,
+# learning_to_cloud). Naming a cloud provider for one of them without its exception stops
+# Asterick from starting. A kind left out keeps its default.
 [routing]
-chat = ["glm"]
+# Auto: Sonnet through Relay, gpt-oss, Nemotron, Flash-Lite, then the
+# local model. A step whose client takes no tools (Relay, OpenRouter, Gemini) answers without them.
+chat = ["relay:claude:sonnet", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.1-flash-lite", "glm"]
 # Free cloud models first, direct; Claude (through Relay) only after them, since it shares the
 # user's plan; GLM last.
 post = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
@@ -113,8 +125,8 @@ learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:
 # only, for now. Haiku is Sonnet's own fallback. Relay's daily cap is 60 calls, so a story costs a
 # few. Back to the free models by listing them here instead.
 shiplog = ["relay:claude:sonnet", "relay:claude:haiku"]
-# Bake-off 2026-12-13: Sonnet 6.0, Opus 6.15, Neon 5.92, Nemotron 5.48, gpt-oss 3.35. Sonnet first, up to
-# [providers.relay] reply_claude_per_day; then Gemini web Neon through Relay; then Nemotron.
+# Bake-off 2026-12-13: Sonnet 6.0, Opus 6.15, Neon 5.92, Nemotron 5.48, gpt-oss 3.35. Sonnet first; then
+# Gemini web Neon through Relay; then Nemotron.
 reply = ["relay:claude:sonnet", "relay:gemini-web:Neon", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "glm"]
 quote = ["relay:claude:sonnet", "relay:gemini-web:Neon", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "glm"]
 # Public posts only: the description of how he writes, built about once a week.

@@ -16,7 +16,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::StreamExt;
 use serde::Serialize;
 
-use super::config::{HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig};
+use super::config::{Cap, HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig};
 use super::day;
 use super::gemini::{GeminiClient, GeminiModel, Generated};
 use super::guard;
@@ -74,6 +74,7 @@ pub struct Router {
     store: Store,
     http: reqwest::Client,
     relay: RelayConfig,
+    caps: Vec<Cap>,
     privacy: PrivacyConfig,
     /// Requests one piece of work may have in flight on a cloud-first route.
     parallel: usize,
@@ -298,6 +299,7 @@ impl Router {
             store,
             http,
             relay: config.relay.clone(),
+            caps: config.caps.clone(),
             privacy: config.privacy,
             parallel: config.parallel.max(1),
             routes,
@@ -335,25 +337,59 @@ impl Router {
         format!("{} · {model}{number}", hop.provider.label())
     }
 
-    /// Whether replies, quotes and the second reader have used today's Relay Claude calls. A
-    /// ledger that cannot be read does not stop them.
-    async fn reply_budget_spent(&self) -> bool {
-        let budget = self.relay.reply_claude_per_day;
-        if budget == 0 {
-            return true;
-        }
-        let tasks: Vec<String> = REPLY_SIDE.iter().map(|task| task.as_str().to_owned()).collect();
-        match self
-            .store
-            .relay_claude_calls(tasks, day::day_start(Utc::now()))
-            .await
+    /// Why `hop` may not take more `task` work now under a `[[providers.caps]]` entry, or
+    /// `None`. A step with no cap is unlimited. A ledger that cannot be read does not stop it.
+    async fn capped(&self, hop: &Hop, task: Purpose) -> Option<String> {
+        let step = hop_key(hop);
+        let now = Utc::now();
+        for cap in self
+            .caps
+            .iter()
+            .filter(|cap| cap.step == step && (cap.tasks.is_empty() || cap.tasks.contains(&task)))
         {
-            Ok(calls) => calls >= u64::from(budget),
-            Err(error) => {
-                tracing::warn!(%error, "cannot read the provider ledger; not limiting replies");
-                false
+            let tasks: Vec<String> = cap
+                .tasks
+                .iter()
+                .map(|task| task.as_str().to_owned())
+                .collect();
+            let windows = [
+                (cap.per_day, day::day_start(now), "today"),
+                (cap.per_hour, now - TimeDelta::hours(1), "in the last hour"),
+            ];
+            for (limit, since, when) in windows {
+                let Some(limit) = limit else { continue };
+                let calls = self
+                    .store
+                    .step_calls(
+                        hop.provider.as_str().to_owned(),
+                        hop.model.clone(),
+                        tasks.clone(),
+                        since,
+                    )
+                    .await;
+                match calls {
+                    Ok(calls) if calls >= u64::from(limit) => {
+                        return Some(format!("used its cap of {limit} calls {when}"));
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "cannot read the provider ledger; not capping {step}");
+                    }
+                }
             }
         }
+        None
+    }
+
+    /// Whether a cloud step on the chat route could take a message: it has a key (or needs
+    /// none, like Relay) and chat may leave the machine. The local model is checked apart.
+    #[must_use]
+    pub fn chat_has_cloud(&self) -> bool {
+        Purpose::Chat.may_leave(self.privacy)
+            && self
+                .route(Purpose::Chat)
+                .iter()
+                .any(|hop| hop.provider.is_cloud() && !hop.slots.is_empty())
     }
 
     /// Notes on the open step that a hop was passed over or failed, before the next is tried.
@@ -576,12 +612,18 @@ impl Router {
             guard::for_local(request.messages)
         };
         let estimate = estimate_tokens(request.messages, request.max_tokens);
+        // A chat step whose client sends no tools answers without them rather than failing.
+        let tools = if request.task == Purpose::Chat && !hop.provider.takes_tools() {
+            &[]
+        } else {
+            request.tools
+        };
         let (messages, relay) = (&messages, &hop.relay);
         let ((stream, served), id) = self
             .with_keys(hop, request.task, estimate, move |slot| async move {
                 let sent = ChatRequest {
                     messages,
-                    tools: request.tools,
+                    tools,
                     max_tokens: request.max_tokens,
                     json: request.json,
                     lane: request.lane,
@@ -600,7 +642,17 @@ impl Router {
         if let (Some(id), Some(served)) = (id, served) {
             self.note_served(id, served);
         }
-        Ok(self.count_tokens(stream, id))
+        let stream = self.count_tokens(stream, id);
+        if request.task != Purpose::Chat {
+            return Ok(stream);
+        }
+        let served = ChatEvent::Served {
+            model: hop_key(hop),
+            tools: !tools.is_empty(),
+        };
+        Ok(Box::pin(
+            futures_util::stream::once(async { Ok(served) }).chain(stream),
+        ))
     }
 
     async fn describe_with(&self, hop: &Hop, image: &Image, prompt: &str) -> Result<String, Miss> {
@@ -858,11 +910,8 @@ impl Router {
                 tracing::debug!(model = hop.model, "left out the model that wrote the text");
                 continue;
             }
-            if is_relay_claude(hop) && is_reply_side(request.task) && self.reply_budget_spent().await {
-                let miss = Miss::Skipped(format!(
-                    "replies used their {} Relay Claude calls today; the rest are kept for posts",
-                    self.relay.reply_claude_per_day
-                ));
+            if let Some(reason) = self.capped(hop, request.task).await {
+                let miss = Miss::Skipped(reason);
                 self.note_miss(hop, &miss).await;
                 continue;
             }
@@ -894,18 +943,6 @@ impl Router {
             ))
         }))
     }
-}
-
-/// A `relay:claude:*` step: it spends Relay's daily Claude calls.
-fn is_relay_claude(hop: &Hop) -> bool {
-    hop.provider == Provider::Relay && hop.model.starts_with("claude:")
-}
-
-/// The kinds of work whose Relay Claude calls count against `reply_claude_per_day`.
-const REPLY_SIDE: [Purpose; 3] = [Purpose::Reply, Purpose::Quote, Purpose::Check];
-
-fn is_reply_side(task: Purpose) -> bool {
-    REPLY_SIDE.contains(&task)
 }
 
 /// "provider:model", as the ledger names a call.
@@ -1011,7 +1048,7 @@ mod tests {
 
     use super::super::config::RoutingConfig;
     use super::*;
-    use crate::model::{FinishReason, Lane, Usage as TokenUsage};
+    use crate::model::{FinishReason, Lane, ToolSpec, Usage as TokenUsage};
 
     /// The local model: answers "local", or fails the way a loading server does.
     struct Local {
@@ -1131,7 +1168,7 @@ mod tests {
         // Replies start with glm here; the study route starts with Gemini.
         assert_eq!(router.parallel(Purpose::Reply), 1);
         assert_eq!(router.parallel(Purpose::Study), 4);
-        // Chats never leave the machine, whatever the route says.
+        // Chat's default route is the local model alone.
         assert_eq!(router.parallel(Purpose::Chat), 1);
         // A cloud-first post route still means glm while posts_to_cloud is off.
         let mut cloud_posts = routes_for(&LOCAL_FIRST);
@@ -1584,7 +1621,9 @@ mod tests {
             };
             Mock::given(method("POST"))
                 .and(path("/v1/chat/completions"))
-                .and(wiremock::matchers::body_partial_json(json!({ "model": target })))
+                .and(wiremock::matchers::body_partial_json(
+                    json!({ "model": target }),
+                ))
                 .respond_with(template)
                 .mount(&server)
                 .await;
@@ -1592,10 +1631,20 @@ mod tests {
         server
     }
 
-    fn reply_router(store: &Store, glm: &Arc<Local>, server: &MockServer, budget: u32) -> Arc<Router> {
+    fn reply_router(
+        store: &Store,
+        glm: &Arc<Local>,
+        server: &MockServer,
+        budget: u32,
+    ) -> Arc<Router> {
         let mut config = ProvidersConfig::default();
         config.relay.base_url = format!("{}/v1", server.uri());
-        config.relay.reply_claude_per_day = budget;
+        config.caps = vec![Cap {
+            step: "relay:claude:sonnet".into(),
+            per_day: Some(budget),
+            per_hour: None,
+            tasks: vec![Purpose::Reply, Purpose::Quote, Purpose::Check],
+        }];
         let routes = RoutingConfig::from_steps(
             Purpose::Reply,
             &["relay:claude:sonnet", "relay:gemini-web:Neon", "glm"],
@@ -1632,14 +1681,205 @@ mod tests {
         );
         let sent = server.received_requests().await.unwrap();
         let neon: Value = serde_json::from_slice(&sent.last().unwrap().body).unwrap();
-        assert_eq!((neon["model"].as_str(), neon["thinking"].as_str()), (Some("gemini-web:Neon"), Some("high")));
+        assert_eq!(
+            (neon["model"].as_str(), neon["thinking"].as_str()),
+            (Some("gemini-web:Neon"), Some("high"))
+        );
         let sonnet: Value = serde_json::from_slice(&sent[0].body).unwrap();
-        assert!(sonnet.get("thinking").is_none(), "Claude takes no thinking level");
+        assert!(
+            sonnet.get("thinking").is_none(),
+            "Claude takes no thinking level"
+        );
         // A budget of 0 keeps replies off Claude from the first one.
         let store = Store::open_in_memory().unwrap();
         let router = reply_router(&store, &glm, &server, 0);
         assert_eq!(
             ask(&router, Purpose::Reply, "hi").await.unwrap(),
+            "from gemini-web:Neon"
+        );
+    }
+
+    fn chat_router(
+        store: &Store,
+        glm: &Arc<Local>,
+        server: &MockServer,
+        steps: &[&str],
+        keys: Keys,
+        caps: Vec<Cap>,
+    ) -> Arc<Router> {
+        let mut config = config(server);
+        config.relay.base_url = format!("{}/v1", server.uri());
+        config.caps = caps;
+        let routes = RoutingConfig::from_steps(Purpose::Chat, steps)
+            .resolve_with(config.privacy)
+            .unwrap();
+        router_with(store, glm, &config, keys, routes)
+    }
+
+    /// A chat request carrying one tool; the events it got back.
+    async fn chat_with_a_tool(router: &Router) -> Vec<ChatEvent> {
+        let messages = [Message::User {
+            content: "what is a Rust lifetime".into(),
+        }];
+        let tools = [ToolSpec {
+            name: "web_search",
+            description: "Search the web.",
+            parameters: json!({ "type": "object", "properties": {} }),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &tools,
+            max_tokens: 100,
+            json: false,
+            lane: Lane::Interactive,
+            label: "test",
+            task: Purpose::Chat,
+        };
+        router
+            .chat(request)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_step_without_tools_answers_without_them() {
+        let server = two_targets(200).await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(false);
+        let router = chat_router(
+            &store,
+            &glm,
+            &server,
+            &["relay:claude:sonnet", "glm"],
+            Keys::default(),
+            Vec::new(),
+        );
+        let events = chat_with_a_tool(&router).await;
+        assert_eq!(
+            events[0],
+            ChatEvent::Served {
+                model: "relay:claude:sonnet".into(),
+                tools: false
+            }
+        );
+        assert_eq!(events[1], ChatEvent::TextDelta("from claude:sonnet".into()));
+        let sent: Value =
+            serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+        assert!(sent.get("tools").is_none(), "Relay was sent no tools");
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+
+        // Groq takes tools, so it gets them and says so.
+        Mock::given(method("POST"))
+            .and(path("/groq/chat/completions"))
+            .respond_with(groq_answer("from groq"))
+            .mount(&server)
+            .await;
+        let keys = Keys {
+            gemini: vec![],
+            groq: vec![key("GROQ_API_KEY", "q")],
+            openrouter: vec![],
+        };
+        let router = chat_router(
+            &store,
+            &glm,
+            &server,
+            &["groq:openai/gpt-oss-120b", "glm"],
+            keys,
+            Vec::new(),
+        );
+        let events = chat_with_a_tool(&router).await;
+        assert_eq!(
+            events[0],
+            ChatEvent::Served {
+                model: "groq:openai/gpt-oss-120b".into(),
+                tools: true
+            }
+        );
+        let requests = server.received_requests().await.unwrap();
+        let sent: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        assert_eq!(sent["tools"][0]["function"]["name"], "web_search");
+    }
+
+    fn sonnet_cap(per_day: Option<u32>, per_hour: Option<u32>, tasks: Vec<Purpose>) -> Vec<Cap> {
+        vec![Cap {
+            step: "relay:claude:sonnet".into(),
+            per_day,
+            per_hour,
+            tasks,
+        }]
+    }
+
+    const CHAT_STEPS: [&str; 3] = ["relay:claude:sonnet", "relay:gemini-web:Neon", "glm"];
+
+    #[tokio::test]
+    async fn chat_leaves_claude_calls_for_posts() {
+        let server = two_targets(200).await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(false);
+        let caps = sonnet_cap(Some(2), None, vec![Purpose::Chat]);
+        let router = chat_router(&store, &glm, &server, &CHAT_STEPS, Keys::default(), caps);
+        for _ in 0..2 {
+            assert_eq!(
+                ask(&router, Purpose::Chat, "hi").await.unwrap(),
+                "from claude:sonnet"
+            );
+        }
+        // Chat's two Sonnet calls for today are used: the third goes to Neon.
+        assert_eq!(
+            ask(&router, Purpose::Chat, "hi").await.unwrap(),
+            "from gemini-web:Neon"
+        );
+        // The cap is chat's alone: a reply still gets Sonnet.
+        assert_eq!(
+            ask(&router, Purpose::Reply, "hi").await.unwrap(),
+            "from claude:sonnet"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_step_with_no_cap_is_unlimited_and_a_set_cap_is_kept() {
+        let server = two_targets(200).await;
+        let glm = local(false);
+        // No cap configured: every call goes to Sonnet.
+        let store = Store::open_in_memory().unwrap();
+        let open = chat_router(
+            &store,
+            &glm,
+            &server,
+            &CHAT_STEPS,
+            Keys::default(),
+            Vec::new(),
+        );
+        for _ in 0..5 {
+            assert_eq!(
+                ask(&open, Purpose::Chat, "hi").await.unwrap(),
+                "from claude:sonnet"
+            );
+        }
+        // One call an hour, for every kind of work: the second moves on.
+        let store = Store::open_in_memory().unwrap();
+        let caps = sonnet_cap(None, Some(1), Vec::new());
+        let hourly = chat_router(&store, &glm, &server, &CHAT_STEPS, Keys::default(), caps);
+        assert_eq!(
+            ask(&hourly, Purpose::Chat, "hi").await.unwrap(),
+            "from claude:sonnet"
+        );
+        assert_eq!(
+            ask(&hourly, Purpose::Chat, "hi").await.unwrap(),
+            "from gemini-web:Neon"
+        );
+        // A cap parses from the file, and a cap of 0 keeps the step out from the first call.
+        let caps: Vec<Cap> = serde_json::from_value(json!([
+            { "step": "relay:claude:sonnet", "per_day": 0, "tasks": ["chat"] }
+        ]))
+        .unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let shut = chat_router(&store, &glm, &server, &CHAT_STEPS, Keys::default(), caps);
+        assert_eq!(
+            ask(&shut, Purpose::Chat, "hi").await.unwrap(),
             "from gemini-web:Neon"
         );
     }
@@ -1653,7 +1893,11 @@ mod tests {
             let store = Store::open_in_memory().unwrap();
             let glm = local(true);
             let router = reply_router(&store, &glm, &server, 0);
-            assert_eq!(ask(&router, Purpose::Reply, "hi").await.unwrap(), "local", "{status}");
+            assert_eq!(
+                ask(&router, Purpose::Reply, "hi").await.unwrap(),
+                "local",
+                "{status}"
+            );
         }
     }
 

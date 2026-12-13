@@ -18,6 +18,12 @@ use crate::tools::{Dispatched, ToolRegistry};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
+    /// Which model is answering ("provider:model") and whether it was given the tools. Sent once
+    /// per reply, before its text.
+    Served {
+        model: String,
+        tools: bool,
+    },
     TextDelta {
         text: String,
     },
@@ -63,6 +69,8 @@ pub enum AgentError {
 struct Generated {
     tokens: u32,
     seconds: f64,
+    /// Whether this reply's `served` event has gone out.
+    served: bool,
 }
 
 impl Generated {
@@ -97,9 +105,32 @@ impl Agent {
         note: &str,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<(), AgentError> {
+        self.run_with(session, None, note, events).await
+    }
+
+    /// The same, answering `user`, which is written to the session log only once a model has
+    /// taken the request: a message no model would answer is not left in the chat.
+    pub async fn answer(
+        &self,
+        session: SessionId,
+        user: Message,
+        note: &str,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(), AgentError> {
+        self.run_with(session, Some(user), note, events).await
+    }
+
+    async fn run_with(
+        &self,
+        session: SessionId,
+        mut pending: Option<Message>,
+        note: &str,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(), AgentError> {
         let mut generated = Generated::default();
         for _ in 0..self.max_steps {
-            if let Step::Finished = self.step(session, note, events, &mut generated).await? {
+            let step = self.step(session, &mut pending, note, events, &mut generated);
+            if let Step::Finished = step.await? {
                 let finished = AgentEvent::Finished {
                     tokens_per_second: generated.tokens_per_second(),
                 };
@@ -112,11 +143,13 @@ impl Agent {
     async fn step(
         &self,
         session: SessionId,
+        pending: &mut Option<Message>,
         note: &str,
         events: &mpsc::Sender<AgentEvent>,
         generated: &mut Generated,
     ) -> Result<Step, AgentError> {
-        let log = self.store.session_messages(session).await?;
+        let mut log = self.store.session_messages(session).await?;
+        log.extend(pending.clone());
         let messages = context::render_with_note(&self.prompt.render(), &log, note, self.budget);
         let specs = self.tools.specs();
         let request = ChatRequest {
@@ -129,12 +162,21 @@ impl Agent {
             task: Purpose::Chat,
         };
         let mut stream = self.model.chat(request).await?;
+        if let Some(user) = pending.take() {
+            self.store.append(session, user).await?;
+        }
 
         let mut text = String::new();
         let mut calls = Vec::new();
         let mut first_delta = None;
         while let Some(event) = stream.next().await {
             match event? {
+                ChatEvent::Served { model, tools } => {
+                    if !generated.served {
+                        generated.served = true;
+                        emit(events, AgentEvent::Served { model, tools }).await?;
+                    }
+                }
                 ChatEvent::TextDelta(delta) => {
                     first_delta.get_or_insert_with(Instant::now);
                     text.push_str(&delta);
@@ -355,6 +397,81 @@ mod tests {
             }
         );
         assert_eq!(log.len(), 4);
+    }
+
+    struct Down;
+
+    #[async_trait]
+    impl ModelClient for Down {
+        async fn chat(&self, _: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            Err(ModelError::Unavailable(
+                "no provider on the chat route is available".into(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn the_message_is_kept_only_once_a_model_takes_it_and_served_goes_out_once() {
+        let served = || ChatEvent::Served {
+            model: "relay:claude:sonnet".into(),
+            tools: false,
+        };
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "clock".into(),
+            arguments: "{}".into(),
+        };
+        let (mut agent, session) = setup(vec![
+            vec![
+                served(),
+                ChatEvent::ToolCall(call),
+                done(FinishReason::ToolCalls),
+            ],
+            vec![
+                served(),
+                ChatEvent::TextDelta("Noon.".into()),
+                done(FinishReason::Stop),
+            ],
+        ])
+        .await;
+        let question = || Message::User {
+            content: "and now?".into(),
+        };
+        let (sender, mut receiver) = mpsc::channel(32);
+        agent
+            .answer(session, question(), "", &sender)
+            .await
+            .unwrap();
+        drop(sender);
+        let mut events = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            events.push(event);
+        }
+        let served_events = events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::Served { .. }))
+            .count();
+        assert_eq!(served_events, 1);
+        assert_eq!(
+            events[0],
+            AgentEvent::Served {
+                model: "relay:claude:sonnet".into(),
+                tools: false
+            }
+        );
+        let log = agent.store.session_messages(session).await.unwrap();
+        assert_eq!(log[1], question());
+        assert_eq!(log.len(), 5);
+
+        // No model takes it: the message is not left in the chat.
+        agent.model = Arc::new(Down);
+        let (sender, _receiver) = mpsc::channel(32);
+        let failed = agent.answer(session, question(), "", &sender).await;
+        assert!(matches!(failed, Err(AgentError::Model(_))));
+        assert_eq!(
+            agent.store.session_messages(session).await.unwrap().len(),
+            5
+        );
     }
 
     /// A tool that generates with the same model, like `draft_story`.

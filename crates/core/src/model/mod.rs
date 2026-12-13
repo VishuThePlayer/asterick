@@ -129,12 +129,13 @@ impl Purpose {
     }
 
     /// [`Self::is_public`], plus the named exceptions to the privacy rule (`[providers.privacy]`):
-    /// original posts and learning.
+    /// original posts, learning and chat.
     #[must_use]
     pub fn may_leave(self, privacy: PrivacyConfig) -> bool {
         self.is_public()
             || (privacy.posts_to_cloud && matches!(self, Self::Post | Self::ShipLog))
             || (privacy.learning_to_cloud && self == Self::Learn)
+            || (privacy.chat_to_cloud && self == Self::Chat)
     }
 
     #[must_use]
@@ -190,6 +191,12 @@ pub struct Usage {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChatEvent {
+    /// Which route step took a chat request ("provider:model"), and whether it was sent the
+    /// tools. Only the router sends it, first, and only for [`Purpose::Chat`].
+    Served {
+        model: String,
+        tools: bool,
+    },
     TextDelta(String),
     ToolCall(ToolCall),
     /// Always the last event. `usage` is absent when the provider does not report it.
@@ -253,7 +260,7 @@ pub async fn complete(
     while let Some(event) = stream.next().await {
         match event? {
             ChatEvent::TextDelta(delta) => text.push_str(&delta),
-            ChatEvent::ToolCall(_) => {}
+            ChatEvent::ToolCall(_) | ChatEvent::Served { .. } => {}
             ChatEvent::Done {
                 finish: FinishReason::Length,
                 ..

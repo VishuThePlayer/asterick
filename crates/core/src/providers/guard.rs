@@ -126,7 +126,7 @@ pub fn for_cloud(
     messages: &[Message],
     never: &NeverMention,
 ) -> Result<Vec<Message>, Refusal> {
-    for_cloud_with(task, messages, never, PrivacyConfig::default())
+    for_cloud_with(task, messages, never, PrivacyConfig::NONE)
 }
 
 /// The same, where the user has (or has not) allowed job-application data to go to the cloud.
@@ -199,8 +199,8 @@ mod tests {
         let home = for_cloud(Purpose::Reply, &[system(&prompt)], &never).unwrap();
         assert_eq!(home[0].text(), "Write.");
         let open = PrivacyConfig {
-            posts_to_cloud: false,
             learning_to_cloud: true,
+            ..PrivacyConfig::NONE
         };
         let cloud = for_cloud_with(Purpose::Reply, &[system(&prompt)], &never, open).unwrap();
         // The rules go; the profile never does.
@@ -252,13 +252,14 @@ mod tests {
         let draft = [system("a public news story")];
         for task in [Purpose::Post, Purpose::Learn] {
             assert_eq!(
-                for_cloud_with(task, &draft, &never, PrivacyConfig::default()),
+                for_cloud_with(task, &draft, &never, PrivacyConfig::NONE),
                 Err(Refusal::PrivateTask(task))
             );
         }
         let open = PrivacyConfig {
             posts_to_cloud: true,
             learning_to_cloud: true,
+            chat_to_cloud: false,
         };
         for task in [Purpose::Post, Purpose::Learn] {
             assert!(
