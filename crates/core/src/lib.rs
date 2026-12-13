@@ -7,6 +7,7 @@ pub mod ability;
 pub mod agent;
 pub mod autopilot;
 pub mod bridge;
+pub mod chat;
 pub mod context;
 pub mod engine;
 pub mod github;

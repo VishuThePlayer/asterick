@@ -4,7 +4,10 @@
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use std::path::PathBuf;
+
 use super::{SessionId, Store, StoreError};
+use crate::chat::Mode;
 
 /// One chat's choice. `model` is `auto` or a route step such as `relay:gemini-web:Neon`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +27,15 @@ impl Default for ChatChoice {
             private: false,
         }
     }
+}
+
+/// Where a chat works and how much it may do on its own: read at the start of every step, so
+/// a change he makes takes effect on the next one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatSetup {
+    /// The folder its file tools work in; none until he picks one.
+    pub workdir: Option<PathBuf>,
+    pub mode: Mode,
 }
 
 /// A cap set from the chat picker: chat calls a step may take per day and/or per hour.
@@ -52,6 +64,12 @@ impl Store {
             .ok_or(StoreError::UnknownSession(session))
         })
         .await
+    }
+
+    /// No working directory and Ask, until the columns for them exist.
+    pub async fn chat_setup(&self, session: SessionId) -> Result<ChatSetup, StoreError> {
+        self.chat_choice(session).await?;
+        Ok(ChatSetup::default())
     }
 
     pub async fn set_chat_choice(

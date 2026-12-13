@@ -1,5 +1,6 @@
 //! The agent loop: render context, call the model, run requested tools, repeat.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -7,6 +8,7 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
+use crate::chat::{Choice, Gate};
 use crate::context::{self, Budget};
 use crate::model::{
     ChatEvent, ChatRequest, FinishReason, Lane, Message, ModelClient, ModelError, Purpose, Source,
@@ -14,8 +16,8 @@ use crate::model::{
 };
 use crate::providers::HopSpec;
 use crate::prompt::Prompt;
-use crate::store::{ChatChoice, ReplyMeta, SessionId, Store, StoreError};
-use crate::tools::{Dispatched, ToolRegistry};
+use crate::store::{ChatChoice, ChatSetup, ReplyMeta, SessionId, Store, StoreError};
+use crate::tools::{Dispatched, ToolCtx, ToolRegistry};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -44,6 +46,30 @@ pub enum AgentEvent {
     /// The reply stopped at the output limit with its continues used up; the UI offers
     /// Continue. Sent just before `finished`.
     Truncated,
+    /// A tool asks him before it reads, edits or runs something. `id` is known only to him and
+    /// the server; the model never sees it.
+    PermissionAsked {
+        id: String,
+        tool: String,
+        /// Written by the server from the action, never by the model.
+        summary: String,
+        /// The diff, the full path or the command.
+        detail: String,
+        choices: Vec<Choice>,
+        warning: Option<String>,
+    },
+    /// The question `id` was answered, or ran out of time; `label` is the line the card folds to.
+    PermissionSettled {
+        id: String,
+        choice: Choice,
+        label: String,
+    },
+    /// Output of the command a tool call is running, for the terminal pane.
+    CommandOutput {
+        /// The tool call's id.
+        id: String,
+        chunk: String,
+    },
     Finished {
         /// Whole tokens per second over the reply's generation, when the model reported usage.
         tokens_per_second: Option<u32>,
@@ -58,6 +84,8 @@ struct Route {
     task: Purpose,
     pin: Option<HopSpec>,
     thinking: Option<Thinking>,
+    /// The working directory and mode, read again at the start of every step.
+    setup: ChatSetup,
 }
 
 impl Route {
@@ -69,6 +97,7 @@ impl Route {
                 task: Purpose::PrivateChat,
                 pin: None,
                 thinking: None,
+                setup: ChatSetup::default(),
             };
         }
         let pin = (choice.model != "auto")
@@ -78,6 +107,7 @@ impl Route {
             task: Purpose::Chat,
             thinking: pin.as_ref().and_then(|_| Thinking::named(&choice.thinking)),
             pin,
+            setup: ChatSetup::default(),
         }
     }
 }
@@ -106,6 +136,13 @@ pub const CONTINUES: u32 = 3;
 const CARRY_ON: &str = "Continue exactly where you stopped, mid-word or mid-line if that is \
                         where it was. Do not repeat anything and do not add a preamble.";
 
+/// The result of a call made twice already in one turn, which is not run again.
+const REPEATED: &str = "error: you already made this call twice";
+/// The result of a call after one that ended the turn.
+const NOT_RUN: &str = "error: not run, because the turn ended";
+/// After this many refusals in one turn it ends: he said no, so the model stops asking.
+const DENIALS: u32 = 2;
+
 /// What the model produced over the steps of one reply.
 struct Generated {
     tokens: u32,
@@ -115,6 +152,10 @@ struct Generated {
     started: Instant,
     /// Seconds already spent on the reply before this run, when it is continued.
     earlier: u32,
+    /// How often each call (name and arguments) was asked for in this turn.
+    asked: HashMap<(String, String), u32>,
+    /// Calls he refused in this turn.
+    denied: u32,
 }
 
 impl Generated {
@@ -125,7 +166,19 @@ impl Generated {
             served: None,
             started: Instant::now(),
             earlier: 0,
+            asked: HashMap::new(),
+            denied: 0,
         }
+    }
+
+    /// Counts `call`; true on its third time or later in this turn.
+    fn repeated(&mut self, call: &ToolCall) -> bool {
+        // The same arguments in another order or spacing are the same call.
+        let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
+            .map_or_else(|_| call.arguments.clone(), |value| value.to_string());
+        let count = self.asked.entry((call.name.clone(), arguments)).or_default();
+        *count += 1;
+        *count > 2
     }
 
     fn tokens_per_second(&self) -> Option<u32> {
@@ -170,6 +223,8 @@ pub struct Agent {
     pub prompt: Prompt,
     pub budget: Budget,
     pub max_steps: u32,
+    /// Every read, edit and command of a tool goes through it.
+    pub gate: Arc<dyn Gate>,
 }
 
 impl Agent {
@@ -206,7 +261,8 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<(), AgentError> {
         let mut generated = Generated::new();
-        let route = Route::of(&self.store.chat_choice(session).await?);
+        let mut route = Route::of(&self.store.chat_choice(session).await?);
+        route.setup = self.store.chat_setup(session).await?;
         let mut timed = self.store.session_messages_timed(session).await?;
         let Some(last) = timed.pop() else {
             return Err(AgentError::NothingToContinue);
@@ -257,9 +313,9 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<(), AgentError> {
         let mut generated = Generated::new();
-        let route = Route::of(&self.store.chat_choice(session).await?);
+        let mut route = Route::of(&self.store.chat_choice(session).await?);
         for _ in 0..self.max_steps {
-            let step = self.step(session, &route, &mut pending, note, events, &mut generated);
+            let step = self.step(session, &mut route, &mut pending, note, events, &mut generated);
             if let Step::Finished { truncated } = step.await? {
                 return self.finish(events, &generated, truncated).await;
             }
@@ -285,12 +341,14 @@ impl Agent {
     async fn step(
         &self,
         session: SessionId,
-        route: &Route,
+        route: &mut Route,
         pending: &mut Option<Message>,
         note: &str,
         events: &mpsc::Sender<AgentEvent>,
         generated: &mut Generated,
     ) -> Result<Step, AgentError> {
+        route.setup = self.store.chat_setup(session).await?;
+        let route: &Route = route;
         let mut log = self.store.session_messages(session).await?;
         log.extend(pending.clone());
         let mut response = self
@@ -338,7 +396,24 @@ impl Agent {
         };
         self.store.append(session, reply).await?;
 
-        for call in calls {
+        if self.run_calls(session, route, calls, events, generated).await? {
+            return Ok(Step::Finished { truncated: false });
+        }
+        Ok(Step::Continue)
+    }
+
+    /// Runs one response's calls in order and stores each result; true when the turn ends.
+    async fn run_calls(
+        &self,
+        session: SessionId,
+        route: &Route,
+        calls: Vec<ToolCall>,
+        events: &mpsc::Sender<AgentEvent>,
+        generated: &mut Generated,
+    ) -> Result<bool, AgentError> {
+        let count = calls.len();
+        let mut ended = false;
+        for (index, call) in calls.into_iter().enumerate() {
             emit(
                 events,
                 AgentEvent::ToolStarted {
@@ -348,7 +423,27 @@ impl Agent {
                 },
             )
             .await?;
-            let Dispatched { ok, output } = self.tools.dispatch(&call).await;
+            let Dispatched { ok, output } = if ended {
+                // Every call still gets a result, which the model's next request needs.
+                refused(NOT_RUN)
+            } else if generated.repeated(&call) {
+                refused(REPEATED)
+            } else {
+                let ctx = ToolCtx {
+                    session,
+                    call_id: call.id.clone(),
+                    tool: call.name.clone(),
+                    workdir: route.setup.workdir.clone(),
+                    mode: route.setup.mode,
+                    events: events.clone(),
+                    gate: Arc::clone(&self.gate),
+                };
+                self.tools.dispatch_in(&ctx, &call).await
+            };
+            if output.denied {
+                generated.denied += 1;
+            }
+            ended |= output.ends_turn || generated.denied >= DENIALS;
             emit(
                 events,
                 AgentEvent::ToolFinished {
@@ -359,18 +454,18 @@ impl Agent {
                 },
             )
             .await?;
-            self.store
-                .append(
-                    session,
-                    Message::Tool {
-                        tool_call_id: call.id,
-                        content: output.text,
-                        sources: output.sources,
-                    },
-                )
-                .await?;
+            let result = Message::Tool {
+                tool_call_id: call.id,
+                content: output.text,
+                sources: output.sources,
+            };
+            // A turn that ends on a tool keeps its footer on the last result.
+            let meta = (ended && index + 1 == count)
+                .then(|| generated.meta(false))
+                .flatten();
+            self.store.append_reply(session, result, meta).await?;
         }
-        Ok(Step::Continue)
+        Ok(ended)
     }
 
     /// Asks for the rest of `so_far`, which stopped at the output limit after `log`.
@@ -407,7 +502,7 @@ impl Agent {
         generated: &mut Generated,
     ) -> Result<Response, AgentError> {
         let messages = context::render_with_note(&self.prompt.render(), log, note, self.budget);
-        let specs = self.tools.specs();
+        let specs = self.tools.specs_for(route.setup.mode);
         let request = ChatRequest {
             messages: &messages,
             tools: &specs,
@@ -470,6 +565,13 @@ impl Agent {
             calls,
             finish,
         })
+    }
+}
+
+fn refused(text: &str) -> Dispatched {
+    Dispatched {
+        ok: false,
+        output: text.to_owned().into(),
     }
 }
 
@@ -573,6 +675,7 @@ mod tests {
                 output: 500,
             },
             max_steps: 4,
+            gate: Arc::new(crate::chat::Closed::default()),
         };
         (agent, session)
     }
@@ -1014,5 +1117,121 @@ mod tests {
                 tool_calls: Vec::new()
             }
         );
+    }
+
+    /// Answers with `ends_turn` or `denied` set, as a plan or a refusal will.
+    struct Flagged {
+        name: &'static str,
+        ends_turn: bool,
+        denied: bool,
+    }
+
+    #[async_trait]
+    impl Tool for Flagged {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name,
+                description: "Flags.",
+                parameters: json!({}),
+            }
+        }
+
+        async fn call(&self, _: Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput {
+                text: format!("{} done", self.name),
+                ends_turn: self.ends_turn,
+                denied: self.denied,
+                ..ToolOutput::default()
+            })
+        }
+    }
+
+    fn calling(names: &[&str]) -> Vec<ChatEvent> {
+        let mut events: Vec<ChatEvent> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                ChatEvent::ToolCall(ToolCall {
+                    id: format!("{name}{index}"),
+                    name: (*name).into(),
+                    arguments: "{}".into(),
+                })
+            })
+            .collect();
+        events.insert(0, served("groq:openai/gpt-oss-120b"));
+        events.push(done(FinishReason::ToolCalls));
+        events
+    }
+
+    fn results(events: &[AgentEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolFinished { output, .. } => Some(output.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_call_that_ends_the_turn_ends_it_and_keeps_the_footer() {
+        let (mut agent, session) = setup(vec![calling(&["plan", "clock"])]).await;
+        agent.tools.register(Arc::new(Flagged {
+            name: "plan",
+            ends_turn: true,
+            denied: false,
+        }));
+        let (result, events) = collect(&agent, session).await;
+        result.unwrap();
+        // The call after it is answered, not run, and no model is asked again.
+        assert_eq!(results(&events), ["plan done", NOT_RUN]);
+        assert!(matches!(events.last(), Some(AgentEvent::Finished { .. })));
+        let log = agent.store.session_messages_timed(session).await.unwrap();
+        assert!(matches!(log.last().unwrap().message, Message::Tool { .. }));
+        assert_eq!(
+            log.last().unwrap().reply.as_ref().unwrap().model,
+            "groq:openai/gpt-oss-120b"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_refusals_end_the_turn() {
+        let (mut agent, session) = setup(vec![
+            calling(&["ask"]),
+            calling(&["ask", "clock"]),
+        ])
+        .await;
+        agent.tools.register(Arc::new(Flagged {
+            name: "ask",
+            ends_turn: false,
+            denied: true,
+        }));
+        let (result, events) = collect(&agent, session).await;
+        result.unwrap();
+        assert_eq!(results(&events), ["ask done", "ask done", NOT_RUN]);
+        assert!(events.iter().all(|event| !matches!(
+            event,
+            AgentEvent::ToolFinished { ok: true, .. }
+        )));
+    }
+
+    #[tokio::test]
+    async fn the_same_call_a_third_time_is_not_run() {
+        let call = |id: &str, arguments: &str| {
+            ChatEvent::ToolCall(ToolCall {
+                id: id.into(),
+                name: "clock".into(),
+                arguments: arguments.into(),
+            })
+        };
+        let (agent, session) = setup(vec![
+            vec![call("a", "{}"), call("b", "{ }"), done(FinishReason::ToolCalls)],
+            vec![call("c", "{}"), done(FinishReason::ToolCalls)],
+            vec![ChatEvent::TextDelta("Noon.".into()), done(FinishReason::Stop)],
+        ])
+        .await;
+        let (result, events) = collect(&agent, session).await;
+        result.unwrap();
+        assert_eq!(results(&events), ["12:00", "12:00", REPEATED]);
     }
 }

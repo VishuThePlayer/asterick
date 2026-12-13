@@ -12,6 +12,7 @@ use anyhow::bail;
 use asterick_core::ability::{Ability, Audience, Harness};
 use asterick_core::agent::Agent;
 use asterick_core::bridge::BridgeClient;
+use asterick_core::chat::{Closed, PathKey, key_of};
 use asterick_core::context::Budget;
 use asterick_core::engine::authors::Schedule;
 use asterick_core::model::ModelClient;
@@ -90,6 +91,7 @@ pub fn mount(
             output: config.model.output,
         },
         max_steps: config.model.max_steps,
+        gate: Arc::new(Closed::new(own_data(config))),
     };
     let abilities = Abilities::build(harness, config.system_prompt.clone(), enabled)?;
     Ok(Mounted {
@@ -97,6 +99,13 @@ pub fn mount(
         skills,
         checker,
     })
+}
+
+/// Asterick's own data, which a chat's tools never read without asking: the database's folder.
+fn own_data(config: &Config) -> Vec<PathKey> {
+    let database = std::path::absolute(&config.database).unwrap_or_else(|_| config.database.clone());
+    let folder = database.parent().map(Path::to_path_buf).unwrap_or_default();
+    [folder, database].iter().filter_map(|path| key_of(path).ok()).collect()
 }
 
 /// The skill folders: the repository's own, then each ability's.
@@ -247,6 +256,7 @@ fn agent(
         prompt: Prompt::new(prompt, Arc::clone(&harness.skills), ability),
         budget: harness.budget,
         max_steps: harness.max_steps,
+        gate: Arc::clone(&harness.gate),
     }))
 }
 
@@ -260,6 +270,9 @@ mod tests {
     use asterick_core::store::{OwnHandle, Store};
     use async_trait::async_trait;
     use chrono::{FixedOffset, NaiveTime, TimeDelta};
+
+    use asterick_core::chat::Mode;
+    use asterick_core::tools::Effect;
 
     use super::*;
 
@@ -306,13 +319,30 @@ mod tests {
                 output: config.model.output,
             },
             max_steps: config.model.max_steps,
+            gate: Arc::new(Closed::default()),
         };
         let built = Abilities::build(harness, config.system_prompt, abilities).unwrap();
         (built, store)
     }
 
     fn tool_names(agent: &Agent) -> Vec<&'static str> {
-        agent.tools.specs().iter().map(|spec| spec.name).collect()
+        agent.tools.specs_for(Mode::Ask).iter().map(|spec| spec.name).collect()
+    }
+
+    /// Until the permission engine exists, no agent has a tool that edits files or runs one.
+    #[tokio::test]
+    async fn no_agent_can_edit_files_or_run_commands_yet() {
+        let (abilities, _) = built();
+        for kind in ["chat", "x_manager"] {
+            let agent = abilities.for_kind(kind);
+            for name in tool_names(agent) {
+                let effect = agent.tools.effect_of(name);
+                assert!(
+                    matches!(effect, Some(Effect::Read | Effect::Change)),
+                    "{kind} has {name}, which is {effect:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -374,7 +404,7 @@ mod tests {
         store.set_now_building(&"x".repeat(200)).await.unwrap();
         for kind in ["chat", "x_manager"] {
             let agent = abilities.for_kind(kind);
-            let specs = serde_json::to_string(&agent.tools.specs()).unwrap();
+            let specs = serde_json::to_string(&agent.tools.specs_for(Mode::Ask)).unwrap();
             let note = abilities.note(kind).await.unwrap();
             let chars = agent.prompt.render().chars().count() + specs.len() + note.chars().count();
             let tokens = estimate_chars(chars);
@@ -400,6 +430,7 @@ mod tests {
                 output: 100,
             },
             max_steps: 1,
+            gate: Arc::new(Closed::default()),
         };
         let twice = [Arc::new(ProjectsList::new(store)) as Arc<dyn Tool>];
         assert!(agent(&harness, String::new(), None, twice.into_iter()).is_err());
