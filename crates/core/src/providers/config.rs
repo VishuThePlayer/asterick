@@ -39,11 +39,15 @@ impl Provider {
         self != Self::Glm
     }
 
-    /// Whether the provider's client sends tool definitions. Relay, `OpenRouter` and the Gemini
-    /// API client refuse or drop them; a chat step there answers without tools.
+    /// How the provider's client takes the chat's tools. GLM and Groq send tool definitions;
+    /// Relay, `OpenRouter` and the Gemini API client refuse or drop them, so their tools are
+    /// described in the prompt (`text_tools`).
     #[must_use]
-    pub fn takes_tools(self) -> bool {
-        matches!(self, Self::Glm | Self::Groq)
+    pub fn tool_use(self) -> ToolUse {
+        match self {
+            Self::Glm | Self::Groq => ToolUse::Native,
+            Self::Gemini | Self::OpenRouter | Self::Relay => ToolUse::Text,
+        }
     }
 
     /// The provider's name as the work steps show it.
@@ -71,6 +75,18 @@ impl Provider {
         .into_iter()
         .find(|provider| provider.as_str() == name)
     }
+}
+
+/// How a model takes the chat's tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolUse {
+    /// Tool definitions in the request.
+    Native,
+    /// Tools described in the prompt, read back from fenced blocks in the reply.
+    Text,
+    /// Answers without tools.
+    None,
 }
 
 /// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>`, `openrouter:<model>` or

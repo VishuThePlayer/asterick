@@ -13,6 +13,7 @@ mod keys;
 mod openrouter;
 mod relay;
 mod router;
+pub mod text_tools;
 
 pub use config::{
     Cap, CloudConfig, HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig,

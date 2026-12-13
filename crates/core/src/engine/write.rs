@@ -241,7 +241,7 @@ pub async fn complete_json<T: serde::de::DeserializeOwned>(
 
 /// Models sometimes wrap JSON in prose or a code fence, or add text after it. Take the first
 /// complete JSON object that fits `T` and ignore whatever follows it.
-pub(super) fn parse<T: serde::de::DeserializeOwned>(reply: &str) -> Result<T, WriteError> {
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(reply: &str) -> Result<T, WriteError> {
     let mut error = None;
     for (start, _) in reply.match_indices('{') {
         let Some(rest) = reply.get(start..) else {

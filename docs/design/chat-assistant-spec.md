@@ -7,7 +7,7 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 - [x] **L1** Chat works on cloud models, Auto by default (built; Sonnet test passed 2026-12-13)
 - [x] **L2** Model and thinking picker, caps, the private lock (built 2026-12-13; Sonnet test pending)
 - [x] **L3** Bigger output, and continue instead of an error (built 2026-12-14; Sonnet test pending)
-- [ ] **L4** Tools on every model (the text tool protocol)
+- [x] **L4** Tools on every model (the text tool protocol) (built 2026-12-14; Sonnet test pending)
 - [ ] **L5** Read-only coding tools, the working directory, tool cards
 - [ ] **L6** Permissions with timed grants, and edits shown as diffs
 - [ ] **L7** `run_command`, the terminal pane, protected commands
@@ -155,6 +155,7 @@ Binary `target-chat/release/asterick.exe`, branch chat/l3, server 127.0.0.1:8791
 - **Tests:** `a_text_model_calls_a_tool_and_reads_the_result`; `prose_around_a_tool_block_is_not_lost`; `a_malformed_block_is_an_error_result`; `text_from_a_web_page_cannot_forge_a_tool_result` (the marker is escaped inside results).
 - **Done:** on Sonnet, "search the web for X and summarise" runs `web_search` and `read_web_page`.
 - **Try:** "what changed in Rust 1.9x? read the release notes".
+- **As built (Opus, 2026-12-14):** to Fable's plan (section 2.1). Results are framed by a fresh 8-hex code per render (`TOOL RESULT <name> #<code>` ... `END RESULT #<code>`) instead of escaping. `Provider::tool_use()` replaces `takes_tools()`: GLM and Groq `native`, Relay, `OpenRouter` and the Gemini API `text`; the picker shows `text`. Gemini web goes answer-only when its thinking is high (picked, or the `gemini_thinking` default on Auto) and an hourly cap has under 5 calls left. Relay already runs `claude -p --tools ""`, so the only tools are ours. Tests: the four spec tests (`a_text_model_calls_a_tool_and_reads_the_result` is a router test with a Relay stub) plus one per edge case in the plan's table.
 - **Sonnet test** (budget 8 calls: 2 on Sonnet, the rest free):
   - [ ] Unit: the four tests above pass.
   - [ ] API on Sonnet and on Nemotron: a question that needs the web shows `tool_started`, `tool_finished`, then an answer that uses the stand-in's page.
