@@ -111,6 +111,18 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** Ctrl K and Cmd K open and close it, the sidebar's Search row opens it; every command: the "N waiting in the Job Manager" row, the 12 screens with G X and G J shown, X Manager: stop everything, Sync rules and voice now, Refresh from X, the theme switch, Keyboard shortcuts (?), every recent chat, and "Ask in a new chat" with the words typed.
 - **Changed place.** "Ask in a new chat" moved from the first row to the last. Ctrl Enter asks from anywhere in the list, and the footer says so whenever there is a query.
 
+## 3. Toasts
+
+- **Job.** Say in one sentence what just happened, offer the one way back (Undo) while there is time, and keep an error on screen until he has seen it.
+- **Seen first.** The sentence of the newest toast. An error adds a red mark before it; Undo is the only outlined button.
+- **Space.** Bottom centre of the page area, at most 480 px wide, 24 px from the edge. One row of 40 px: sentence, action, dismiss. Reasons, when a toast offers them, are a second row of plain words. Before, a new toast replaced the one on screen, so an error could be wiped by "Saved." a second later; now older toasts tuck behind the newest, 14 px higher and 5% smaller each, three deep, and the stack fans out into a list under the pointer or the keyboard.
+- **Colour.** The raised face (`--pill-face`) with the popover shadow, no outline, so it is seen over a card as well as over the page; tucked toasts fall back to `--surface`. Sentence `--text` (17:1 light, 12:1 dark), reasons and dismiss `--text-2`. Red only on the error mark. The time left is a 1 px line in `--text-3` that drains.
+- **States.** Timed (5 s unless the caller says otherwise): leaves by itself, its dismiss button waits for hover or focus. Error: stays until dismissed. With an action: the action runs and the toast goes. With choices: each runs and the toast goes. Held: the clock stops while the stack is open, while a toast is dragged and while the tab is hidden, except for a toast whose caller owns the clock (the undo windows), which keeps counting. The same sentence again restarts the one in front instead of stacking a copy. Swipe right throws one away, Esc on a toast dismisses it, Alt T moves the focus into the stack.
+- **Motion.** Arrives from 16 px below at 0.97 with a 2 px blur in 350 ms and leaves the same way in 250 ms (transitions.dev). Tucking, fanning out and height changes ride Arc's springs (no bounce), retargeted mid-flight so quick toasts never queue. A thrown toast keeps its velocity. Reduced motion: a fade in place.
+- **Library.** `kit/arc/ToastStack.tsx`: Arc's Toast Stack (MIT), its queue, stack geometry, swipe, pause and focus hand-off. The arrival and departure are transitions.dev's "Toast". Kobra's toast and affectUI's notification stack were read and not taken: Arc's covers both.
+- **Kept.** `useToast().show({ message, tone, action, choices, duration, pauseOnHover })` returning an id, `dismiss(id)`, `ToastProvider`, `ToastViewport`, the types; all 23 callers untouched. Undo with Ctrl Z, the reason choices and the draining line of the undo window work as before.
+- **Changed place.** Nothing moved. New: more than one toast can be on screen, and every toast can be dismissed.
+
 <!-- shell: more entries go above this line -->
 
 ---

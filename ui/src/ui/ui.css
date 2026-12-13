@@ -109,16 +109,7 @@
 .empty-title { color: var(--text); font: var(--t-ui); font-weight: 500; }
 .empty-state .btn { margin-top: var(--s-2); }
 
-/* toast */
-.toast-viewport { position: absolute; inset: auto 0 var(--s-5) 0; z-index: 40; display: flex; justify-content: center; padding: 0 var(--s-4); pointer-events: none; }
-.toast { position: relative; display: grid; gap: var(--s-2); width: min(100%, 30rem); overflow: hidden; padding: 10px var(--s-4); border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-popover); font: var(--t-ui); pointer-events: auto; }
-.toast-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
-.toast-message { flex: 1; min-width: 0; }
-.toast-icon { flex: none; width: 16px; height: 16px; color: var(--danger); }
-.toast-choices { gap: 2px; margin-left: calc(-1 * var(--s-2)); }
-.toast-timer { position: absolute; inset: auto 0 0 0; height: 1px; background: var(--text-3); transform-origin: left; animation: drain linear forwards; }
-.toast-timer[data-paused="true"] { animation-play-state: paused; }
-@keyframes drain { to { transform: scaleX(0); } }
+/* The toast stack is kit/arc/ToastStack (Arc, MIT). */
 
 /* dialog and sheet */
 .modal { padding: 0; border: 0; color: var(--text); background: var(--bg); box-shadow: var(--shadow-dialog); }
