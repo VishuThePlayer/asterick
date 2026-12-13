@@ -30,28 +30,7 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 
 /* up next and the end of the queue */
 
-/* learned */
-.learned-section { display: grid; gap: var(--s-1); }
-.rule-list { display: grid; margin-top: var(--s-2); }
-.rule { display: flex; align-items: center; gap: var(--s-4); min-height: 40px; padding: 6px 0; border-top: 1px solid var(--line); }
-.rule-main { flex: 1; min-width: 0; display: grid; gap: var(--s-1); }
-.rule-text { padding: 0; border: 0; background: none; text-align: left; font: var(--t-ui); border-radius: var(--r-sm); }
-.rule-text:hover { color: var(--text); text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 3px; }
-.rule.fresh { animation: rule-fresh var(--dur-dialog) ease-out; }
-@keyframes rule-fresh { from { background: var(--hover); } }
-.rule.off .rule-text { color: var(--text-3); text-decoration: line-through; }
-.rule.refused > .rule-main > span:first-child { color: var(--text-3); }
-.rule-edit { background: var(--bg); }
-.voice { display: grid; gap: var(--s-1); padding: var(--s-3) 0; border-top: 1px solid var(--line); font: var(--t-ui); }
-.rules-off > summary { cursor: pointer; padding-top: var(--s-2); }
-.rule-actions { display: flex; align-items: center; gap: 6px; }
 /* The switch is always there; delete waits for the pointer or the keyboard. */
-.rule-actions .icon-btn { opacity: 0; }
-.rule:hover .rule-actions .icon-btn, .rule:focus-within .rule-actions .icon-btn { opacity: 1; }
-@media (hover: none) { .rule-actions .icon-btn { opacity: 1; } }
-.add-rule { display: grid; gap: var(--s-2); margin-top: var(--s-4); }
-.add-rule-row { display: flex; gap: var(--s-2); }
-.add-rule-row .field:not(select) { flex: 1; min-width: 0; }
 
 /* replies and activity */
 .reply-form { display: flex; gap: var(--s-2); }
@@ -78,25 +57,7 @@ section[aria-label="Story"] { display: grid; gap: var(--s-3); }
 
 /* fresh posts and watched accounts */
 .fresh, .authors { display: grid; gap: var(--s-3); }
-.author-list { display: grid; gap: var(--s-3); }
 .fresh-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-.author-row { display: flex; align-items: center; gap: var(--s-4); min-height: 40px; border-top: 1px solid var(--line); }
-.author-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-3); padding: 6px 0; }
-.author-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font: var(--t-ui); }
-.author-name .link { text-decoration: none; }
-.author-name .link:hover { text-decoration: underline; text-underline-offset: 3px; }
-.author-pin { width: 12px; height: 12px; color: var(--text-3); }
-.author-facts { color: var(--text-3); font: var(--t-caption); font-variant-numeric: tabular-nums; }
-/* "Auto" stands once, above the column of switches. */
-.author-head { display: flex; justify-content: space-between; padding-bottom: var(--s-1); color: var(--text-3); font: var(--t-meta); }
-/* Pin, pause and remove wait for the pointer or the keyboard; the Auto switch is always there. */
-.author-actions .icon-btn { opacity: 0; }
-.author-row:hover .author-actions .icon-btn, .author-row:focus-within .author-actions .icon-btn { opacity: 1; }
-@media (hover: none) { .author-actions .icon-btn { opacity: 1; } }
-.author-actions { display: flex; align-items: center; gap: 2px; }
-.loop-status { display: grid; gap: var(--s-2); }
-.loop-line { display: flex; align-items: center; gap: var(--s-3); font: var(--t-ui); }
-.loop-paused { display: flex; align-items: center; gap: var(--s-3); color: var(--attention); font: var(--t-ui); }
 
 /* activity */
 
@@ -208,13 +169,6 @@ a.xp-time:hover { text-decoration: underline; }
 }
 
 /* A line of facts (Setup, Accounts): plain words with a middot between them; attention turns one amber. */
-.ap-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); color: var(--text-3); font: var(--t-caption); }
-.ap-chip { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); white-space: nowrap; text-decoration: none; border-radius: var(--r-xs); }
-.ap-bar > * + * .ap-chip::before, .ap-bar > * + .ap-chip::before { content: "·"; }
-.ap-chip strong { color: var(--text-2); font-weight: 500; font-variant-numeric: tabular-nums; }
-.ap-chip[data-tone="attention"], .ap-chip[data-tone="attention"] strong { color: var(--attention); }
-.ap-chip svg { width: 12px; height: 12px; }
-a.ap-chip:hover { color: var(--text); }
 
 /* Numbers: four figures in a row with no boxes, the chart, and the breakdown behind a fold. */
 .an { display: grid; gap: var(--s-5); }
@@ -377,39 +331,6 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .setup-rail button[aria-selected="true"] { background: var(--hover); color: var(--text); }
 .setup-panel { gap: var(--s-5); max-width: 46rem; }
 .setup-head { align-items: center; }
-/* What each channel is doing now, as sentences. */
-.setup-state { display: grid; gap: var(--s-1); color: var(--text-2); font: var(--t-ui); }
-.setup-state strong { color: var(--text); font-weight: 500; }
-.setup-state .btn { margin-left: var(--s-2); }
-.limits { display: grid; gap: var(--s-5); }
-.limit-group { display: grid; margin: 0; padding: 0; border: 0; min-width: 0; }
-.limit-group > legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-3); width: 100%; padding: 0 0 var(--s-2); border-bottom: 1px solid var(--line); }
-.limit-group-title { font: var(--t-ui); font-weight: 500; color: var(--text); }
-.limit-group > legend .quiet { color: var(--text-3); font: var(--t-caption); }
-.limit-row { display: grid; grid-template-columns: minmax(10rem, 16rem) 10rem minmax(0, 1fr); gap: var(--s-3); align-items: center; min-height: 44px; border-bottom: 1px solid var(--line); }
-.limit-label { font: var(--t-ui); color: var(--text-2); }
-.limit-input { display: inline-flex; align-items: center; gap: var(--s-2); }
-.limit-input .field { width: 6rem; font-variant-numeric: tabular-nums; }
-.limit-unit { color: var(--text-3); font: var(--t-caption); }
-.limit-input .field[readonly] { background: none; border-color: transparent; padding-left: 0; color: var(--text); font-weight: 500; }
-.limit-note { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-3); color: var(--text-3); font: var(--t-caption); }
-/* The ceiling is said when the row is being worked on, not on every row at once. */
-.limit-row:not(:hover, :focus-within) .limit-note:not(:has(.over)) { opacity: 0; }
-.limit-note { transition: opacity var(--dur-fast); }
-@media (hover: none) { .limit-row .limit-note { opacity: 1 !important; } }
-.limit-kinds { grid-column: 2 / span 1; display: inline-flex; flex-wrap: wrap; gap: var(--s-1); white-space: nowrap; }
-.limit-row:has(.limit-kinds) { grid-template-columns: minmax(10rem, 16rem) auto minmax(0, 1fr); }
-.limit-kind { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--s-3) 0 0; color: var(--text-2); font: var(--t-ui); cursor: pointer; }
-.limit-kind[data-on] { color: var(--text); }
-.limit-kind input { accent-color: var(--ink); margin: 0; }
-.limits-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2); padding: var(--s-3) 0; background: var(--bg); }
-.limits-foot > .quiet, .limits-foot > .error { flex: 1 1 18rem; margin-right: auto; font: var(--t-caption); }
-.auto-flag { display: inline-flex; align-items: center; margin-left: var(--s-3); }
-.author-list { gap: 0; }
-.voice-source-title { margin: 0; font: var(--t-ui); font-weight: 600; }
-.in-use { color: var(--text); font-weight: 500; }
-.rule-group-title { display: flex; align-items: baseline; gap: var(--s-2); margin: var(--s-3) 0 0; font: var(--t-caption); font-weight: 500; color: var(--text-2); }
-.learned-section + .learned-section { margin-top: var(--s-3); }
 
 @media (max-width: 899px) {
   .setup { grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }
@@ -419,8 +340,6 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
   .log-line { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
   .log-line > .log-text { grid-column: 1 / -1; grid-row: 2; }
   .sched-row { grid-template-columns: minmax(0, 1fr); }
-  .limit-row, .limit-row:has(.limit-kinds) { grid-template-columns: minmax(0, 1fr); gap: var(--s-1); padding: var(--s-2) 0; }
-  .limit-kinds { grid-column: 1; }
 }
 
 /* The one chart on Posts (kit/evil, EvilCharts on Recharts): one series in one ink, a dashed grid, no box around it. */
