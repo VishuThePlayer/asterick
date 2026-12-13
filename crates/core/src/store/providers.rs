@@ -93,9 +93,13 @@ pub struct TaskTotals {
 }
 
 impl Store {
-    /// Relay's Claude calls since `since` for the given kinds of work, the ones that reached it.
-    pub async fn relay_claude_calls(
+    /// Calls to one provider and model since `since` that reached it, for the given kinds of work
+    /// (every kind when `tasks` is empty). A Relay row whose model names who served it
+    /// ("claude:sonnet > claude:sonnet") counts as its step.
+    pub async fn step_calls(
         &self,
+        provider: String,
+        model: String,
         tasks: Vec<String>,
         since: DateTime<Utc>,
     ) -> Result<u64, StoreError> {
@@ -103,10 +107,10 @@ impl Store {
             let tasks = serde_json::to_string(&tasks).unwrap_or_else(|_| "[]".to_owned());
             let calls: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM provider_calls
-                 WHERE provider = 'relay' AND model LIKE 'claude:%' AND at >= ?1
-                   AND outcome <> 'down'
-                   AND task IN (SELECT value FROM json_each(?2))",
-                params![since, tasks],
+                 WHERE provider = ?1 AND at >= ?3 AND outcome <> 'down'
+                   AND (model = ?2 OR substr(model, 1, length(?2) + 3) = ?2 || ' > ')
+                   AND (json_array_length(?4) = 0 OR task IN (SELECT value FROM json_each(?4)))",
+                params![provider, model, since, tasks],
                 |row| row.get(0),
             )?;
             Ok(u64::try_from(calls).unwrap_or(0))

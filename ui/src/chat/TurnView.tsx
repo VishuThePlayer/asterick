@@ -3,7 +3,7 @@ import { MessageActions, type MessageActionKey } from "../kit/affect/MessageActi
 import { ConversationBubble, ConversationContent } from "../kit/kobra/Conversation";
 import { Button } from "../ui/Button";
 import { ChatWait } from "./ChatWait";
-import type { ReplyStats } from "./runs";
+import type { ReplyStats, Served } from "./runs";
 import { ToolCalls } from "./ToolRow";
 import type { Part, ToolPart, Turn } from "./turns";
 
@@ -84,6 +84,7 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
               {at && stats && <span aria-hidden="true">·</span>}
               {stats && (
                 <span>
+                  {stats.served && `${servedLabel(stats.served)} · `}
                   {stats.tokensPerSecond !== null && `${stats.tokensPerSecond} tok/s · `}
                   {stats.seconds} s
                 </span>
@@ -94,6 +95,25 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
       )}
     </ConversationBubble>
   );
+}
+
+/** "relay:claude:sonnet" reads "Claude Sonnet"; "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free" reads "nemotron-3-ultra-550b-a55b". */
+export function modelName(step: string): string {
+  if (step === "glm") return "GLM (local)";
+  const [provider = "", ...rest] = step.split(":");
+  const model = rest.join(":");
+  if (provider === "relay") {
+    const [family = "", name = ""] = model.split(":");
+    if (family === "claude") return `Claude ${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+    if (family === "gemini-web") return `Gemini ${name}`;
+    return model || step;
+  }
+  return model.split("/").at(-1)?.replace(/:free$/, "") || step;
+}
+
+/** The footer's model, as "Claude Sonnet, without tools" when it answered without them. */
+function servedLabel(served: Served): string {
+  return served.tools ? modelName(served.model) : `${modelName(served.model)}, without tools`;
 }
 
 type Block = { kind: "text"; text: string } | { kind: "tools"; tools: ToolPart[] };

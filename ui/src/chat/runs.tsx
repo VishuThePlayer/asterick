@@ -7,7 +7,10 @@ import { applyEvent, type Part } from "./turns";
 export type Live = { user: string; parts: Part[]; error: string | null };
 
 /** How the last reply of a session went; kept only while the page is open. */
-export type ReplyStats = { tokensPerSecond: number | null; seconds: number };
+export type ReplyStats = { tokensPerSecond: number | null; seconds: number; served: Served | null };
+
+/** The model that answered, as the server's `served` event names it. */
+export type Served = { model: string; tools: boolean };
 
 type RunsValue = {
   /** In-flight runs by session id; a finished run is dropped once the stored log has reloaded. */
@@ -43,11 +46,13 @@ export function RunsProvider({ children }: { children: ReactNode }) {
       const started = Date.now();
       setLive((runs) => ({ ...runs, [session]: { user: text, parts: [], error: null } }));
       setStats(({ [session]: _previous, ...rest }) => rest);
+      let served: Served | null = null;
       try {
         for await (const event of sendMessage(session, text, controller.signal)) {
+          if (event.type === "served") served = { model: event.model, tools: event.tools };
           if (event.type === "finished") {
             const seconds = Math.round((Date.now() - started) / 1000);
-            setStats((all) => ({ ...all, [session]: { tokensPerSecond: event.tokens_per_second ?? null, seconds } }));
+            setStats((all) => ({ ...all, [session]: { tokensPerSecond: event.tokens_per_second ?? null, seconds, served } }));
           }
           update(session, (run) =>
             event.type === "error" ? { ...run, error: event.message } : { ...run, parts: applyEvent(run.parts, event) },

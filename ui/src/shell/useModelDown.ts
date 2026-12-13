@@ -14,6 +14,15 @@ export function useModelDown(): boolean {
 }
 
 /**
+ * True while no chat step can answer: the local model is down and no cloud step has a key. A server that does not
+ * say (no `chat` field) falls back to the local model's state.
+ */
+export function useChatDown(): boolean {
+  const status = useServiceStatus().data;
+  return (status?.chat ?? status?.model) === false;
+}
+
+/**
  * For a control that needs the model: while it is down the control stays focusable and says why (`aria-disabled`
  * and a `title`, not `disabled`), and its click does nothing.
  */

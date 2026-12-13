@@ -6,7 +6,7 @@ import { api } from "../api";
 import { dayKey, ThreadDay, ThreadScroller } from "../kit/arc/ChatThread";
 import { Conversation } from "../kit/kobra/Conversation";
 import { ModelDownNotice } from "../shell/ModelDownNotice";
-import { useModelDown } from "../shell/useModelDown";
+import { useChatDown } from "../shell/useModelDown";
 import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
 import { Composer } from "./Composer";
@@ -38,20 +38,21 @@ export function NewChat() {
       void navigate(`/c/${id}`);
     },
   });
-  const modelDown = useModelDown();
+  // Chat answers on the cloud too, so only a chat with no step that can answer stops the composer.
+  const chatDown = useChatDown();
 
   return (
     <div className="chat-empty">
       <h1 className="greeting">{greeting()}</h1>
       {/* The line above the box is kept for the model-down notice, so the box never moves when it comes or goes. */}
       <div className="composer-notice">
-        <ModelDownNotice>The model is not connected, so nothing can be written.</ModelDownNotice>
+        <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
       </div>
       <Composer
         autoFocus
         running={false}
-        disabled={start.isPending || modelDown}
-        placeholder={modelDown ? "The model is not connected" : "How can I help you today?"}
+        disabled={start.isPending || chatDown}
+        placeholder={chatDown ? "No model is connected" : "How can I help you today?"}
         onSend={start.mutate}
         onStop={() => undefined}
       />
@@ -88,7 +89,7 @@ export function ChatPage() {
   const chat = useSessionChat(session);
   const { turns, run } = chat;
   const running = Boolean(run && !run.error);
-  const modelDown = useModelDown();
+  const chatDown = useChatDown();
   // Only the newest reply can be asked again, and only while nothing is being written.
   const lastReply = run ? -1 : turns.map((turn) => turn.role).lastIndexOf("assistant");
   const asked = turns.slice(0, Math.max(lastReply, 0)).filter((turn) => turn.role === "user").at(-1);
@@ -139,12 +140,12 @@ export function ChatPage() {
       </ThreadScroller>
       <div className="dock-fade">
         <div className="composer-notice composer-notice-dock">
-          <ModelDownNotice>The model is not connected, so nothing can be written.</ModelDownNotice>
+          <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
         </div>
         <Composer
           running={running}
-          disabled={session === null || (modelDown && !running)}
-          placeholder={modelDown ? "The model is not connected" : undefined}
+          disabled={session === null || (chatDown && !running)}
+          placeholder={chatDown ? "No model is connected" : undefined}
           onSend={chat.send}
           onStop={chat.stop}
         />

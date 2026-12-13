@@ -39,6 +39,13 @@ impl Provider {
         self != Self::Glm
     }
 
+    /// Whether the provider's client sends tool definitions. Relay, `OpenRouter` and the Gemini
+    /// API client refuse or drop them; a chat step there answers without tools.
+    #[must_use]
+    pub fn takes_tools(self) -> bool {
+        matches!(self, Self::Glm | Self::Groq)
+    }
+
     /// The provider's name as the work steps show it.
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -164,11 +171,6 @@ pub struct RelayConfig {
     pub caller: String,
     /// Long enough for Claude, which Relay allows 180 seconds.
     pub timeout_seconds: u64,
-    /// Relay's Claude calls a day that replies, quotes and the second reader may use together.
-    /// Relay allows Claude 60 a day and a project story takes about 5, so the rest is kept for
-    /// posts. Once reached, a `relay:claude:*` step on those routes is passed over. 0 keeps
-    /// replies off Claude entirely.
-    pub reply_claude_per_day: u32,
     /// The thinking level sent with a Gemini web step (`relay:gemini-web:<name>`): Relay takes
     /// `thinking` as none, minimal, low, medium, high or xhigh, and uses its own default
     /// (medium) when none is sent. The model bake-off ran Neon at high.
@@ -181,7 +183,6 @@ impl Default for RelayConfig {
             base_url: "http://127.0.0.1:8799/v1".into(),
             caller: "asterick".into(),
             timeout_seconds: 200,
-            reply_claude_per_day: 25,
             gemini_thinking: "high".into(),
         }
     }
@@ -195,6 +196,9 @@ pub struct ProvidersConfig {
     pub openrouter: CloudConfig,
     pub relay: RelayConfig,
     pub privacy: PrivacyConfig,
+    /// Optional limits on how often a route step may be called (`[[providers.caps]]`). A step
+    /// with none is unlimited here; the provider's own refusal still moves on to the next step.
+    pub caps: Vec<Cap>,
     /// How many requests one piece of work may have in flight at once when its route starts
     /// with a cloud model: the stories of a drafting run, the posts a reply pass judges, the
     /// pictures of a post, the reviewer's calls. A route that starts with the local model takes
@@ -202,11 +206,30 @@ pub struct ProvidersConfig {
     pub parallel: usize,
 }
 
+/// A limit on one route step's calls, counted from the provider ledger. Only the kinds of work
+/// in `tasks` count and are held to it (every kind when empty), so a share can be kept for the
+/// rest. Once reached, the step is passed over and the next one tried.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cap {
+    /// The step as routes name it, such as `relay:claude:sonnet`.
+    pub step: String,
+    /// Calls since the ledger's day began (the same day the usage page counts).
+    #[serde(default)]
+    pub per_day: Option<u32>,
+    /// Calls in the last 60 minutes.
+    #[serde(default)]
+    pub per_hour: Option<u32>,
+    #[serde(default)]
+    pub tasks: Vec<Purpose>,
+}
+
 /// Work items in flight at once on a cloud-first route, unless `[providers] parallel` says.
 pub const PARALLEL: usize = 3;
 
-/// Named exceptions to the privacy rule. Each is off unless the file turns it on.
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+/// Named exceptions to the privacy rule. Each is off unless the file turns it on, except chat,
+/// which the user opened to the cloud on 2026-12-13.
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PrivacyConfig {
     /// Lets original posts (`post` work: the writer, the reviewer and the reviser, which read
@@ -217,6 +240,27 @@ pub struct PrivacyConfig {
     /// it what that work produced: the rules and examples the writer is taught. Chosen by the
     /// user on 2026-12-12. The never-mention list still keeps a request at home.
     pub learning_to_cloud: bool,
+    /// Lets chat go to the cloud, so a question is answered when the local model is down. The
+    /// never-mention list and the secret checks still keep a message at home. On by default.
+    pub chat_to_cloud: bool,
+}
+
+impl PrivacyConfig {
+    /// No exception at all: every private kind of work stays on the local model.
+    pub const NONE: Self = Self {
+        posts_to_cloud: false,
+        learning_to_cloud: false,
+        chat_to_cloud: false,
+    };
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            chat_to_cloud: true,
+            ..Self::NONE
+        }
+    }
 }
 
 fn envs(names: &[&str]) -> Vec<String> {
@@ -244,6 +288,7 @@ impl Default for ProvidersConfig {
                 ]),
             },
             privacy: PrivacyConfig::default(),
+            caps: Vec::new(),
             parallel: PARALLEL,
             relay: RelayConfig::default(),
             groq: CloudConfig {
@@ -303,8 +348,8 @@ pub struct RoutingConfig(HashMap<Purpose, Vec<String>>);
 
 const NEMOTRON: &str = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free";
 /// The bake-off's order (2026-12-13): Sonnet through Relay (6.0), Gemini web Neon through Relay
-/// (5.92), Nemotron (5.48), the Gemini API models, gpt-oss (3.35), the local model last. Replies
-/// use Relay's Claude only up to `[providers.relay] reply_claude_per_day`.
+/// (5.92), Nemotron (5.48), the Gemini API models, gpt-oss (3.35), the local model last. A
+/// `[[providers.caps]]` entry can hold replies to a share of a step's calls.
 const REPLY_ROUTE: [&str; 8] = [
     "relay:claude:sonnet",
     "relay:gemini-web:Neon",
@@ -374,10 +419,10 @@ impl RoutingConfig {
         route.iter().map(|&step| step.to_owned()).collect()
     }
 
-    /// Every task's route, checked: private work stays on `glm`, and a picture or a vector can
-    /// only come from Gemini.
+    /// Every task's route, checked with no privacy exception: private work stays on `glm`, and a
+    /// picture or a vector can only come from Gemini.
     pub fn resolve(&self) -> Result<HashMap<Purpose, Vec<HopSpec>>, RoutingError> {
-        self.resolve_with(PrivacyConfig::default())
+        self.resolve_with(PrivacyConfig::NONE)
     }
 
     /// The same, where job-application data may (or may not) go to the cloud.
@@ -487,7 +532,9 @@ mod tests {
         );
         assert_eq!(CHECK_ROUTE[0], "gemini:gemini-3.5-flash");
         let relay = RelayConfig::default();
-        assert_eq!((relay.reply_claude_per_day, relay.gemini_thinking.as_str()), (25, "high"));
+        assert_eq!(relay.gemini_thinking, "high");
+        // No step is capped unless the file says so.
+        assert!(ProvidersConfig::default().caps.is_empty());
         // The shipped file says the same and parses.
         let file = include_str!("../../../../asterick.toml");
         assert!(file.contains(
@@ -616,7 +663,7 @@ mod tests {
         ));
         let posts = PrivacyConfig {
             posts_to_cloud: true,
-            ..PrivacyConfig::default()
+            ..PrivacyConfig::NONE
         };
         assert!(config.resolve_with(posts).is_ok());
         // The exception is for posts only.
@@ -624,6 +671,42 @@ mod tests {
             let other = routing(&[(task, &["relay:smart"])]);
             assert!(other.resolve_with(posts).is_err(), "{task:?}");
         }
+    }
+
+    #[test]
+    fn chat_may_use_the_cloud_when_he_allows_it() {
+        let config = routing(&[(
+            Purpose::Chat,
+            &["relay:claude:sonnet", "groq:openai/gpt-oss-120b", "glm"],
+        )]);
+        // On by default, as the file leaves it.
+        assert!(PrivacyConfig::default().chat_to_cloud);
+        let routes = config.resolve_with(PrivacyConfig::default()).unwrap();
+        assert_eq!(routes[&Purpose::Chat][0].provider, Provider::Relay);
+        // Turned off, the same route is refused at start-up.
+        let closed = PrivacyConfig {
+            chat_to_cloud: false,
+            ..PrivacyConfig::default()
+        };
+        assert!(matches!(
+            config.resolve_with(closed),
+            Err(RoutingError::PrivateOnCloud {
+                task: Purpose::Chat,
+                ..
+            })
+        ));
+        // The exception is for chat only.
+        for task in [Purpose::Post, Purpose::Learn, Purpose::Other] {
+            let other = routing(&[(task, &["relay:claude:sonnet"])]);
+            assert!(
+                other.resolve_with(PrivacyConfig::default()).is_err(),
+                "{task:?}"
+            );
+        }
+        let parsed: PrivacyConfig = serde_json::from_value(json!({})).unwrap();
+        assert!(parsed.chat_to_cloud);
+        let off: PrivacyConfig = serde_json::from_value(json!({ "chat_to_cloud": false })).unwrap();
+        assert!(!off.chat_to_cloud);
     }
 
     #[test]

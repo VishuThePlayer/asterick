@@ -15,7 +15,7 @@ mod relay;
 mod router;
 
 pub use config::{
-    CloudConfig, HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig,
+    Cap, CloudConfig, HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig,
     RoutingConfig, RoutingError,
 };
 pub use day::{day_start, next_reset};
