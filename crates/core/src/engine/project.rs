@@ -335,6 +335,8 @@ pub struct Plan {
     pub summary: StoryPlan,
     /// What is true and stays out of this post. Not stored: the writer reads it once.
     pub leave_out: String,
+    /// The one kind of person who would forward it to a friend, and why, or "nobody". Not stored.
+    pub send_to: String,
     pub angles: Vec<Angle>,
 }
 
@@ -365,6 +367,8 @@ struct PlanReply {
     other_shape: String,
     #[serde(default)]
     leave_out: String,
+    #[serde(default)]
+    send_to: String,
     #[serde(default)]
     about: String,
     #[serde(default)]
@@ -441,6 +445,7 @@ fn planned(reply: PlanReply, mode: PostMode) -> Result<Planned, WriteError> {
             mode: mode.as_str().to_owned(),
         },
         leave_out: reply.leave_out.trim().to_owned(),
+        send_to: reply.send_to.trim().to_owned(),
         angles,
     }))
 }
@@ -578,6 +583,9 @@ fn plan_block(plan: &Plan) -> String {
     }
     if !plan.leave_out.is_empty() {
         let _ = writeln!(block, "leave out: {}", plan.leave_out);
+    }
+    if !plan.send_to.is_empty() {
+        let _ = writeln!(block, "send to: {}", plan.send_to);
     }
     block.push_str("\nVERSIONS\n");
     for (index, angle) in plan.angles.iter().enumerate() {
@@ -906,6 +914,7 @@ mod tests {
         "context": "asterick: his local AI app on a laptop gpu",
         "shape": "Story", "other_shape": "question",
         "leave_out": "the new settings page",
+        "send_to": "a dev whose prompt eats their context, to show where the tokens go",
         "about": "the prompt cut and why drafts are faster",
         "picture": "the token counter", "needs_picture": true,
         "picture_why": "the counter on screen is the proof"}"#;
@@ -952,6 +961,23 @@ mod tests {
             planned(reply(r#"{"skip": "only a refactor"}"#), PostMode::Normal),
             Ok(Planned::Skip(reason)) if reason == "only a refactor"
         ));
+    }
+
+    #[test]
+    fn the_brief_carries_send_to() {
+        let Ok(Planned::Plan(plan)) = planned(reply(A_PLAN), PostMode::Normal) else {
+            panic!("a plan was expected");
+        };
+        assert!(plan_block(&plan).contains(
+            "send to: a dev whose prompt eats their context, to show where the tokens go\n"
+        ));
+        let Ok(Planned::Plan(bare)) = planned(
+            reply(r#"{"fact": "81 s", "tension": "it was 4 minutes", "shape": "number"}"#),
+            PostMode::Normal,
+        ) else {
+            panic!("a plan was expected");
+        };
+        assert!(!plan_block(&bare).contains("send to"));
     }
 
     #[test]

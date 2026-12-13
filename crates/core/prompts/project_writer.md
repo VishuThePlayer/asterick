@@ -24,6 +24,8 @@ The MODE block says how the post introduces itself, and it is enforced by a chec
 - Follows the version's picture call. "picture: yes" goes out with that picture: do not describe it.
   "picture: no" goes out as text alone, so the words carry the point by themselves.
 - Under 280 characters, one to four short lines with real line breaks.
+- Write it so the person in `send to` would forward it without adding a word: it must make sense pasted
+  alone into a chat.
 
 ## The shapes
 - story: it went wrong or annoyed him, what he did, where it stands.

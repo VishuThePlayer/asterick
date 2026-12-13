@@ -164,12 +164,30 @@ struct Entry {
 }
 
 impl Entry {
+    /// The writer's note, then who the reviewer said would forward it.
+    fn notes(&self) -> String {
+        let mut notes = self.take.why.clone();
+        if let Some(review) = &self.review {
+            let sent_to = if review.sent_to.is_empty() {
+                "nobody named, so shareability is capped at 3"
+            } else {
+                &review.sent_to
+            };
+            if !notes.is_empty() {
+                notes.push('\n');
+            }
+            notes.push_str("sent to: ");
+            notes.push_str(sent_to);
+        }
+        notes
+    }
+
     fn stored(&self) -> NewVersion {
         NewVersion {
             angle: self.take.angle.clone(),
             format: self.take.version.format.clone(),
             text: self.take.version.text.clone(),
-            why: self.take.why.clone(),
+            why: self.notes(),
             score: self.total,
             scores: self.review.as_ref().map(|review| review.scores),
             verdict: if self.fail.is_none() {
@@ -365,6 +383,7 @@ async fn plan_step(
                 Line::new(None, "the one fact", summary.number.clone()),
                 Line::new(None, "context", summary.intro.clone()),
                 Line::new(None, "leave out", plan.leave_out.clone()),
+                Line::new(None, "send to", plan.send_to.clone()),
                 Line::new(None, "picture", summary.picture.clone()),
             ];
             lines.extend(
@@ -968,6 +987,7 @@ async fn rewrite(
     let plan = Plan {
         summary,
         leave_out: String::new(),
+        send_to: String::new(),
         angles: vec![craft::Angle {
             format: old.format.clone(),
             angle: old.angle.clone(),
@@ -1233,7 +1253,8 @@ mod tests {
                     .map(|index| {
                         json!({"index": index, "hook": 9, "specificity": 9, "context": 9,
                                "voice": 9, "shareability": 9, "replyability": 9, "risk": 1,
-                               "grounding": 9, "fix": ""})
+                               "grounding": 9, "fix": "",
+                               "sent_to": "a dev fighting a slow local model"})
                     })
                     .collect();
                 json!({ "reviews": reviews })
