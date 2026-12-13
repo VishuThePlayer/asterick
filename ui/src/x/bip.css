@@ -102,6 +102,11 @@ a.bip-thumb:hover { border-color: var(--text-3); }
 .bip-posted-text { font: var(--t-ui); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .bip-views { flex: none; display: grid; justify-items: end; min-width: 4rem; font-variant-numeric: tabular-nums; }
 .bip-views strong { font: 500 15px/20px var(--sans); }
+/* Story history (kit/arc/Timeline, as the Log): the standing when it is not "posted", the title, the project, the views. */
+.hist-line { display: grid; grid-template-columns: minmax(0, 1fr) auto 5.5rem; gap: var(--s-3); align-items: center; min-width: 0; }
+.hist-title { color: var(--text); font: var(--t-ui); }
+.hist-project { max-width: 12rem; color: var(--text-3); font: var(--t-meta); }
+.hist-views { color: var(--text-2); font: var(--t-caption); font-variant-numeric: tabular-nums; text-align: right; }
 .bip-past { border-top: 1px solid var(--line); }
 .bip-past-head { display: flex; align-items: center; gap: var(--s-2); padding: 6px 0; cursor: pointer; min-width: 0; }
 .bip-past-head:hover .bip-past-title { text-decoration: underline; text-underline-offset: 3px; }
