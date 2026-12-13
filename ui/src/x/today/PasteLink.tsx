@@ -1,12 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link2 } from "lucide-react";
+import { ArrowUpRight, Link2, Pencil } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { api, type ReplySuggestions, type Task, type XPost } from "../../api";
+import { count } from "../../format";
+import { DraftCard } from "../../kit/affect/DraftCard";
 import { ActionButton } from "../../kit/arc/ActionButton";
 import "../../kit/transitions/transitions.css";
 import { isOpen } from "../../shell/tasks";
-import { Blindness, TaskLine } from "../ReplyItem";
+import { buttonClass } from "../../ui/Button";
+import { Blindness, KIND_LABEL, TaskLine } from "../ReplyItem";
 import { XPostCard } from "../XPostCard";
 
 /** A link to one post: x.com or twitter.com, any path that ends in /status/<digits>. */
@@ -119,24 +122,64 @@ function LinkResult({ task }: { task: Task<ReplySuggestions> }) {
   if (task.state === "failed") return <p className="error">{task.error ?? "That did not work."}</p>;
   const result = task.result;
   if (task.state !== "done" || !result) return null;
+  if (result.replies.length === 0)
+    return (
+      <div className="sg-item">
+        <XPostCard post={linkedPost(result)} />
+        <p className="quiet">Every option broke the house rules. Try again.</p>
+        <Blindness notes={result.notes} />
+      </div>
+    );
+  return <LinkCard result={result} />;
+}
+
+/**
+ * One pasted post as the reply card of Today (affectUI Email Draft): the post it answers, the options as variants,
+ * the words edited in place, and "Reply on X" as the ink button. An edited reply opens X with the edited words.
+ */
+function LinkCard({ result }: { result: ReplySuggestions }) {
+  const [picked, setPicked] = useState(0);
+  const [edits, setEdits] = useState<Record<number, string>>({});
+  const [editing, setEditing] = useState(false);
+  const option = result.replies[Math.min(picked, result.replies.length - 1)]!;
+  const text = edits[picked] ?? option.text;
+  const length = [...text].length;
+  const href = text === option.text ? option.intent_url : `https://x.com/intent/post?in_reply_to=${result.post.id}&text=${encodeURIComponent(text)}`;
+  const facts = [result.post.views !== null ? `${count(result.post.views)} views` : null, result.post.replies !== null ? `${count(result.post.replies)} replies` : null].filter(Boolean).join(" · ");
   return (
-    <div className="sg-item">
-      <XPostCard post={linkedPost(result)} thread={result.replies.length > 0} />
-      <ul className="sg-options">
-        {result.replies.map((reply) => (
-          <li key={reply.text} className="sg-option">
-            <p className="sg-option-text">{reply.text}</p>
-            <div className="sg-option-foot">
-              <span className="sg-option-kind">{reply.kind}</span>
-              <a className="link" href={reply.intent_url} target="_blank" rel="noreferrer">
-                Reply on X
-              </a>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {result.replies.length === 0 && <p className="quiet">Every option broke the house rules. Try again.</p>}
-      <Blindness notes={result.notes} />
-    </div>
+    <DraftCard
+      label={`Replies for @${result.post.handle}'s post`}
+      who={`@${result.post.handle}`}
+      when={facts || undefined}
+      subject={<p>{result.post.text || "(media only)"}</p>}
+      text={text}
+      onText={(next) => setEdits((all) => ({ ...all, [picked]: next }))}
+      editing={editing}
+      onEditing={setEditing}
+      editLabel="Edit the reply"
+      invalid={length > 280}
+      variants={result.replies.map((reply, index) => ({ id: String(index), label: KIND_LABEL[reply.kind] ?? reply.kind }))}
+      variant={String(picked)}
+      onVariant={(id) => {
+        setEditing(false);
+        setPicked(Number(id));
+      }}
+      tools={
+        <button type="button" className="draft-card__tool" aria-pressed={editing} aria-label="Edit" title="Edit" onMouseDown={(event) => event.preventDefault()} onClick={() => setEditing(!editing)}>
+          <Pencil aria-hidden="true" />
+        </button>
+      }
+      hint={length >= 240 ? `${length} of 280` : text !== option.text ? "Edited by you" : undefined}
+      hintOver={length > 280}
+      phase="draft"
+      buttons={
+        <a className={buttonClass({ size: "sm", variant: "primary" })} href={href} target="_blank" rel="noreferrer" aria-disabled={length > 280 || undefined}>
+          <span className="btn-content">
+            Reply on X <ArrowUpRight aria-hidden="true" />
+          </span>
+        </a>
+      }
+      below={<Blindness notes={result.notes} />}
+    />
   );
 }

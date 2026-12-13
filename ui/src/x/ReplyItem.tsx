@@ -5,6 +5,7 @@ import { useState } from "react";
 import { api, type FreshPost, type ReplyOption, type TaskState, type XAuthor } from "../api";
 import { count } from "../format";
 import { DecisionRow } from "../kit/affect/DecisionInbox";
+import { Accordion, type AccordionItem } from "../kit/arc/Accordion";
 import { isOpen } from "../shell/tasks";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
@@ -168,8 +169,7 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
           {[post.suggest, post.quote].map((task) => task && isOpen(task) && <TaskLine key={task.id} progress={task.progress} state={task.state} />)}
           {failure && <p className="error">{failure.error ?? "That did not work."}</p>}
           {facts.length > 0 && <p className="quiet">{facts.join(" · ")}</p>}
-          <Seen post={post} />
-          <Work trace={`reply:${post.id}`} />
+          <Accordion className="sg-folds" label="Behind this post" items={[...seenItem(post), workItem(`reply:${post.id}`)]} />
           <ReplyStatus post={post} />
         </div>
     </DecisionRow>
@@ -177,16 +177,22 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
 }
 
 /** What the vision model read in each picture, or that it has not yet: the writer's input, so it is folded. */
-function Seen({ post }: { post: FreshPost }) {
-  if (post.pictures.length === 0) return null;
+function seenItem(post: FreshPost): AccordionItem[] {
+  if (post.pictures.length === 0) return [];
   const reading = post.describe !== null && isOpen(post.describe);
   const read = post.pictures.filter((picture) => picture.description).length;
+  return [
+    {
+      id: "seen",
+      title: `What the writer saw in ${post.pictures.length === 1 ? "the picture" : `the ${post.pictures.length} pictures`}`,
+      meta: read < post.pictures.length ? (reading ? "being read now" : post.describe?.state === "failed" ? "could not be read" : `${read} read`) : undefined,
+      content: <SeenList post={post} reading={reading} />,
+    },
+  ];
+}
+
+function SeenList({ post, reading }: { post: FreshPost; reading: boolean }) {
   return (
-    <details className="sg-work">
-      <summary>
-        What the writer saw in {post.pictures.length === 1 ? "the picture" : `the ${post.pictures.length} pictures`}
-        {read < post.pictures.length && ` (${reading ? "being read now" : post.describe?.state === "failed" ? "could not be read" : `${read} read`})`}
-      </summary>
       <ul className="sg-seen" aria-label="What the pictures show">
         {post.pictures.map((picture, index) => {
           const what = picture.frame ? "Video's first frame" : post.pictures.length > 1 ? `Image ${index + 1}` : "Image";
@@ -208,7 +214,6 @@ function Seen({ post }: { post: FreshPost }) {
           );
         })}
       </ul>
-    </details>
   );
 }
 
@@ -275,13 +280,10 @@ export function WorkSteps({ trace, enabled, verdict = "kept" }: { trace: string;
   );
 }
 
-/** "How this was made": the post's steps, fetched when opened. Shared with DraftItem. */
+/** "How this was made" as an accordion row: the steps load only once it is opened, as on the story card. */
+export const workItem = (trace: string, verdict = "kept"): AccordionItem => ({ id: "work", title: "How this was made", content: (open: boolean) => <WorkSteps trace={trace} enabled={open} verdict={verdict} /> });
+
+/** "How this was made" on its own. Shared with DraftItem. */
 export function Work({ trace, verdict = "kept" }: { trace: string; verdict?: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details className="sg-work" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>How this was made</summary>
-      <WorkSteps trace={trace} enabled={open} verdict={verdict} />
-    </details>
-  );
+  return <Accordion className="sg-folds" label="How this was made" items={[workItem(trace, verdict)]} />;
 }

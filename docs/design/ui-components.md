@@ -117,6 +117,13 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 
 <!-- today: entries 4 to 7 go above this line -->
 
+## 8. Today leftovers: folds, pasted-link results, live posts
+
+- **Folds of an opened fresh-post row.** "What the writer saw in the pictures" and "How this was made" are one `kit/arc/Accordion` ("Behind this post"); the reading state is the row's quiet figure; the steps load only when "How this was made" opens (content as a function of `open`, as on the story card). `Work` (also under each old draft) is the same accordion row.
+- **Pasted-link results.** One `kit/affect/DraftCard` per pasted post: the handle and its views and replies as the record, the post quoted behind a rule, the options as variants (Reaction, Take, Add, Question), the words edited in place, "Reply on X" as the ink button (an edited reply opens X with the edited words); what the writer could not see stays under it. A post whose every option broke the rules keeps the one sentence.
+- **Your live posts.** `DecisionItem` rows (`kit/affect/DecisionInbox`): a running dot, the first line as the title, "12 min · 340 views · 3 replies" as the note, Open on X at the end; "Refresh numbers" is an `ActionButton` in the sub-head ("Reading X", "Up to date").
+- **Not seen with data.** The fixture had no pasted link and no post under an hour old, so these two were checked by type and build only; the sent-reply receipt and the amber rows of On X now are still unseen with real data.
+
 ---
 
 # X Manager › Posts
