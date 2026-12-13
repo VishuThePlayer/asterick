@@ -363,3 +363,15 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 .chart-plot { height: 200px; min-width: 0; border-radius: var(--r-sm); }
 .chart-plot:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 4px; }
 .chart-table { max-width: 22rem; margin-top: var(--s-2); }
+
+/* Phone: the header is the title and Stop (icon only), then the tabs with the readout's three marks at their right
+   end, words hidden (each mark keeps its title and its words for a screen reader). 88 px instead of 190 (U5). */
+@media (max-width: 639px) {
+  .x-layout .workspace-header { position: relative; }
+  .x-layout .workspace-title, .x-layout .pilot-header { flex-wrap: nowrap; }
+  .x-layout .pilot-pill { position: absolute; right: var(--page-x); bottom: 6px; height: 24px; padding: 0; box-shadow: none; }
+  .x-layout .pill-part { gap: 0; padding: 0 6px; font-size: 0; }
+  .x-layout .tabs { margin-right: 72px; }
+  .pilot-stop { width: 32px; height: 32px; padding: 0; font-size: 0; }
+  .pilot-stop > span { gap: 0; }
+}

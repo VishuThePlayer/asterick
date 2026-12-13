@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { useEdgeFade } from "../ui/useEdgeFade";
+
 type Item = { id: string; label: string; note?: string | number };
 
 /**
@@ -10,6 +12,7 @@ type Item = { id: string; label: string; note?: string | number };
 export function JumpNav({ label, items }: { label: string; items: Item[] }) {
   const [active, setActive] = useState(items[0]?.id);
   const bar = useRef<HTMLElement>(null);
+  useEdgeFade(bar);
   const pill = useRef<HTMLSpanElement>(null);
   const placed = useRef(false);
   const ids = items.map((item) => item.id).join("|");

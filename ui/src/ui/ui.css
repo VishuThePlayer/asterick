@@ -229,3 +229,12 @@ a.stat-item:hover, a.stat-item:hover b { color: var(--text); }
 .model-down .link { color: inherit; }
 .model-down-mark { flex: none; width: 7px; height: 7px; rotate: 45deg; border-radius: 1px; background: currentColor; }
 @keyframes notice-in { from { opacity: 0; translate: 0 -4px; } }
+
+/* A row that scrolls sideways fades on the side with more to see (ui/useEdgeFade, Arc's mask), so it reads as scrolling. */
+.edge-fade { --fade-start: 0px; --fade-end: 0px; -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent); mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent); }
+.edge-fade[data-fade-start] { --fade-start: 24px; }
+.edge-fade[data-fade-end] { --fade-end: 24px; }
+/* On a phone a table's first column stays while the rest scrolls under it. */
+@media (max-width: 639px) {
+  .table-wrap .data-table :is(th, td):first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); }
+}

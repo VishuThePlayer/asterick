@@ -72,7 +72,13 @@ a.working-title:hover { text-decoration: underline; text-underline-offset: 3px; 
 .workspace-header > * { max-width: var(--page); }
 .workspace-title { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); min-height: 32px; }
 /* With the sidebar closed its toggle stands at the top left: the whole page moves over by it, header and content alike. */
-.shell[data-sidebar="false"]:not([data-rail]) .main { --page-x: calc(var(--s-6) + 32px); }
+@media (min-width: 640px) { .shell[data-sidebar="false"]:not([data-rail]) .main { --page-x: calc(var(--s-6) + 32px); } }
+/* A phone keeps its 12 px edge: only the title steps over the toggle. */
+@media (max-width: 639px) {
+  :root { --page-x: var(--s-3); }
+  .workspace-header { padding-top: var(--s-3); gap: var(--s-2); }
+  .shell[data-sidebar="false"] .workspace-title { padding-left: 40px; }
+}
 
 /* shortcut sheet */
 /* The shortcut sheet: labels on one left edge, keys (kit/affect/Kbd) in a right-aligned column, no rules. */

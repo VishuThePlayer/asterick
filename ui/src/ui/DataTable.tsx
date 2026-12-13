@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { SortableTable, type SortState, type TableColumn } from "../kit/arc/SortableTable";
 import { Button } from "./Button";
 import { cx } from "./cx";
 import { Skeleton } from "./Skeleton";
+import { useEdgeFade } from "./useEdgeFade";
 
 /**
  * `grow` takes the leftover width and truncates. `sort` says what the column sorts by and makes its heading a
@@ -38,6 +39,8 @@ const SKELETON_ROWS = 6;
 /** Ruled rows that can be sorted by a column (Arc's sortable table is the engine). Rows are focusable and Enter opens one. */
 export function DataTable<Row>({ label, columns, rows, rowKey, loading, error, onRetry, empty, selectedKey, onRowClick, toolbar, compact, rowClassName, defaultSort, first }: Props<Row>) {
   const [all, setAll] = useState(false);
+  const block = useRef<HTMLDivElement>(null);
+  useEdgeFade(block, ".table-wrap");
   const total = rows?.length ?? 0;
   const note = loading ? (
     <span className="table-loading" aria-hidden="true">
@@ -59,7 +62,7 @@ export function DataTable<Row>({ label, columns, rows, rowKey, loading, error, o
   ) : undefined;
 
   return (
-    <div className="table-block">
+    <div ref={block} className="table-block">
       {toolbar && (
         <div className="table-toolbar">
           <div className="table-toolbar-main">{toolbar}</div>

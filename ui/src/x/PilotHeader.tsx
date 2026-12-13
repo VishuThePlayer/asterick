@@ -25,7 +25,7 @@ function Segment({ channel, data }: { channel: AutopilotChannelName; data: Autop
   const mode = modeOf(data, channel);
   const paused = data[channel].paused !== null;
   return (
-    <Link to="/x" className="pill-part" data-state={paused ? "paused" : mode} title={paused ? `Paused itself: ${data[channel].paused}` : `Change it on Today`}>
+    <Link to="/x" className="pill-part" data-state={paused ? "paused" : mode} title={paused ? `${CHANNEL_WORD[channel]} paused itself: ${data[channel].paused}` : `${CHANNEL_WORD[channel]}: ${MODE_WORD[mode]}. Change it on Today`}>
       <i aria-hidden="true" />
       {CHANNEL_WORD[channel]} <TextSwap className="pill-word" text={paused ? "Paused" : MODE_WORD[mode]} />
     </Link>

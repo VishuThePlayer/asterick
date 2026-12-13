@@ -3,6 +3,7 @@ import { NavLink, useLocation } from "react-router";
 
 import "../kit/transitions/transitions.css";
 import { Badge } from "./Badge";
+import { useEdgeFade } from "./useEdgeFade";
 
 export type TabItem = { to: string; label: string; count?: number; end?: boolean };
 
@@ -12,6 +13,7 @@ export type TabItem = { to: string; label: string; count?: number; end?: boolean
  */
 export function Tabs({ items, label }: { items: TabItem[]; label: string }) {
   const bar = useRef<HTMLElement>(null);
+  useEdgeFade(bar);
   const pill = useRef<HTMLSpanElement>(null);
   const placed = useRef(false);
   const { pathname } = useLocation();

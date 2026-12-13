@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { Ticker } from "../kit/arc/Meter";
+import { useEdgeFade } from "./useEdgeFade";
 
 export type StatItem = {
   label: string;
@@ -13,8 +14,10 @@ export type StatItem = {
 
 /** The 36 px strip under a workspace header: a few numbers, always in view. A number rolls when it changes (Arc's usage meter digits). */
 export function StatStrip({ items, label }: { items: StatItem[]; label: string }) {
+  const strip = useRef<HTMLDivElement>(null);
+  useEdgeFade(strip);
   return (
-    <div className="stat-strip" role="group" aria-label={label}>
+    <div ref={strip} className="stat-strip" role="group" aria-label={label}>
       {items.map((item) => {
         const content = (
           <>
