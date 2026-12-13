@@ -15,6 +15,7 @@ import { Pairing } from "./phone/Pairing";
 import { PhoneApp } from "./phone/PhoneApp";
 import { Settings } from "./screens/Settings";
 import { ShotPage } from "./screens/ShotPage";
+import { Booting } from "./shell/Booting";
 import { Shell } from "./shell/Shell";
 import { SkillsPage } from "./skills/SkillsPage";
 import { Posts } from "./x/Posts";
@@ -36,7 +37,10 @@ export function App() {
     return () => window.removeEventListener(LOCKED_EVENT, lock);
   }, [queryClient]);
 
-  if (session.isPending) return <p className="phone-connecting quiet">Connecting…</p>;
+  // Never a state without a control: the shell's outline while it connects, then a sentence and Try again (U4).
+  if (session.isPending || (session.isError && !session.data)) {
+    return <Booting error={session.isError ? session.error : null} retrying={session.isError && session.isFetching} onRetry={() => void session.refetch()} />;
+  }
   if (session.data?.remote) {
     return session.data.authed ? <PhoneApp /> : <Pairing onPaired={() => void session.refetch()} />;
   }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { onPageHide } from "../shell/eventSource";
 import { jobsApi, type RunEvent } from "./api";
 
 const RETRY_MS = 2000;
@@ -56,7 +57,19 @@ export function useRunEvents(runId: string | null, live: boolean): RunEvent[] {
     };
 
     void sync();
+    // Let go of the stream while the page sits in the back/forward cache (shell/eventSource.ts); a page that comes
+    // back picks up from the last event it had.
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted && !cancelled && source === null) void sync();
+    };
+    const stopHide = onPageHide(() => {
+      source?.close();
+      source = null;
+    });
+    window.addEventListener("pageshow", restore);
     return () => {
+      stopHide();
+      window.removeEventListener("pageshow", restore);
       cancelled = true;
       source?.close();
       window.clearTimeout(timer);

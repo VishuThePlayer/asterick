@@ -4,6 +4,7 @@ import { useNavigate } from "react-router";
 
 import { api, type FeedKind, type Gate, type TaskNotice } from "../api";
 import { useToast } from "../ui/Toast";
+import { liveEventSource } from "./eventSource";
 import { onTaskEvent } from "./taskEvents";
 import { resetTasks } from "./tasks";
 
@@ -43,37 +44,37 @@ export function useServerEvents() {
   const latest = useRef({ toast, navigate });
   latest.current = { toast, navigate };
   useEffect(() => {
-    const source = new EventSource("/api/events");
     // Changes made while the stream was down were missed, so every connection starts from what is open now.
     // A reconnect (server restart, sleep, a frozen tab) also reloads every screen's data.
     let opened = false;
-    source.onopen = () => {
-      void api.activeTasks().then(resetTasks, () => undefined);
-      if (opened) void queryClient.invalidateQueries();
-      opened = true;
-    };
-    source.onmessage = (message: MessageEvent<string>) => {
-      let event: ServerEvent;
-      try {
-        event = JSON.parse(message.data) as ServerEvent;
-      } catch {
-        return;
-      }
-      if (event.type === "gate") {
-        gate = { running: event.running ?? null, cooling_until: event.cooling_until ?? null, waiting: event.waiting ?? [] };
-        listeners.forEach((listener) => listener());
-        void queryClient.invalidateQueries({ queryKey: ["learning-sync"] });
-      } else if (event.type === "task") {
-        onTaskEvent(event as TaskNotice, { queryClient, toast: latest.current.toast, open: (path) => void latest.current.navigate(path) });
-      } else if (event.type === "drafts") {
-        for (const queryKey of [["drafts"], ["my-posts"], ["x-feed"], ["fresh-posts"]]) void queryClient.invalidateQueries({ queryKey });
-      } else if (event.type === "learning") {
-        for (const queryKey of [["learning-sync"], ["rules"]]) void queryClient.invalidateQueries({ queryKey });
-      } else {
-        const related = isFeedKind(event.kind) ? QUERIES_BY_KIND[event.kind] : [];
-        for (const queryKey of [["x-feed"], ...related]) void queryClient.invalidateQueries({ queryKey });
-      }
-    };
-    return () => source.close();
+    return liveEventSource("/api/events", (source) => {
+      source.onopen = () => {
+        void api.activeTasks().then(resetTasks, () => undefined);
+        if (opened) void queryClient.invalidateQueries();
+        opened = true;
+      };
+      source.onmessage = (message: MessageEvent<string>) => {
+        let event: ServerEvent;
+        try {
+          event = JSON.parse(message.data) as ServerEvent;
+        } catch {
+          return;
+        }
+        if (event.type === "gate") {
+          gate = { running: event.running ?? null, cooling_until: event.cooling_until ?? null, waiting: event.waiting ?? [] };
+          listeners.forEach((listener) => listener());
+          void queryClient.invalidateQueries({ queryKey: ["learning-sync"] });
+        } else if (event.type === "task") {
+          onTaskEvent(event as TaskNotice, { queryClient, toast: latest.current.toast, open: (path) => void latest.current.navigate(path) });
+        } else if (event.type === "drafts") {
+          for (const queryKey of [["drafts"], ["my-posts"], ["x-feed"], ["fresh-posts"]]) void queryClient.invalidateQueries({ queryKey });
+        } else if (event.type === "learning") {
+          for (const queryKey of [["learning-sync"], ["rules"]]) void queryClient.invalidateQueries({ queryKey });
+        } else {
+          const related = isFeedKind(event.kind) ? QUERIES_BY_KIND[event.kind] : [];
+          for (const queryKey of [["x-feed"], ...related]) void queryClient.invalidateQueries({ queryKey });
+        }
+      };
+    });
   }, [queryClient]);
 }
