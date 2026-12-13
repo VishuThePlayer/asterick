@@ -106,6 +106,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
         )
+        .route("/api/sessions/{id}/continue", post(continue_reply))
         .route("/api/drafts/{id}/approve", post(approve_draft))
         .route("/api/drafts/{id}/reject", post(reject_draft))
         .route("/api/drafts/{id}/publish", post(publish_draft))
@@ -165,13 +166,40 @@ async fn send_message(
         crate::chat::apply(&state, session, change).await?;
     }
     let user = Message::User { content: body.text };
+    stream_run(&state, session, Run::Answer(user)).await
+}
+
+/// Carries on the session's last reply where the output limit cut it off (the Continue button),
+/// streamed like an answer.
+async fn continue_reply(
+    State(state): State<AppState>,
+    Path(session): Path<SessionId>,
+) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>>>, ApiError> {
+    stream_run(&state, session, Run::Continue).await
+}
+
+/// What a streamed agent run does.
+enum Run {
+    Answer(Message),
+    Continue,
+}
+
+async fn stream_run(
+    state: &AppState,
+    session: SessionId,
+    run: Run,
+) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>> + use<>>, ApiError> {
     let kind = state.agent.store.session_kind(session).await?;
     let agent = Arc::clone(state.abilities.for_kind(&kind));
     let note = state.abilities.note(&kind).await?;
 
     let (events, receiver) = mpsc::channel(64);
     tokio::spawn(async move {
-        match agent.answer(session, user, &note, &events).await {
+        let result = match run {
+            Run::Answer(user) => agent.answer(session, user, &note, &events).await,
+            Run::Continue => agent.continue_reply(session, &note, &events).await,
+        };
+        match result {
             Ok(()) | Err(AgentError::Disconnected) => {}
             Err(error) => {
                 tracing::warn!(%session, %error, "agent run failed");

@@ -79,7 +79,7 @@ pub use report::{DraftOutcome, KindReport, Report};
 pub use retries::{ScheduledOnX, StoryRetry, XStage};
 pub use safety::DayCounts;
 pub use searches::{Search, SearchRead};
-pub use sessions::{SessionId, SessionSummary, TimedMessage};
+pub use sessions::{ReplyMeta, SessionId, SessionSummary, TimedMessage};
 pub use skipped::SkippedAuthor;
 pub use steps::{StepCall, StoredLine, StoredStep};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};

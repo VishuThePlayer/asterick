@@ -13,7 +13,7 @@ base_url = "http://127.0.0.1:8080/v1"
 name = "glm-4.7-flash"
 window = 16384
 output = 2048
-max_steps = 12
+max_steps = 40
 # GLM and Qwen spend output tokens on hidden reasoning; off is faster and fits JSON budgets.
 thinking = false
 
