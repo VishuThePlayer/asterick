@@ -80,7 +80,12 @@ export function ProfileEditor({ profile }: { profile: Profile }) {
         <div className="profile-rows">
           {TEXT_FIELDS.map(([key, label, hint]) => (
             <Row key={key} id={`profile-${key}`} label={label} hint={hint}>
-              <Input id={`profile-${key}`} value={draft[key]} onChange={(event) => set(key, event.target.value)} />
+              {key === "headline" ? (
+                // A headline runs longer than the field: it wraps instead of hiding its end.
+                <Textarea id={`profile-${key}`} className="profile-grow" rows={1} value={draft[key]} onChange={(event) => set(key, event.target.value)} />
+              ) : (
+                <Input id={`profile-${key}`} value={draft[key]} onChange={(event) => set(key, event.target.value)} />
+              )}
             </Row>
           ))}
           <Row id="profile-years" label="Years of experience">
@@ -88,11 +93,12 @@ export function ProfileEditor({ profile }: { profile: Profile }) {
           </Row>
           {LIST_FIELDS.map(([key, label, hint]) => (
             <Row key={key} id={`profile-${key}`} label={label} hint={hint}>
-              <Input id={`profile-${key}`} value={typed[key]} onChange={(event) => setTyped((all) => ({ ...all, [key]: event.target.value }))} />
+              {/* A long list wraps in a box that grows with it, so every skill can be read. */}
+              <Textarea id={`profile-${key}`} className="profile-grow" rows={1} value={typed[key]} onChange={(event) => setTyped((all) => ({ ...all, [key]: event.target.value }))} />
             </Row>
           ))}
           <Row id="profile-summary" label="Summary" hint="A few lines the agent can quote">
-            <Textarea id="profile-summary" rows={3} value={draft.summary} onChange={(event) => set("summary", event.target.value)} />
+            <Textarea id="profile-summary" className="profile-grow" rows={3} value={draft.summary} onChange={(event) => set("summary", event.target.value)} />
           </Row>
         </div>
       </section>
@@ -121,7 +127,7 @@ export function ProfileEditor({ profile }: { profile: Profile }) {
         />
       </section>
 
-      <div className="profile-foot">
+      <div className="profile-foot" data-changed={changed || undefined}>
         {changed && <span className="quiet">Unsaved changes</span>}
         <ActionButton type="button" variant="primary" label="Save" pendingLabel="Saving" successLabel="Saved" disabled={!changed} onAction={() => save.mutateAsync()} onActionError={() => undefined} />
       </div>

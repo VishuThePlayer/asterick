@@ -11,7 +11,6 @@ import { EmptyState } from "../ui/EmptyState";
 import { FeedRow } from "../ui/FeedRow";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Skeleton } from "../ui/Skeleton";
-import { StatStrip } from "../ui/StatStrip";
 import { listItem } from "../ui/motion";
 import { StatusDot } from "../ui/Status";
 import { ApprovalCard } from "./ApprovalCard";
@@ -20,7 +19,6 @@ import { firstLine } from "./format";
 import { HandoffAction } from "./HandoffAction";
 import { isApproval, isToDecide, jobOfRun, useJobs, usePending } from "./hooks";
 import { JobCard } from "./JobCard";
-import { useJobsFigures } from "./JobsLayout";
 import { acknowledge, useNeedsYou, type NeedsYouItem } from "./needsYou";
 import { needsPhrase } from "./pending";
 import { RunView } from "./RunView";
@@ -39,7 +37,6 @@ export function QueuePage() {
   const triage = useJobTriage(jobs.data ?? []);
   const toDecide = (jobs.data ?? []).filter(isToDecide).sort((a, b) => (b.fit?.score ?? 0) - (a.fit?.score ?? 0));
   const open = toDecide.filter((job) => !triage.isHeld(job));
-  const figures = useJobsFigures();
   const reduced = useReducedMotion();
   const choice: Choice = chosen ?? (needs.length > 0 ? "needs" : approvals.length > 0 ? "approvals" : "jobs");
 
@@ -119,9 +116,6 @@ export function QueuePage() {
           )}
         </div>
         <aside className="page-aside" aria-label="Also in the queue">
-          <div className="queue-figures wide-only">
-            <StatStrip label="Job Manager today" items={figures} />
-          </div>
           {choice !== "needs" && needs.length > 0 && (
             <section className="queue-aside-needs" aria-label="Needs you">
               <h2 className="x-sub-title">Needs you</h2>

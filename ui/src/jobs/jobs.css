@@ -133,20 +133,21 @@
 .profile-row .ui-fld__foot:empty { display: none; }
 .profile-answers .truncate { display: inline-block; max-width: 16rem; color: var(--text-3); vertical-align: bottom; }
 .profile-answer { margin: 0 0 var(--s-2); font: var(--t-ui); }
-.profile-foot { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--s-3); padding: var(--s-3) 0; background: var(--bg); }
+/* The Save row sits at the foot of the form; only with unsaved changes does it stick to the bottom of the pane, over
+   a hairline, so with nothing to save it never covers a field (A-07). */
+.profile-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s-3); padding: var(--s-3) 0; background: var(--bg); }
+.profile-foot[data-changed] { position: sticky; bottom: 0; z-index: 2; border-top: 1px solid var(--line); }
+/* Long values wrap in boxes that grow with them (one scroller, the page's). */
+.profile-row textarea.profile-grow { field-sizing: content; min-height: 32px; padding-block: 5px; max-height: none; overflow: hidden; resize: none; font: var(--t-ui); }
 .experience { display: grid; gap: var(--s-1); max-width: var(--col, 40rem); color: var(--text-2); font: var(--t-ui); }
 .experience p { margin: 0; }
 .experience strong { color: var(--text); font-weight: 500; }
-.memory { margin: 0; max-height: 20rem; overflow: auto; padding: var(--s-3); border-radius: var(--r-md); background: var(--surface); font: var(--t-code); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory { margin: 0; padding: var(--s-3); border-radius: var(--r-md); background: var(--surface); font: var(--t-code); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .row-controls .select { min-width: 8rem; }
 
 /* profile form */
 .profile-form { display: grid; gap: var(--s-4); }
 
-/* Queue on a wide screen: the strip's figures stand in the aside, as a column, instead of under the header (U2). */
 .queue-main { display: flex; flex-direction: column; gap: var(--s-4); min-width: 0; }
-.queue-figures .stat-strip { flex-direction: column; align-items: flex-start; gap: var(--s-2); height: auto; padding: 0; }
 .queue-aside-needs { display: grid; gap: var(--s-3); }
-@container main (min-width: 1500px) {
-  .workspace:has(.queue-split) > .stat-strip { display: none; }
-}
+.scroll:has(.profile-foot[data-changed]) { scroll-padding-bottom: 72px; }

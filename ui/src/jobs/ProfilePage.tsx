@@ -20,7 +20,6 @@ export function ProfilePage() {
 
   return (
     <ScrollPage prose>
-      <div className="profile-page">
       {profile.error && <p className="error">{profile.error.message}</p>}
       <SkeletonList loading={profile.isLoading}>
         {profile.data && (
@@ -32,7 +31,6 @@ export function ProfilePage() {
           </div>
         )}
       </SkeletonList>
-      </div>
     </ScrollPage>
   );
 }

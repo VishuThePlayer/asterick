@@ -27,14 +27,15 @@ export function JobsLayout() {
 
   return (
     <div className="workspace">
-      <WorkspaceHeader title="Job Manager" tabs={tabs} action={<Link to="/jobs/jobs" className={buttonClass()}>Find jobs</Link>} />
-      <StatStrip label="Job Manager today" items={figures} />
+      {/* One strip, in one place on every tab, inside the header so it shares its edges (A-15). */}
+      <WorkspaceHeader title="Job Manager" tabs={tabs} action={<Link to="/jobs/jobs" className={buttonClass()}>Find jobs</Link>} strip={<StatStrip label="Job Manager today" items={figures} />} />
       <TabPage />
     </div>
   );
 }
 
-/** The strip's figures: under the header on every tab, and in the Queue's aside on a wide screen. */
+/** The strip's figures, under the header on every tab. They count what the Queue's segments and the sidebar's badge
+ *  count, in the same words: "need you" is the Needs you segment plus approvals, "to decide" the jobs to decide. */
 export function useJobsFigures(): StatItem[] {
   const jobs = useJobs().data ?? [];
   const runs = useRuns().data ?? [];
@@ -42,7 +43,8 @@ export function useJobsFigures(): StatItem[] {
   const live = runs.filter(isLive).length;
   return [
     { label: "new today", value: jobs.filter((job) => isToday(job.firstSeenAt) && job.fit?.verdict !== "skip").length, to: "/jobs/jobs" },
-    { label: "waiting on you", value: waitingOnYou, to: "/jobs", tone: "attention" },
+    { label: "need you", value: waitingOnYou, to: "/jobs", tone: "attention" },
+    { label: "to decide", value: jobs.filter(isToDecide).length, to: "/jobs" },
     { label: "applied this week", value: appliedThisWeek(jobs, runs).length, to: "/jobs/tracker" },
     { label: live === 1 ? "run live" : "runs live", value: live, to: "/jobs/runs", tone: "live" },
   ];

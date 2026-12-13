@@ -107,3 +107,4 @@ section:first-child > .keys-title { margin-top: 0; }
 .booting-sidebar { gap: var(--s-4); padding: var(--s-4) var(--s-3); }
 .booting-body { gap: var(--s-3); }
 .booting-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); margin-top: var(--s-4); animation: notice-in var(--dur-enter) var(--ease-out); }
+.workspace-header > .stat-strip { height: 28px; padding: 0; }
