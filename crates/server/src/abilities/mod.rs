@@ -21,8 +21,9 @@ use asterick_core::skills::{SkillLibrary, SkillRoot};
 use asterick_core::store::{OwnHandle, Store, StoreError};
 use asterick_core::tasks::Handler;
 use asterick_core::tools::{
-    EditFile, Glob, Grep, ListDir, ProjectActivity, ProjectsList, ReadFile, ReadSkill,
-    ReadWebPage, TasksList, Tool, ToolRegistry, WebSearch, WriteFile,
+    EditFile, Glob, Grep, ListDir, ProjectActivity, ProjectsList, ProposePlan, ReadFile,
+    ReadSkill, ReadWebPage, RunCommand, Shell, Spawner, Stops, TasksList, Tool, ToolRegistry,
+    WebSearch, WriteFile,
 };
 use tokio::sync::Notify;
 
@@ -43,6 +44,8 @@ pub struct Abilities {
     mounted: Vec<Claim>,
     /// The chat gate, for the routes that answer its questions; set by `mount`.
     pub permissions: Option<Arc<Permissions>>,
+    /// The chat's running commands, for the terminal pane's Stop.
+    pub stops: Arc<Stops>,
 }
 
 /// What the abilities are built on.
@@ -85,13 +88,25 @@ pub fn mount(
     )));
     let undo = undo_dir(config);
     let clone_root = key_of(&config.projects.clone_root).ok();
-    let permissions = Arc::new(Permissions::new(
-        services.store.clone(),
-        Arc::new(SystemClock),
-        own_data(config),
-        clone_root,
-        undo.clone(),
-    ));
+    let data_dir_name = std::path::absolute(&config.database)
+        .ok()
+        .and_then(|database| {
+            database
+                .parent()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned())
+        });
+    let permissions = Arc::new(
+        Permissions::new(
+            services.store.clone(),
+            Arc::new(SystemClock),
+            own_data(config),
+            clone_root,
+            undo.clone(),
+        )
+        .with_server(config.bind.port(), data_dir_name),
+    );
+    let spawner = Arc::new(shell(config));
     let harness = Harness {
         model: services.model,
         store: services.store,
@@ -105,7 +120,13 @@ pub fn mount(
         max_steps: config.model.max_steps,
         gate: permissions.clone(),
     };
-    let mut abilities = Abilities::build(harness, config.system_prompt.clone(), enabled, &undo)?;
+    let mut abilities = Abilities::build(
+        harness,
+        config.system_prompt.clone(),
+        enabled,
+        &undo,
+        spawner,
+    )?;
     abilities.permissions = Some(permissions);
     Ok(Mounted {
         abilities: Arc::new(abilities),
@@ -131,6 +152,26 @@ fn own_data(config: &Config) -> Vec<PathKey> {
     .filter(|path| !path.as_os_str().is_empty())
     .filter_map(|path| key_of(path).ok())
     .collect()
+}
+
+/// The bash `run_command` runs in, told every key's name and value so none reaches the child.
+fn shell(config: &Config) -> Shell {
+    let providers = &config.providers;
+    let mut key_envs: Vec<String> = [&providers.gemini, &providers.groq, &providers.openrouter]
+        .into_iter()
+        .flat_map(asterick_core::providers::CloudConfig::envs)
+        .chain(config.model.api_key_env.clone())
+        .collect();
+    key_envs.sort();
+    key_envs.dedup();
+    let keys = config.provider_keys();
+    let key_values = [&keys.gemini, &keys.groq, &keys.openrouter]
+        .into_iter()
+        .flatten()
+        .map(|key| key.value.clone())
+        .chain(config.model.api_key().ok().flatten())
+        .collect();
+    Shell::new(config.chat.shell.clone(), key_envs, key_values)
 }
 
 /// Where the content before each chat edit is kept for his Undo button.
@@ -169,7 +210,9 @@ impl Abilities {
         chat_prompt: String,
         abilities: Vec<Arc<dyn Ability>>,
         undo: &Path,
+        spawner: Arc<dyn Spawner>,
     ) -> anyhow::Result<Self> {
+        let stops = Arc::new(Stops::default());
         let tools: Vec<_> = abilities
             .iter()
             .map(|ability| ability.tools(&harness))
@@ -180,7 +223,7 @@ impl Abilities {
             .flatten()
             .filter(|(audience, _)| *audience != Audience::Workspace)
             .map(|(_, tool)| Arc::clone(tool))
-            .chain(chat_only(&harness, undo));
+            .chain(chat_only(&harness, undo, spawner, &stops));
         let chat = agent(&harness, chat_prompt, None, chat_tools)?;
 
         let mut mounted = Vec::new();
@@ -207,6 +250,7 @@ impl Abilities {
             chat,
             mounted,
             permissions: None,
+            stops,
         })
     }
 
@@ -265,9 +309,16 @@ impl Abilities {
 }
 
 /// The general chat's own tools: the working directory's files, which it edits only through the
-/// gate, and Asterick's tasks.
-fn chat_only(harness: &Harness, undo: &Path) -> [Arc<dyn Tool>; 7] {
+/// gate, its commands, which always ask, Plan mode's plan, and Asterick's tasks.
+fn chat_only(
+    harness: &Harness,
+    undo: &Path,
+    spawner: Arc<dyn Spawner>,
+    stops: &Arc<Stops>,
+) -> [Arc<dyn Tool>; 9] {
     [
+        Arc::new(RunCommand::new(spawner, Arc::clone(stops))),
+        Arc::new(ProposePlan),
         Arc::new(EditFile::new(undo.to_path_buf())),
         Arc::new(WriteFile::new(undo.to_path_buf())),
         Arc::new(ReadFile),
@@ -373,7 +424,16 @@ mod tests {
             max_steps: config.model.max_steps,
             gate: Arc::new(asterick_core::chat::Closed::default()),
         };
-        let built = Abilities::build(harness, config.system_prompt, abilities, Path::new("data/chat-undo")).unwrap();
+        // Never run here: no test reaches a command.
+        let spawner = Arc::new(Shell::new(PathBuf::from("bash"), Vec::new(), Vec::new()));
+        let built = Abilities::build(
+            harness,
+            config.system_prompt,
+            abilities,
+            Path::new("data/chat-undo"),
+            spawner,
+        )
+        .unwrap();
         (built, store)
     }
 
@@ -386,22 +446,27 @@ mod tests {
             .collect()
     }
 
-    /// Only the chat edits files, through the gate; no agent runs a command yet, and none has a
-    /// tool that touches grants or modes.
+    /// Only the chat edits files and runs commands, through the gate; no agent has a tool that
+    /// touches grants or modes.
     #[tokio::test]
-    async fn only_the_chat_edits_and_no_agent_runs_commands_yet() {
+    async fn only_the_chat_edits_or_runs_commands() {
         let (abilities, _) = built();
         for kind in ["chat", "x_manager"] {
             let agent = abilities.for_kind(kind);
             for name in tool_names(agent) {
                 let effect = agent.tools.effect_of(name);
                 let edits = kind == "chat" && matches!(name, "edit_file" | "write_file");
+                let runs = kind == "chat" && name == "run_command";
                 assert!(
                     matches!(effect, Some(Effect::Read | Effect::Change))
-                        || (edits && effect == Some(Effect::Edit)),
+                        || (edits && effect == Some(Effect::Edit))
+                        || (runs && effect == Some(Effect::Run)),
                     "{kind} has {name}, which is {effect:?}"
                 );
-                assert!(!name.contains("permission") && !name.contains("grant"), "{name}");
+                assert!(
+                    !name.contains("permission") && !name.contains("grant") && !name.contains("mode"),
+                    "{name}"
+                );
             }
         }
     }
@@ -421,6 +486,7 @@ mod tests {
                 "read_file",
                 "read_skill",
                 "read_web_page",
+                "run_command",
                 "save_draft",
                 "tasks_list",
                 "web_search",

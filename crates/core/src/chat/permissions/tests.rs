@@ -156,6 +156,7 @@ fn facts<'a>(
         home: None,
         mode,
         now,
+        commands: None,
     }
 }
 
@@ -999,4 +1000,309 @@ fn only_the_permit_holders_write_or_spawn() {
         }
     }
     assert!(checked >= 8, "only {checked} files were checked");
+}
+
+fn command(line: &str) -> Action {
+    Action::Command { line: line.into() }
+}
+
+fn ask_once(warning: Option<&'static str>) -> Verdict {
+    Verdict::Ask {
+        choices: ONCE,
+        warning,
+    }
+}
+
+#[test]
+fn an_expired_command_grant_asks_again() {
+    let (workdir, root) = (k("c:/coding/a"), k("c:/coding"));
+    let now = Utc::now();
+    let grants = [grant(
+        GrantKind::Command,
+        "cargo test",
+        Some(now + TimeDelta::hours(1)),
+    )];
+    let later = now + TimeDelta::minutes(61);
+    // Commands always ask: neither a live grant nor an expired one lets one through.
+    for at in [now, later] {
+        assert_eq!(
+            decide(
+                &facts(&workdir, &root, &[], Mode::Ask, at),
+                &grants,
+                &command("cargo test")
+            ),
+            ask_once(None)
+        );
+    }
+    // And no answer ever stores a command grant.
+    for choice in [Choice::Hour, Choice::TwoHours, Choice::Always] {
+        let answer = Answer {
+            choice,
+            scope: Scope::Folder,
+        };
+        let f = facts(&workdir, &root, &[], Mode::Ask, now);
+        assert_eq!(grant_for(&command("cargo test"), answer, false, &f), []);
+    }
+}
+
+#[test]
+fn git_push_is_refused_even_with_an_always_grant_for_git() {
+    let (workdir, root) = (k("c:/coding/a"), k("c:/coding"));
+    let grants = [grant(GrantKind::Command, "git", None)];
+    for mode in [Mode::Ask, Mode::AutoEdits] {
+        let f = facts(&workdir, &root, &[], mode, Utc::now());
+        for line in [
+            "git push",
+            "git status && git push",
+            "git push --force origin main",
+            "cargo install ripgrep",
+            "cat .env",
+        ] {
+            assert!(
+                matches!(decide(&f, &grants, &command(line)), Verdict::Refuse(_)),
+                "{line} in {mode:?}"
+            );
+        }
+        assert_eq!(decide(&f, &grants, &command("git status")), ask_once(None));
+    }
+}
+
+#[test]
+fn every_part_of_a_chained_command_must_be_allowed() {
+    let (workdir, root) = (k("c:/coding/a"), k("c:/coding"));
+    let grants = [grant(GrantKind::Command, "git status", None)];
+    let f = facts(&workdir, &root, &[], Mode::Ask, Utc::now());
+    assert_eq!(
+        decide(&f, &grants, &command("git status && cargo build")),
+        ask_once(None)
+    );
+}
+
+#[test]
+fn a_redirect_to_a_file_asks_every_time_and_says_so() {
+    let (workdir, root) = (k("c:/coding/a"), k("c:/coding"));
+    let grants = [grant(GrantKind::Command, "echo", None)];
+    for mode in [Mode::Ask, Mode::AutoEdits] {
+        let f = facts(&workdir, &root, &[], mode, Utc::now());
+        let Verdict::Ask { choices, warning } = decide(&f, &grants, &command("echo hi > made.txt"))
+        else {
+            panic!("a redirect must ask");
+        };
+        assert_eq!(choices, ONCE);
+        assert!(warning.is_some());
+    }
+}
+
+#[test]
+fn a_command_without_a_working_directory_is_refused() {
+    let root = k("c:/coding");
+    let f = Facts {
+        workdir: None,
+        clone_root: Some(&root),
+        asterick: &[],
+        home: None,
+        mode: Mode::Ask,
+        now: Utc::now(),
+        commands: None,
+    };
+    assert!(matches!(
+        decide(&f, &[], &command("cargo test")),
+        Verdict::Refuse(_)
+    ));
+}
+
+#[test]
+fn auto_edits_still_asks_for_commands_and_protected_paths() {
+    let (workdir, root) = (k("c:/coding/a"), k("c:/coding"));
+    let f = facts(&workdir, &root, &[], Mode::AutoEdits, Utc::now());
+    assert_eq!(decide(&f, &[], &write(k("c:/coding/a/src/x.rs"))), Verdict::Allow);
+    assert_eq!(decide(&f, &[], &command("cargo test")), ask_once(None));
+    for protected in ["c:/coding/a/.env", "c:/coding/a/.git/hooks/pre-commit"] {
+        assert!(
+            matches!(
+                decide(&f, &[], &write(k(protected))),
+                Verdict::Ask { choices: ONCE, .. }
+            ),
+            "{protected}"
+        );
+    }
+    // Outside the working directory, and outside C:\coding.
+    assert!(matches!(
+        decide(&f, &[], &write(k("c:/coding/b/x.rs"))),
+        Verdict::Ask { .. }
+    ));
+    let (far_workdir, far_root) = (k("d:/elsewhere"), k("c:/coding"));
+    let far = facts(&far_workdir, &far_root, &[], Mode::AutoEdits, Utc::now());
+    assert!(matches!(
+        decide(&far, &[], &write(k("d:/elsewhere/x.rs"))),
+        Verdict::Ask { .. }
+    ));
+}
+
+#[tokio::test]
+async fn auto_edits_apply_without_a_question_and_say_so() {
+    let h = Harness::new("auto-edits").await;
+    let (mut ctx, mut events) = h.ctx(h.session);
+    ctx.mode = Mode::AutoEdits;
+    let edit = EditFile::new(h.dir.join("data/chat-undo"));
+    let out = edit
+        .call_in(
+            &ctx,
+            json!({ "path": "src/x.rs", "old": "    1", "new": "    2" }),
+        )
+        .await
+        .unwrap();
+    assert!(!out.denied, "{}", out.text);
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("src/x.rs")).unwrap(),
+        "fn a() {\n    2\n}\n"
+    );
+    let mut labels = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, AgentEvent::PermissionAsked { .. }));
+        if let AgentEvent::PermissionSettled { label, .. } = event {
+            labels.push(label);
+        }
+    }
+    assert_eq!(labels, ["Edited automatically: src/x.rs +1 -1"]);
+}
+
+#[tokio::test]
+async fn approving_a_plan_does_not_grant_anything() {
+    let h = Harness::new("approve-plan").await;
+    let mut choice = h.store.chat_choice(h.session).await.unwrap();
+    choice.mode = Mode::Plan;
+    h.store.set_chat_choice(h.session, choice.clone()).await.unwrap();
+    let (mut ctx, mut events) = h.ctx(h.session);
+    ctx.mode = h.store.chat_setup(h.session).await.unwrap().mode;
+    assert_eq!(
+        h.permissions
+            .settle(&ctx, write(h.key("src/x.rs")))
+            .await
+            .unwrap_err()
+            .to_string(),
+        Refused::Rule(PLAN_MODE).to_string()
+    );
+    // Approve is his two client calls: the mode back to Ask, then a message.
+    choice.mode = Mode::Ask;
+    h.store.set_chat_choice(h.session, choice).await.unwrap();
+    ctx.mode = h.store.chat_setup(h.session).await.unwrap().mode;
+    assert_eq!(
+        h.permissions.grants(h.session).await.unwrap(),
+        Vec::<Grant>::new()
+    );
+    let asking = {
+        let permissions = h.permissions.clone();
+        let action = write(h.key("src/x.rs"));
+        tokio::spawn(async move { permissions.settle(&ctx, action).await.is_ok() })
+    };
+    // The first edit still shows a card.
+    answer_next(&mut events, &h.permissions, h.session, Choice::Deny).await;
+    assert!(!asking.await.unwrap());
+}
+
+/// Records every command it is asked to run.
+#[derive(Default)]
+struct Recorder(StdMutex<Vec<String>>);
+
+#[async_trait]
+impl crate::tools::Spawner for Recorder {
+    async fn run(
+        &self,
+        _: &Permit,
+        spec: &crate::tools::CommandSpec,
+        _: mpsc::Sender<String>,
+        _: crate::tools::Stop<'_>,
+    ) -> std::io::Result<crate::tools::Finished> {
+        self.0.lock().unwrap().push(spec.line.clone());
+        Ok(crate::tools::Finished {
+            ended: crate::tools::Ended::Exit(Some(0)),
+            seconds: 0.0,
+            for_model: "exit 0 in 0.0 s".into(),
+        })
+    }
+}
+
+/// The model sends an edit and a command in Plan mode: both are refused at dispatch, the file
+/// is untouched and nothing is spawned; and `decide` alone refuses them too.
+#[tokio::test]
+async fn plan_mode_cannot_write() {
+    let h = Harness::new("plan").await;
+    h.store
+        .set_chat_workdir(h.session, Some(h.dir.clone()))
+        .await
+        .unwrap();
+    let mut choice = h.store.chat_choice(h.session).await.unwrap();
+    choice.mode = Mode::Plan;
+    h.store.set_chat_choice(h.session, choice).await.unwrap();
+    let undo = h.dir.join("data/chat-undo");
+    let spawner = Arc::new(Recorder::default());
+    let mut tools = ToolRegistry::default();
+    tools.register(Arc::new(EditFile::new(undo)));
+    tools.register(Arc::new(ReadFile));
+    tools.register(Arc::new(crate::tools::ProposePlan));
+    tools.register(Arc::new(crate::tools::RunCommand::new(
+        spawner.clone(),
+        Arc::new(crate::tools::Stops::default()),
+    )));
+    let offered: Vec<_> = tools.specs_for(Mode::Plan).iter().map(|s| s.name).collect();
+    assert_eq!(offered, ["propose_plan", "read_file"]);
+    let script = vec![vec![
+        tool_call(
+            "t1",
+            "edit_file",
+            &json!({ "path": "src/x.rs", "old": "    1", "new": "    2" }),
+        ),
+        tool_call("t2", "run_command", &json!({ "command": "echo hi > made.txt" })),
+        tool_call(
+            "t3",
+            "propose_plan",
+            &json!({ "title": "Two", "steps": ["change 1 to 2"] }),
+        ),
+        done(FinishReason::ToolCalls),
+    ]];
+    let agent = Agent {
+        model: Arc::new(Scripted(StdMutex::new(script))),
+        tools,
+        store: h.store.clone(),
+        prompt: Prompt::new("be brief".into(), Arc::new(SkillLibrary::empty()), None),
+        budget: Budget {
+            window: 8_000,
+            output: 500,
+        },
+        max_steps: 4,
+        gate: h.permissions.clone(),
+    };
+    let (sender, mut events) = mpsc::channel(64);
+    agent.run(h.session, "", &sender).await.unwrap();
+    drop(sender);
+    let mut finished = Vec::new();
+    while let Some(event) = events.recv().await {
+        assert!(!matches!(event, AgentEvent::PermissionAsked { .. }));
+        if let AgentEvent::ToolFinished { id, output, .. } = event {
+            finished.push((id, output));
+        }
+    }
+    let plan_mode = "error: this chat is in Plan mode: read, then call propose_plan";
+    assert_eq!(finished[0], ("t1".into(), plan_mode.into()));
+    assert_eq!(finished[1], ("t2".into(), plan_mode.into()));
+    assert_eq!(finished[2].1, "The plan is with the user. Stop here.");
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("src/x.rs")).unwrap(),
+        "fn a() {\n    1\n}\n"
+    );
+    assert!(!h.dir.join("made.txt").exists());
+    assert!(spawner.0.lock().unwrap().is_empty());
+
+    let (workdir, root) = (k("c:/coding/a"), k("c:/coding"));
+    let f = facts(&workdir, &root, &[], Mode::Plan, Utc::now());
+    let always = [grant(GrantKind::Write, "c:/coding/a", None)];
+    assert_eq!(
+        decide(&f, &always, &write(k("c:/coding/a/src/x.rs"))),
+        Verdict::Refuse(PLAN_MODE)
+    );
+    assert_eq!(
+        decide(&f, &always, &command("cargo test")),
+        Verdict::Refuse(PLAN_MODE)
+    );
 }

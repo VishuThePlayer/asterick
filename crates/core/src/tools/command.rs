@@ -1,7 +1,7 @@
 //! `run_command`: one command in the chat's working directory, after the gate allowed exactly
 //! that line, with its output streamed to the terminal pane.
 //!
-//! Registered for no agent until the permission gate can ask about commands.
+//! Every command asks him first, with only Allow once and Deny; a protected one is refused.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -126,7 +126,15 @@ impl Tool for RunCommand {
         };
         let permit = match ctx.gate.settle(ctx, action).await {
             Ok(permit) => permit,
-            Err(Refused::Rule(why)) => return Ok(error(why)),
+            // Refused by a rule (a protected command, Plan mode): it counts as a no, so a model
+            // that keeps trying ends its turn.
+            Err(Refused::Rule(why)) => {
+                return Ok(ToolOutput {
+                    text: format!("error: not run, and it will not be: {why}"),
+                    denied: true,
+                    ..ToolOutput::default()
+                });
+            }
             Err(no) => {
                 return Ok(ToolOutput {
                     text: format!("error: {no}"),
@@ -273,10 +281,13 @@ mod tests {
             .call_in(&ctx, json!({ "command": "ls" }))
             .await
             .unwrap();
-        assert!(!output.denied);
+        assert!(output.denied);
         assert_eq!(
             output.text,
-            format!("error: {}", crate::chat::gate::NO_HANDS)
+            format!(
+                "error: not run, and it will not be: {}",
+                crate::chat::gate::NO_HANDS
+            )
         );
 
         // No working directory: it is not even asked.

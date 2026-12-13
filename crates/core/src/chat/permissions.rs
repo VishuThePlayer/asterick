@@ -16,6 +16,7 @@ use serde::Deserialize;
 use tokio::sync::oneshot;
 
 use super::Mode;
+use super::commands::{self, Split};
 use super::gate::{Action, Choice, Gate, Permit, Refused, Scope};
 use super::paths::{PathKey, key_of};
 use super::protected::{is_own, path_reason, write_reason};
@@ -48,6 +49,8 @@ pub struct Facts<'a> {
     pub home: Option<&'a PathKey>,
     pub mode: Mode,
     pub now: DateTime<Utc>,
+    /// What the command denylist needs besides the line; an empty one when `None`.
+    pub commands: Option<&'a commands::Facts>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -74,6 +77,7 @@ const PLAN_MODE: &str =
     "this chat is in Plan mode: it can read and propose a plan, not change files or run commands";
 const OWN: &str = "this is Asterick's own data; a chat never reads or changes it";
 const FAR: &str = "this is outside C:\\coding";
+const NO_WORKDIR: &str = "no working directory is set for this chat";
 
 /// `path` is `root` or inside it, on whole parts.
 fn under(path: &str, root: &str) -> bool {
@@ -96,7 +100,12 @@ pub fn decide(facts: &Facts<'_>, grants: &[Grant], action: &Action) -> Verdict {
     {
         return Verdict::Refuse(OWN);
     }
-    // 3. Protected things ask every time. No grant and no mode is looked at.
+    // 3. Commands always ask, in every mode, and offer only Allow once and Deny: no grant is
+    //    looked at and none is ever stored. A protected command is refused outright.
+    if let Action::Command { line } = action {
+        return command_verdict(facts, line);
+    }
+    // 4. Protected paths ask every time. No grant and no mode is looked at.
     if let Some(why) = protected(facts, action) {
         return Verdict::Ask {
             choices: ONCE,
@@ -108,29 +117,28 @@ pub fn decide(facts: &Facts<'_>, grants: &[Grant], action: &Action) -> Verdict {
             .workdir
             .is_some_and(|root| path.is_under(root.as_str()))
     };
-    match action {
-        Action::Read { path } if inside(path) => return Verdict::Allow,
-        Action::Write { path, .. } if facts.mode == Mode::AutoEdits && inside(path) => {
-            return Verdict::Allow;
-        }
-        _ => {}
-    }
-    // 4. A live grant of this chat.
-    if covered(grants, facts.now, action) {
-        return Verdict::Allow;
-    }
-    // 5. Ask. How long he may say yes for depends on where it is.
-    let far = |path: &PathKey| {
-        !facts
+    let near = |path: &PathKey| {
+        facts
             .clone_root
             .is_some_and(|root| path.is_under(root.as_str()))
     };
     match action {
-        // L7-join splits the line and offers longer grants for the parts it can read.
-        Action::Command { .. } => Verdict::Ask {
-            choices: ONCE,
-            warning: None,
-        },
+        Action::Read { path } if inside(path) => return Verdict::Allow,
+        // Auto-accept edits: an edit inside the working directory, and inside C:\coding.
+        Action::Write { path, .. }
+            if facts.mode == Mode::AutoEdits && inside(path) && near(path) =>
+        {
+            return Verdict::Allow;
+        }
+        _ => {}
+    }
+    // 5. A live grant of this chat.
+    if covered(grants, facts.now, action) {
+        return Verdict::Allow;
+    }
+    // 6. Ask. How long he may say yes for depends on where it is.
+    let far = |path: &PathKey| !near(path);
+    match action {
         Action::Write { path, .. } if far(path) => Verdict::Ask {
             choices: TIMED,
             warning: Some(FAR),
@@ -146,11 +154,32 @@ pub fn decide(facts: &Facts<'_>, grants: &[Grant], action: &Action) -> Verdict {
     }
 }
 
+/// A command: refused when protected, otherwise a question with only Allow once and Deny. A
+/// line that cannot be read, or writes to a file with `>`, says why on the card.
+fn command_verdict(facts: &Facts<'_>, line: &str) -> Verdict {
+    if facts.workdir.is_none() {
+        return Verdict::Refuse(NO_WORKDIR);
+    }
+    let fallback = commands::Facts::default();
+    let known = facts.commands.unwrap_or(&fallback);
+    let split = commands::split(line);
+    if let Some(why) = commands::protected_reason(line, &split, known) {
+        return Verdict::Refuse(why);
+    }
+    let warning = match split {
+        Split::Opaque(why) => Some(why),
+        Split::Parts(_) => None,
+    };
+    Verdict::Ask {
+        choices: ONCE,
+        warning,
+    }
+}
+
 fn protected(facts: &Facts<'_>, action: &Action) -> Option<&'static str> {
     match action {
         Action::Read { path } => path_reason(path, facts.asterick),
         Action::Write { path, .. } => write_reason(path, facts.asterick),
-        // L7-join adds protected commands.
         Action::Command { .. } => None,
     }
 }
@@ -169,7 +198,7 @@ fn covered(grants: &[Grant], now: DateTime<Utc>, action: &Action) -> bool {
         Action::Write { path, .. } => {
             live.any(|g| g.kind == GrantKind::Write && under(path.as_str(), &g.prefix))
         }
-        // L7-join: every part of a chained command needs its own grant.
+        // Commands always ask: a command grant, live or not, covers nothing.
         Action::Command { .. } => false,
     }
 }
@@ -226,7 +255,7 @@ pub fn grant_for(
     let (kind, path) = match action {
         Action::Read { path } => (GrantKind::Read, path),
         Action::Write { path, .. } => (GrantKind::Write, path),
-        // L7-join stores command grants.
+        // Commands always ask: no answer leaves a command grant.
         Action::Command { .. } => return Vec::new(),
     };
     vec![NewGrant {
@@ -396,6 +425,10 @@ pub struct Permissions {
     /// Where the content before each edit is kept for his Undo button.
     undo: PathBuf,
     waiting: Questions,
+    /// The port Asterick listens on, and its data folder's name: a command naming either is
+    /// protected.
+    port: Option<u16>,
+    data_dir_name: Option<String>,
 }
 
 impl Permissions {
@@ -417,7 +450,17 @@ impl Permissions {
             home,
             undo,
             waiting: Mutex::new(HashMap::new()),
+            port: None,
+            data_dir_name: None,
         }
+    }
+
+    /// Where Asterick itself is reached and kept, for the command denylist.
+    #[must_use]
+    pub fn with_server(mut self, port: u16, data_dir_name: Option<String>) -> Self {
+        self.port = Some(port);
+        self.data_dir_name = data_dir_name.map(|name| name.to_lowercase());
+        self
     }
 
     #[must_use]
@@ -453,6 +496,23 @@ impl Permissions {
             home: self.home.as_ref(),
             mode,
             now,
+            commands: None,
+        }
+    }
+
+    /// What the denylist needs for a command run in `workdir`: his git aliases are read there.
+    async fn command_facts(&self, workdir: Option<&Path>) -> commands::Facts {
+        let git_aliases = match workdir {
+            Some(dir) => commands::parse_aliases(&crate::tools::git_aliases(dir).await),
+            None => std::collections::HashSet::new(),
+        };
+        commands::Facts {
+            workdir: workdir.and_then(commands::workdir_key),
+            port: self.port,
+            data_dir_name: self.data_dir_name.clone(),
+            asterick: self.asterick.clone(),
+            git_aliases,
+            venv: std::env::var_os("VIRTUAL_ENV").is_some(),
         }
     }
 
@@ -522,17 +582,20 @@ impl Permissions {
 
     /// An edit that went ahead without a question still leaves its one line in the thread.
     async fn note_auto(&self, ctx: &ToolCtx, action: &Action, facts: &Facts<'_>) {
-        if matches!(action, Action::Write { .. }) {
-            let answer = Answer {
-                choice: Choice::Once,
-                scope: Scope::File,
+        if let Action::Write { path, diff, .. } = action {
+            let (added, removed) = counts(diff);
+            let file = shown(path.as_str(), facts);
+            let line = if facts.mode == Mode::AutoEdits {
+                format!("Edited automatically: {file} +{added} -{removed}")
+            } else {
+                format!("Applied: {file} +{added} -{removed}")
             };
             let _ = ctx
                 .events
                 .send(AgentEvent::PermissionSettled {
                     id: uuid::Uuid::new_v4().to_string(),
                     choice: Choice::Once,
-                    label: label(action, answer, &[], false, facts),
+                    label: line,
                 })
                 .await;
         }
@@ -622,7 +685,12 @@ impl Gate for Permissions {
             .await
             .map_err(|_| Refused::Rule("the grants could not be read"))?;
         let workdir = ctx.workdir.as_deref().and_then(|dir| key_of(dir).ok());
-        let facts = self.facts(workdir.as_ref(), ctx.mode, now);
+        let known = match &action {
+            Action::Command { .. } => Some(self.command_facts(ctx.workdir.as_deref()).await),
+            _ => None,
+        };
+        let mut facts = self.facts(workdir.as_ref(), ctx.mode, now);
+        facts.commands = known.as_ref();
         match decide(&facts, &grants, &action) {
             Verdict::Allow => {
                 self.note_auto(ctx, &action, &facts).await;

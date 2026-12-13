@@ -30,6 +30,26 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// How the mode is stored.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Ask => "ask",
+            Mode::Plan => "plan",
+            Mode::AutoEdits => "auto_edits",
+        }
+    }
+
+    /// The stored mode; anything unknown reads as Ask.
+    #[must_use]
+    pub fn from_stored(text: &str) -> Self {
+        match text {
+            "plan" => Mode::Plan,
+            "auto_edits" => Mode::AutoEdits,
+            _ => Mode::Ask,
+        }
+    }
+
     /// Plan mode has no hands: only tools that read are offered or run.
     #[must_use]
     pub fn permits(self, effect: Effect) -> bool {

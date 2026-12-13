@@ -5,6 +5,7 @@ mod command;
 mod edit;
 pub(crate) mod fs;
 mod projects;
+mod propose_plan;
 mod read_skill;
 mod read_web_page;
 mod save_draft;
@@ -33,10 +34,11 @@ pub use code::{Glob, Grep, ListDir, ReadFile};
 pub use edit::{EditFile, WriteFile};
 pub use command::{RunCommand, Stops};
 pub use projects::{ProjectActivity, ProjectsList};
+pub use propose_plan::{PLAN_NOTE, ProposePlan};
 pub use read_skill::ReadSkill;
 pub use read_web_page::ReadWebPage;
 pub use save_draft::SaveDraft;
-pub use spawn::{CommandSpec, Ended, Finished, GIT_BASH, Shell, Spawner, Stop};
+pub use spawn::{CommandSpec, Ended, Finished, GIT_BASH, Shell, Spawner, Stop, git_aliases};
 pub use tasks_list::TasksList;
 pub use web_search::WebSearch;
 pub use x_manager::{DraftStory, Drafts, NewsTop, PostStats, RememberRule};
@@ -130,8 +132,8 @@ impl ToolCtx {
 /// The name a call gets when the model wrote a tool block that could not be read; its
 /// arguments say what was wrong, and that is the whole result.
 pub const INVALID_TOOL_BLOCK: &str = "invalid_tool_block";
-/// The one tool Plan mode runs besides the readers.
-const PROPOSE_PLAN: &str = "propose_plan";
+/// The one tool Plan mode runs besides the readers, and only Plan mode offers.
+const PROPOSE_PLAN: &str = propose_plan::NAME;
 
 /// The result of one dispatched call; failures are output too, so the model can correct itself.
 #[derive(Debug, Clone)]
@@ -204,9 +206,12 @@ impl ToolRegistry {
         };
         // Refused even when the model sends a call it was not offered.
         if !offered(ctx.mode, &call.name, tool.effect()) {
-            return failed(
-                "error: this chat is in Plan mode: read, then call propose_plan".to_owned(),
-            );
+            let why = if ctx.mode == Mode::Plan {
+                "error: this chat is in Plan mode: read, then call propose_plan"
+            } else {
+                "error: propose_plan is for Plan mode; this chat is not in it"
+            };
+            return failed(why.to_owned());
         }
         let result = match serde_json::from_str(&call.arguments) {
             Ok(arguments) => tool.call_in(ctx, arguments).await,
@@ -226,7 +231,11 @@ impl ToolRegistry {
 }
 
 fn offered(mode: Mode, name: &str, effect: Effect) -> bool {
-    mode.permits(effect) || name == PROPOSE_PLAN
+    if name == PROPOSE_PLAN {
+        mode == Mode::Plan
+    } else {
+        mode.permits(effect)
+    }
 }
 
 fn failed(text: String) -> Dispatched {

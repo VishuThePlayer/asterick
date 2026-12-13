@@ -477,6 +477,23 @@ impl Kept {
     }
 }
 
+/// The denylist's one fixed read, which takes no permit: the output of `git config --get-regexp ^alias\.` in `dir`; empty when git is missing, the
+/// folder is no repository, or it takes longer than 5 seconds.
+pub async fn git_aliases(dir: &std::path::Path) -> String {
+    let mut command = tokio::process::Command::new("git");
+    command
+        .args(["config", "--get-regexp", r"^alias\."])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    match tokio::time::timeout(Duration::from_secs(5), command.output()).await {
+        Ok(Ok(output)) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
