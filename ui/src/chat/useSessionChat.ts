@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { api } from "../api";
+import { api, type ChatChoice } from "../api";
 import { useRuns } from "./runs";
 import { toTurns, type Turn } from "./turns";
 
@@ -22,7 +22,7 @@ export function useSessionChat(session: number | null) {
     loading: messages.isLoading,
     error: messages.error,
     reload: () => void messages.refetch(),
-    send: (text: string) => session !== null && void ask(session, text),
+    send: (text: string, choice?: Pick<ChatChoice, "model" | "thinking">) => session !== null && void ask(session, text, choice),
     stop: () => session !== null && stop(session),
   };
 }

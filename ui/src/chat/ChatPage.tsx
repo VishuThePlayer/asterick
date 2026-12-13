@@ -1,14 +1,15 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Fragment } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
-import { api } from "../api";
+import { api, type ChatChoice } from "../api";
 import { dayKey, ThreadDay, ThreadScroller } from "../kit/arc/ChatThread";
 import { Conversation } from "../kit/Bubble";
 import { ModelDownNotice } from "../shell/ModelDownNotice";
 import { useChatDown } from "../shell/useModelDown";
 import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
+import { AUTO_CHOICE, ChoiceChips } from "./ChoiceChips";
 import { Composer } from "./Composer";
 import { useRuns } from "./runs";
 import { AssistantReply, TurnView, UserBubble } from "./TurnView";
@@ -27,10 +28,13 @@ export function NewChat() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { ask } = useRuns();
+  // Picked before the chat exists; saved on it with the first message.
+  const [choice, setChoice] = useState<ChatChoice>(AUTO_CHOICE);
   const start = useMutation({
     mutationFn: async (text: string) => {
       const id = await api.createSession();
-      void ask(id, text);
+      if (choice.private) await api.setChatChoice(id, { private: true });
+      void ask(id, text, { model: choice.model, thinking: choice.thinking });
       return id;
     },
     onSuccess: async (id) => {
@@ -51,10 +55,11 @@ export function NewChat() {
       <Composer
         autoFocus
         running={false}
-        disabled={start.isPending || chatDown}
-        placeholder={chatDown ? "No model is connected" : "How can I help you today?"}
+        disabled={start.isPending || (chatDown && !choice.private)}
+        placeholder={chatDown && !choice.private ? "No model is connected" : "How can I help you today?"}
         onSend={start.mutate}
         onStop={() => undefined}
+        footer={<ChoiceChips choice={choice} onChange={(change) => setChoice((was) => ({ ...was, ...change }))} disabled={start.isPending} />}
       />
       {/* One line under the box: what went wrong, or else how the keys work. It keeps its height either way. */}
       {start.error ? (
@@ -90,6 +95,15 @@ export function ChatPage() {
   const { turns, run } = chat;
   const running = Boolean(run && !run.error);
   const chatDown = useChatDown();
+  const queryClient = useQueryClient();
+  const saved = useQuery({ queryKey: ["chat-choice", session], queryFn: () => api.chatChoice(session as number), enabled: session !== null });
+  const choice = saved.data ?? AUTO_CHOICE;
+  const change = useMutation({
+    mutationFn: (next: Partial<ChatChoice>) => api.setChatChoice(session as number, next),
+    onMutate: (next) => queryClient.setQueryData<ChatChoice>(["chat-choice", session], { ...choice, ...next }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["chat-choice", session] }),
+  });
+  const send = (text: string) => chat.send(text, { model: choice.model, thinking: choice.thinking });
   // Only the newest reply can be asked again, and only while nothing is being written.
   const lastReply = run ? -1 : turns.map((turn) => turn.role).lastIndexOf("assistant");
   const asked = turns.slice(0, Math.max(lastReply, 0)).filter((turn) => turn.role === "user").at(-1);
@@ -125,7 +139,7 @@ export function ChatPage() {
                   turn={turn}
                   last={index === lastReply}
                   stats={index === lastReply ? chat.stats : undefined}
-                  onAgain={index === lastReply && asked?.role === "user" ? () => chat.send(asked.text) : undefined}
+                  onAgain={index === lastReply && asked?.role === "user" ? () => send(asked.text) : undefined}
                 />
               </Fragment>
             );
@@ -133,7 +147,19 @@ export function ChatPage() {
           {run && (
             <>
               <UserBubble text={run.user} live />
-              <AssistantReply parts={run.parts} pending live error={run.error} onAgain={run.error ? () => chat.send(run.user) : undefined} />
+              <AssistantReply parts={run.parts} pending live error={run.error} onAgain={run.error ? () => send(run.user) : undefined} />
+              {run.error && choice.private && (
+                <p className="quiet private-offer" role="note">
+                  This chat is locked to this machine, so only GLM can answer it.{" "}
+                  <Link className="link" to="/settings#system">
+                    Start GLM
+                  </Link>{" "}
+                  or{" "}
+                  <Button size="sm" variant="ghost" onClick={() => window.confirm("Unlock this chat? Its earlier messages will be sent to the model you pick, which may be a cloud model.") && change.mutate({ private: false })}>
+                    Unlock this chat
+                  </Button>
+                </p>
+              )}
             </>
           )}
         </Conversation>
@@ -144,10 +170,11 @@ export function ChatPage() {
         </div>
         <Composer
           running={running}
-          disabled={session === null || (chatDown && !running)}
-          placeholder={chatDown ? "No model is connected" : undefined}
-          onSend={chat.send}
+          disabled={session === null || (chatDown && !running && !choice.private)}
+          placeholder={chatDown && !choice.private ? "No model is connected" : undefined}
+          onSend={send}
           onStop={chat.stop}
+          footer={session !== null && <ChoiceChips choice={choice} hasMessages={turns.length > 0} disabled={running || saved.isLoading} onChange={(next) => change.mutate(next)} />}
         />
       </div>
     </div>

@@ -570,6 +570,25 @@ export type AutopilotToday = { sent: number; drafted: number; remaining: number;
 /** `x_manager` is the X workspace's own conversation, which the chat lists leave out. */
 export type SessionSummary = { id: number; created_at: string; title: string | null; kind?: "chat" | "x_manager" };
 
+export type Thinking = "off" | "low" | "high";
+/** What a chat was set to in the picker. `model` is "auto" or a route step such as "relay:gemini-web:Neon". */
+export type ChatChoice = { model: string; thinking: Thinking; private: boolean };
+/** A cap on a model's calls and what it has used of it. */
+export type CapLine = { used: number; limit: number; window: "day" | "hour" };
+/** One row of the model picker. */
+export type ChatModel = {
+  id: string;
+  label: string;
+  group: string;
+  thinking: Thinking[];
+  tools: "native" | "text" | "none";
+  cap: CapLine | null;
+  available: boolean;
+  why_not: string | null;
+  hint: string | null;
+};
+export type ChatCap = { step: string; per_day: number | null; per_hour: number | null };
+
 export type RuleFile = "style" | "lessons" | "house";
 export type RuleStatus = "candidate" | "active" | "archived";
 
@@ -1046,6 +1065,13 @@ export const api = {
   /** A server without /api/status reads as both services being down. */
   status: () => optional(request<ServiceStatus>("/api/status"), { model: false, bridge: false }),
   messages: (session: number) => request<Message[]>(`/api/sessions/${session}/messages`),
+  chatModels: () => request<ChatModel[]>("/api/chat/models"),
+  chatCaps: () => request<ChatCap[]>("/api/chat/caps"),
+  /** Sets a model's cap on chat calls; with neither limit it is removed. */
+  setChatCap: (cap: ChatCap) => request<ChatCap[]>("/api/chat/caps", { method: "PUT", body: JSON.stringify(cap) }),
+  chatChoice: (session: number) => request<ChatChoice>(`/api/sessions/${session}/choice`),
+  setChatChoice: (session: number, change: Partial<ChatChoice>) =>
+    request<ChatChoice>(`/api/sessions/${session}/choice`, { method: "PUT", body: JSON.stringify(change) }),
   drafts: () => request<Draft[]>("/api/drafts"),
   approve: (id: number, text: string) => post<null>(`/api/drafts/${id}/approve`, { text }),
   reject: (id: number, reason?: string) => post<null>(`/api/drafts/${id}/reject`, reason ? { reason } : undefined),
@@ -1170,11 +1196,16 @@ export const api = {
 };
 
 /** Sends a message and yields the agent's events as they stream in. */
-export async function* sendMessage(session: number, text: string, signal: AbortSignal): AsyncGenerator<AgentEvent> {
+export async function* sendMessage(
+  session: number,
+  text: string,
+  signal: AbortSignal,
+  choice?: Pick<ChatChoice, "model" | "thinking">,
+): AsyncGenerator<AgentEvent> {
   const response = await fetch(`/api/sessions/${session}/messages`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, ...choice }),
     signal,
   });
   if (!response.ok || !response.body) {

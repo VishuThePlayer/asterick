@@ -215,3 +215,25 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The chat's chip row under the box: model, thinking, the private lock. */
+.choice-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); width: 100%; max-width: var(--col); margin: var(--s-2) auto 0; padding: 0 var(--s-2); }
+.choice-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-caption); white-space: nowrap; }
+.choice-chip:hover:not(:disabled), .choice-chip[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.choice-chip:disabled { opacity: 0.7; }
+.choice-chip svg { width: 14px; height: 14px; }
+.choice-cap { color: var(--text-3); }
+.choice-panel { width: 22rem; }
+.choice-rows { display: flex; flex-direction: column; gap: 2px; }
+.choice-group-name { margin: var(--s-2) var(--s-2) 2px; color: var(--text-3); font: var(--t-meta); }
+.choice-row-wrap { display: grid; grid-template-columns: 1fr auto; align-items: start; }
+.choice-row { display: flex; flex-direction: column; gap: 1px; padding: 6px var(--s-2); border: 0; border-radius: var(--r-sm); background: none; color: var(--text); text-align: left; }
+.choice-row:hover:not(:disabled), .choice-row[aria-pressed="true"] { background: var(--hover); }
+.choice-row:disabled { opacity: 0.5; }
+.choice-row-name { font: var(--t-ui); }
+.choice-row-line { color: var(--text-3); font: var(--t-meta); }
+.choice-cap-edit { margin: 6px var(--s-1) 0; padding: 0 6px; height: 22px; border: 1px solid var(--line); border-radius: var(--r-xs); background: none; color: var(--text-2); font: var(--t-meta); }
+.choice-cap-form { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: 4px var(--s-2) var(--s-2); }
+.choice-cap-form input { width: 4.5rem; margin-left: 4px; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--bg); color: var(--text); font: var(--t-meta); }
+.choice-note { padding: var(--s-2); color: var(--text-3); }
+.private-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
