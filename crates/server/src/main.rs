@@ -20,6 +20,7 @@ mod searches;
 mod shiplog;
 mod system;
 mod voice;
+mod worktree;
 mod xpages;
 
 use std::path::PathBuf;
