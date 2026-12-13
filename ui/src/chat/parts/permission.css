@@ -1,0 +1,26 @@
+.permission-card { margin: var(--s-2) 0; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.permission-card.waiting { animation: permission-pulse 1.2s var(--ease-out) 1; }
+@keyframes permission-pulse { 0% { box-shadow: 0 0 0 0 var(--focus); } 100% { box-shadow: 0 0 0 8px transparent; } }
+@media (prefers-reduced-motion: reduce) { .permission-card.waiting { animation: none; } }
+.permission-head { color: var(--text); font: var(--t-ui); overflow-wrap: anywhere; }
+.permission-warning { margin-top: var(--s-1); color: var(--danger); font: var(--t-caption); }
+.permission-detail { margin-top: var(--s-2); font: var(--t-code); font-family: var(--mono); color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+.permission-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); align-items: center; }
+.permission-actions button, .permission-actions select { height: 28px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--text); font: var(--t-caption); }
+.permission-actions button.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.permission-actions button:hover:not(:disabled) { background: var(--hover); }
+.permission-actions button.primary:hover:not(:disabled) { background: var(--ink); opacity: 0.9; }
+.permission-actions button:disabled, .permission-actions select:disabled { opacity: 0.6; }
+.permission-error { margin-top: var(--s-2); color: var(--danger); font: var(--t-caption); }
+.permission-settled { display: flex; gap: var(--s-2); align-items: center; margin: var(--s-1) 0; color: var(--text-2); font: var(--t-caption); }
+.permission-settled summary { cursor: pointer; }
+.permission-settled button { border: none; background: none; color: var(--text); text-decoration: underline; font: var(--t-caption); cursor: pointer; padding: 0; }
+.diff-view { margin: var(--s-2) 0 0; max-height: 420px; overflow: auto; padding: var(--s-2); border-radius: var(--r-sm); background: var(--surface-2); font: var(--t-code); font-family: var(--mono); white-space: pre; }
+.diff-line { display: block; }
+.diff-add { background: color-mix(in srgb, #2f9e44 16%, transparent); }
+.diff-del { background: color-mix(in srgb, var(--danger) 16%, transparent); }
+.diff-hunk { color: var(--text-3); }
+.grant-rows { display: flex; flex-direction: column; gap: var(--s-1); }
+.grant-row { display: flex; gap: var(--s-2); align-items: center; justify-content: space-between; font: var(--t-caption); }
+.grant-row span { overflow-wrap: anywhere; }
+.grant-row button { border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--text); font: var(--t-caption); padding: 2px var(--s-2); }

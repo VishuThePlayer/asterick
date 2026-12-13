@@ -1,8 +1,9 @@
 //! Read-only tools over a chat's working directory: `read_file`, `list_dir`, `glob` and `grep`.
 //!
 //! Every path goes through `canon` and then the gate, and the file read is the permitted path
-//! itself. A walk (`glob`, `grep`) settles each file it finds, so a protected file or a junction
-//! out of the working directory is skipped, not read.
+//! itself. A read outside the working directory asks him first. A walk (`glob`, `grep`) checks
+//! each file it finds without asking, so a protected file or a junction out of the folder it
+//! walks is skipped, not read, and a walk never floods him with questions.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -117,12 +118,14 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The files under `start` that `.gitignore` and the other ignore files keep, matching `glob`
-/// when given, and only those the gate allows.
+/// when given, and only those the gate allows without asking. `within` is the permit `start`
+/// was read under, when it was settled.
 async fn walk(
     ctx: &ToolCtx,
     dir: &Path,
     start: &PathKey,
     glob: Option<&str>,
+    within: Option<&Permit>,
 ) -> Result<(Vec<(PathKey, Permit)>, bool), ToolError> {
     let start_path = PathBuf::from(start.as_str());
     let pattern = glob.map(str::to_owned);
@@ -163,9 +166,9 @@ async fn walk(
         let Some(text) = path.to_str() else { continue };
         let Ok(key) = canon(dir, text) else { continue };
         // Skipped silently: a protected file or a link out of the folder is not there for a walk.
-        if let Ok(permit) = ctx
+        if let Some(permit) = ctx
             .gate
-            .settle(ctx, Action::Read { path: key.clone() })
+            .allows_quietly(ctx, Action::Read { path: key.clone() }, within)
             .await
         {
             allowed.push((key, permit));
@@ -196,10 +199,11 @@ impl Tool for ReadFile {
         ToolSpec {
             name: "read_file",
             description: "Read a text file in the chat's working directory. Lines come numbered; \
-                          use offset (first line, from 1) and limit for a long file.",
+                          use offset (first line, from 1) and limit for a long file. A file \
+                          outside the working directory asks the user first.",
             parameters: spec_object(
                 &json!({
-                    "path": { "type": "string", "description": "Relative to the working directory." },
+                    "path": { "type": "string", "description": "Relative to the working directory, or absolute." },
                     "offset": { "type": "integer", "minimum": 1 },
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LINES }
                 }),
@@ -354,7 +358,7 @@ impl Tool for Glob {
     async fn call_in(&self, ctx: &ToolCtx, arguments: Value) -> Result<ToolOutput, ToolError> {
         let args: GlobArgs = serde_json::from_value(arguments)?;
         let (dir, root) = root(ctx)?;
-        let (files, full) = walk(ctx, &dir, &root, Some(&args.pattern)).await?;
+        let (files, full) = walk(ctx, &dir, &root, Some(&args.pattern), None).await?;
         if files.is_empty() {
             return Ok(format!("no file matches {}", args.pattern).into());
         }
@@ -402,15 +406,15 @@ impl Tool for Grep {
         let args: GrepArgs = serde_json::from_value(arguments)?;
         let (dir, root) = root(ctx)?;
         let given = args.path.clone().unwrap_or_else(|| ".".to_owned());
-        let start = match settle(ctx, &dir, &given).await? {
-            Settled::Allowed(_, path) => path,
+        let (within, start) = match settle(ctx, &dir, &given).await? {
+            Settled::Allowed(permit, path) => (permit, path),
             Settled::Denied(output) => return Ok(output),
         };
         let matcher = RegexMatcherBuilder::new()
             .case_smart(true)
             .build(&args.pattern)
             .map_err(|error| refused(format!("the pattern: {error}")))?;
-        let (files, full) = walk(ctx, &dir, &start, args.glob.as_deref()).await?;
+        let (files, full) = walk(ctx, &dir, &start, args.glob.as_deref(), Some(&within)).await?;
         let pattern = args.pattern.clone();
         let root_key = root.clone();
         blocking(move || {

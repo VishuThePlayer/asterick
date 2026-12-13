@@ -82,6 +82,11 @@ impl Permit {
     pub fn covers_command(&self, line: &str) -> bool {
         matches!(&self.action, Action::Command { line: allowed } if allowed == line)
     }
+
+    /// What was allowed.
+    pub(in crate::chat) fn action(&self) -> &Action {
+        &self.action
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +102,18 @@ pub enum Refused {
 #[async_trait]
 pub trait Gate: Send + Sync {
     async fn settle(&self, ctx: &ToolCtx, action: Action) -> Result<Permit, Refused>;
+
+    /// A permit only when the action goes ahead without asking him: what a walk (`glob`,
+    /// `grep`) uses for each file it finds, so a walk never floods him with questions. `within`
+    /// is the permit the walk's folder was read under; it counts for this one check.
+    async fn allows_quietly(
+        &self,
+        _ctx: &ToolCtx,
+        _action: Action,
+        _within: Option<&Permit>,
+    ) -> Option<Permit> {
+        None
+    }
 }
 
 /// What a read outside the working directory, or of a protected file, is told until he can be asked.
@@ -132,6 +149,15 @@ impl Gate for Closed {
         } else {
             Err(Refused::Rule(NOT_YET))
         }
+    }
+
+    async fn allows_quietly(
+        &self,
+        ctx: &ToolCtx,
+        action: Action,
+        _within: Option<&Permit>,
+    ) -> Option<Permit> {
+        self.settle(ctx, action).await.ok()
     }
 }
 

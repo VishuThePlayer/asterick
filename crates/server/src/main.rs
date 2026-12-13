@@ -11,6 +11,7 @@ mod jobs_proxy;
 mod knowledge;
 mod learning;
 mod learning_sync;
+mod permissions;
 mod remote;
 mod replies;
 mod routes;
