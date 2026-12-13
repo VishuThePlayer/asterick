@@ -30,9 +30,9 @@ export function JobsLayout() {
         label="Job Manager today"
         items={[
           { label: "new today", value: jobs.filter((job) => isToday(job.firstSeenAt) && job.fit?.verdict !== "skip").length, to: "/jobs/jobs" },
-          { label: "waiting on you", value: waitingOnYou, to: "/jobs" },
+          { label: "waiting on you", value: waitingOnYou, to: "/jobs", tone: "attention" },
           { label: "applied this week", value: appliedThisWeek(jobs, runs).length, to: "/jobs/tracker" },
-          { label: "runs live", value: live, to: "/jobs/runs" },
+          { label: live === 1 ? "run live" : "runs live", value: live, to: "/jobs/runs", tone: "live" },
         ]}
       />
       <Outlet />

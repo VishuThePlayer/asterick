@@ -8,7 +8,8 @@
 .facts { display: grid; gap: var(--s-2); }
 .facts > div { display: grid; grid-template-columns: 8rem 1fr; gap: var(--s-3); }
 .facts dd { font: var(--t-ui); overflow-wrap: anywhere; }
-.fit-cell { display: inline-flex; align-items: center; gap: var(--s-2); }
+.fit-cell { display: inline-flex; flex: none; align-items: center; gap: var(--s-3); }
+.fit-word { color: var(--text-2); font: var(--t-caption); }
 .fit-line { display: flex; align-items: baseline; gap: var(--s-2); margin-bottom: var(--s-2); }
 .run-section, .stage { display: grid; gap: 2px; }
 .stage-heading { display: flex; align-items: baseline; gap: var(--s-2); margin-top: var(--s-3); padding: 0 var(--s-3); font: var(--t-ui); font-weight: 500; color: var(--text); }
@@ -19,9 +20,7 @@ details.stage > summary { cursor: pointer; list-style: none; }
 .discover-fields { display: grid; grid-template-columns: 2fr 1.2fr 1.2fr 0.8fr auto; gap: var(--s-2); }
 .discover-fields .select { display: flex; }
 .discover-sources { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); color: var(--text-2); font: var(--t-caption); }
-.discover-hint { color: var(--text-3); }
-.discover-note { display: flex; align-items: center; gap: var(--s-2); color: var(--text-2); font: var(--t-caption); }
-.discover-note svg { width: 14px; height: 14px; }
+.discover-hint { margin-left: auto; color: var(--text-3); font-variant-numeric: tabular-nums; text-align: right; }
 .filter-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); overflow-x: auto; scrollbar-width: none; }
 .switch-label { display: inline-flex; align-items: center; gap: var(--s-2); flex: none; color: var(--text-2); font: var(--t-caption); }
 .row-check { width: 15px; height: 15px; accent-color: var(--ink); }
@@ -74,23 +73,35 @@ details[open] > summary .step-chevron { transform: rotate(90deg); }
 .job-card { cursor: grab; }
 .job-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-3); }
 .job-card-title { font: var(--t-body); font-weight: 500; overflow-wrap: anywhere; }
-.job-card-meta { overflow-wrap: anywhere; }
-.job-card-excerpt { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; color: var(--text-2); font: var(--t-ui); overflow-wrap: anywhere; }
-.job-card-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); min-height: 28px; }
-.job-card-tags, .job-card-actions { display: inline-flex; align-items: center; gap: var(--s-2); }
-.job-card:not(.expanded) .job-card-actions { display: none; }
-.deck-hint { margin-top: var(--s-4); color: var(--text-3); font: var(--t-caption); }
+.job-card-meta { color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.job-card .reasons { margin-top: var(--s-1); }
+.reasons .reasons-more { list-style: none; color: var(--text-3); }
+/* What the focused card adds: the rest of the reasons, the posting's first lines, the decision. */
+.job-card-more { display: grid; gap: var(--s-3); }
+.job-card .job-card-more > .reasons:first-child { margin-top: -4px; }
+.job-card-excerpt { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; padding-left: var(--s-3); border-left: 1px solid var(--line); color: var(--text-2); font: var(--t-caption); overflow-wrap: anywhere; }
+.job-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); margin-left: -10px; }
+.job-card-actions .btn-secondary, .job-card-actions .btn-primary { margin-left: var(--s-1); }
+.job-card-spacer { flex: 1; }
+.job-card-actions kbd { margin-left: 2px; border-color: currentColor; color: inherit; opacity: 0.55; }
+.job-card-wait { gap: var(--s-3); }
+.deck-hint { margin-top: var(--s-3); color: var(--text-3); font: var(--t-caption); }
 .deck-hint kbd { margin-right: var(--s-1); }
 
 /* approval */
-.approval-card { display: grid; gap: var(--s-4); padding: var(--s-4); border-radius: var(--r-md); background: var(--surface); }
-.approval-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s-4); }
-.approval-detail { min-width: 0; }
-.approval-foot { display: flex; justify-content: space-between; gap: var(--s-2); }
-@media (max-width: 639px) { .approval-body { grid-template-columns: 1fr; } }
+.job-approval { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); padding: var(--s-5); border-radius: var(--r-md); background: var(--surface); }
+.job-approval + .job-approval { margin-top: var(--s-2); }
+.job-approval-head { display: grid; gap: 2px; }
+.job-approval-waits { display: inline-flex; align-items: center; gap: 6px; color: var(--attention); }
+.job-approval-waits i { width: 7px; height: 7px; border-radius: 1px; background: currentColor; }
+.job-approval-body { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); gap: var(--s-5); }
+.job-approval-detail { min-width: 0; }
+.job-approval-foot { display: flex; justify-content: flex-end; gap: var(--s-2); }
+@media (max-width: 639px) { .job-approval-body { grid-template-columns: minmax(0, 1fr); } }
 
 /* handoff */
-.handoff { display: grid; gap: var(--s-3); }
+.handoff { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-3); }
+.handoff-note { color: var(--text-3); font: var(--t-meta); }
 .handoff-actions { display: flex; justify-content: flex-end; gap: var(--s-2); }
 
 /* needs you */

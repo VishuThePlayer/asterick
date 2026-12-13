@@ -1,13 +1,14 @@
-import { Briefcase, Inbox } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Link } from "react-router";
 
 import { ScrollPage } from "../components/ScrollPage";
-import { Button } from "../ui/Button";
+import { Alert } from "../kit/arc/Alert";
+import { Button, buttonClass } from "../ui/Button";
 import { ContextPanel } from "../ui/ContextPanel";
 import { EmptyState } from "../ui/EmptyState";
 import { FeedRow } from "../ui/FeedRow";
 import { SegmentedControl } from "../ui/SegmentedControl";
-import { SkeletonList } from "../ui/Skeleton";
+import { Skeleton } from "../ui/Skeleton";
 import { StatusDot } from "../ui/Status";
 import { ApprovalCard } from "./ApprovalCard";
 import type { Job, Run } from "./api";
@@ -47,18 +48,51 @@ export function QueuePage() {
           { value: "jobs", label: "Jobs to decide", count: open.length },
         ]}
       />
-      {jobs.error && <p className="error">{jobs.error.message}</p>}
+      {jobs.error && (
+        <Alert
+          tone="danger"
+          title={jobs.error.message}
+          action={
+            <Button size="sm" variant="ghost" onClick={() => void jobs.refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      )}
       {choice === "needs" && <NeedsYou items={needs} />}
       {choice === "approvals" && (
         <>
-          {approvals.map((item) => <ApprovalCard key={item.interaction.id} item={item} job={jobOfRun(item.run, jobs.data)} />)}
-          {approvals.length === 0 && <EmptyState icon={Inbox} title="No application is waiting for approval." />}
+          {approvals.map((item) => (
+            <ApprovalCard key={item.interaction.id} item={item} job={jobOfRun(item.run, jobs.data)} />
+          ))}
+          {approvals.length === 0 && <EmptyState title="No application is waiting for approval." />}
         </>
       )}
       {choice === "jobs" && (
         <>
-          {jobs.isLoading && <SkeletonList />}
-          {jobs.data && open.length === 0 && <EmptyState icon={Inbox} title="No jobs waiting for a decision.">Use Find on the Jobs tab to bring in new matches.</EmptyState>}
+          {jobs.isLoading && (
+            <div className="job-deck" aria-busy="true" aria-label="Loading">
+              {[0, 1, 2].map((card) => (
+                <div key={card} className="swipe-card job-card-wait" aria-hidden="true">
+                  <Skeleton width="45%" height={18} />
+                  <Skeleton width="60%" height={12} />
+                  <Skeleton width="70%" height={12} />
+                </div>
+              ))}
+            </div>
+          )}
+          {jobs.data && open.length === 0 && (
+            <EmptyState
+              title="No jobs are waiting for a decision."
+              action={
+                <Link to="/jobs/jobs" className={buttonClass({ size: "sm" })}>
+                  Find jobs
+                </Link>
+              }
+            >
+              A search on the Jobs tab brings in new matches, best fit first.
+            </EmptyState>
+          )}
           <JobDeck jobs={open} onDecide={triage.decide} />
         </>
       )}
@@ -69,7 +103,7 @@ export function QueuePage() {
 /** Prompts from runs and runs that failed in the last day; a failed run opens beside the list. */
 function NeedsYou({ items }: { items: NeedsYouItem[] }) {
   const [shown, setShown] = useState<Run | null>(null);
-  if (items.length === 0) return <EmptyState icon={Inbox} title="Nothing needs you right now." />;
+  if (items.length === 0) return <EmptyState title="Nothing needs you right now." />;
   return (
     <div className="inbox-list">
       {items.map((item) =>
@@ -77,7 +111,7 @@ function NeedsYou({ items }: { items: NeedsYouItem[] }) {
           <FeedRow
             key={item.item.interaction.id}
             tone="attention"
-            leading={<Briefcase aria-hidden="true" />}
+            leading={<StatusDot status="needs-you" />}
             title={item.item.run.title}
             meta={<span>{needsPhrase(item.item)}</span>}
             time={item.at}
@@ -143,7 +177,8 @@ function JobDeck({ jobs, onDecide }: DeckProps) {
       ))}
       {jobs.length > 0 && (
         <p className="deck-hint">
-          <kbd>↑</kbd><kbd>↓</kbd> move · <kbd>→</kbd> apply · <kbd>←</kbd> skip · <kbd>S</kbd> save · <kbd>O</kbd> open posting · <kbd>Ctrl Z</kbd> undo
+          <kbd>↑</kbd>
+          <kbd>↓</kbd> move between jobs · <kbd>→</kbd> applies · <kbd>Ctrl Z</kbd> takes the last decision back
         </p>
       )}
     </div>
