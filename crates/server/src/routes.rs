@@ -102,6 +102,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::shiplog::routes())
         .merge(crate::bip::routes())
         .merge(crate::chat::routes())
+        .merge(crate::permissions::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),

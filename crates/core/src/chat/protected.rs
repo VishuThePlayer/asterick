@@ -43,13 +43,32 @@ pub fn path_reason(path: &PathKey, asterick: &[PathKey]) -> Option<&'static str>
     if BROWSER_STORES.iter().any(|store| whole.contains(store)) || VAULT_FILES.contains(&name) {
         return Some("saved sign-ins");
     }
+    if name == "asterick.toml" {
+        return Some("Asterick's own data");
+    }
     if SYSTEM.iter().any(|root| path.is_under(root)) {
         return Some("a system folder");
     }
     if asterick.iter().any(|own| path.is_under(own.as_str())) {
         return Some("Asterick's own data");
     }
+    if is_database(name) {
+        return Some("a database (Asterick keeps its own data in one)");
+    }
     None
+}
+
+/// A SQLite file or its journal or backup, wherever it is: Asterick's own database is one, and
+/// a test copy of Asterick keeps its data somewhere this server's config does not name.
+fn is_database(name: &str) -> bool {
+    const ENDS: &[&str] = &[".sqlite", ".sqlite3", ".db", ".sqlite-wal", ".sqlite-shm", ".db-wal", ".db-shm"];
+    ENDS.iter().any(|end| name.ends_with(end)) || name.contains(".sqlite.bak")
+}
+
+/// Asterick's own data: never read or changed by a chat, whatever he answers.
+#[must_use]
+pub fn is_own(path: &PathKey, asterick: &[PathKey]) -> bool {
+    asterick.iter().any(|own| path.is_under(own.as_str()))
 }
 
 /// The same for a write, which also asks inside a `.git` folder.
@@ -91,6 +110,9 @@ mod tests {
             ("c:/windows/system32/drivers/etc/hosts", Some("a system folder")),
             ("c:/programdata/x", Some("a system folder")),
             ("c:/users/me/asterick-data/asterick.db", Some("Asterick's own data")),
+            ("c:/coding/asterick/data/asterick.sqlite", Some("a database (Asterick keeps its own data in one)")),
+            ("c:/coding/asterick/data/asterick.sqlite.bak-20261211-2131", Some("a database (Asterick keeps its own data in one)")),
+            ("c:/coding/asterick/asterick.toml", Some("Asterick's own data")),
             ("c:/coding/a/src/main.rs", None),
             ("c:/coding/a/environment.md", None),
             ("c:/coding/a/keys.rs", None),

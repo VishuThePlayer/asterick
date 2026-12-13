@@ -3,6 +3,7 @@
 
 pub mod gate;
 pub mod paths;
+pub mod permissions;
 pub mod protected;
 
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,8 @@ use crate::tools::Effect;
 
 pub use gate::{Action, Choice, Closed, Gate, Permit, Refused, Scope};
 pub use paths::{PathError, PathKey, canon, key_of};
-pub use protected::{path_reason, write_reason};
+pub use permissions::{Answer, AnswerError, Clock, Permissions, SystemClock, UndoError};
+pub use protected::{is_own, path_reason, write_reason};
 
 /// How much a chat may do on its own. He sets it; no tool can and the model's words never do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

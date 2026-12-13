@@ -1,6 +1,8 @@
 //! Tools the model can call, and the registry that dispatches them.
 
 mod code;
+mod edit;
+pub(crate) mod fs;
 mod projects;
 mod read_skill;
 mod read_web_page;
@@ -26,6 +28,7 @@ use crate::model::{Source, ToolCall, ToolSpec};
 use crate::store::{SessionId, StoreError};
 
 pub use code::{Glob, Grep, ListDir, ReadFile};
+pub use edit::{EditFile, WriteFile};
 pub use projects::{ProjectActivity, ProjectsList};
 pub use read_skill::ReadSkill;
 pub use read_web_page::ReadWebPage;

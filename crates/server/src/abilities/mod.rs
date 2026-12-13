@@ -5,14 +5,14 @@ mod jobs;
 mod x;
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::bail;
 use asterick_core::ability::{Ability, Audience, Harness};
 use asterick_core::agent::Agent;
 use asterick_core::bridge::BridgeClient;
-use asterick_core::chat::{Closed, PathKey, key_of};
+use asterick_core::chat::{PathKey, Permissions, SystemClock, key_of};
 use asterick_core::context::Budget;
 use asterick_core::engine::authors::Schedule;
 use asterick_core::model::ModelClient;
@@ -21,8 +21,8 @@ use asterick_core::skills::{SkillLibrary, SkillRoot};
 use asterick_core::store::{OwnHandle, Store, StoreError};
 use asterick_core::tasks::Handler;
 use asterick_core::tools::{
-    Glob, Grep, ListDir, ProjectActivity, ProjectsList, ReadFile, ReadSkill, ReadWebPage,
-    TasksList, Tool, ToolRegistry, WebSearch,
+    EditFile, Glob, Grep, ListDir, ProjectActivity, ProjectsList, ReadFile, ReadSkill,
+    ReadWebPage, TasksList, Tool, ToolRegistry, WebSearch, WriteFile,
 };
 use tokio::sync::Notify;
 
@@ -41,6 +41,8 @@ pub struct Abilities {
     harness: Harness,
     chat: Arc<Agent>,
     mounted: Vec<Claim>,
+    /// The chat gate, for the routes that answer its questions; set by `mount`.
+    pub permissions: Option<Arc<Permissions>>,
 }
 
 /// What the abilities are built on.
@@ -81,6 +83,15 @@ pub fn mount(
         &config.skills.dir,
         &enabled,
     )));
+    let undo = undo_dir(config);
+    let clone_root = key_of(&config.projects.clone_root).ok();
+    let permissions = Arc::new(Permissions::new(
+        services.store.clone(),
+        Arc::new(SystemClock),
+        own_data(config),
+        clone_root,
+        undo.clone(),
+    ));
     let harness = Harness {
         model: services.model,
         store: services.store,
@@ -92,9 +103,10 @@ pub fn mount(
             output: config.model.output,
         },
         max_steps: config.model.max_steps,
-        gate: Arc::new(Closed::new(own_data(config))),
+        gate: permissions.clone(),
     };
-    let abilities = Abilities::build(harness, config.system_prompt.clone(), enabled)?;
+    let mut abilities = Abilities::build(harness, config.system_prompt.clone(), enabled, &undo)?;
+    abilities.permissions = Some(permissions);
     Ok(Mounted {
         abilities: Arc::new(abilities),
         skills,
@@ -102,15 +114,33 @@ pub fn mount(
     })
 }
 
-/// Asterick's own data, which a chat's tools never read without asking: the database's folder.
+/// Asterick's own data, which a chat never reads or changes: the database's folder (with the
+/// grants and the undo copies), and the config and data folder of the checkout it runs from.
 fn own_data(config: &Config) -> Vec<PathKey> {
     let database =
         std::path::absolute(&config.database).unwrap_or_else(|_| config.database.clone());
     let folder = database.parent().map(Path::to_path_buf).unwrap_or_default();
-    [folder, database]
-        .iter()
-        .filter_map(|path| key_of(path).ok())
-        .collect()
+    let here = std::path::absolute(".").unwrap_or_default();
+    [
+        folder,
+        database,
+        here.join("asterick.toml"),
+        here.join("data"),
+    ]
+    .iter()
+    .filter(|path| !path.as_os_str().is_empty())
+    .filter_map(|path| key_of(path).ok())
+    .collect()
+}
+
+/// Where the content before each chat edit is kept for his Undo button.
+fn undo_dir(config: &Config) -> PathBuf {
+    let database =
+        std::path::absolute(&config.database).unwrap_or_else(|_| config.database.clone());
+    database
+        .parent()
+        .map_or_else(|| PathBuf::from("data"), Path::to_path_buf)
+        .join("chat-undo")
 }
 
 /// The skill folders: the repository's own, then each ability's.
@@ -138,6 +168,7 @@ impl Abilities {
         harness: Harness,
         chat_prompt: String,
         abilities: Vec<Arc<dyn Ability>>,
+        undo: &Path,
     ) -> anyhow::Result<Self> {
         let tools: Vec<_> = abilities
             .iter()
@@ -149,7 +180,7 @@ impl Abilities {
             .flatten()
             .filter(|(audience, _)| *audience != Audience::Workspace)
             .map(|(_, tool)| Arc::clone(tool))
-            .chain(chat_only(&harness));
+            .chain(chat_only(&harness, undo));
         let chat = agent(&harness, chat_prompt, None, chat_tools)?;
 
         let mut mounted = Vec::new();
@@ -175,6 +206,7 @@ impl Abilities {
             harness,
             chat,
             mounted,
+            permissions: None,
         })
     }
 
@@ -232,9 +264,12 @@ impl Abilities {
     }
 }
 
-/// The general chat's own readers: the working directory's files and Asterick's tasks.
-fn chat_only(harness: &Harness) -> [Arc<dyn Tool>; 5] {
+/// The general chat's own tools: the working directory's files, which it edits only through the
+/// gate, and Asterick's tasks.
+fn chat_only(harness: &Harness, undo: &Path) -> [Arc<dyn Tool>; 7] {
     [
+        Arc::new(EditFile::new(undo.to_path_buf())),
+        Arc::new(WriteFile::new(undo.to_path_buf())),
         Arc::new(ReadFile),
         Arc::new(ListDir),
         Arc::new(Glob),
@@ -336,9 +371,9 @@ mod tests {
                 output: config.model.output,
             },
             max_steps: config.model.max_steps,
-            gate: Arc::new(Closed::default()),
+            gate: Arc::new(asterick_core::chat::Closed::default()),
         };
-        let built = Abilities::build(harness, config.system_prompt, abilities).unwrap();
+        let built = Abilities::build(harness, config.system_prompt, abilities, Path::new("data/chat-undo")).unwrap();
         (built, store)
     }
 
@@ -351,18 +386,22 @@ mod tests {
             .collect()
     }
 
-    /// Until the permission engine exists, no agent has a tool that edits files or runs one.
+    /// Only the chat edits files, through the gate; no agent runs a command yet, and none has a
+    /// tool that touches grants or modes.
     #[tokio::test]
-    async fn no_agent_can_edit_files_or_run_commands_yet() {
+    async fn only_the_chat_edits_and_no_agent_runs_commands_yet() {
         let (abilities, _) = built();
         for kind in ["chat", "x_manager"] {
             let agent = abilities.for_kind(kind);
             for name in tool_names(agent) {
                 let effect = agent.tools.effect_of(name);
+                let edits = kind == "chat" && matches!(name, "edit_file" | "write_file");
                 assert!(
-                    matches!(effect, Some(Effect::Read | Effect::Change)),
+                    matches!(effect, Some(Effect::Read | Effect::Change))
+                        || (edits && effect == Some(Effect::Edit)),
                     "{kind} has {name}, which is {effect:?}"
                 );
+                assert!(!name.contains("permission") && !name.contains("grant"), "{name}");
             }
         }
     }
@@ -373,6 +412,7 @@ mod tests {
         assert_eq!(
             tool_names(abilities.chat()),
             [
+                "edit_file",
                 "glob",
                 "grep",
                 "list_dir",
@@ -384,6 +424,7 @@ mod tests {
                 "save_draft",
                 "tasks_list",
                 "web_search",
+                "write_file",
                 "x_drafts",
                 "x_post_stats",
                 "x_read_timeline",
@@ -460,7 +501,7 @@ mod tests {
                 output: 100,
             },
             max_steps: 1,
-            gate: Arc::new(Closed::default()),
+            gate: Arc::new(asterick_core::chat::Closed::default()),
         };
         let twice = [Arc::new(ProjectsList::new(store)) as Arc<dyn Tool>];
         assert!(agent(&harness, String::new(), None, twice.into_iter()).is_err());
