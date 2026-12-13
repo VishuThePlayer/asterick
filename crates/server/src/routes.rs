@@ -140,25 +140,21 @@ struct SendMessage {
     text: String,
 }
 
-/// Appends the user's message and streams the agent's run as server-sent events.
+/// Streams the agent's answer to the user's message as server-sent events. The message is
+/// stored once a model has taken it, so one no model answered is not left in the chat.
 async fn send_message(
     State(state): State<AppState>,
     Path(session): Path<SessionId>,
     Json(body): Json<SendMessage>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>>>, ApiError> {
-    state
-        .agent
-        .store
-        .append(session, Message::User { content: body.text })
-        .await?;
-
+    let user = Message::User { content: body.text };
     let kind = state.agent.store.session_kind(session).await?;
     let agent = Arc::clone(state.abilities.for_kind(&kind));
     let note = state.abilities.note(&kind).await?;
 
     let (events, receiver) = mpsc::channel(64);
     tokio::spawn(async move {
-        match agent.run(session, &note, &events).await {
+        match agent.answer(session, user, &note, &events).await {
             Ok(()) | Err(AgentError::Disconnected) => {}
             Err(error) => {
                 tracing::warn!(%session, %error, "agent run failed");
@@ -592,16 +588,21 @@ async fn system_stream(
 struct Status {
     model: bool,
     bridge: bool,
+    /// Whether any chat step can answer: the local model is up, or a cloud step has a key.
+    chat: bool,
 }
 
-/// Whether the model server and the browser extension answer, for the UI's status dots.
+/// Whether the model server and the browser extension answer, for the UI's status dots, and
+/// whether chat can answer, for its composer.
 async fn status(State(state): State<AppState>) -> Json<Status> {
     let models = format!("{}/models", state.model_url.trim_end_matches('/'));
     let model = state.http.get(models).timeout(STATUS_TIMEOUT).send();
     let (model, bridge) = tokio::join!(model, state.bridge.is_connected());
+    let model = model.is_ok_and(|response| response.status().is_success());
     Json(Status {
-        model: model.is_ok_and(|response| response.status().is_success()),
+        model,
         bridge,
+        chat: model || state.router.chat_has_cloud(),
     })
 }
 
