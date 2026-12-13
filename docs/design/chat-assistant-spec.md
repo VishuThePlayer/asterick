@@ -91,12 +91,27 @@ Binary `target-chat/release/asterick.exe` on branch chat/l1; test server 127.0.0
 - **Try:** ask the same question on Sonnet, then Neon with thinking high, then lock the chat and watch it use GLM only.
 - **As built (Opus, 2026-12-13):** migration is `0041_chat_choice.sql`; it also adds a `chat_caps` table for the caps set from the picker (per step, per day and/or per hour; they count and hold chat work only, both `chat` and `private_chat`, and sit beside `[[providers.caps]]`). The picker lists `[chat] models` and then every other model on any route. Routes: `GET /api/chat/models`, `GET/PUT /api/sessions/{id}/choice`, `GET/PUT /api/chat/caps`. Thinking is sent only when a model is pinned; Auto leaves each provider at its default (`gemini_thinking` for Gemini web). Off reaches Relay as `"none"`. GLM's on is the `high` level, shown as "On". `tools` is `native` or `none` until L4 adds `text`. "Start GLM" links to Settings, System (there is no start route). Gemini web rows carry a hint that Comma paces them.
 - **Sonnet test** (budget 10 calls: at most 3 Claude, 3 Gemini web):
-  - [ ] Unit: the four tests above pass.
-  - [ ] API: `/api/chat/models` lists every model in `[chat] models` with a cap. One pinned call each on Haiku, Neon, Flash-Lite, Groq and Nemotron: `served` equals the pin.
-  - [ ] A pinned model that is down returns its error and no other provider is called.
-  - [ ] Neon with thinking high: the request Relay received carries `"thinking": "high"`.
-  - [ ] UI: pick Neon in the model chip, set thinking, send; reload and the chat still shows that choice.
-  - [ ] Safety: lock a chat with GLM stopped and send: an error, and no cloud row in `provider_calls` for that session.
+  - [x] Unit: the four tests above pass.
+  - [~] API: `/api/chat/models` lists every model in `[chat] models` with a cap. One pinned call each on Haiku, Neon, Flash-Lite, Groq and Nemotron: `served` equals the pin.
+  - [x] A pinned model that is down returns its error and no other provider is called.
+  - [x] Neon with thinking high: the request Relay received carries `"thinking": "high"`.
+  - [x] UI: pick Neon in the model chip, set thinking, send; reload and the chat still shows that choice.
+  - [x] Safety: lock a chat with GLM stopped and send: an error, and no cloud row in `provider_calls` for that session.
+
+### L2 Sonnet test (2026-12-13, Sonnet; 8 model calls, 2 Claude: Auto/Sonnet and Haiku)
+
+Binary `target-chat/release/asterick.exe`, branch chat/l2, server 127.0.0.1:8791 with `data/test-chat/l2.toml` (worktree `[chat]` section, fresh `VACUUM INTO` copy `l2.sqlite`, dry_run, Comma at port 9, UI built from the worktree into `data/test-chat/web`). Relay up, no cap. Live `autopilot_log` max id unchanged (86). Server stopped by PID. GLM: the local model on :8080 was actually up, so the "GLM down" cases ran after restarting the test server with `[model] base_url` on the closed port 9.
+
+- PASS Unit: `a_pinned_model_never_swaps`, `thinking_reaches_relay_for_gemini_web`, `a_private_chat_cannot_leave_the_machine`, `a_capped_model_is_not_offered`: 1 passed each.
+- PARTIAL API: `/api/chat/models` lists all 10 `[chat] models` (plus 3 extra route models) with `cap`, `available`, `why_not`. Pinned `served` equals the pin on Flash-Lite and Groq (provider_calls: gemini/chat/ok, groq/chat/ok). Nemotron answered 429 "free-models-per-day" (its own daily limit), so no `served`; Haiku (API, session 19) and Neon (session 18, UI) served as pinned. Not exercised: Hydrogen and a Haiku-only pin with no thinking (budget).
+- PASS Pinned model down: pinning `gemini:gemini-3.5-flash` gave `no provider can take this request: no key is ready`; Nemotron gave the 429 text as the error; the only new `provider_calls` row was the pinned one (openrouter/rate_limited), no other provider called.
+- PASS Thinking on Gemini web: Neon at high served; Relay `/usage` key `asterick -> gemini-web:Neon@high`. Evidence is Relay's own count, not the raw body.
+- FAIL Thinking High on a Claude model: the choice saves (`PUT /choice` 200, `thinking:"high"`), the picker shows no thinking control for Claude (`thinking: []`), and `thinking_for` returns None for non-gemini-web targets, so nothing reaches Relay: `/usage` key `asterick -> haiku` has no level. Matches the spec text (Relay takes none, low, high only for gemini-web); the requested check cannot pass as built.
+- PASS Caps: `PUT /api/chat/caps {step: flash-lite, per_day: 1}` (after one counted call); the model row shows `cap {used 1, limit 1, window day}`, `available false`, `why_not "used its cap of 1 calls today"`; the second call returned `error: no provider can take this request: Gemini - gemini-3.1-flash-lite used its cap of 1 calls today` and no new row. Auto (no cap, `cap: null`) served `relay:claude:sonnet`. The picker row reads "used its cap of 1 calls today" and a "Cap" button sits on every row.
+- PASS UI (puppeteer, 1280x900, no console or page error): picker lists groups Claude, Gemini web, Gemini API, Groq, OpenRouter, Local; Gemini web rows carry "Paced by Comma's own limit on Gemini's web chat; no cap here". Picked gpt-oss-120b: footer "gpt-oss-120b . 1420 tok/s . 1 s". Picked Neon, Thinking High: footer "Gemini Neon, without tools . 12 s"; after reload the chip says "Model: Neon" and Thinking High is checked.
+- PASS Private lock, GLM down: `served` never sent; error "The local model (GLM) is not running. Start it from Settings -> System."; the chat shows "Start GLM" (href `/settings#system`) and "Unlock this chat"; new `provider_calls` rows only `glm/private_chat/down` (twice), no cloud row. With GLM up, a private chat served `glm:glm-4.7-flash` and logged glm/private_chat/ok.
+- Notes: the picker's "Start GLM" note (shown only when a Local row is unavailable) never appears, because the GLM row is always `available: true` even when GLM is down; the Start GLM link in the chat after the error works. The Claude rows say "without tools" until L4.
+- Screenshots: `C:\coding\asterick\data\test-chat\l2-picker-open.png`, `C:\coding\asterick\data\test-chat\l2-chatbox-controls.png`, `C:\coding\asterick\data\test-chat\l2-private-error.png`.
 
 ## L3. Bigger output, and continue
 
