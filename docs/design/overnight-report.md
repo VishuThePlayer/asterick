@@ -152,3 +152,11 @@ None. No library site needed a sign-up, and no payments were made.
 - Fixed (Sonnet, merged from xpr/writing): judge-failed and noise options are dropped; options that repeat a corpus line (exact, or 8 words in a row) are rejected; one catchphrase per set; 2–3 options that differ in kind and length; tolerant JSON parsing; an account counts as introduced from 10 original posts.
 - Decision: accepted both thresholds (10 posts, noise drops an option). They match the owner's rule that the account intro is for the first time only.
 - Recommendation stands: replies on Draft, not Auto, until a retest scores higher.
+
+## Component UI revamp (13 Dec, merged from xpr/ui2 as 119de54)
+- Fable designed and built most components (5 parallel agents), then handed over a direction doc (docs/design/ui-direction.md) when the owner asked to save tokens; Opus finished the rest from it.
+- Library code is now in ui/src/kit/: Arc, affectUI, EvilCharts and BoardUI (all MIT), transitions.dev (its own free licence), Kobra free pieces (personal use). Added tailwindcss and @tailwindcss/vite; removed cmdk.
+- Checks: tsc clean, vite build OK, 17 routes load with no console errors (dark; Posts in light; Today with reduced motion).
+- Behaviour changes: closed sidebar becomes a 56 px rail; toasts stack; "needs you" badge is solid amber; "Ask again" re-sends the question as a new message; Profile list fields accept commas.
+- Not seen with real data (the fixture has none): pasted-link results, live posts, the sent-reply receipt, the stat changes and sparkline. Left open: loading hand-over and tooltip look, ContextPanel timings.
+- Run `npm install` in ui/ before building.
