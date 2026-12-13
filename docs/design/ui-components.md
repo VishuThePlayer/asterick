@@ -177,6 +177,16 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/arc/MetricCard.tsx` (Arc metric-card, MIT) and `kit/arc/Sparkline.tsx` (Arc sparkline, MIT); the wheels are `Ticker` in `kit/arc/Meter.tsx`, which now rolls a formatted string ("32K", "0.2%") the way Arc's animated-counter keys one.
 - **Kept.** Every figure, its tooltip and the reach-fell sentence; the breakdown's second row of figures uses the same piece. The breakdown's table headings are now `--t-ui` 500 in ink.
 
+## 6. Jump nav
+
+- **Job.** Get to any part of the long Posts page, and see where he is in it.
+- **Seen first.** The section in view, in ink with a 1 px underline.
+- **Space.** One line of plain words, 16 px apart, `--t-caption`; sticky at the top of the scroll on the page ground, 8 px above and below; scrolls sideways on a narrow window instead of wrapping. Sections keep 44 px of scroll margin so the nav never covers a heading.
+- **Colour.** Links `--text-2`, the current one and a hovered one `--text`, counts bare numbers in `--text-3`. No pills.
+- **Motion.** The underline slides to the section in view (250 ms, the shared curve); first paint and resizes snap. Reduced motion: it jumps.
+- **Library.** transitions.dev "Tabs sliding" (`.t-tabs`, `.t-tab`, `.t-tabs-pill` in `kit/transitions/transitions.css`), measured as `ui/Tabs.tsx` does; an IntersectionObserver on `.scroll` picks the section.
+- **Kept.** A link scrolls to its section and moves the focus there; the scheduled count.
+
 ## Status of this tab (stopped early on the owner's word)
 
 - **Done and committed:** 1 Scheduled list, 2 Log rows (and the steps inside a row), 3 Views chart, 4 Tables.

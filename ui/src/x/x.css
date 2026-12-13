@@ -288,9 +288,13 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 @media (max-width: 639px) { .fresh-left { min-width: 0; } .fresh-row .decision-line { flex-wrap: wrap; padding-bottom: var(--s-2); } .fresh-row .decision-title { flex-basis: 100%; } .fresh-row .decision-end { margin-left: auto; } }
 
 /* Posts: jump links as plain words, scheduled posts, and the log as lines that open. */
-.jump-nav { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin-bottom: calc(-1 * var(--s-5)); }
-.jump-nav a { display: inline-flex; align-items: baseline; gap: 6px; color: var(--text-3); font: var(--t-caption); transition: color var(--dur-exit) var(--ease-out); }
-.jump-nav a:hover { color: var(--text); }
+/* The jump nav: plain words sticky on the page ground; the section in view is ink with a sliding 1 px underline. */
+.jump-nav { position: sticky; top: 0; z-index: 2; display: flex; gap: var(--s-4); margin: calc(-1 * var(--s-2)) 0 calc(-1 * var(--s-5)); padding: var(--s-2) 0; overflow-x: auto; scrollbar-width: none; background: var(--bg); }
+.jump-nav a { display: inline-flex; flex: none; align-items: baseline; gap: 6px; padding-bottom: 2px; color: var(--text-2); font: var(--t-caption); text-decoration: none; }
+.jump-nav a span { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.jump-nav a:hover, .jump-nav a[aria-current="location"] { color: var(--text); }
+.jump-nav .t-tabs-pill { bottom: var(--s-2); }
+.jump-nav ~ .x-section { scroll-margin-top: 44px; }
 /* Scheduled on X (kit/arc/Timeline, soonest first): the time, then the words as they will be published, then the two ways out. */
 .sched { --timeline-row: 18px; --timeline-marker-top: 10px; }
 .sched-row { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: var(--s-1) var(--s-4); align-items: start; padding: var(--s-2) 0 var(--s-3); }
