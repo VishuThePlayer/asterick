@@ -56,6 +56,7 @@
   /* Page geometry: every workspace page shares one left edge (--page-x) and one width (--page); --col is for prose
      only (the chat, a skill's body, the profile form). From 1500 px of main width --page grows and a page may put
      its secondary content in an aside (U2). */
+  --scroll-shade: rgb(0 0 0 / 0.07);
   --col: 45rem; --sidebar: 15.5rem; --panel: 27.5rem;
   --page-x: var(--s-6); --page: 72rem; --aside: 22rem;
   color-scheme: light;
@@ -75,6 +76,7 @@
   --shadow-popover: 0 0 0 0.5px var(--line), 0 8px 24px rgb(0 0 0 / 0.45);
   --shadow-dialog: 0 0 0 0.5px var(--line), 0 24px 64px rgb(0 0 0 / 0.6);
   --scrim: rgb(0 0 0 / 0.5);
+  --scroll-shade: rgb(0 0 0 / 0.4);
   color-scheme: dark;
 }
 
@@ -119,6 +121,9 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 /* Positioned, so what is visually hidden inside scrolls with the page instead of hanging under .main (U1). */
 .scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 /* Content is left-anchored on the header's edge; a conversation is the one centred page. */
+/* The shade under the header once the page is scrolled: it belongs to the scroller, so no page wires it (U6). */
+.scroll::before { content: ""; position: sticky; top: 0; z-index: 4; display: block; height: 12px; margin-bottom: -12px; background: linear-gradient(var(--scroll-shade), transparent); opacity: 0; pointer-events: none; transition: opacity var(--dur-exit) var(--ease-out); }
+.scroll[data-scrolled]::before { opacity: 1; }
 .column { display: flex; flex-direction: column; gap: var(--s-4); width: 100%; min-height: 100%; max-width: calc(var(--col) + 2 * var(--page-x)); margin: 0; padding: var(--s-6) var(--page-x) var(--s-7); }
 .column.wide { max-width: calc(var(--page) + 2 * var(--page-x)); }
 .chat-page .column { margin-inline: auto; }

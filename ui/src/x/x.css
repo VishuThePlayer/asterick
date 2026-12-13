@@ -294,7 +294,8 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 
 /* Posts: jump links as plain words, scheduled posts, and the log as lines that open. */
 /* The jump nav: plain words sticky on the page ground; the section in view is ink with a sliding 1 px underline. */
-.jump-nav { position: sticky; top: 0; z-index: 2; display: flex; gap: var(--s-4); margin: calc(-1 * var(--s-2)) 0 calc(-1 * var(--s-5)); padding: var(--s-2) 0; overflow-x: auto; scrollbar-width: none; background: var(--bg); }
+/* Sticky things sit under the scroller's shade with their own ground and room above them (U6). */
+.jump-nav { position: sticky; top: 0; z-index: 2; display: flex; gap: var(--s-4); margin: calc(-1 * var(--s-3)) 0 calc(-1 * var(--s-5)); padding: var(--s-3) 0 var(--s-2); overflow-x: auto; scrollbar-width: none; background: var(--bg); }
 .jump-nav a { display: inline-flex; flex: none; align-items: baseline; gap: 6px; padding-bottom: 2px; color: var(--text-2); font: var(--t-caption); text-decoration: none; }
 .jump-nav a span { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .jump-nav a:hover, .jump-nav a[aria-current="location"] { color: var(--text); }
@@ -337,7 +338,8 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
 
 /* Setup: a rail of four sections as plain words, one open. */
 .setup { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: var(--s-7); align-items: start; }
-.setup-rail { position: sticky; top: 0; display: grid; gap: 2px; }
+.setup-rail { position: sticky; top: 0; display: grid; gap: 2px; margin-top: calc(-1 * var(--s-3)); padding-top: var(--s-3); background: var(--bg); }
+.x-page:has(> .jump-nav) .x-section { scroll-margin-top: 56px; }
 .setup-rail button { position: relative; height: 32px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; text-align: left; color: var(--text-2); font: var(--t-ui); transition: background-color var(--dur-exit) var(--ease-out), color var(--dur-exit) var(--ease-out); }
 .setup-rail button:hover { color: var(--text); }
 .setup-rail button > span { position: relative; z-index: 1; }
