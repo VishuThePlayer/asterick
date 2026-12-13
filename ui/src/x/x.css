@@ -425,11 +425,9 @@ p.attention-text { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3); }
   .limit-kinds { grid-column: 1; }
 }
 
-/* The one chart on Posts (Recharts, drawn with our tokens): thin ink bars, a dashed grid, no box around it. */
-.chart { --chart-bar: color-mix(in srgb, var(--ink) 58%, var(--bg)); display: grid; gap: var(--s-2); margin: 0; }
+/* The one chart on Posts (kit/evil, EvilCharts on Recharts): one series in one ink, a dashed grid, no box around it. */
+.chart { --chart-bar: color-mix(in srgb, var(--ink) 72%, var(--bg)); display: grid; gap: var(--s-2); margin: 0; }
 .chart figcaption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s-1) var(--s-3); }
-.chart-plot { height: 180px; min-width: 0; }
-.chart-plot :focus { outline: none; }
-.chart-tip { display: grid; gap: 2px; padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); background: var(--surface); box-shadow: var(--shadow-popover); font: var(--t-caption); }
-.chart-tip strong { color: var(--text); font: 600 15px/20px var(--sans); font-variant-numeric: tabular-nums; }
+.chart-plot { height: 200px; min-width: 0; border-radius: var(--r-sm); }
+.chart-plot:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 4px; }
 .chart-table { max-width: 22rem; margin-top: var(--s-2); }

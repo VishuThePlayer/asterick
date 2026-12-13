@@ -99,6 +99,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Kept.** The five filters; Show all; arrows, Home and End between rows and Enter or Space to open; each state's explanation as a tooltip on its shape and its word; "by you" with its tooltip; the posts as cards; every step with its time, who served it, who was passed over, its details and the tries of a write round; Open on X; Cancel on X and I cancelled it on a scheduled row.
 - **Changed place.** The counts left the filter, where "the counts are today's" had to explain them: each day's label now says what the day came to ("30 sent, 5 skipped, 5 failed"). The time moved from the first column to the row's end, and a step's time likewise. A scheduled row says "Scheduled for …" in words where the first column said "for …". A step's details open from the row itself ("4 details" and a chevron) instead of a line under it.
 
+## 3. Views chart
+
+- **Job.** Show which days' posts were seen, over the last 28 days, and which day did best.
+- **Seen first.** The tallest bars; the caption names the best day and its number, so the answer is in words before the chart is read.
+- **Space.** Caption row (title left, "last 28 days, best Dec 10 with 16.8K" right), then a 200 px plot the width of the section, then the fold "As a table". No box. Bars are at most 24 px wide, square on the baseline and rounded 4 px at the data end. The x axis has one label a week, counted back from the newest day, which is called "Today". The y axis has four compact values.
+- **Colour.** One series, one ink: 72% of `--ink` on the page ground (about 8:1 dark, 9:1 light against the ground). No legend. Grid lines are dashed hairlines on the value axis only; tick text is `--text-2`. Today's bar is hatched with an outline, because the day is not over. Under the pointer the bar stays at full strength and the others fall to 40%.
+- **States.** No post with views: one sentence instead of the plot. While the chart's code loads: a block of the plot's height. Hover or arrow keys: a tooltip with the day, the exact views and the number of posts behind them ("Dec 13, today so far" for today). Keyboard focus draws the 2 px ring around the plot.
+- **Motion.** Bars grow from the baseline left to right once, within about a second, and never replay on hover. The tooltip glides between bars in 200 ms. Reduced motion: no grow-in.
+- **Library.** `kit/evil/BarChart.tsx`, `kit/evil/chart.tsx`, `kit/evil/tooltip.tsx`: EvilCharts' Recharts bar chart with its container and tooltip (MIT, (c) Gurbinder), Tailwind classes kept and read through our theme.
+- **Kept.** The title and the best-day note, the tooltip's facts, the same numbers as a folded table, the empty sentence.
+
 <!-- posts: entries go under this heading -->
 
 ---
