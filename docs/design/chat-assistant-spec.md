@@ -5,7 +5,7 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 ## Progress
 
 - [x] **L1** Chat works on cloud models, Auto by default (built; Sonnet test passed 2026-12-13)
-- [ ] **L2** Model and thinking picker, caps, the private lock
+- [x] **L2** Model and thinking picker, caps, the private lock (built 2026-12-13; Sonnet test pending)
 - [ ] **L3** Bigger output, and continue instead of an error
 - [ ] **L4** Tools on every model (the text tool protocol)
 - [ ] **L5** Read-only coding tools, the working directory, tool cards
@@ -78,7 +78,7 @@ Binary `target-chat/release/asterick.exe` on branch chat/l1; test server 127.0.0
 
 - **Goal:** he picks the model and the thinking level per chat; a chat can be locked to the local model.
 - **Files and change:**
-  - Migration `0040_chat_choice.sql`: `ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'`, `thinking TEXT NOT NULL DEFAULT 'off'`, `private INTEGER NOT NULL DEFAULT 0`.
+  - Migration `0041_chat_choice.sql`: `ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'`, `thinking TEXT NOT NULL DEFAULT 'off'`, `private INTEGER NOT NULL DEFAULT 0`.
   - `[chat] models` in `asterick.toml`: every step he may pick. Default: `relay:claude:sonnet`, `relay:claude:opus`, `relay:claude:haiku`, `relay:gemini-web:Neon`, `relay:gemini-web:Hydrogen` (he adds others by their name in Gemini's picker), `gemini:gemini-3.5-flash`, `gemini:gemini-3.1-flash-lite`, `groq:openai/gpt-oss-120b`, `openrouter:nvidia/nemotron-3-ultra-550b-a55b:free`, `glm`.
   - `GET /api/chat/models`: for each, `id`, `label`, `group` (Claude, Gemini web, Gemini API, Groq, OpenRouter, Local), `thinking` (the levels it takes), `tools` (native, text, none), `cap { used, limit, window }`, `available`, `why_not`.
   - `routes.rs:139` (`SendMessage`): `{ text, model?, thinking? }`, saved on the session. `model/mod.rs:164` (`ChatRequest`): add `pin: Option<HopSpec>` and `thinking: Option<Thinking>` (off, low, high). A pinned model that fails returns its error; it never swaps silently. Auto walks the route.
@@ -89,6 +89,7 @@ Binary `target-chat/release/asterick.exe` on branch chat/l1; test server 127.0.0
 - **Tests:** `a_pinned_model_never_swaps`; `thinking_reaches_relay_for_gemini_web`; `a_private_chat_cannot_leave_the_machine` (start-up refuses a cloud step for `PrivateChat`; a private session with GLM down errors, with no cloud call); `a_capped_model_is_not_offered`.
 - **Done:** every listed model answers when picked, or says exactly why not.
 - **Try:** ask the same question on Sonnet, then Neon with thinking high, then lock the chat and watch it use GLM only.
+- **As built (Opus, 2026-12-13):** migration is `0041_chat_choice.sql`; it also adds a `chat_caps` table for the caps set from the picker (per step, per day and/or per hour; they count and hold chat work only, both `chat` and `private_chat`, and sit beside `[[providers.caps]]`). The picker lists `[chat] models` and then every other model on any route. Routes: `GET /api/chat/models`, `GET/PUT /api/sessions/{id}/choice`, `GET/PUT /api/chat/caps`. Thinking is sent only when a model is pinned; Auto leaves each provider at its default (`gemini_thinking` for Gemini web). Off reaches Relay as `"none"`. GLM's on is the `high` level, shown as "On". `tools` is `native` or `none` until L4 adds `text`. "Start GLM" links to Settings, System (there is no start route). Gemini web rows carry a hint that Comma paces them.
 - **Sonnet test** (budget 10 calls: at most 3 Claude, 3 Gemini web):
   - [ ] Unit: the four tests above pass.
   - [ ] API: `/api/chat/models` lists every model in `[chat] models` with a cap. One pinned call each on Haiku, Neon, Flash-Lite, Groq and Nemotron: `served` equals the pin.
