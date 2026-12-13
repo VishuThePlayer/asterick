@@ -11,7 +11,7 @@ use asterick_core::store::{OwnHandle, StoreError};
 use asterick_core::tasks::Handler;
 use asterick_core::tasks::handlers::{self, Env};
 use asterick_core::tools::{
-    DraftStory, Drafts, NewsTop, PostStats, RememberRule, SaveDraft, Tool, XReadTimeline,
+    DraftStory, Drafts, NewsTop, PostStats, RememberRule, SaveDraft, Tool, XReadTimeline, XStatus,
 };
 use asterick_core::xlab::publish::{Composer, ComposerPublisher};
 use asterick_core::xlab::{self, X_MANAGER_PROMPT};
@@ -82,9 +82,9 @@ impl Ability for XAbility {
                     harness.skills.clone(),
                 )),
             ),
-            (Audience::Workspace, Arc::new(Drafts::new(store.clone()))),
+            (Audience::Both, Arc::new(Drafts::new(store.clone()))),
             (
-                Audience::Workspace,
+                Audience::Both,
                 Arc::new(PostStats::new(store.clone(), self.handle.clone())),
             ),
             (
@@ -96,6 +96,7 @@ impl Ability for XAbility {
                 Arc::new(XReadTimeline::new(harness.bridge.clone(), store.clone())),
             ),
             (Audience::Chat, Arc::new(SaveDraft::new(store.clone()))),
+            (Audience::Chat, Arc::new(XStatus::new(store.clone()))),
         ]
     }
 

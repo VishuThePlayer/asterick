@@ -44,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0039_voice_moves.sql"),
     include_str!("../../migrations/0040_x_relations.sql"),
     include_str!("../../migrations/0041_chat_choice.sql"),
+    include_str!("../../migrations/0042_chat_workdir.sql"),
 ];
 
 /// What had to be copied before migrating: nothing, or where the copy went.

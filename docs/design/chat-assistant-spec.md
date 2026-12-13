@@ -8,7 +8,7 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 - [x] **L2** Model and thinking picker, caps, the private lock (built 2026-12-13; Sonnet test pending)
 - [x] **L3** Bigger output, and continue instead of an error (built 2026-12-14; Sonnet test pending)
 - [ ] **L4** Tools on every model (the text tool protocol)
-- [ ] **L5** Read-only coding tools, the working directory, tool cards
+- [x] **L5** Read-only coding tools, the working directory, tool cards (built 2026-12-14; Sonnet test pending)
 - [ ] **L6** Permissions with timed grants, and edits shown as diffs
 - [ ] **L7** `run_command`, the terminal pane, protected commands
 - [ ] **L8** Modes: Ask, Plan, Auto-accept edits

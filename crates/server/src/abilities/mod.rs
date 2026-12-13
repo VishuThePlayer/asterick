@@ -21,7 +21,8 @@ use asterick_core::skills::{SkillLibrary, SkillRoot};
 use asterick_core::store::{OwnHandle, Store, StoreError};
 use asterick_core::tasks::Handler;
 use asterick_core::tools::{
-    ProjectActivity, ProjectsList, ReadSkill, ReadWebPage, Tool, ToolRegistry, WebSearch,
+    Glob, Grep, ListDir, ProjectActivity, ProjectsList, ReadFile, ReadSkill, ReadWebPage,
+    TasksList, Tool, ToolRegistry, WebSearch,
 };
 use tokio::sync::Notify;
 
@@ -103,9 +104,13 @@ pub fn mount(
 
 /// Asterick's own data, which a chat's tools never read without asking: the database's folder.
 fn own_data(config: &Config) -> Vec<PathKey> {
-    let database = std::path::absolute(&config.database).unwrap_or_else(|_| config.database.clone());
+    let database =
+        std::path::absolute(&config.database).unwrap_or_else(|_| config.database.clone());
     let folder = database.parent().map(Path::to_path_buf).unwrap_or_default();
-    [folder, database].iter().filter_map(|path| key_of(path).ok()).collect()
+    [folder, database]
+        .iter()
+        .filter_map(|path| key_of(path).ok())
+        .collect()
 }
 
 /// The skill folders: the repository's own, then each ability's.
@@ -143,7 +148,8 @@ impl Abilities {
             .iter()
             .flatten()
             .filter(|(audience, _)| *audience != Audience::Workspace)
-            .map(|(_, tool)| Arc::clone(tool));
+            .map(|(_, tool)| Arc::clone(tool))
+            .chain(chat_only(&harness));
         let chat = agent(&harness, chat_prompt, None, chat_tools)?;
 
         let mut mounted = Vec::new();
@@ -224,6 +230,17 @@ impl Abilities {
             .iter()
             .find(|mounted| mounted.session_kind == Some(kind))
     }
+}
+
+/// The general chat's own readers: the working directory's files and Asterick's tasks.
+fn chat_only(harness: &Harness) -> [Arc<dyn Tool>; 5] {
+    [
+        Arc::new(ReadFile),
+        Arc::new(ListDir),
+        Arc::new(Glob),
+        Arc::new(Grep),
+        Arc::new(TasksList::new(harness.store.clone())),
+    ]
 }
 
 /// An agent with the core tools and `own` ones.
@@ -326,7 +343,12 @@ mod tests {
     }
 
     fn tool_names(agent: &Agent) -> Vec<&'static str> {
-        agent.tools.specs_for(Mode::Ask).iter().map(|spec| spec.name).collect()
+        agent
+            .tools
+            .specs_for(Mode::Ask)
+            .iter()
+            .map(|spec| spec.name)
+            .collect()
     }
 
     /// Until the permission engine exists, no agent has a tool that edits files or runs one.
@@ -351,13 +373,21 @@ mod tests {
         assert_eq!(
             tool_names(abilities.chat()),
             [
+                "glob",
+                "grep",
+                "list_dir",
                 "project_activity",
                 "projects_list",
+                "read_file",
                 "read_skill",
                 "read_web_page",
                 "save_draft",
+                "tasks_list",
                 "web_search",
+                "x_drafts",
+                "x_post_stats",
                 "x_read_timeline",
+                "x_status",
             ]
         );
         assert_eq!(

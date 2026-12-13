@@ -1,12 +1,15 @@
 //! Tools the model can call, and the registry that dispatches them.
 
+mod code;
 mod projects;
 mod read_skill;
 mod read_web_page;
 mod save_draft;
+mod tasks_list;
 mod web_search;
 mod x_manager;
 mod x_read_timeline;
+mod x_status;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -22,13 +25,16 @@ use crate::chat::{Gate, Mode};
 use crate::model::{Source, ToolCall, ToolSpec};
 use crate::store::{SessionId, StoreError};
 
+pub use code::{Glob, Grep, ListDir, ReadFile};
 pub use projects::{ProjectActivity, ProjectsList};
 pub use read_skill::ReadSkill;
 pub use read_web_page::ReadWebPage;
 pub use save_draft::SaveDraft;
+pub use tasks_list::TasksList;
 pub use web_search::WebSearch;
 pub use x_manager::{DraftStory, Drafts, NewsTop, PostStats, RememberRule};
 pub use x_read_timeline::XReadTimeline;
+pub use x_status::XStatus;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {

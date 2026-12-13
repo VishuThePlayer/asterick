@@ -1,6 +1,7 @@
-import { BarChart3, BookmarkPlus, BookOpen, FilePen, FileText, FolderGit2, GitCommitHorizontal, Globe, Newspaper, Wrench, type LucideIcon } from "lucide-react";
+import { Activity, BarChart3, BookmarkPlus, BookOpen, FileCode, FilePen, FileSearch, FileText, FolderGit2, FolderOpen, GitCommitHorizontal, Globe, ListChecks, Newspaper, TextSearch, Wrench, type LucideIcon } from "lucide-react";
 import type { ReactElement } from "react";
 
+import { CodeBlock } from "../kit/affect/CodeBlock";
 import { ToolCallCard, ToolCallGroup, ToolCode } from "../kit/affect/ToolCall";
 import type { ToolPart } from "./turns";
 
@@ -19,7 +20,29 @@ const LABELS: Record<string, Label> = {
   projects_list: { running: "Looking at your projects", done: "Looked at your projects", icon: FolderGit2 },
   project_activity: { running: "Reading a project's commits", done: "Read a project's commits", icon: GitCommitHorizontal },
   read_skill: { running: "Reading a skill", done: "Read a skill", icon: BookOpen },
+  read_file: { running: "Reading a file", done: "Read a file", icon: FileCode },
+  list_dir: { running: "Listing a folder", done: "Listed a folder", icon: FolderOpen },
+  glob: { running: "Finding files", done: "Found files", icon: FileSearch },
+  grep: { running: "Searching the code", done: "Searched the code", icon: TextSearch },
+  tasks_list: { running: "Checking the tasks", done: "Checked the tasks", icon: ListChecks },
+  x_status: { running: "Checking the autopilot", done: "Checked the autopilot", icon: Activity },
 };
+
+/** The language CodeBlock colours a file in, from its extension. */
+const LANGUAGES: Record<string, string> = { rs: "rust", ts: "ts", tsx: "tsx", js: "js", jsx: "jsx", mjs: "js", json: "json", sh: "bash", bash: "bash", py: "python", toml: "toml", md: "markdown", css: "css", html: "html", sql: "sql", yml: "yaml", yaml: "yaml" };
+
+/** What a code tool found, as code under its first line: a file's numbered lines, matches, paths. Null for any other tool. */
+function codeView(tool: ToolPart): { head: string; code: string; language?: string } | null {
+  if (tool.state !== "done" || !tool.output) return null;
+  if (!["read_file", "grep", "glob", "list_dir"].includes(tool.name)) return null;
+  const newline = tool.output.indexOf("\n");
+  if (newline < 0) return null;
+  const head = tool.output.slice(0, newline);
+  const code = tool.output.slice(newline + 1);
+  if (tool.name !== "read_file") return { head, code };
+  const extension = (head.split(":")[0] ?? "").split(".").pop()?.toLowerCase() ?? "";
+  return { head, code, language: LANGUAGES[extension] };
+}
 
 function labelFor(name: string): Label {
   return LABELS[name] ?? { running: `Running ${humanise(name)}`, done: `Ran ${humanise(name)}`, icon: Wrench };
@@ -75,6 +98,7 @@ function toolCard(tool: ToolPart): ReactElement {
   // The tool's own words on a failure ("browser tool failed: []") are kept for Details, never the headline.
   const raw = failed && !unanswered ? (tool.output ?? "").replace(/^error:\s*/, "").trim() || undefined : undefined;
   const maxCode = sources > 0 ? 132 : 220;
+  const code = codeView(tool);
 
   return (
     <ToolCallCard
@@ -112,13 +136,21 @@ function toolCard(tool: ToolPart): ReactElement {
           </ul>
         </div>
       )}
-      {(raw || args || output) && (
+      {code && (
+        <div className="ui-tclc__section">
+          <div className="ui-tclc__section-head">
+            <span className="ui-tclc__label">{code.head}</span>
+          </div>
+          <CodeBlock code={code.code} language={code.language} />
+        </div>
+      )}
+      {(raw || args || (output && !code)) && (
         // What the tool was sent and what it said, for whoever wants it; folded away by default.
         <details className="tool-details">
           <summary>Details</summary>
           {raw && <pre className="tool-details-error">{raw}</pre>}
           {args && <ToolCode label="Sent" note={tool.name} value={args} cap={maxCode} />}
-          {output && <ToolCode label="Result" value={output} cap={maxCode} />}
+          {output && !code && <ToolCode label="Result" value={output} cap={maxCode} />}
         </details>
       )}
     </ToolCallCard>

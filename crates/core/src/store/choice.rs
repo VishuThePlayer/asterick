@@ -66,10 +66,49 @@ impl Store {
         .await
     }
 
-    /// No working directory and Ask, until the columns for them exist.
+    /// The chat's working directory, and Ask until the mode column exists.
     pub async fn chat_setup(&self, session: SessionId) -> Result<ChatSetup, StoreError> {
-        self.chat_choice(session).await?;
-        Ok(ChatSetup::default())
+        self.call(move |conn| {
+            let workdir = conn
+                .query_row(
+                    "SELECT workdir FROM sessions WHERE id = ?1",
+                    [session.raw()],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .ok_or(StoreError::UnknownSession(session))?;
+            Ok(ChatSetup {
+                workdir: workdir.map(PathBuf::from),
+                mode: Mode::default(),
+            })
+        })
+        .await
+    }
+
+    /// Points a chat's file tools at a folder, or at none. The caller checks the folder.
+    pub async fn set_chat_workdir(
+        &self,
+        session: SessionId,
+        workdir: Option<PathBuf>,
+    ) -> Result<(), StoreError> {
+        let text = workdir
+            .map(|dir| {
+                dir.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| StoreError::Invalid("the folder name is not valid text".into()))
+            })
+            .transpose()?;
+        self.call(move |conn| {
+            let changed = conn.execute(
+                "UPDATE sessions SET workdir = ?2 WHERE id = ?1",
+                params![session.raw(), text],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::UnknownSession(session));
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub async fn set_chat_choice(
@@ -148,7 +187,10 @@ mod tests {
             thinking: "high".into(),
             private: true,
         };
-        store.set_chat_choice(session, picked.clone()).await.unwrap();
+        store
+            .set_chat_choice(session, picked.clone())
+            .await
+            .unwrap();
         assert_eq!(store.chat_choice(session).await.unwrap(), picked);
 
         let cap = ChatCap {
@@ -167,5 +209,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.chat_caps().await.unwrap(), Vec::<ChatCap>::new());
+    }
+
+    #[tokio::test]
+    async fn a_chat_keeps_its_working_directory() {
+        let store = Store::open_in_memory().unwrap();
+        let session = store.create_session().await.unwrap();
+        assert_eq!(
+            store.chat_setup(session).await.unwrap(),
+            ChatSetup::default()
+        );
+        let dir = PathBuf::from("C:\\coding\\asterick");
+        store
+            .set_chat_workdir(session, Some(dir.clone()))
+            .await
+            .unwrap();
+        assert_eq!(store.chat_setup(session).await.unwrap().workdir, Some(dir));
+        store.set_chat_workdir(session, None).await.unwrap();
+        assert_eq!(store.chat_setup(session).await.unwrap().workdir, None);
     }
 }
