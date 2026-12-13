@@ -11,6 +11,8 @@ export type Message =
   | { role: "tool"; tool_call_id: string; content: string; sources?: ToolSource[] };
 
 export type AgentEvent =
+  /** Which route step is answering ("provider:model"), and whether it was given the tools; once per reply. */
+  | { type: "served"; model: string; tools: boolean }
   | { type: "text_delta"; text: string }
   // Older servers send only the name; newer ones add the call id, arguments, output and sources.
   | { type: "tool_started"; name: string; id?: string; arguments?: string }
@@ -652,7 +654,8 @@ export type Reviewer = {
 export type VoiceProfile = { id: number; text: string; built_from: number; built_at: string };
 export type LearningOverview = { voice: VoiceProfile | null; medians: GroupMedian[]; sync: SyncStatus };
 
-export type ServiceStatus = { model: boolean; bridge: boolean };
+/** `chat`: whether any chat step can answer (the local model, or a cloud step with a key). Older servers leave it out. */
+export type ServiceStatus = { model: boolean; bridge: boolean; chat?: boolean };
 
 export type FeedKind = "news" | "draft" | "performance" | "learned";
 
