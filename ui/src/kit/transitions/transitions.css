@@ -95,3 +95,17 @@
   .t-skel-skeleton, .t-skel-content { transition: none !important; }
   .t-reveal-in { animation: none !important; }
 }
+
+/* Tabs sliding: script writes the active tab's offsetLeft and offsetWidth onto the indicator and CSS owns the tween;
+   the first placement and a resize are written without a transition. Changed: the indicator is a 1 px underline on
+   the tab row's own rule instead of a filled pill, because these are route tabs on a page and not a control. */
+:root {
+  --tabs-dur: 250ms;
+  --tabs-ease: var(--ease-out);
+}
+.t-tabs { position: relative; }
+.t-tab { position: relative; z-index: 1; transition: color var(--tabs-dur) var(--tabs-ease); }
+.t-tabs-pill { position: absolute; bottom: 0; left: 0; z-index: 0; width: 0; height: 1px; background: var(--text); transform: translateX(0); transition: transform var(--tabs-dur) var(--tabs-ease), width var(--tabs-dur) var(--tabs-ease); will-change: transform, width; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .t-tabs-pill, .t-tab { transition: none !important; }
+}

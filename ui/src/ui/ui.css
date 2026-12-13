@@ -92,10 +92,11 @@
 .status-failed { color: var(--danger); }
 
 /* tabs and segmented control */
-.tabs { display: flex; gap: var(--s-4); overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
-.tab { display: inline-flex; align-items: center; gap: 6px; height: 36px; margin-bottom: -1px; border-bottom: 1px solid transparent; color: var(--text-3); font: var(--t-ui); white-space: nowrap; transition: color var(--dur-fast), border-color var(--dur-fast); }
-.tab:hover { color: var(--text); }
-.tab.active { border-bottom-color: var(--text); color: var(--text); }
+.tabs { display: flex; gap: var(--s-4); margin-inline: calc(-1 * var(--s-1)); overflow-x: auto; scrollbar-width: none; box-shadow: inset 0 -1px 0 var(--line); }
+/* The underline of the tab in force is one element that slides (kit/transitions "Tabs sliding"); it lies on the row's rule. */
+.tab { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 36px; padding: 0 var(--s-1); border-radius: var(--r-xs); color: var(--text-2); font: var(--t-ui); white-space: nowrap; }
+.tab:hover, .tab.active { color: var(--text); }
+.tab:focus-visible { outline-offset: -2px; }
 
 /* The segmented control is kit/arc/SegmentedControl (Arc, MIT). */
 

@@ -134,6 +134,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** Arc's Skeleton (MIT): the pulse and its timing, as rules of `.skeleton` in `ui.css`. transitions.dev "Skeleton loader reveal" in `kit/transitions/transitions.css`, driven by `ui/Skeleton.tsx`. Arc's Empty State (MIT): only its in-place swap of the copy, done with `kit/transitions/TextSwap`; its centred layout and icon are the opposite of our rule and are not taken, and the same goes for affectUI's. transitions.dev "Shimmer text" is not taken: it loops, and only the running dot and the thinking beam may.
 - **Kept.** `Skeleton({ width, height, className })`, `SkeletonList({ rows, height })` and `EmptyState({ icon, title, children, action })` as their 27 callers use them. `SkeletonList` gains two optional props, `loading` and `children`, for the hand-over; pages that still switch between the list and their content get the new pulse and the soft arrival of an empty state, and can adopt the cross-fade by wrapping.
 
+## 5. Workspace header and route tabs
+
+- **Job.** Name the workspace, hold its one control, and move between its pages.
+- **Seen first.** The serif title; then the tab he is on, which is the only one in full ink and the only one underlined.
+- **Space.** Title row 32 px with the action at the right edge, tabs 12 px under it in a 36 px row, 24 px between labels, on one hairline across the page. Unchanged in size; `WorkspaceHeader` keeps `title`, `tabs`, `action`.
+- **Colour.** Idle tabs were `--text-3`; they are links he must read, so they are `--text-2` (7.2:1, 7.9:1). The tab in force is `--text` with a 1 px ink underline lying on the hairline. A count is a plain number.
+- **States.** Idle, hover (full ink), current, keyboard focus (the 2 px ring inside the row), a count that appears. More tabs than room: the row scrolls sideways.
+- **Motion.** The underline is one element that slides from the tab he leaves to the tab he lands on and changes width on the way, 250 ms on our curve. It is placed without motion on first paint and when a count or the window changes a width. Labels never change weight, so nothing else moves. Off under reduced motion.
+- **Library.** transitions.dev "Tabs sliding" (CSS in `kit/transitions/transitions.css`, its measuring script in `ui/Tabs.tsx`), as an underline instead of a pill.
+- **Kept.** Every tab is a real link (middle-click, Tab, Enter), `end` matching, the counts and their labels, `aria-label` of the row.
+
 <!-- shell: more entries go above this line -->
 
 ---
