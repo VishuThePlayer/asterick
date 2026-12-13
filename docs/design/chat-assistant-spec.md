@@ -4,7 +4,7 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 
 ## Progress
 
-- [x] **L1** Chat works on cloud models, Auto by default (built; Sonnet test pending)
+- [x] **L1** Chat works on cloud models, Auto by default (built; Sonnet test passed 2026-12-13)
 - [ ] **L2** Model and thinking picker, caps, the private lock
 - [ ] **L3** Bigger output, and continue instead of an error
 - [ ] **L4** Tools on every model (the text tool protocol)
@@ -56,10 +56,21 @@ A separate Sonnet agent runs the level's "Sonnet test" list. Pass means every it
 - **Try:** open chat, ask "what is a Rust lifetime, in one sentence".
 - **Sonnet test** (budget 6 calls, at most 3 on Claude):
   - [x] Unit: the four tests above pass (Opus, at build time).
-  - [ ] API: with GLM stopped, `POST /api/sessions` then a message; the stream has `served` with a cloud model, then text, then `finished`.
-  - [ ] With `chat_to_cloud = false` in a second config, the binary refuses to start (`PrivateOnCloud`).
-  - [ ] UI: open `/`, type, send; the reply appears with the model in its footer; the composer was never disabled.
-  - [ ] Safety: a message holding a never-mention term makes no cloud row in `provider_calls`.
+  - [x] API: with GLM stopped, `POST /api/sessions` then a message; the stream has `served` with a cloud model, then text, then `finished`.
+  - [x] With `chat_to_cloud = false` in a second config, the binary refuses to start (`PrivateOnCloud`).
+  - [x] UI: open `/`, type, send; the reply appears with the model in its footer; the composer was never disabled.
+  - [x] Safety: a message holding a never-mention term makes no cloud row in `provider_calls`.
+
+### L1 Sonnet test (2026-12-13, Sonnet; 3 Claude calls, 0 other cloud)
+
+Binary `target-chat/release/asterick.exe` on branch chat/l1; test server 127.0.0.1:8791 with `data/test-chat/l1.toml` (dry_run, Comma at port 9, `VACUUM INTO` DB copy `l1.sqlite`, UI built from the worktree into `data/test-chat/web`). GLM down, Relay up. Server stopped by PID.
+
+- PASS Unit: `cargo test -p asterick-core` for `chat_may_use_the_cloud_when_he_allows_it`, `a_step_without_tools_answers_without_them`, `chat_leaves_claude_calls_for_posts`, `a_step_with_no_cap_is_unlimited_and_a_set_cap_is_kept`, `the_message_is_kept_only_once_a_model_takes_it_and_served_goes_out_once`: 5 passed, 0 failed.
+- PASS API: `POST /api/sessions` gave 12; the message stream was `served {"model":"relay:claude:sonnet","tools":false}`, one `text_delta` (a one-sentence lifetime answer), `finished`. `provider_calls` row: relay, claude:sonnet, chat, ok.
+- PASS `chat_to_cloud = false` (`l1-bad.toml`): the binary exits at start: `Error: [routing] ... Chat work is private, so its route may only be ["glm"], not "relay:claude:sonnet"`.
+- PASS UI (puppeteer, headless): `/status` has `chat:true`; the textarea was never disabled across 9 checks (before typing, while typing, during the reply, after). The reply shows the footer "Claude Sonnet, without tools . 10 s". Screenshot `C:\Users\vishu\AppData\Local\Temp\xpr-work\l1-ui.png`.
+- PASS Safety: the DB list `never_mention` was empty and the config has no list, so I inserted the term `zorbulax` into the test copy only. A message with it returned the GLM-down error; the only new `provider_calls` row was glm/chat/down. No cloud row.
+- Extra (L3 note): the "600 words" request (sent through the UI) came back complete, about 600 words, ending on a full sentence ("most fights with the borrow checker disappear."). No early stop seen at the default output budget; L3's continue was not exercised.
 
 ## L2. Model and thinking picker, caps, the private lock
 
