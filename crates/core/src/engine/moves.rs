@@ -205,7 +205,11 @@ pub fn pick(lines: &[MovedLine], kind: For, about: &str, seed: u64) -> Vec<Move>
     let mut chosen: Vec<&MovedLine> = Vec::new();
     let fits = |chosen: &[&MovedLine], line: &MovedLine| {
         !chosen.iter().any(|known| known.id == line.id)
-            && chosen.iter().filter(|known| known.label == line.label).count() < PER_LABEL
+            && chosen
+                .iter()
+                .filter(|known| known.label == line.label)
+                .count()
+                < PER_LABEL
     };
 
     // Two of the best standing, drawn from the best few in the seed's order.
@@ -214,7 +218,11 @@ pub fn pick(lines: &[MovedLine], kind: For, about: &str, seed: u64) -> Vec<Move>
         .copied()
         .filter(|line| line.standing.is_some())
         .collect();
-    best.sort_by(|a, b| b.standing.unwrap_or(0.0).total_cmp(&a.standing.unwrap_or(0.0)));
+    best.sort_by(|a, b| {
+        b.standing
+            .unwrap_or(0.0)
+            .total_cmp(&a.standing.unwrap_or(0.0))
+    });
     best.truncate(BEST_POOL);
     let best_ids: Vec<i64> = best.iter().map(|line| line.id).collect();
     for line in order.iter().filter(|line| best_ids.contains(&line.id)) {
@@ -265,7 +273,9 @@ pub fn pick(lines: &[MovedLine], kind: For, about: &str, seed: u64) -> Vec<Move>
     chosen.truncate(want);
 
     // At least one line of play, when he has one.
-    if !chosen.iter().any(|line| PLAYFUL.contains(&line.label.as_str()))
+    if !chosen
+        .iter()
+        .any(|line| PLAYFUL.contains(&line.label.as_str()))
         && let Some(play) = order
             .iter()
             .find(|line| PLAYFUL.contains(&line.label.as_str()))
@@ -408,7 +418,11 @@ mod tests {
         for label in LABELS {
             assert!(moves.iter().filter(|one| one.label == label).count() <= PER_LABEL);
         }
-        assert!(moves.iter().any(|one| PLAYFUL.contains(&one.label.as_str())));
+        assert!(
+            moves
+                .iter()
+                .any(|one| PLAYFUL.contains(&one.label.as_str()))
+        );
         // Replies show eight, from his replies only.
         let mut replies = his_lines();
         for one in &mut replies {
@@ -461,7 +475,11 @@ mod tests {
         let pending = store.lines_without_moves(BATCH).await.unwrap();
         assert_eq!(pending.len(), 1);
         store
-            .save_move(pending[0].0, "bravado".into(), "a big title for a tiny thing".into())
+            .save_move(
+                pending[0].0,
+                "bravado".into(),
+                "a big title for a tiny thing".into(),
+            )
             .await
             .unwrap();
         assert_eq!(store.lines_without_moves(BATCH).await.unwrap().len(), 0);
@@ -487,7 +505,10 @@ mod tests {
             .is_some()
         );
         assert_eq!(
-            lifted("took me three days to cut the prompt to 1,155 tokens", &moves),
+            lifted(
+                "took me three days to cut the prompt to 1,155 tokens",
+                &moves
+            ),
             None
         );
     }

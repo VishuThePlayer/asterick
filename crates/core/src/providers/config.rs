@@ -67,7 +67,7 @@ impl Provider {
 }
 
 /// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>`, `openrouter:<model>` or
-/// `relay:claude:<haiku|sonnet|opus>`.
+/// `relay:claude:<haiku|sonnet|opus>` or `relay:gemini-web:<name>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HopSpec {
     pub provider: Provider,
@@ -164,6 +164,15 @@ pub struct RelayConfig {
     pub caller: String,
     /// Long enough for Claude, which Relay allows 180 seconds.
     pub timeout_seconds: u64,
+    /// Relay's Claude calls a day that replies, quotes and the second reader may use together.
+    /// Relay allows Claude 60 a day and a project story takes about 5, so the rest is kept for
+    /// posts. Once reached, a `relay:claude:*` step on those routes is passed over. 0 keeps
+    /// replies off Claude entirely.
+    pub reply_claude_per_day: u32,
+    /// The thinking level sent with a Gemini web step (`relay:gemini-web:<name>`): Relay takes
+    /// `thinking` as none, minimal, low, medium, high or xhigh, and uses its own default
+    /// (medium) when none is sent. The model bake-off ran Neon at high.
+    pub gemini_thinking: String,
 }
 
 impl Default for RelayConfig {
@@ -172,6 +181,8 @@ impl Default for RelayConfig {
             base_url: "http://127.0.0.1:8799/v1".into(),
             caller: "asterick".into(),
             timeout_seconds: 200,
+            reply_claude_per_day: 25,
+            gemini_thinking: "high".into(),
         }
     }
 }
@@ -291,12 +302,17 @@ impl ProvidersConfig {
 pub struct RoutingConfig(HashMap<Purpose, Vec<String>>);
 
 const NEMOTRON: &str = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free";
-/// The free cloud models first, the local model last.
-const REPLY_ROUTE: [&str; 5] = [
+/// The bake-off's order (2026-12-13): Sonnet through Relay (6.0), Gemini web Neon through Relay
+/// (5.92), Nemotron (5.48), the Gemini API models, gpt-oss (3.35), the local model last. Replies
+/// use Relay's Claude only up to `[providers.relay] reply_claude_per_day`.
+const REPLY_ROUTE: [&str; 8] = [
+    "relay:claude:sonnet",
+    "relay:gemini-web:Neon",
+    NEMOTRON,
     "gemini:gemini-3.5-flash",
+    "gemini:gemini-3.1-flash-lite",
     "gemini:gemini-3.5-flash-lite",
     "groq:openai/gpt-oss-120b",
-    NEMOTRON,
     "glm",
 ];
 /// Public posts only, so the cloud goes first: it reads better than the local model and the work
@@ -308,12 +324,14 @@ const STUDY_ROUTE: [&str; 4] = [
     "glm",
 ];
 
-/// The second reader must not be the model that wrote the text, so it starts with the providers
-/// that do not write replies or posts first; Gemini, which writes them, is the last free step.
-const CHECK_ROUTE: [&str; 5] = [
-    "groq:openai/gpt-oss-120b",
-    NEMOTRON,
+/// The second reader is never the model that wrote the text: with Sonnet writing it is Flash or
+/// Nemotron, with Neon or Nemotron writing it can be Sonnet. It also runs the worth step on every
+/// candidate, so Sonnet does not lead it.
+const CHECK_ROUTE: [&str; 6] = [
     "gemini:gemini-3.5-flash",
+    NEMOTRON,
+    "relay:claude:sonnet",
+    "groq:openai/gpt-oss-120b",
     "relay:claude:haiku",
     "glm",
 ];
@@ -456,6 +474,28 @@ mod tests {
     }
 
     #[test]
+    fn relay_gemini_web_is_a_route_step() {
+        let step: HopSpec = "relay:gemini-web:Neon".parse().unwrap();
+        assert_eq!(
+            (step.provider, step.model.as_str()),
+            (Provider::Relay, "gemini-web:Neon")
+        );
+        // The default reply route is the bake-off's: Sonnet, then Neon, then Nemotron.
+        assert_eq!(
+            REPLY_ROUTE[..3],
+            ["relay:claude:sonnet", "relay:gemini-web:Neon", NEMOTRON]
+        );
+        assert_eq!(CHECK_ROUTE[0], "gemini:gemini-3.5-flash");
+        let relay = RelayConfig::default();
+        assert_eq!((relay.reply_claude_per_day, relay.gemini_thinking.as_str()), (25, "high"));
+        // The shipped file says the same and parses.
+        let file = include_str!("../../../../asterick.toml");
+        assert!(file.contains(
+            "reply = [\"relay:claude:sonnet\", \"relay:gemini-web:Neon\", \"openrouter:nvidia/nemotron-3-ultra-550b-a55b:free\""
+        ));
+    }
+
+    #[test]
     fn a_relay_step_splits_at_the_first_colon_only() {
         let route: HopSpec = "relay:smart".parse().unwrap();
         assert_eq!(
@@ -508,13 +548,18 @@ mod tests {
             .iter()
             .map(|hop| hop.provider)
             .collect();
+        // The bake-off's order: Relay (Sonnet, then Gemini web Neon), Nemotron, the Gemini API,
+        // gpt-oss, the local model.
         assert_eq!(
             reply,
             [
+                Provider::Relay,
+                Provider::Relay,
+                Provider::OpenRouter,
+                Provider::Gemini,
                 Provider::Gemini,
                 Provider::Gemini,
                 Provider::Groq,
-                Provider::OpenRouter,
                 Provider::Glm
             ]
         );
@@ -524,9 +569,10 @@ mod tests {
             .collect();
         assert_eq!(
             check[0],
-            Provider::Groq,
-            "the reader starts away from the writer"
+            Provider::Gemini,
+            "the reader starts away from the writer, which is Sonnet first"
         );
+        assert_ne!(check[0], Provider::Relay, "Sonnet does not lead the check");
         assert_eq!(check.last(), Some(&Provider::Glm));
         let mut study: Vec<_> = routes[&Purpose::Study]
             .iter()

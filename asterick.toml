@@ -67,6 +67,11 @@ learning_to_cloud = true
 [providers.relay]
 base_url = "http://127.0.0.1:8799/v1"
 caller = "asterick"
+# Relay allows Claude 60 calls a day and a project story takes about 5: replies, quotes and the
+# second reader together use at most this many, then their routes skip relay:claude steps.
+reply_claude_per_day = 25
+# Sent as Relay's `thinking` with a relay:gemini-web:<name> step (the bake-off ran Neon at high).
+gemini_thinking = "high"
 
 [providers.groq]
 key_envs = ["GROQ_API_KEY"]
@@ -89,7 +94,7 @@ timeout_seconds = 60
 "nvidia/nemotron-3.5-super-vl:free" = { rpm = 15, tpm = 0, rpd = 45 }
 
 # For each kind of work, the providers to try in order. "glm" is the local model above; the others
-# are "gemini:<model>", "groq:<model>", "openrouter:<model>" and "relay:claude:<haiku|sonnet|opus>". A provider is skipped when it fails (429, 5xx, a timeout,
+# are "gemini:<model>", "groq:<model>", "openrouter:<model>", "relay:claude:<haiku|sonnet|opus>" and "relay:gemini-web:<name>". A provider is skipped when it fails (429, 5xx, a timeout,
 # a model that is down) or is at its own limit above, and the next one is tried.
 #
 # The privacy rule is enforced in code, not here. Only study, reply, quote, vision and check work may
@@ -104,22 +109,24 @@ chat = ["glm"]
 # user's plan; GLM last.
 post = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
 learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
-# Benchmark 2026-12-12: Gemini Flash-Lite scored best on replies and grounding; the user wants Gemini used most.
 # Posts about his own projects (ship log, episodes, the weekly post, encores): Claude through Relay
 # only, for now. Haiku is Sonnet's own fallback. Relay's daily cap is 60 calls, so a story costs a
 # few. Back to the free models by listing them here instead.
 shiplog = ["relay:claude:sonnet", "relay:claude:haiku"]
-reply = ["gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
-quote = ["gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
+# Bake-off 2026-12-13: Sonnet 6.0, Opus 6.15, Neon 5.92, Nemotron 5.48, gpt-oss 3.35. Sonnet first, up to
+# [providers.relay] reply_claude_per_day; then Gemini web Neon through Relay; then Nemotron.
+reply = ["relay:claude:sonnet", "relay:gemini-web:Neon", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "glm"]
+quote = ["relay:claude:sonnet", "relay:gemini-web:Neon", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "glm"]
 # Public posts only: the description of how he writes, built about once a week.
 study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
 # The second reader ("check"): decides whether a post is worth a reply at all, then fact-checks
 # what was written, whether it fits and whether it invents a scene the post never mentions. It is
-# stronger than the reply writer (Gemini Flash-Lite), and the router never lets it be the model
-# that wrote what it checks, so it moves down the list when the writer is the same model. On
+# never the model that wrote what it checks: with Sonnet writing it is Flash or Nemotron, with Neon
+# or Nemotron writing it can be Sonnet. It runs the worth step on every candidate, so Sonnet does
+# not lead it. On
 # 2026-12-12 two replies written by Flash-Lite and passed by Groq's gpt-oss-120b invented an
 # airport and a stay under one-line posts about Hyderabad and Indore.
-check = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "relay:claude:haiku", "glm"]
+check = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "groq:openai/gpt-oss-120b", "relay:claude:haiku", "glm"]
 # The reviewer, which compares a draft with posts whose outcome is known and, once measured and
 # trusted, chooses which draft goes out. Never glm: a score from a judge nobody measured is not a
 # score. `asterick calibrate --db <copy> --judge <step>` measures one step on its own.
