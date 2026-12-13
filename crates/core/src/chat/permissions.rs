@@ -469,6 +469,12 @@ impl Permissions {
         self
     }
 
+    /// Asterick's own data and config, which no chat may work in.
+    #[must_use]
+    pub fn own_data(&self) -> &[PathKey] {
+        &self.asterick
+    }
+
     #[must_use]
     pub fn undo_dir(&self) -> &Path {
         &self.undo

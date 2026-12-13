@@ -13,6 +13,9 @@ export type ChipProps = {
   choice: ChatChoice;
   onChange: (change: Partial<ChatChoice>) => void;
   disabled: boolean;
+  /** Before the chat exists: the working folder the page holds for the first message. */
+  workdir?: string | null;
+  onWorkdir?: (path: string | null) => void;
 };
 
 /** Each level adds its chip here: one line. They follow today's chips in this order. */

@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 
-use asterick_core::chat::{Mode, key_of};
+use asterick_core::chat::{Mode, PathKey, key_of, write_reason};
 use asterick_core::model::Thinking;
 use asterick_core::providers::{ChatModel, HopSpec};
 use asterick_core::store::{ChatCap, ChatChoice, SessionId, StoreError};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -20,6 +20,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/chat/models", get(models))
         .route("/api/chat/caps", get(caps).put(set_cap))
+        .route("/api/chat/folders", get(folders))
         .route("/api/sessions/{id}/choice", get(choice).put(set_choice))
         .route("/api/sessions/{id}/workdir", get(workdir).put(set_workdir))
         .route("/api/sessions/{id}/commands/{call}/stop", post(stop_command))
@@ -161,7 +162,7 @@ async fn workdir(
     Ok(Json(workdir_view(&state, session).await?))
 }
 
-/// Sets the folder; it must be an existing folder under `[projects] clone_root`.
+/// Sets the folder; it must be an existing folder at any depth under `[projects] clone_root`.
 async fn set_workdir(
     State(state): State<AppState>,
     Path(session): Path<SessionId>,
@@ -169,28 +170,119 @@ async fn set_workdir(
 ) -> Result<Json<WorkdirView>, ApiError> {
     let picked = match change.workdir.filter(|text| !text.trim().is_empty()) {
         None => None,
-        Some(text) => Some(checked_folder(&state.clone_root, &text)?),
+        Some(text) => Some(checked_folder(&state.clone_root, &text, own_data(&state))?),
     };
     state.agent.store.set_chat_workdir(session, picked).await?;
     Ok(Json(workdir_view(&state, session).await?))
 }
 
-/// `given` as an absolute folder inside `root`, links resolved before the comparison.
-fn checked_folder(root: &std::path::Path, given: &str) -> Result<PathBuf, ApiError> {
-    let path = std::path::absolute(given.trim())
-        .map_err(|error| invalid(format!("{given:?}: {error}")))?;
+/// Asterick's own data and config: never a working folder.
+fn own_data(state: &AppState) -> &[PathKey] {
+    state
+        .abilities
+        .permissions
+        .as_deref()
+        .map_or(&[], |permissions| permissions.own_data())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FoldersQuery {
+    /// The folder to list; `[projects] clone_root` when absent.
+    pub under: Option<String>,
+}
+
+/// One level of the folder browser.
+#[derive(Debug, Serialize)]
+pub struct FolderList {
+    /// `[projects] clone_root`.
+    pub root: String,
+    /// The folder listed.
+    pub under: String,
+    /// The folder above `under`, or None at the root.
+    pub parent: Option<String>,
+    /// Whether `under` itself can be a chat's working folder (the root cannot).
+    pub pickable: bool,
+    pub folders: Vec<Folder>,
+}
+
+/// The folders inside `under`, any depth below the clone root; used before a chat exists too.
+async fn folders(
+    State(state): State<AppState>,
+    Query(query): Query<FoldersQuery>,
+) -> Result<Json<FolderList>, ApiError> {
+    let root = state.clone_root.as_path().to_path_buf();
+    let own = own_data(&state).to_vec();
+    let under = query.under.filter(|text| !text.trim().is_empty());
+    let list = tokio::task::spawn_blocking(move || folder_list(&root, under.as_deref(), &own))
+        .await
+        .map_err(|error| invalid(format!("listing the folders failed: {error}")))??;
+    Ok(Json(list))
+}
+
+fn folder_list(
+    root: &std::path::Path,
+    under: Option<&str>,
+    own: &[PathKey],
+) -> Result<FolderList, ApiError> {
+    let (dir, pickable) = match under {
+        None => (root.to_path_buf(), false),
+        Some(text) if is_root(root, text) => (root.to_path_buf(), false),
+        Some(text) => (checked_folder(root, text, own)?, true),
+    };
+    let parent = if pickable {
+        dir.parent().map(|up| up.display().to_string())
+    } else {
+        None
+    };
+    Ok(FolderList {
+        root: root.display().to_string(),
+        under: dir.display().to_string(),
+        parent,
+        pickable,
+        folders: project_folders(&dir, own),
+    })
+}
+
+/// Whether `given` names the clone root itself.
+fn is_root(root: &std::path::Path, given: &str) -> bool {
+    let Ok(path) = std::path::absolute(given.trim()) else {
+        return false;
+    };
+    matches!((key_of(root), key_of(&path)), (Ok(root), Ok(path)) if root == path)
+}
+
+/// `given` as an absolute folder at any depth inside `root`, compared on canonical keys (links
+/// and junctions resolved, `..` folded), and not a protected place: Asterick's own data, a `.git`
+/// folder, sign-in or system folders.
+fn checked_folder(
+    root: &std::path::Path,
+    given: &str,
+    own: &[PathKey],
+) -> Result<PathBuf, ApiError> {
+    let text = given.trim();
+    let lead: String = text.chars().take(2).collect();
+    if matches!(lead.as_str(), "\\\\" | "//" | "\\/" | "/\\") {
+        return Err(invalid(format!(
+            "{given:?}: network and device paths are not allowed"
+        )));
+    }
+    let path = std::path::absolute(text).map_err(|error| invalid(format!("{given:?}: {error}")))?;
     if !path.is_dir() {
         return Err(invalid(format!("{given:?} is not a folder")));
     }
-    let inside = match (key_of(root), key_of(&path)) {
-        (Ok(root), Ok(path)) => path != root && path.is_under(root.as_str()),
-        _ => false,
+    let (root_key, key) = match (key_of(root), key_of(&path)) {
+        (Ok(root), Ok(path)) => (root, path),
+        (_, Err(error)) => return Err(invalid(format!("{given:?}: {error}"))),
+        (Err(error), _) => return Err(invalid(format!("the clone root: {error}"))),
     };
-    if !inside {
+    if key == root_key || !key.is_under(root_key.as_str()) {
         return Err(invalid(format!(
             "pick a folder under {}, not {given:?}",
             root.display()
         )));
+    }
+    if let Some(reason) = write_reason(&key, own) {
+        return Err(invalid(format!("{given:?} is protected: {reason}")));
     }
     Ok(path)
 }
@@ -199,7 +291,8 @@ async fn workdir_view(state: &AppState, session: SessionId) -> Result<WorkdirVie
     let setup = state.agent.store.chat_setup(session).await?;
     let root = state.clone_root.as_path().to_path_buf();
     let listed = root.clone();
-    let folders = tokio::task::spawn_blocking(move || project_folders(&listed))
+    let own = own_data(state).to_vec();
+    let folders = tokio::task::spawn_blocking(move || project_folders(&listed, &own))
         .await
         .unwrap_or_default();
     Ok(WorkdirView {
@@ -209,14 +302,15 @@ async fn workdir_view(state: &AppState, session: SessionId) -> Result<WorkdirVie
     })
 }
 
-/// The folders right under `root`, by name; hidden ones left out.
-fn project_folders(root: &std::path::Path) -> Vec<Folder> {
-    let Ok(entries) = std::fs::read_dir(root) else {
+/// The folders right inside `dir`, by name; hidden and protected ones left out.
+fn project_folders(dir: &std::path::Path, own: &[PathKey]) -> Vec<Folder> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut folders: Vec<Folder> = entries
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| key_of(&entry.path()).is_ok_and(|key| write_reason(&key, own).is_none()))
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_owned();
             (!name.starts_with('.')).then(|| Folder {
@@ -243,26 +337,129 @@ fn invalid(why: String) -> ApiError {
 mod tests {
     use super::*;
 
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("asterick-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn ok(root: &std::path::Path, path: &std::path::Path, own: &[PathKey]) -> bool {
+        checked_folder(root, path.to_str().unwrap(), own).is_ok()
+    }
+
     #[test]
     fn a_workdir_must_be_a_folder_under_the_clone_root() {
-        let root = std::env::temp_dir().join(format!("asterick-workdir-{}", std::process::id()));
+        let root = scratch("workdir");
         std::fs::create_dir_all(root.join("project")).unwrap();
         std::fs::write(root.join("file.txt"), "x").unwrap();
-        let inside = root.join("project");
-        assert!(checked_folder(&root, inside.to_str().unwrap()).is_ok());
+        assert!(ok(&root, &root.join("project"), &[]));
         for refused in [
             root.clone(),
             root.join("file.txt"),
             root.join("missing"),
             root.join("project").join("..").join(".."),
         ] {
-            assert!(
-                checked_folder(&root, refused.to_str().unwrap()).is_err(),
-                "{refused:?}"
-            );
+            assert!(!ok(&root, &refused, &[]), "{refused:?}");
         }
-        let names: Vec<String> = project_folders(&root).into_iter().map(|f| f.name).collect();
+        let names: Vec<String> = project_folders(&root, &[])
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
         assert_eq!(names, ["project"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_nested_folder_is_a_workdir() {
+        let root = scratch("nested");
+        let deep = root.join("org").join("repo").join("crates");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(ok(&root, &deep, &[]));
+        assert!(ok(&root, &root.join("org").join("repo"), &[]));
+        // `..` that stays inside is folded and allowed.
+        assert!(ok(&root, &deep.join("..").join(".."), &[]));
+        let list = folder_list(&root, Some(root.join("org").to_str().unwrap()), &[]).unwrap();
+        assert!(list.pickable);
+        assert_eq!(
+            list.parent.as_deref(),
+            Some(root.display().to_string().as_str())
+        );
+        assert_eq!(
+            list.folders
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["repo"]
+        );
+        let top = folder_list(&root, None, &[]).unwrap();
+        assert!(!top.pickable && top.parent.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn escapes_are_refused() {
+        let base = scratch("escape");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        assert!(!ok(
+            &root,
+            &root.join("a").join("..").join("..").join("outside"),
+            &[]
+        ));
+        assert!(!ok(&root, &outside, &[]));
+        assert!(!ok(&base.join("root2"), &base.join("root2x"), &[]));
+        for text in ["\\\\server\\share", "//server/share", "\\\\?\\C:\\"] {
+            assert!(checked_folder(&root, text, &[]).is_err(), "{text}");
+        }
+        assert!(folder_list(&root, Some(outside.to_str().unwrap()), &[]).is_err());
+        // A link inside the root that points out is judged by where it lands.
+        let link = root.join("out");
+        #[cfg(windows)]
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        if made {
+            assert!(!ok(&root, &link, &[]));
+        }
+        #[cfg(windows)]
+        {
+            // Another drive is never under the root.
+            assert!(!ok(&root, std::path::Path::new("Z:\\"), &[]));
+        }
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn protected_folders_are_refused() {
+        let root = scratch("protected");
+        let data = root.join("asterick-data");
+        std::fs::create_dir_all(data.join("inner")).unwrap();
+        std::fs::create_dir_all(root.join("repo").join(".git").join("hooks")).unwrap();
+        std::fs::create_dir_all(root.join("repo").join("src")).unwrap();
+        let own = [key_of(&data).unwrap()];
+        assert!(!ok(&root, &data, &own));
+        assert!(!ok(&root, &data.join("inner"), &own));
+        assert!(!ok(&root, &root.join("repo").join(".git"), &own));
+        assert!(!ok(
+            &root,
+            &root.join("repo").join(".git").join("hooks"),
+            &own
+        ));
+        assert!(ok(&root, &root.join("repo").join("src"), &own));
+        let names: Vec<String> = project_folders(&root, &own)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["repo"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

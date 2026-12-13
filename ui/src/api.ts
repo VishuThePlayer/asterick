@@ -1097,6 +1097,9 @@ export const api = {
   chatChoice: (session: number) => request<ChatChoice>(`/api/sessions/${session}/choice`),
   setChatChoice: (session: number, change: Partial<ChatChoice>) =>
     request<ChatChoice>(`/api/sessions/${session}/choice`, { method: "PUT", body: JSON.stringify(change) }),
+  /** Sets the folder a chat's file tools read; the server checks it is under the clone root. */
+  setChatWorkdir: (session: number, workdir: string | null) =>
+    request<unknown>(`/api/sessions/${session}/workdir`, { method: "PUT", body: JSON.stringify({ workdir }) }),
   drafts: () => request<Draft[]>("/api/drafts"),
   approve: (id: number, text: string) => post<null>(`/api/drafts/${id}/approve`, { text }),
   reject: (id: number, reason?: string) => post<null>(`/api/drafts/${id}/reject`, reason ? { reason } : undefined),
