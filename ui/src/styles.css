@@ -133,7 +133,13 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .wide-only { display: none; }
 .page-aside { display: grid; gap: var(--s-7); align-content: start; min-width: 0; }
 @container main (min-width: 1500px) {
-  .workspace-header, .column { --page: 100rem; }
+  /* On a wide screen the page is one centred box: the header and the content share its edges, so nothing sits
+     pinned left with an empty right half (A-11). A prose page takes the same box, its form keeping its measure. */
+  .workspace-header, .column { --page: 84rem; }
+  .workspace-header > * { width: 100%; margin-inline: auto; }
+  /* The tab strip hangs 4 px out on each side (ui.css); it keeps that, centred on the same box. */
+  .workspace-header > .tabs { width: calc(100% + 2 * var(--s-1)); max-width: calc(var(--page) + 2 * var(--s-1)); margin-inline: auto; }
+  .column, .column.wide { max-width: calc(var(--page) + 2 * var(--page-x)); margin-inline: auto; }
   .page-split { grid-template-columns: minmax(0, 1fr) var(--aside); align-items: start; }
   .page-aside { position: sticky; top: var(--s-5); gap: var(--s-6); }
   /* An aside taller than the pane stays in the flow, or its end could never be reached. */

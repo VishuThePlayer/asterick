@@ -73,3 +73,7 @@
 .phone-facts dt { color: var(--text-2); font: var(--t-caption); }
 .phone-facts dd { font: var(--t-ui); overflow-wrap: anywhere; }
 .phone-paired { margin-left: var(--s-2); color: var(--text-3); font: var(--t-caption); font-variant-numeric: tabular-nums; }
+/* On a wide screen the section takes more of the centred page, so the route lists wrap less (A-11). */
+@container main (min-width: 1500px) {
+  .settings { grid-template-columns: 11rem minmax(0, 58rem); }
+}
