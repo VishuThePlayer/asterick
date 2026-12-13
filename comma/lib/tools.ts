@@ -17,7 +17,7 @@ import { closeTab, requestedWindowSince, captureScreenshot, detachNow, isAttache
 import { isEnter, parseKeys } from './keys';
 import { clipOfRect, regionToClip } from './shots';
 import { frameTimes, captureFrames } from './video-frames';
-import { messageBoxAllowed, unknownArgs } from './message-box';
+import { isOwnWorkbench, messageBoxAllowed, unknownArgs } from './message-box';
 import { downloadUrl, watchDownloads } from './downloads';
 import { formatXPost, statusIdOf } from './x-post';
 import { grantFor, isComposerUrl, parseComposeArgs } from './x-compose-rules';
@@ -578,6 +578,9 @@ async function gateAndRun(request: BridgeRequest): Promise<Gated> {
   const owner = ownerOf(request.runId);
   const url = (await browser.tabs.get(await ensureTab(context))).url ?? '';
   const host = hostOf(url);
+  // The owner's own Asterick chat (approved 2026-12-14): its composer may be typed into and sent
+  // without asking. Every other site keeps both guards.
+  const ownWorkbench = isOwnWorkbench(url);
   const refuse = (text: string, refused?: Refusal): Gated => ({ response: { kind: 'result', id: request.id, ok: false, text }, ...(refused ? { refused } : {}) });
   if (!await canActOn(url)) {
     if (host) await quietly(raise('site', owner, host));
@@ -597,7 +600,7 @@ async function gateAndRun(request: BridgeRequest): Promise<Gated> {
   if (request.tool === 'type' || request.tool === 'key' || request.tool === 'form_input') {
     const ref = typeof request.args.ref === 'string' ? request.args.ref : null;
     const box = await inPage(context, pageMessageBox, [ref]);
-    if (box.ok) {
+    if (box.ok && !ownWorkbench) {
       const strokes = request.tool === 'key' ? parseKeys(keysOf(request.args)) : null;
       if (Array.isArray(strokes) && strokes.some(isEnter)) {
         return refuse('Refused: Enter in a message box sends the message. Only the user presses send; use x_compose to write a post.', 'submit');
@@ -608,6 +611,7 @@ async function gateAndRun(request: BridgeRequest): Promise<Gated> {
   // A caller can send intent "submit" itself, so only the user's own answer in the panel lets a submit through.
   let denied = false;
   const approveSubmit = async (label: string) => {
+    if (ownWorkbench) return true;
     const allowed = await awaitSubmitApproval(owner, host, label);
     denied = !allowed;
     return allowed;

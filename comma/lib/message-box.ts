@@ -25,3 +25,13 @@ export function unknownArgs(tool: string, args: Record<string, unknown>): string
   const extra = Object.keys(args).filter(name => !known.includes(name) && !COMMON.has(name));
   return extra.length ? `${tool} does not take ${extra.map(name => `"${name}"`).join(', ')}. It takes: ${known.join(', ')}.` : null;
 }
+
+/** Asterick's own UI on this machine: http://127.0.0.1:8790 or http://localhost:8790, nothing else. */
+export function isOwnWorkbench(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && u.port === '8790';
+  } catch {
+    return false;
+  }
+}
