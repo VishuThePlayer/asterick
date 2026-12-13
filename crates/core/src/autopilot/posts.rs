@@ -202,7 +202,7 @@ fn house_rules(
     checks::check_fixed_for(text, projects)
         .err()
         .map(|rejection| rejection.to_string())
-        .or_else(|| crate::engine::project::humanized(text).err())
+        .or_else(|| crate::engine::project::humanized_at_gate(text).err())
         .or_else(|| privacy::violation(text, never))
 }
 
@@ -1412,6 +1412,26 @@ mod pass_tests {
         let hype = "just shipped something insane: Relay, my local endpoint for Claude, got a massive upgrade in 8 commits";
         let rule = house_rules(hype, &crate::privacy::NeverMention::default(), &["Relay"]);
         assert!(rule.is_some_and(|rule| rule.contains("hype")));
+        let never = crate::privacy::NeverMention::default();
+        // Stacked intensifiers with nothing behind them are hype too.
+        assert!(
+            house_rules(
+                "Relay got an insane, massive upgrade in 8 commits",
+                &never,
+                &[]
+            )
+            .is_some()
+        );
+        assert!(house_rules("Relay got a huge upgrade today", &never, &[]).is_some());
+        // Playful tone on real facts is his voice.
+        assert_eq!(
+            house_rules(
+                "Relay is huge now lol: 427 to 656 tok/s on the same laptop",
+                &never,
+                &["Relay"]
+            ),
+            None
+        );
         for mode in [ChannelMode::Draft, ChannelMode::Auto] {
             let setup = Setup::new(hype).await;
             setup

@@ -702,6 +702,31 @@ fn has_phrase(lower: &str, phrase: &str) -> bool {
 /// # Errors
 /// The text has a hype word, a long dash, a semicolon, stacked exclamation marks or emoji.
 pub fn humanized(text: &str) -> Result<(), String> {
+    humanized_with(text, false)
+}
+
+/// Words of his that are playful, not a launch announcement: one beside a real number is his
+/// tone ("huge: 427 to 656 tok/s"); stacked, or with nothing behind them, they are empty hype.
+const PLAYFUL: [&str; 7] = [
+    "insane",
+    "huge",
+    "massive",
+    "blazing",
+    "mind-blowing",
+    "mind blowing",
+    "next level",
+];
+
+/// [`humanized`] for the autopilot gate: one playful word passes when the post has a number to
+/// back it. Launch talk ("just shipped", "game changer") never does.
+///
+/// # Errors
+/// As [`humanized`], except for that one word.
+pub fn humanized_at_gate(text: &str) -> Result<(), String> {
+    humanized_with(text, true)
+}
+
+fn humanized_with(text: &str, playful_ok: bool) -> Result<(), String> {
     if text.contains(LONG_DASHES) {
         return Err("has a long dash, which he never types".to_owned());
     }
@@ -709,7 +734,15 @@ pub fn humanized(text: &str) -> Result<(), String> {
         return Err("has a semicolon, which he never types".to_owned());
     }
     let lower = text.to_lowercase();
-    if let Some(tell) = TELLS.iter().find(|tell| has_phrase(&lower, tell)) {
+    let playful = PLAYFUL
+        .iter()
+        .filter(|word| has_phrase(&lower, word))
+        .count();
+    let backed = playful_ok && playful == 1 && text.contains(|c: char| c.is_ascii_digit());
+    if let Some(tell) = TELLS
+        .iter()
+        .find(|tell| has_phrase(&lower, tell) && !(backed && PLAYFUL.contains(tell)))
+    {
         return Err(format!("says \"{tell}\", which reads as hype or a machine"));
     }
     if text.matches('!').count() > 1 {
