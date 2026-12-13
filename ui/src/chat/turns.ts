@@ -1,4 +1,5 @@
 import type { AgentEvent, Message, PermissionChoice, ReplyMeta, ToolSource } from "../api";
+import { PLAN_TOOL, type PlanPart } from "./parts/plan.ts";
 import { PART_REDUCERS } from "./parts/reducers.ts";
 
 type ToolState = "running" | "done" | "failed";
@@ -35,7 +36,7 @@ export type PermissionPart = {
 /** What a running command printed, for the terminal pane; `id` is the tool call's. */
 export type CommandPart = { kind: "command"; id: string; output: string };
 
-export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart;
+export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart;
 
 /** The model that answered, as the server's `served` event names it. */
 export type Served = { model: string; tools: boolean };
@@ -103,6 +104,8 @@ export function toTurns(messages: Message[]): Turn[] {
           startedAt: null,
           ms: watched.get(call.id) ?? null,
         });
+        // A plan he has not decided on is drawn from the stored call, so it survives a reload.
+        if (call.name === PLAN_TOOL && result && !result.output.startsWith("error:")) parts.push({ kind: "plan", id: call.id, arguments: call.arguments });
       }
       // One reply can span several model steps; show them as a single turn.
       const last = turns.at(-1);

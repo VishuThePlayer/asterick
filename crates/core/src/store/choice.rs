@@ -17,6 +17,9 @@ pub struct ChatChoice {
     pub thinking: String,
     /// Locked to the local model: nothing in it leaves the machine.
     pub private: bool,
+    /// Ask, Plan or Auto-accept edits. Only he sets it; no tool can.
+    #[serde(default)]
+    pub mode: Mode,
 }
 
 impl Default for ChatChoice {
@@ -25,6 +28,7 @@ impl Default for ChatChoice {
             model: "auto".to_owned(),
             thinking: "off".to_owned(),
             private: false,
+            mode: Mode::Ask,
         }
     }
 }
@@ -50,13 +54,14 @@ impl Store {
     pub async fn chat_choice(&self, session: SessionId) -> Result<ChatChoice, StoreError> {
         self.call(move |conn| {
             conn.query_row(
-                "SELECT model, thinking, private FROM sessions WHERE id = ?1",
+                "SELECT model, thinking, private, mode FROM sessions WHERE id = ?1",
                 [session.raw()],
                 |row| {
                     Ok(ChatChoice {
                         model: row.get(0)?,
                         thinking: row.get(1)?,
                         private: row.get::<_, i64>(2)? != 0,
+                        mode: Mode::from_stored(&row.get::<_, String>(3)?),
                     })
                 },
             )
@@ -66,20 +71,20 @@ impl Store {
         .await
     }
 
-    /// The chat's working directory, and Ask until the mode column exists.
+    /// The chat's working directory and mode.
     pub async fn chat_setup(&self, session: SessionId) -> Result<ChatSetup, StoreError> {
         self.call(move |conn| {
-            let workdir = conn
+            let (workdir, mode) = conn
                 .query_row(
-                    "SELECT workdir FROM sessions WHERE id = ?1",
+                    "SELECT workdir, mode FROM sessions WHERE id = ?1",
                     [session.raw()],
-                    |row| row.get::<_, Option<String>>(0),
+                    |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
                 )
                 .optional()?
                 .ok_or(StoreError::UnknownSession(session))?;
             Ok(ChatSetup {
                 workdir: workdir.map(PathBuf::from),
-                mode: Mode::default(),
+                mode: Mode::from_stored(&mode),
             })
         })
         .await
@@ -118,12 +123,13 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.call(move |conn| {
             let changed = conn.execute(
-                "UPDATE sessions SET model = ?2, thinking = ?3, private = ?4 WHERE id = ?1",
+                "UPDATE sessions SET model = ?2, thinking = ?3, private = ?4, mode = ?5 WHERE id = ?1",
                 params![
                     session.raw(),
                     choice.model,
                     choice.thinking,
-                    i64::from(choice.private)
+                    i64::from(choice.private),
+                    choice.mode.as_str()
                 ],
             )?;
             if changed == 0 {
@@ -186,12 +192,15 @@ mod tests {
             model: "relay:gemini-web:Neon".into(),
             thinking: "high".into(),
             private: true,
+            mode: Mode::Plan,
         };
         store
             .set_chat_choice(session, picked.clone())
             .await
             .unwrap();
         assert_eq!(store.chat_choice(session).await.unwrap(), picked);
+        // The step after a change reads the new mode.
+        assert_eq!(store.chat_setup(session).await.unwrap().mode, Mode::Plan);
 
         let cap = ChatCap {
             step: "relay:claude:opus".into(),

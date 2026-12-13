@@ -1,0 +1,2 @@
+/* Auto-accept edits shows in the warning colour while it is on. */
+.mode-chip[data-mode="auto_edits"] [aria-checked="true"] { color: var(--danger); }

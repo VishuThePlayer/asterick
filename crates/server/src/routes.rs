@@ -162,7 +162,7 @@ async fn send_message(
         let change = crate::chat::ChoiceChange {
             model: body.model,
             thinking: body.thinking,
-            private: None,
+            ..crate::chat::ChoiceChange::default()
         };
         crate::chat::apply(&state, session, change).await?;
     }

@@ -10,8 +10,8 @@ Design only. One level per Opus session. Each level ships alone, leaves the app 
 - [x] **L4** Tools on every model (the text tool protocol) (built 2026-12-14; Sonnet test pending)
 - [x] **L5** Read-only coding tools, the working directory, tool cards (built 2026-12-14; Sonnet test pending)
 - [x] **L6** Permissions with timed grants, and edits shown as diffs (built 2026-12-14; Sonnet test pending)
-- [ ] **L7** `run_command`, the terminal pane, protected commands
-- [ ] **L8** Modes: Ask, Plan, Auto-accept edits
+- [x] **L7** `run_command`, the terminal pane, protected commands (built 2026-12-14; every command asks with Allow once and Deny only, protected commands are refused; Sonnet test pending)
+- [x] **L8** Modes: Ask, Plan, Auto-accept edits (built 2026-12-14; migration 0044; Sonnet test pending)
 - [ ] **L9** Polish: cap meter, worktree option, permissions list, retry on another model
 
 ## Decisions

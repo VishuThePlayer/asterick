@@ -3,12 +3,13 @@
 
 use std::path::PathBuf;
 
-use asterick_core::chat::key_of;
+use asterick_core::chat::{Mode, key_of};
 use asterick_core::model::Thinking;
 use asterick_core::providers::{ChatModel, HopSpec};
 use asterick_core::store::{ChatCap, ChatChoice, SessionId, StoreError};
 use axum::extract::{Path, State};
-use axum::routing::get;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,20 @@ pub fn routes() -> Router<AppState> {
         .route("/api/chat/caps", get(caps).put(set_cap))
         .route("/api/sessions/{id}/choice", get(choice).put(set_choice))
         .route("/api/sessions/{id}/workdir", get(workdir).put(set_workdir))
+        .route("/api/sessions/{id}/commands/{call}/stop", post(stop_command))
+}
+
+/// The terminal pane's Stop: ends the command that call is running and lets the turn go on.
+/// 204 when one was running, 404 when none is.
+async fn stop_command(
+    State(state): State<AppState>,
+    Path((session, call)): Path<(SessionId, String)>,
+) -> StatusCode {
+    if state.abilities.stops.stop(session, &call) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    }
 }
 
 /// Every model in `[chat] models`, then every other routed model, with its cap and whether it
@@ -71,6 +86,8 @@ pub struct ChoiceChange {
     pub model: Option<String>,
     pub thinking: Option<String>,
     pub private: Option<bool>,
+    /// Set only from his click on the mode switch; never from anything the model writes.
+    pub mode: Option<Mode>,
 }
 
 async fn set_choice(
@@ -105,6 +122,9 @@ pub async fn apply(
     }
     if let Some(private) = change.private {
         choice.private = private;
+    }
+    if let Some(mode) = change.mode {
+        choice.mode = mode;
     }
     store.set_chat_choice(session, choice.clone()).await?;
     Ok(choice)

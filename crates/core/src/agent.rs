@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::chat::{Choice, Gate};
+use crate::chat::{Choice, Gate, Mode};
 use crate::context::{self, Budget};
 use crate::model::{
     ChatEvent, ChatRequest, FinishReason, Lane, Message, ModelClient, ModelError, Purpose, Source,
@@ -17,7 +17,7 @@ use crate::model::{
 use crate::providers::HopSpec;
 use crate::prompt::Prompt;
 use crate::store::{ChatChoice, ChatSetup, ReplyMeta, SessionId, Store, StoreError};
-use crate::tools::{Dispatched, ToolCtx, ToolRegistry};
+use crate::tools::{Dispatched, PLAN_NOTE, ToolCtx, ToolRegistry};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -514,6 +514,17 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
         generated: &mut Generated,
     ) -> Result<Response, AgentError> {
+        let planning;
+        let note = if route.setup.mode == Mode::Plan {
+            planning = if note.is_empty() {
+                PLAN_NOTE.to_owned()
+            } else {
+                format!("{note}\n{PLAN_NOTE}")
+            };
+            planning.as_str()
+        } else {
+            note
+        };
         let messages = context::render_with_note(&self.prompt.render(), log, note, self.budget);
         let specs = self.tools.specs_for(route.setup.mode);
         let request = ChatRequest {
@@ -614,6 +625,7 @@ mod tests {
             model: model.into(),
             thinking: thinking.into(),
             private,
+            mode: Mode::Ask,
         };
         let auto = Route::of(&choice("auto", "high", false));
         assert_eq!((auto.task, auto.pin, auto.thinking), (Purpose::Chat, None, None));

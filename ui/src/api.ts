@@ -595,7 +595,9 @@ export type SessionSummary = { id: number; created_at: string; title: string | n
 
 export type Thinking = "off" | "low" | "high";
 /** What a chat was set to in the picker. `model` is "auto" or a route step such as "relay:gemini-web:Neon". */
-export type ChatChoice = { model: string; thinking: Thinking; private: boolean };
+/** How much a chat does on its own; only his click on the mode switch sets it. */
+export type ChatMode = "ask" | "plan" | "auto_edits";
+export type ChatChoice = { model: string; thinking: Thinking; private: boolean; mode?: ChatMode };
 /** A cap on a model's calls and what it has used of it. */
 export type CapLine = { used: number; limit: number; window: "day" | "hour" };
 /** One row of the model picker. */
