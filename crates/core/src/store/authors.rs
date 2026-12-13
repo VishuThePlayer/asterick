@@ -105,6 +105,8 @@ pub struct Author {
     pub replies_sent: i64,
     pub median_views: Option<f64>,
     pub max_views: Option<i64>,
+    /// The autopilot may send a reply under this account's posts on its own; off, it only drafts.
+    pub auto_reply: bool,
 }
 
 /// Fresh posts per hour by where they were first seen.
@@ -222,6 +224,9 @@ pub struct FreshPost {
     pub pictures: Vec<Picture>,
     /// The newest request to have its pictures read, so a post is only queued once.
     pub describe: Option<Task>,
+    /// Its account or the search that found it has the auto-reply flag: only then may the
+    /// autopilot send under it on its own. Without it the post can only become a draft.
+    pub auto_ok: bool,
 }
 
 /// One picture of a post and what the vision model said it shows.
@@ -525,7 +530,8 @@ impl Store {
             let replies = own_replies(conn, &own)?;
             let authors = conn
                 .prepare_cached(
-                    "SELECT handle, status, pinned, profile_followers, note, last_read_at, last_error
+                    "SELECT handle, status, pinned, profile_followers, note, last_read_at, last_error,
+                            auto_reply
                      FROM niche_authors WHERE status <> 'suggested'
                      ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'candidate' THEN 1 ELSE 2 END,
                               pinned DESC, rowid",
@@ -548,6 +554,7 @@ impl Store {
                         replies_sent: results.count,
                         median_views: results.median_views,
                         max_views: results.max_views,
+                        auto_reply: row.get(7)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -640,6 +647,45 @@ impl Store {
             rebalance(&tx, &own)?;
             tx.commit()?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Lets the autopilot send under this account's posts on its own, or only draft them.
+    pub async fn set_author_auto(&self, handle: String, on: bool) -> Result<(), StoreError> {
+        self.call(move |conn| {
+            let changed = conn.execute(
+                "UPDATE niche_authors SET auto_reply = ?2 WHERE handle = ?1",
+                params![handle, on],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::Invalid(format!(
+                    "@{handle} is not a watched account"
+                )));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Whether the post's account or the search that found it has the auto-reply flag, read fresh
+    /// from the database: the autopilot asks again right before it presses Reply. A watched
+    /// account switched off always blocks, even when the search that found its post is on.
+    pub async fn auto_reply_allowed(&self, post_id: String) -> Result<bool, StoreError> {
+        self.call(move |conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (
+                     SELECT 1 FROM reply_candidates c JOIN posts p ON p.id = c.post_id
+                     WHERE c.post_id = ?1
+                       AND (EXISTS (SELECT 1 FROM niche_authors n
+                                    WHERE n.handle = p.handle AND n.auto_reply = 1)
+                            OR (NOT EXISTS (SELECT 1 FROM niche_authors n
+                                            WHERE n.handle = p.handle AND n.auto_reply = 0)
+                                AND EXISTS (SELECT 1 FROM x_searches s
+                                            WHERE s.id = c.via_search AND s.auto_reply = 1))))",
+                [post_id],
+                |row| row.get(0),
+            )?)
         })
         .await
     }
@@ -868,6 +914,21 @@ impl Store {
     /// Posts under 2 hours old worth replying to now: accounts the user's replies did best on
     /// first, then the freshest. Posts the user already answered or quoted are left out.
     pub async fn fresh_posts(&self, own: OwnHandle) -> Result<Vec<FreshPost>, StoreError> {
+        self.fresh_posts_up_to(own, Some(FRESH_LIMIT)).await
+    }
+
+    /// Every open post worth replying to, in the same order as [`Store::fresh_posts`] but not
+    /// cut to its first few: autopilot checks age itself, so a cut here could hide a new post
+    /// behind older ones.
+    pub async fn fresh_posts_all(&self, own: OwnHandle) -> Result<Vec<FreshPost>, StoreError> {
+        self.fresh_posts_up_to(own, None).await
+    }
+
+    async fn fresh_posts_up_to(
+        &self,
+        own: OwnHandle,
+        limit: Option<usize>,
+    ) -> Result<Vec<FreshPost>, StoreError> {
         self.call(move |conn| {
             let replies = own_replies(conn, &own)?;
             let mut posts = conn
@@ -875,7 +936,13 @@ impl Store {
                     "SELECT p.id, p.handle, p.text, p.created_at, c.expires_at, c.views,
                             c.replies, c.followers, c.state = 'suggested',
                             p.images, p.quoted_id, p.quoted_handle, p.quoted_text,
-                            p.quoted_images, p.media_type
+                            p.quoted_images, p.media_type,
+                            (EXISTS (SELECT 1 FROM niche_authors n
+                                     WHERE n.handle = p.handle AND n.auto_reply = 1)
+                             OR (NOT EXISTS (SELECT 1 FROM niche_authors n
+                                             WHERE n.handle = p.handle AND n.auto_reply = 0)
+                                 AND EXISTS (SELECT 1 FROM x_searches s
+                                             WHERE s.id = c.via_search AND s.auto_reply = 1)))
                      FROM reply_candidates c JOIN posts p ON p.id = c.post_id
                      WHERE c.state IN ('open', 'suggested')
                        AND NOT EXISTS (SELECT 1 FROM skipped_authors s WHERE s.handle = p.handle)
@@ -929,6 +996,7 @@ impl Store {
                         card: super::xcard::card(conn, &row.get::<_, String>(0)?)?,
                         options: newest_options(conn, &row.get::<_, String>(0)?)?,
                         held: held_back(conn, &row.get::<_, String>(0)?)?,
+                        auto_ok: row.get(15)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -941,7 +1009,9 @@ impl Store {
                     .then_with(|| best(b).total_cmp(&best(a)))
                     .then_with(|| b.posted_at.cmp(&a.posted_at))
             });
-            posts.truncate(FRESH_LIMIT);
+            if let Some(limit) = limit {
+                posts.truncate(limit);
+            }
             Ok(posts)
         })
         .await
@@ -1603,6 +1673,34 @@ mod tests {
             .collect();
         assert!(!ids.contains(&"a".to_owned()), "{ids:?}");
         assert!(store.candidate_post("a".into()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn autopilot_sees_every_open_post_while_the_list_shows_the_first_few() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        // Each account keeps two open posts, so seven come from four accounts.
+        let handles = ["xenovacom", "Prince_Canuma", "cocktailpeanut", "jmorganca"];
+        let mut minutes = 10;
+        for (n, handle) in handles.into_iter().enumerate() {
+            let posts: Vec<_> = (0..if n == 3 { 1 } else { 2 })
+                .map(|i| {
+                    minutes += 5;
+                    article(&format!("{handle}{i}"), handle, minutes, 100, 0)
+                })
+                .collect();
+            store
+                .record_author_page(
+                    handle.into(),
+                    page(&format!("https://x.com/{handle}"), Some(4_000), posts),
+                    me(),
+                    TimeDelta::minutes(90),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(store.fresh_posts(me()).await.unwrap().len(), FRESH_LIMIT);
+        assert_eq!(store.fresh_posts_all(me()).await.unwrap().len(), 7);
     }
 
     #[tokio::test]

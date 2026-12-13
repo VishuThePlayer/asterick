@@ -1,11 +1,15 @@
 import { useMutation } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
-import { useState } from "react";
+import { motion } from "motion/react";
+import { useCallback, useRef, useState } from "react";
 import { NavLink } from "react-router";
 
 import { api } from "../api";
+import { Popover, popoverRow } from "../kit/arc/Popover";
+import { Collapsible } from "../kit/board/SidebarRail";
 import { Button } from "../ui/Button";
 import { useToast } from "../ui/Toast";
+import { Tooltip } from "../ui/Tooltip";
 import { useDrafts, useFreshPosts } from "../x/hooks";
 import { NOT_CANCELLABLE, ownerPath, useActiveTasks } from "./tasks";
 
@@ -33,44 +37,49 @@ function useItems(): Item[] {
   ];
 }
 
-/** A chip in the sidebar footer, hidden when nothing is going on; opens to each item with a way to stop it. */
-export function WorkingOn() {
+/** A line in the sidebar footer, absent when nothing is going on; it opens a panel with each item and a way to stop it. */
+export function WorkingOn({ rail = false }: { rail?: boolean }) {
   const items = useItems();
   const toast = useToast();
   const [open, setOpen] = useState(false);
+  const chip = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setOpen(false), []);
   const cancel = useMutation({
     mutationFn: api.cancelTask,
     onError: (error) => toast.show({ message: error.message, tone: "error" }),
   });
   if (items.length === 0) return null;
+  const summary = items.length === 1 ? (items[0]?.title ?? "") : `Working on ${items.length}`;
 
   return (
     <div className="working" role="status">
-      <button type="button" className="working-chip" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <LoaderCircle className="spin" aria-hidden="true" />
-        <span className="truncate">{items.length === 1 ? items[0]?.title : `Working on ${items.length}`}</span>
-      </button>
-      {open && (
+      <Tooltip label={summary} side="right" disabled={!rail || open}>
+        <button ref={chip} type="button" className="working-chip" aria-expanded={open} aria-label={rail ? summary : undefined} onClick={() => setOpen(!open)}>
+          <span className="service-mark"><LoaderCircle className="spin" aria-hidden="true" /></span>
+          <Collapsible collapsed={rail}><span className="truncate">{summary}</span></Collapsible>
+        </button>
+      </Tooltip>
+      <Popover open={open} onClose={close} anchor={chip} label="Working on" side={rail ? "right" : "top"}>
         <ul className="working-list">
           {items.map((item) => (
-            <li key={item.key} className="working-item">
+            <motion.li key={item.key} className="working-item" variants={popoverRow}>
               {item.path ? (
-                <NavLink to={item.path} className="link truncate">
+                <NavLink to={item.path} className="working-title truncate" onClick={close}>
                   {item.title}
                 </NavLink>
               ) : (
-                <span className="truncate">{item.title}</span>
+                <span className="working-title truncate">{item.title}</span>
               )}
               {item.cancel !== null && (
                 <Button size="sm" variant="ghost" loading={cancel.isPending && cancel.variables === item.cancel} onClick={() => cancel.mutate(item.cancel as number)}>
                   Cancel
                 </Button>
               )}
-              {item.note && <span className="quiet working-note truncate">{item.note}</span>}
-            </li>
+              {item.note && <span className="working-note truncate">{item.note}</span>}
+            </motion.li>
           ))}
         </ul>
-      )}
+      </Popover>
     </div>
   );
 }

@@ -277,9 +277,6 @@ impl Store {
                 })
             })
             .await?;
-        if refreshed.decisions > 0 {
-            self.queue_reflection().await?;
-        }
         Ok(refreshed)
     }
 
@@ -993,6 +990,46 @@ mod tests {
             .await
             .unwrap();
         assert!(!without.ids().contains(&best));
+    }
+
+    #[test]
+    fn the_writers_examples_are_only_posts_he_wrote() {
+        let outcome = |id: &str, writer: &str, standing: f64| PostOutcome {
+            post_id: id.to_owned(),
+            writer: writer.to_owned(),
+            autopilot: false,
+            kind: "original".to_owned(),
+            topic: "other".to_owned(),
+            text: format!("post {id}"),
+            posted_at: Some(Utc::now()),
+            views_2h: None,
+            views_24h: Some(100),
+            views: Some(100),
+            parent_handle: None,
+            parent_text: None,
+            parent_views: None,
+            reach: None,
+            pct: Some(standing),
+            reach_pct: None,
+            standing: Some(standing),
+            follows: None,
+        };
+        // Engine draft 65, labelled asterick, stands above all of his own.
+        let measured = [
+            outcome("65", "asterick", 99.0),
+            outcome("1", "him", 90.0),
+            outcome("2", "him", 80.0),
+            outcome("3", "edited", 95.0),
+        ];
+        let chosen = choose(&measured, "other", Utc::now());
+        let ids: Vec<&str> = chosen
+            .top
+            .iter()
+            .chain(&chosen.ordinary)
+            .map(|e| e.post_id.as_str())
+            .collect();
+        assert_eq!(chosen.top[0].post_id, "1");
+        assert!(!ids.contains(&"65") && !ids.contains(&"3"), "{ids:?}");
     }
 
     #[tokio::test]

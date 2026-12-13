@@ -1,0 +1,55 @@
+/* Arc's Number Field (MIT). The control alone: a hairline shell, a step button at each end, and the number with its
+   unit travelling as one centred group. Set --number-field-width to resize the shell. */
+.control { --nf-height: 32px; --nf-step: 26px; --nf-inset: 2px; --nf-text: 14px; --nf-limit: var(--attention); position: relative; display: flex; align-items: center; width: min(100%, var(--number-field-width, 172px)); min-height: var(--nf-height); gap: 2px; border: 1px solid var(--line); border-radius: var(--r-sm); padding: var(--nf-inset); background: var(--surface); transition: border-color var(--dur-exit) var(--ease-out), background-color var(--dur-enter) var(--ease-out), box-shadow var(--dur-exit) var(--ease-out), opacity var(--dur-exit) var(--ease-out); }
+.control[data-size="sm"] { --nf-height: 28px; --nf-step: 22px; --nf-text: 13px; }
+@media (hover: hover) and (pointer: fine) { .control:hover { border-color: var(--text-3); } }
+/* Focus darkens the border, and the ring says where the keyboard is. A typed value past a limit tints the shell with the
+   attention role instead, calm rather than alarming; a refused one is drawn in the failure colour. */
+.control:has(input:focus) { border-color: var(--text-2); }
+.control:has(input:focus-visible) { box-shadow: 0 0 0 3px var(--focus); }
+.control[data-warn], .control[data-warn]:hover { border-color: color-mix(in oklab, var(--attention) 55%, var(--line)); background: color-mix(in oklab, var(--attention) 5%, var(--surface)); }
+.control[data-warn]:has(input:focus) { border-color: color-mix(in oklab, var(--attention) 80%, var(--line)); }
+.control[data-invalid], .control[data-invalid]:hover, .control[data-invalid]:has(input:focus) { border-color: var(--danger); }
+.control[data-invalid]:has(input:focus-visible) { box-shadow: 0 0 0 3px var(--danger-soft); }
+.control[data-disabled] { opacity: 0.5; background: var(--hover); }
+/* Radius steps in by the shell's inset, so the pressed fill sits concentric with the shell. */
+.step { display: grid; width: var(--nf-step); height: var(--nf-step); flex: 0 0 var(--nf-step); place-items: center; border: 0; border-radius: calc(var(--r-sm) - var(--nf-inset) - 1px); padding: 0; background: transparent; color: var(--text-3); cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-exit) var(--ease-out), color var(--dur-exit) var(--ease-out), opacity var(--dur-enter) var(--ease-out); }
+.icon { display: grid; place-items: center; }
+.icon svg { transition: transform var(--dur-enter) var(--ease-out); }
+@media (hover: hover) and (pointer: fine) { .step:hover:not(:disabled, [aria-disabled="true"]) { background: var(--hover); color: var(--text); } }
+/* Quick press, spring release: the fill deepens and the glyph sinks. A held button stays pressed for as long as it repeats. */
+.step:is(:active, [data-pressed]):not(:disabled, [aria-disabled="true"]) { background: color-mix(in oklab, var(--text) 10%, var(--surface)); color: var(--text); transition: background-color 60ms linear, color 60ms linear; }
+.step:is(:active, [data-pressed]):not(:disabled, [aria-disabled="true"]) svg { transform: scale(0.82); transition: transform 90ms var(--ease-out); }
+/* At a limit the button dims and refuses; pressing it strains the value toward the limit and it shakes once. */
+.step[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+.step:disabled { opacity: 0.35; cursor: not-allowed; }
+.control[data-strain="max"] .step[aria-disabled="true"]:last-of-type, .control[data-strain="min"] .step[aria-disabled="true"]:first-of-type { opacity: 0.8; color: var(--nf-limit); transition: opacity 60ms linear, color 60ms linear; }
+.valueWrap { position: relative; display: flex; min-width: 0; flex: 1; align-self: stretch; align-items: center; justify-content: center; cursor: text; }
+.control[data-disabled] .valueWrap { cursor: not-allowed; }
+/* The number, its prefix, and its suffix travel as one centered group. Tabular digits keep every column the same width. */
+.value { display: inline-flex; align-items: center; white-space: nowrap; color: var(--text); font-family: var(--sans); font-size: var(--nf-text); transition: color var(--dur-enter) var(--ease-out); font-weight: 500; line-height: 20px; font-variant-numeric: tabular-nums; }
+.affix { display: inline-flex; color: var(--text-3); font-weight: 400; }
+.char { display: inline-block; overflow-x: clip; white-space: pre; }
+/* The rolling digits and the real input share one cell. The input only draws the caret and selection; its text is always painted by a span
+   (the digits, or the draft mirror while typing), so the value keeps one weight and position whether it is rolling or being edited. */
+.number { position: relative; display: inline-grid; align-items: center; }
+.display { display: inline-flex; grid-area: 1 / 1; }
+.display[data-hidden] { position: absolute; top: 0; left: 0; visibility: hidden; }
+.mirror { grid-area: 1 / 1; white-space: pre; }
+.input { position: absolute; z-index: 1; top: 0; left: 0; width: calc(100% + 1em); height: 100%; margin: 0; border: 0; padding: 0; background: transparent; color: transparent; caret-color: var(--text); font: inherit; font-variant-numeric: inherit; letter-spacing: inherit; line-height: inherit; text-align: left; outline: none; }
+.input:focus-visible { outline: none; }
+.input::selection { background: color-mix(in oklab, var(--text) 16%, transparent); color: transparent; }
+.input:disabled { cursor: not-allowed; }
+/* Each digit is a wheel whose window reaches a little past the line box and feathers out, so a turning digit fades at the edge instead of being cut.
+   The window clips vertically only: a column opening its width shows its whole digit fading in, never a sliver. */
+.column { --feather: 0.2em; position: relative; display: inline-block; overflow-x: visible; overflow-y: clip; margin-block: calc(var(--feather) * -1); padding-block: var(--feather); mask-image: linear-gradient(to bottom, transparent, #000 calc(var(--feather) * 1.5), #000 calc(100% - var(--feather) * 1.5), transparent); mask-repeat: repeat-x; mask-clip: no-clip; }
+.sizer { visibility: hidden; }
+.glyph { position: absolute; inset: var(--feather) 0; text-align: center; }
+.symbol { display: inline-block; overflow-x: clip; white-space: pre; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Reduced motion: no travel. The value changes at once and a press at a limit answers with a brief attention tint instead of a strain. */
+@media (prefers-reduced-motion: reduce) {
+  .control, .step { transition: opacity 120ms linear, border-color 120ms linear, background-color 120ms linear; }
+  .step:is(:active, [data-pressed]):not(:disabled, [aria-disabled="true"]) svg, .icon svg { transform: none; transition: none; }
+  .control[data-strain] .value { color: var(--nf-limit); transition: none; }
+}

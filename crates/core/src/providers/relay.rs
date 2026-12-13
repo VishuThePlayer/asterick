@@ -17,6 +17,8 @@ pub struct RelayClient {
     url: String,
     caller: String,
     target: String,
+    /// The thinking level sent with a Gemini web target; none for Claude.
+    thinking: Option<String>,
 }
 
 impl RelayClient {
@@ -26,7 +28,17 @@ impl RelayClient {
             url: format!("{}/chat/completions", base_url.trim_end_matches('/')),
             caller: caller.to_owned(),
             target: target.to_owned(),
+            thinking: None,
         }
+    }
+
+    /// Sends `level` as Relay's `thinking` when the target is Gemini's web chat.
+    #[must_use]
+    pub fn with_thinking(mut self, level: &str) -> Self {
+        if self.target.starts_with("gemini-web") && !level.trim().is_empty() {
+            self.thinking = Some(level.trim().to_owned());
+        }
+        self
     }
 
     /// The answer as a stream, and the target Relay says served it.
@@ -63,6 +75,9 @@ impl RelayClient {
             json!({ "model": self.target, "messages": messages, "max_tokens": max_tokens });
         if json_reply {
             body["response_format"] = json!({ "type": "json_object" });
+        }
+        if let Some(level) = &self.thinking {
+            body["thinking"] = json!(level);
         }
         let response = self
             .http

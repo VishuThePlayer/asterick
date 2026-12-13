@@ -114,6 +114,10 @@ const SELF_PROMO: &[&str] = &[
     "check out my",
 ];
 
+/// The self-promotion phrases that are fine as the gloss of one of his projects: "Portfolio (my
+/// site)" says what Portfolio is; "check out my site" is still promotion.
+const GLOSS_PROMO: &[&str] = &["my portfolio", "my website", "my site"];
+
 /// Speakers a "Name: …" line may use without the source naming them: the author and groups he
 /// can joke about. Anyone else must appear in the source; invented quotes are misinformation.
 const SELF_AND_GROUPS: &[&str] = &[
@@ -259,7 +263,19 @@ pub fn check(
     profile: &str,
     style: &Style,
 ) -> Result<(), Rejection> {
-    check_style(text, style)?;
+    check_for(text, specifics, (source, profile), style, &[])
+}
+
+/// [`check`] for a post about his projects: `projects` are their names, so "Portfolio (my site)"
+/// is a gloss, not promotion.
+pub fn check_for(
+    text: &str,
+    specifics: &[String],
+    (source, profile): (&str, &str),
+    style: &Style,
+    projects: &[&str],
+) -> Result<(), Rejection> {
+    check_style_for(text, *style, projects)?;
     check_names(text, &[source, profile].join("\n"))?;
     let trimmed = text.trim();
     let source = normalise(source);
@@ -274,10 +290,13 @@ pub fn check(
     if !quoted && !shares_detail(&post, &source) {
         return Err(Rejection::NoSpecifics);
     }
-    // "local-first" is what kind of software it is, not a claim of being first.
+    // "local-first" is what kind of software it is, not a claim of being first; "at most" and
+    // "at first" claim no record either.
     let claimed = post
         .replace("local-first", "local")
-        .replace("local first", "local");
+        .replace("local first", "local")
+        .replace("at most", "at")
+        .replace("at first", "at");
     if let Some(word) = SUPERLATIVES
         .iter()
         .copied()
@@ -299,7 +318,11 @@ pub fn check(
 /// The house rules that apply to every post and reply, without the source-grounding checks: the
 /// fixed ones, then his style defaults.
 pub fn check_style(text: &str, style: &Style) -> Result<(), Rejection> {
-    check_fixed(text)?;
+    check_style_for(text, *style, &[])
+}
+
+fn check_style_for(text: &str, style: Style, projects: &[&str]) -> Result<(), Rejection> {
+    check_fixed_for(text, projects)?;
     let trimmed = text.trim();
     let emoji = trimmed.chars().filter(|c| is_emoji(*c)).count();
     match style.emoji {
@@ -324,6 +347,12 @@ pub fn check_style(text: &str, style: &Style) -> Result<(), Rejection> {
 /// The rules that protect the account and the reader. Data never changes them: no bait, no
 /// cliché, no link or hashtag in the body, 280 characters, no advice lecture.
 pub fn check_fixed(text: &str) -> Result<(), Rejection> {
+    check_fixed_for(text, &[])
+}
+
+/// [`check_fixed`] for a post that may name his projects: "my site" beside a project's name is
+/// what that project is.
+pub fn check_fixed_for(text: &str, projects: &[&str]) -> Result<(), Rejection> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(Rejection::Empty);
@@ -345,7 +374,11 @@ pub fn check_fixed(text: &str) -> Result<(), Rejection> {
     if lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
         return Err(Rejection::Link);
     }
-    if let Some(phrase) = SELF_PROMO.iter().find(|phrase| lower.contains(*phrase)) {
+    if let Some(phrase) = SELF_PROMO.iter().find(|phrase| {
+        lower.match_indices(*phrase).any(|(at, _)| {
+            !(GLOSS_PROMO.contains(phrase) && glosses_a_project(&lower, at, phrase, projects))
+        })
+    }) {
         return Err(Rejection::SelfPromo(phrase));
     }
     if lower.split_whitespace().any(|word| {
@@ -426,6 +459,27 @@ fn unsourced_speaker(post: &str, source: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether the phrase at `at` sits right beside a project's name: "Portfolio (my site)",
+/// "Portfolio, my site", "Portfolio is my site", "my site, Portfolio".
+fn glosses_a_project(lower: &str, at: usize, phrase: &str, projects: &[&str]) -> bool {
+    let before = lower[..at].trim_end_matches([' ', '(', ',']);
+    let before = before.strip_suffix(" is").unwrap_or(before);
+    let after = lower[at + phrase.len()..].trim_start_matches([' ', ')', ',']);
+    let word_edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
+    projects
+        .iter()
+        .map(|name| name.trim().to_lowercase())
+        .filter(|name| !name.is_empty())
+        .any(|name| {
+            before
+                .strip_suffix(name.as_str())
+                .is_some_and(|rest| word_edge(rest.chars().next_back()))
+                || after
+                    .strip_prefix(name.as_str())
+                    .is_some_and(|rest| word_edge(rest.chars().next()))
+        })
+}
+
 fn has_phrase(text: &str, phrase: &str) -> bool {
     format!(" {} ", words(text).join(" ")).contains(&format!(" {phrase} "))
 }
@@ -443,6 +497,7 @@ fn shares_detail(post: &str, source: &str) -> bool {
         return true;
     }
     numbers(post).any(|number| source.contains(number.as_str()))
+        || counted(post).any(|count| source.contains(count.as_str()))
         || post_words.windows(2).any(|pair| {
             pair.iter().all(|word| word.chars().count() > 3)
                 && source_words.contains(&format!(" {} ", pair.join(" ")))
@@ -603,6 +658,31 @@ fn numbers(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(|token| token.trim_matches(|c| c == '.' || c == ','))
         .filter(|token| token.chars().filter(char::is_ascii_digit).count() >= 2)
         .map(str::to_owned)
+}
+
+/// Small counts as the post says them: "2 slots", and ranges like "2-3". `numbers` needs two
+/// digits, so these are only a detail when the source says them the same way.
+fn counted(post: &str) -> impl Iterator<Item = String> + '_ {
+    let tokens: Vec<&str> = post
+        .split_whitespace()
+        .map(|token| token.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
+        .collect();
+    let mut found = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if !token.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        if token.contains('-') && token.chars().filter(char::is_ascii_digit).count() >= 2 {
+            found.push((*token).to_owned());
+        }
+        if let Some(next) = tokens
+            .get(index + 1)
+            .filter(|next| next.chars().count() >= 3)
+        {
+            found.push(format!("{token} {next}"));
+        }
+    }
+    found.into_iter()
 }
 
 /// Lowercase, straight quotes, single spaces: model output and HTML text differ in these.
@@ -931,5 +1011,90 @@ mod tests {
             Err(Rejection::SlashBreak)
         );
         assert_eq!(check_fixed("TCP / UDP\nmine is 1,155"), Ok(()));
+    }
+
+    const PROJECTS: &[&str] = &["Asterick", "Portfolio", "Relay"];
+
+    #[test]
+    fn my_site_as_the_gloss_of_portfolio_is_not_promotion() {
+        for text in [
+            "i'm Vitthal, a backend dev building in public, also Relay (Claude endpoint), Portfolio (my site)",
+            "Portfolio, my site, says hello in giant words now",
+            "my site, Portfolio, says hello in giant words now",
+            "Portfolio is my website and it says hello now",
+        ] {
+            assert_eq!(check_fixed_for(text, PROJECTS), Ok(()), "{text}");
+            // Without the project names it is still promotion.
+            assert!(
+                matches!(check_fixed(text), Err(Rejection::SelfPromo(_))),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_out_my_site_is_still_promotion() {
+        for text in [
+            "check out my site",
+            "my site is live, Portfolio says hello",
+            "my portfolio is live",
+            "Relay is done. check out my portfolio",
+        ] {
+            assert!(
+                matches!(
+                    check_fixed_for(text, PROJECTS),
+                    Err(Rejection::SelfPromo(_))
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    const ASTERICK: &str = "HEADLINE: Asterick: fix: replies never repeat his lines, one catchphrase per set, 2-3 options that differ";
+
+    #[test]
+    fn at_most_is_not_a_superlative() {
+        // Lab version 17.
+        let text = "Asterick, my local AI that drafts X posts, has to sound like me without recycling me\n\nso now a reply never repeats my own lines, a set gets one catchphrase at most, and the 2-3 options have to differ";
+        assert_eq!(check(text, &[], ASTERICK, "", &Style::STRICT), Ok(()));
+        assert_eq!(
+            check(
+                "Asterick at first ran slow, now it drafts 2-3 options",
+                &[],
+                ASTERICK,
+                "",
+                &Style::STRICT
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn the_most_advanced_is_still_a_superlative() {
+        assert_eq!(
+            check(
+                "Asterick is the most advanced app that drafts 2-3 options",
+                &[],
+                ASTERICK,
+                "",
+                &Style::STRICT
+            ),
+            Err(Rejection::UnsourcedSuperlative("most"))
+        );
+    }
+
+    #[test]
+    fn two_slots_is_a_concrete_detail() {
+        // Lab versions 24 and 36.
+        let relay = "HEADLINE: Relay: Gemini web: hourly cap, default 2 slots, Gemini API fallback when paused for a CAPTCHA or on failure, 503 for captcha, fallback count in /usage";
+        let v24 = "Relay (my local server for AI calls) gives Gemini web only 2 slots by default\n\nmy projects call it like an OpenAI API to use Claude or Gemini, and if a captcha pauses the web route, the Gemini API takes over\n\nwhat do you fall back to when a captcha hits?";
+        assert_eq!(check(v24, &[], relay, "", &Style::STRICT), Ok(()));
+        let v36 = "asterick, my own AI for posts and job forms, drafts 2-3 different answers to one message\n\ni just pick the one that sounds right. it runs on my computer, and it's no longer allowed to hand me back lines i've already used";
+        assert_eq!(check(v36, &[], ASTERICK, "", &Style::STRICT), Ok(()));
+        // A count the source does not have is still no detail.
+        assert_eq!(
+            check("it got 3 more tabs now", &[], relay, "", &Style::STRICT),
+            Err(Rejection::NoSpecifics)
+        );
     }
 }

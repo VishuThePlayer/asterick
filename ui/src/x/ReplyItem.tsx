@@ -1,23 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Send } from "lucide-react";
+import { Send, X } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router";
 
 import { api, type FreshPost, type ReplyOption, type TaskState, type XAuthor } from "../api";
 import { count } from "../format";
+import { DecisionRow } from "../kit/affect/DecisionInbox";
+import { Accordion, type AccordionItem } from "../kit/arc/Accordion";
 import { isOpen } from "../shell/tasks";
 import { Button } from "../ui/Button";
-import { Chip } from "../ui/Chip";
 import { cx } from "../ui/cx";
+import { IconButton } from "../ui/IconButton";
 import { useToast } from "../ui/Toast";
 import { DraftEditor } from "./DraftEditor";
-import { clock, isLate, isUrgent, tier, timeToLate } from "./fresh";
+import { clock, isClosing, isLate, tier, timeLeft, timeToLate } from "./fresh";
 import { useAutopilot, useEngineRun } from "./hooks";
+import { modeOf } from "./pilot";
 import { ReplyStatus } from "./ReplyStatus";
 import { StepTimeline } from "./StepTimeline";
 import { Avatar, XPostCard } from "./XPostCard";
 
-const KIND_LABEL: Record<string, string> = {
+export const KIND_LABEL: Record<string, string> = {
   reaction: "Reaction",
   take: "Take",
   add: "Adds a detail",
@@ -26,7 +28,7 @@ const KIND_LABEL: Record<string, string> = {
   experience: "From experience",
 };
 
-const MAX_CHARS = 280;
+export const MAX_CHARS = 280;
 
 /** The one quiet line under the buttons while a task works: its stage, or that it waits its turn. */
 export function TaskLine({ progress, state }: { progress: string | null; state: TaskState }) {
@@ -48,7 +50,7 @@ export function Blindness({ notes }: { notes: string[] | undefined }) {
 }
 
 /** The presses one reply target offers; each refreshes the list and says what went wrong. */
-function useReplyItem(post: FreshPost) {
+export function useReplyItem(post: FreshPost) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["fresh-posts"] });
@@ -67,7 +69,11 @@ function useReplyItem(post: FreshPost) {
   return { send, write, quote };
 }
 
-/** One fresh post to reply under: the post as on X, the options under it, and what autopilot made of it. */
+/**
+ * One fresh post with no reply ready: a single line (who, what they said, the time left, one button) that opens
+ * to the post as on X, the options, and what autopilot made of it. It opens itself when something about it needs
+ * him: a reply being looked for on X, a task at work, a failure.
+ */
 export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: XAuthor; now: number; onDismiss: (post: FreshPost) => void }) {
   const { send, write, quote } = useReplyItem(post);
   const late = isLate(post, now);
@@ -76,88 +82,138 @@ export function ReplyItem({ post, me, now, onDismiss }: { post: FreshPost; me: X
   const quoting = quote.isPending || (post.quote !== null && isOpen(post.quote));
   const failure = [post.suggest, post.quote].find((task) => task?.state === "failed");
   const notes = post.suggest?.state === "done" ? post.suggest.result?.notes : undefined;
+  const needsHim = post.reply !== null || writing || quoting || failure !== undefined;
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+  const open = chosen ?? needsHim;
+  const facts = [
+    label,
+    post.views !== null ? `${count(post.views)} views` : null,
+    post.replies_sent > 0 ? `your ${post.replies_sent} ${post.replies_sent === 1 ? "reply" : "replies"} here usually get ${count(post.median_views)} views` : null,
+  ].filter(Boolean);
 
   return (
-    <li className={cx("sg-item", late && "late")}>
-      <div className="sg-head">
-        <span className={cx("fresh-clock", !late && isUrgent(post, now) && "urgent")} title={late ? "Over an hour old: a reply here is seen less" : "Time left before the post is an hour old"}>
-          {late ? "late" : clock(timeToLate(post, now))}
-        </span>
-        {label && <Chip tone={label === "Reach" ? "info" : "accent-soft"}>{label}</Chip>}
-        {post.replies_sent > 0 && (
-          <Chip tone="accent-soft" title="Your replies to this account">
-            {post.replies_sent} {post.replies_sent === 1 ? "reply" : "replies"} here · usual {count(post.median_views)} views
-          </Chip>
-        )}
-        <Button size="sm" variant="ghost" onClick={() => onDismiss(post)}>
-          Dismiss
-        </Button>
-      </div>
+    <DecisionRow
+      className={cx("fresh-row", late && "late")}
+      open={open}
+      onOpenChange={setChosen}
+      answered={dismissed ? "Dismissed" : undefined}
+      onGone={() => onDismiss(post)}
+      title={
+        <>
+          <span className="fresh-who">@{post.handle}</span>
+          <span className="fresh-text truncate">{post.text || "(media only)"}</span>
+        </>
+      }
+      end={
+        <>
+          <span className="fresh-actions-quiet">
+            <IconButton size="sm" icon={X} label="Dismiss" onClick={() => setDismissed(true)} />
+          </span>
+          <span
+            className={cx("fresh-left", (late || isClosing(post, now)) && "attention-text")}
+            title={late ? "Over an hour old: a reply here is seen less" : `${clock(timeToLate(post, now))} before the post is an hour old`}
+          >
+            {timeLeft(post, now)}
+          </span>
+          {post.options.length > 0 ? (
+            <Button size="sm" onClick={() => setChosen(!open)}>
+              {post.options.length} {post.options.length === 1 ? "option" : "options"}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              loading={writing}
+              onClick={() => {
+                setChosen(true);
+                write.mutate();
+              }}
+            >
+              Write options
+            </Button>
+          )}
+        </>
+      }
+    >
+        <div className="fresh-body">
+          {post.card && <XPostCard post={post.card} thread={post.options.length > 0} />}
+          {post.options.length > 0 && (
+            <ul className="sg-options" aria-label="Replies you can send">
+              {post.options.map((option, index) => (
+                <OptionRow
+                  key={option.id}
+                  option={option}
+                  me={me}
+                  primary={index === 0}
+                  busy={send.isPending}
+                  onSend={(text) => send.mutate({ text, suggestion_id: text === option.text ? option.id : undefined })}
+                />
+              ))}
+            </ul>
+          )}
+          <Blindness notes={notes} />
 
-      {post.card && <XPostCard post={post.card} thread={post.options.length > 0} />}
-      <Seen post={post} />
-
-      {post.options.length > 0 && (
-        <ul className="sg-options" aria-label="Replies you can send">
-          {post.options.map((option, index) => (
-            <OptionRow
-              key={option.id}
-              option={option}
-              me={me}
-              primary={index === 0}
-              busy={send.isPending}
-              onSend={(text) => send.mutate({ text, suggestion_id: text === option.text ? option.id : undefined })}
-            />
-          ))}
-        </ul>
-      )}
-      <Blindness notes={notes} />
-
-      {!post.reply && (
-        <div className="sg-state" data-tone={post.held ? "attention" : undefined}>
-          <StateLine post={post} />
-          <Button size="sm" loading={writing} onClick={() => write.mutate()}>
-            {post.options.length > 0 ? "Write again" : "Write options now"}
-          </Button>
-          <Button size="sm" variant="ghost" loading={quoting} onClick={() => quote.mutate()}>
-            Draft a quote
-          </Button>
+          {!post.reply && (
+            <div className="sg-state" data-tone={post.held ? "attention" : undefined}>
+              <StateLine post={post} />
+              {post.options.length > 0 && (
+                <Button size="sm" variant="ghost" loading={writing} onClick={() => write.mutate()}>
+                  Write again
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" loading={quoting} onClick={() => quote.mutate()}>
+                Draft a quote
+              </Button>
+            </div>
+          )}
+          {[post.suggest, post.quote].map((task) => task && isOpen(task) && <TaskLine key={task.id} progress={task.progress} state={task.state} />)}
+          {failure && <p className="error">{failure.error ?? "That did not work."}</p>}
+          {facts.length > 0 && <p className="quiet">{facts.join(" · ")}</p>}
+          <Accordion className="sg-folds" label="Behind this post" items={[...seenItem(post), workItem(`reply:${post.id}`)]} />
+          <ReplyStatus post={post} />
         </div>
-      )}
-      {[post.suggest, post.quote].map((task) => task && isOpen(task) && <TaskLine key={task.id} progress={task.progress} state={task.state} />)}
-      {failure && <p className="error">{failure.error ?? "That did not work."}</p>}
-      <Work trace={`reply:${post.id}`} />
-      <ReplyStatus post={post} />
-    </li>
+    </DecisionRow>
   );
 }
 
-/** What the vision model read in each picture, or that it has not yet. */
-function Seen({ post }: { post: FreshPost }) {
-  if (post.pictures.length === 0) return null;
+/** What the vision model read in each picture, or that it has not yet: the writer's input, so it is folded. */
+function seenItem(post: FreshPost): AccordionItem[] {
+  if (post.pictures.length === 0) return [];
   const reading = post.describe !== null && isOpen(post.describe);
+  const read = post.pictures.filter((picture) => picture.description).length;
+  return [
+    {
+      id: "seen",
+      title: `What the writer saw in ${post.pictures.length === 1 ? "the picture" : `the ${post.pictures.length} pictures`}`,
+      meta: read < post.pictures.length ? (reading ? "being read now" : post.describe?.state === "failed" ? "could not be read" : `${read} read`) : undefined,
+      content: <SeenList post={post} reading={reading} />,
+    },
+  ];
+}
+
+function SeenList({ post, reading }: { post: FreshPost; reading: boolean }) {
   return (
-    <ul className="sg-seen" aria-label="What the pictures show">
-      {post.pictures.map((picture, index) => {
-        const what = picture.frame ? "Video's first frame" : post.pictures.length > 1 ? `Image ${index + 1}` : "Image";
-        return (
-          <li key={picture.url}>
-            {picture.description ? (
-              <>
-                <span className="mono">
-                  {what} read by {picture.by && picture.by !== "vision" ? picture.by : "the vision model"}:
-                </span>{" "}
-                {picture.description}
-              </>
-            ) : (
-              <span className="mono">
-                {what}: {reading ? "being read now" : post.describe?.state === "failed" ? "could not be read" : "not read yet"}
-              </span>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+      <ul className="sg-seen" aria-label="What the pictures show">
+        {post.pictures.map((picture, index) => {
+          const what = picture.frame ? "Video's first frame" : post.pictures.length > 1 ? `Image ${index + 1}` : "Image";
+          return (
+            <li key={picture.url}>
+              {picture.description ? (
+                <>
+                  <span className="muted">
+                    {what}, read by {picture.by && picture.by !== "vision" ? picture.by : "the vision model"}:
+                  </span>{" "}
+                  {picture.description}
+                </>
+              ) : (
+                <span className="muted">
+                  {what}: {reading ? "being read now" : post.describe?.state === "failed" ? "could not be read" : "not read yet"}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
   );
 }
 
@@ -165,17 +221,14 @@ function Seen({ post }: { post: FreshPost }) {
 function StateLine({ post }: { post: FreshPost }) {
   const autopilot = useAutopilot().data;
   const replies = autopilot?.replies;
-  if (post.held) return <span>Autopilot did not send: {post.held.why}.</span>;
+  if (post.held) return <span>Not sent by itself: {post.held.why}.</span>;
   if (post.options.length > 0 || !replies || !autopilot) return null;
-  if (replies.running) {
-    const tooOld = Date.now() - new Date(post.posted_at).getTime() > autopilot.settings.replies.max_age_minutes * 60_000;
-    return <span>{tooOld ? "Too old for autopilot. Write one yourself?" : "Autopilot has not reached this post yet."}</span>;
-  }
-  return (
-    <Link className="link" to="/x/automation">
-      {replies.paused ? `Autopilot replies is paused: ${replies.paused}.` : "Autopilot replies is off."}
-    </Link>
-  );
+  if (replies.paused) return <span>Replies paused itself: {replies.paused}. Write one yourself?</span>;
+  const mode = modeOf(autopilot, "replies");
+  if (mode === "off") return <span>Replies are Off, so nothing is written by itself. Write one yourself?</span>;
+  const tooOld = Date.now() - new Date(post.posted_at).getTime() > autopilot.settings.replies.max_age_minutes * 60_000;
+  if (mode === "auto" && tooOld) return <span>Too old for Auto. Write one yourself?</span>;
+  return <span>{mode === "draft" ? "No draft has been written for this post yet." : "Auto has not reached this post yet."}</span>;
 }
 
 /** One reply he can send as it is: his avatar on the thread line, the text, and one tap. */
@@ -186,9 +239,6 @@ function OptionRow({ option, me, primary, busy, onSend }: { option: ReplyOption;
   return (
     <li className="sg-option">
       <Avatar small name={me.name ?? me.handle} src={me.avatar_url} />
-      <span>
-        <Chip>{KIND_LABEL[option.kind] ?? option.kind}</Chip>
-      </span>
       {editing ? (
         <DraftEditor
           initial={text}
@@ -202,14 +252,15 @@ function OptionRow({ option, me, primary, busy, onSend }: { option: ReplyOption;
         <>
           <p className="sg-option-text">{text}</p>
           <div className="sg-option-foot">
-            <span className={length > MAX_CHARS ? "mono over" : "mono"}>
-              {length}/{MAX_CHARS}
+            <span className={length > MAX_CHARS ? "sg-option-kind over" : "sg-option-kind"}>
+              {KIND_LABEL[option.kind] ?? option.kind}
+              {length >= 240 && ` · ${length} of ${MAX_CHARS}`}
             </span>
             <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
               Edit
             </Button>
             <Button size="sm" variant={primary ? "primary" : "secondary"} icon={Send} loading={busy} disabled={length > MAX_CHARS} onClick={() => onSend(text)}>
-              Send now
+              Send
             </Button>
           </div>
         </>
@@ -218,15 +269,21 @@ function OptionRow({ option, me, primary, busy, onSend }: { option: ReplyOption;
   );
 }
 
-/** "How this was made": the post's steps, fetched when opened. Shared with DraftItem. */
-export function Work({ trace, verdict = "kept" }: { trace: string; verdict?: string }) {
-  const [open, setOpen] = useState(false);
-  const steps = useQuery({ queryKey: ["x-trace", trace], queryFn: () => api.xTrace(trace), enabled: open });
+/** The post's steps, fetched once they are asked for. */
+export function WorkSteps({ trace, enabled, verdict = "kept" }: { trace: string; enabled: boolean; verdict?: string }) {
+  const steps = useQuery({ queryKey: ["x-trace", trace], queryFn: () => api.xTrace(trace), enabled });
   return (
-    <details className="sg-work" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="mono">How this was made</summary>
+    <>
       {steps.error && <p className="error">{steps.error.message}</p>}
       {steps.data && <StepTimeline steps={steps.data} verdict={verdict} />}
-    </details>
+    </>
   );
+}
+
+/** "How this was made" as an accordion row: the steps load only once it is opened, as on the story card. */
+export const workItem = (trace: string, verdict = "kept"): AccordionItem => ({ id: "work", title: "How this was made", content: (open: boolean) => <WorkSteps trace={trace} enabled={open} verdict={verdict} /> });
+
+/** "How this was made" on its own. Shared with DraftItem. */
+export function Work({ trace, verdict = "kept" }: { trace: string; verdict?: string }) {
+  return <Accordion className="sg-folds" label="How this was made" items={[workItem(trace, verdict)]} />;
 }

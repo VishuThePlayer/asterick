@@ -47,6 +47,8 @@ pub struct Services {
     pub store: Store,
     pub bridge: BridgeClient,
     pub http: reqwest::Client,
+    /// Set for a dry run (`[autopilot] dry_run`): the hands that never call Comma.
+    pub dry: Option<asterick_core::autopilot::DryHands>,
 }
 
 /// The abilities the configuration enables, with what the server needs besides them.
@@ -64,7 +66,7 @@ pub fn mount(
     schedule: Schedule,
     services: Services,
 ) -> anyhow::Result<Mounted> {
-    let x = XAbility::new(config, handle.clone(), schedule)?;
+    let x = XAbility::new(config, handle.clone(), schedule)?.dry(services.dry);
     let checker = x.checker();
     let mut enabled: Vec<Arc<dyn Ability>> = Vec::new();
     if config.abilities.includes("x") {

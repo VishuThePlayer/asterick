@@ -25,12 +25,11 @@ mod reads;
 mod reflect;
 mod report;
 mod retries;
-mod reviewer;
+mod safety;
 mod searches;
 mod sessions;
 mod skipped;
 mod steps;
-mod study;
 mod sync;
 mod tasks;
 mod versions;
@@ -55,13 +54,12 @@ pub use autopilot::{
     ChannelState, DraftAuto, LogRow, LowReach, NewEntryOwned, PostCandidate, Settled,
 };
 pub use bip::{BipDraft, BipStory, ProjectPosts, StoryVerdict};
-pub use corpus::{Collected, SampleLine, SourceView, VoiceCheck, VoicePanel};
+pub use corpus::{Collected, MovedLine, SampleLine, SourceView, VoicePanel};
 pub use drafts::{DRAFT_SHELF_LIFE, Draft, DraftId, DraftStatus, Stage};
 pub use engine::EngineDraft;
 pub use feed::{FeedItem, FeedKind};
 pub use learning::{Learned, MAX_RULE_CHARS, Rule};
-pub use ledger::LedgerRow;
-pub use lessons::{LessonsRefreshed, Tidied};
+pub use lessons::Tidied;
 pub use made::{MADE_URL_PREFIX, Made, MediaFile, NewMade, Outlier, TopOwnPost};
 pub use news::StorySummary;
 #[cfg(test)]
@@ -74,15 +72,14 @@ pub use projects::{
 };
 pub use providers::{KeyTotals, ModelTotals, NewCall, Outcome, TaskTotals, Window};
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
-pub use reflect::{Applied, Context, DraftContext, Pending, REFLECT_KIND, Scope, Verdict};
+pub use reflect::DraftContext;
 pub use report::{DraftOutcome, KindReport, Report};
 pub use retries::{ScheduledOnX, StoryRetry, XStage};
-pub use reviewer::{Calibration, Known, NewReviewerRun, ReviewerRun, Standing, Tier, about_draft};
+pub use safety::DayCounts;
 pub use searches::{Search, SearchRead};
 pub use sessions::{SessionId, SessionSummary, TimedMessage};
 pub use skipped::SkippedAuthor;
 pub use steps::{StepCall, StoredLine, StoredStep};
-pub use study::{Pair, Side, Studied, StudyLesson};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};
 pub use tasks::{
     NewTask, Pool, RestartPolicy, STOPPED, Task, TaskEvent, TaskFilter, TaskState, Write,
@@ -139,6 +136,18 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    /// Opens the database like [`Store::open`], but first copies it into `backups` when
+    /// migrations are pending (`VACUUM INTO`, then an integrity check of the copy). If the copy
+    /// cannot be made or fails its check, nothing is migrated and this returns the error.
+    pub fn open_with_backup(path: &Path, backups: &Path) -> Result<Self, StoreError> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        if let Some(copy) = migrations::backup_if_pending(&conn, backups)? {
+            tracing::info!(backup = %copy.display(), "backed up the database before migrating");
+        }
         Self::init(conn)
     }
 

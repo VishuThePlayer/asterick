@@ -47,7 +47,7 @@ export function ownerPath(task: Pick<TaskNotice, "kind" | "owner">): string | nu
   if (task.kind.startsWith("reply.")) return "/x";
   if (task.kind.startsWith("engine.") || task.kind.startsWith("draft.")) return "/x";
   if (task.kind === "x.refresh_own") return "/x/posts";
-  if (task.kind === "learning.sync") return "/x/setup";
+  if (task.kind === "learning.sync") return "/x/setup#voice";
   return null;
 }
 

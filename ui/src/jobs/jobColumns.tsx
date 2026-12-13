@@ -9,12 +9,16 @@ import { IconButton } from "../ui/IconButton";
 import { Score } from "../ui/Score";
 import { Tooltip } from "../ui/Tooltip";
 import type { Job, JobStatus } from "./api";
-import { VerdictChip, STATUS_LABEL } from "./chips";
+import { STATUS_LABEL } from "./chips";
 
 const STATUSES = Object.keys(STATUS_LABEL) as JobStatus[];
 
 /** A control inside a clickable row must not also open the row. */
-const Inert = ({ children }: { children: ReactNode }) => <span className="row-controls" onClick={(event) => event.stopPropagation()}>{children}</span>;
+const Inert = ({ children, quiet }: { children: ReactNode; /** Shown under the pointer and on keyboard focus only. */ quiet?: boolean }) => (
+  <span className={quiet ? "row-controls row-quiet" : "row-controls"} onClick={(event) => event.stopPropagation()}>
+    {children}
+  </span>
+);
 
 type Handlers = {
   selected: Set<string>;
@@ -53,7 +57,17 @@ export function jobColumns({ selected, allSelected, onToggle, onToggleAll, onSta
     {
       key: "fit",
       header: "Fit",
-      cell: (job) => (job.fit ? <span className="fit-cell"><Score value={job.fit.score} scale="job" /><VerdictChip verdict={job.fit.verdict} /></span> : <span className="mono">–</span>),
+      numeric: true,
+      // "Apply" is the expected verdict and is not printed; a stretch or a poor fit is a quiet word before the number.
+      cell: (job) =>
+        job.fit ? (
+          <span className="fit-cell" title={job.fit.reasons.join(" ")}>
+            {job.fit.verdict !== "apply" && <span className="fit-word">{job.fit.verdict === "stretch" ? "Stretch" : "Poor fit"}</span>}
+            <Score value={job.fit.score} scale="job" />
+          </span>
+        ) : (
+          "–"
+        ),
     },
     {
       key: "status",
@@ -70,7 +84,7 @@ export function jobColumns({ selected, allSelected, onToggle, onToggleAll, onSta
       key: "actions",
       header: <span className="sr-only">Actions</span>,
       cell: (job) => (
-        <Inert>
+        <Inert quiet>
           <Button size="sm" disabled={job.status === "APPLYING"} onClick={() => onApply(job)}>Apply</Button>
           <Tooltip label="Open posting">
             <a className="icon-btn icon-btn-sm" href={job.canonicalUrl} target="_blank" rel="noreferrer noopener" aria-label={`Open posting for ${job.title}`}>

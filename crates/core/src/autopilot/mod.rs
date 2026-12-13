@@ -22,10 +22,10 @@ use crate::engine::substance;
 use crate::engine::verify::{self, Verdict};
 use crate::shiplog::timing::Timing;
 
-pub mod gate;
 pub mod posts;
 mod reader;
 pub mod replies;
+pub mod safety;
 
 /// A post is never scheduled closer than this, whatever the settings say: it is the user's time
 /// to see it in X's scheduled list and delete it.
@@ -70,6 +70,30 @@ impl Channel {
         }
     }
 
+    /// The setting that holds the mode the user chose, `draft` or `auto`.
+    pub(crate) fn mode_key(self) -> &'static str {
+        match self {
+            Self::Posts => "autopilot.posts.mode",
+            Self::Replies => "autopilot.replies.mode",
+        }
+    }
+
+    /// The setting that holds why the autopilot dropped the channel from Auto to Draft itself.
+    pub(crate) fn fell_back_key(self) -> &'static str {
+        match self {
+            Self::Posts => "autopilot.posts.fell_back",
+            Self::Replies => "autopilot.replies.fell_back",
+        }
+    }
+
+    /// The setting that holds when the user last put the channel on Auto.
+    pub(crate) fn auto_since_key(self) -> &'static str {
+        match self {
+            Self::Posts => "autopilot.posts.auto_since",
+            Self::Replies => "autopilot.replies.auto_since",
+        }
+    }
+
     /// The setting that holds why the channel paused itself; empty when it runs.
     pub(crate) fn pause_key(self) -> &'static str {
         match self {
@@ -97,9 +121,7 @@ pub struct PostSettings {
     pub press: Press,
     /// A draft rests this long in Suggestions, where Hold is one tap, before the autopilot takes it.
     pub hold_minutes: i64,
-    /// Posts a day once the reviewer is measured and trusted: it then chooses which draft goes.
-    pub per_day: u32,
-    /// Posts a day until then, when only the pass/fail checks and the second reader decide.
+    /// Posts a day: pass/fail checks and the second reader decide which draft goes.
     pub interim_per_day: u32,
     /// Posts a day about his own projects (ship log, episodes, the weekly post), counted apart
     /// from the other originals so a news post or a remix never takes their slots.
@@ -116,6 +138,9 @@ pub struct PostSettings {
     pub news_max_age_hours: i64,
     /// A post that reacts to a post on X must be younger than this at the minute it goes out.
     pub x_max_age_hours: i64,
+    /// In Auto, only a draft with at least this mark out of ten goes out on its own; any other
+    /// waits for his approval.
+    pub auto_min_score: f64,
     /// Set on the copy used for project posts; never read from the file.
     #[serde(skip)]
     pub project_class: bool,
@@ -148,7 +173,6 @@ impl Default for PostSettings {
             enabled: true,
             press: Press::Schedule,
             hold_minutes: 30,
-            per_day: 2,
             interim_per_day: 1,
             project_per_day: 5,
             project_gap_minutes: 90,
@@ -159,6 +183,7 @@ impl Default for PostSettings {
             utc_offset_minutes: 330,
             news_max_age_hours: 24,
             x_max_age_hours: 12,
+            auto_min_score: 8.5,
             project_class: false,
         }
     }
@@ -169,8 +194,18 @@ impl Default for PostSettings {
 #[serde(default, deny_unknown_fields)]
 pub struct ReplySettings {
     pub enabled: bool,
-    /// At most this many auto-replies in any hour. Spammy patterns get muted.
+    /// At most this many auto-replies in any hour. Spammy patterns get muted. A ceiling: the UI
+    /// may set a lower number (see `safety`).
     pub per_hour: u32,
+    /// At most this many auto-replies in his own day.
+    pub per_day: u32,
+    /// At most this many auto-replies to one author in his own day. Auto only: a draft is his call.
+    pub per_author_per_day: u32,
+    /// The kinds of reply that may be sent on their own; any other kind is only ever a draft.
+    pub auto_kinds: Vec<String>,
+    /// How old the post may be when a draft is written for him, where `max_age_minutes` is the
+    /// limit for a reply sent on its own.
+    pub draft_max_age_minutes: i64,
     /// Replies are spaced by a gap between these two, different each time, so the account does
     /// not answer like a clock.
     pub min_gap_minutes: i64,
@@ -193,11 +228,15 @@ impl Default for ReplySettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            per_hour: 3,
-            min_gap_minutes: 3,
-            max_gap_minutes: 7,
-            window_start: "08:00".to_owned(),
-            window_end: "24:00".to_owned(),
+            per_hour: 2,
+            per_day: 8,
+            per_author_per_day: 1,
+            auto_kinds: ["add", "take", "question"].map(str::to_owned).into(),
+            draft_max_age_minutes: 120,
+            min_gap_minutes: 20,
+            max_gap_minutes: 40,
+            window_start: "09:30".to_owned(),
+            window_end: "22:30".to_owned(),
             max_age_minutes: 30,
             utc_offset_minutes: 330,
             skip_authors: Vec::new(),
@@ -212,6 +251,9 @@ impl Default for ReplySettings {
 pub struct Settings {
     pub posts: PostSettings,
     pub replies: ReplySettings,
+    /// Runs everything but the press: Comma is never called, and each press that would have gone
+    /// out is logged as `skipped` with a `dry_run` check instead.
+    pub dry_run: bool,
 }
 
 impl Settings {
@@ -236,13 +278,14 @@ impl Settings {
         if replies.max_gap_minutes < replies.min_gap_minutes {
             return Err("[autopilot.replies] max_gap_minutes is below min_gap_minutes".to_owned());
         }
-        if posts.per_day == 0
-            || posts.interim_per_day == 0
+        if posts.interim_per_day == 0
             || posts.project_per_day == 0
             || replies.per_hour == 0
+            || replies.per_day == 0
+            || replies.per_author_per_day == 0
         {
             return Err(
-                "[autopilot] per_day, interim_per_day and per_hour must be at least 1; set enabled = false to stop a channel"
+                "[autopilot] per_day, interim_per_day, per_hour and per_author_per_day must be at least 1; set enabled = false to stop a channel"
                     .to_owned(),
             );
         }
@@ -371,12 +414,12 @@ pub fn may_post_now(
     fits(now, busy, settings, per_day, timing)
 }
 
-/// Why a reply may not go out now, or `None` when pacing allows one. `recent` are the times of
-/// replies already sent.
+/// Why a reply may not go out on its own now, or `None` when pacing allows one. `sent` are the
+/// times of the replies already sent, the last day or more of them.
 #[must_use]
 pub fn reply_pacing(
     now: DateTime<Utc>,
-    recent: &[DateTime<Utc>],
+    sent: &[DateTime<Utc>],
     settings: &ReplySettings,
 ) -> Option<&'static str> {
     if !in_window(
@@ -385,16 +428,24 @@ pub fn reply_pacing(
         &settings.window_start,
         &settings.window_end,
     ) {
-        return Some("outside the reply hours");
+        return Some("outside the sending hours");
     }
-    let last_hour = recent
+    let last_hour = sent
         .iter()
         .filter(|at| now - **at < TimeDelta::hours(1))
         .count();
     if last_hour >= settings.per_hour as usize {
         return Some("the hour's replies are used");
     }
-    if let Some(last) = recent.iter().max() {
+    let today = local(now, settings.utc_offset_minutes).0;
+    let day = sent
+        .iter()
+        .filter(|at| local(**at, settings.utc_offset_minutes).0 == today)
+        .count();
+    if day >= settings.per_day as usize {
+        return Some("the day's replies are used");
+    }
+    if let Some(last) = sent.iter().max() {
         // The gap after a reply is drawn from its own second, so it stays put between passes.
         let span = (settings.max_gap_minutes - settings.min_gap_minutes).max(0) + 1;
         let gap = TimeDelta::minutes(settings.min_gap_minutes + last.timestamp().rem_euclid(span));
@@ -403,6 +454,26 @@ pub fn reply_pacing(
         }
     }
     None
+}
+
+/// Why a reply to `handle` may not go out on its own: it has had its replies for the day. `sent`
+/// are the replies already sent, when and to whom.
+#[must_use]
+pub fn author_pacing(
+    now: DateTime<Utc>,
+    sent: &[(DateTime<Utc>, String)],
+    handle: &str,
+    settings: &ReplySettings,
+) -> Option<&'static str> {
+    let today = local(now, settings.utc_offset_minutes).0;
+    let to_author = sent
+        .iter()
+        .filter(|(at, to)| {
+            to.eq_ignore_ascii_case(handle) && local(*at, settings.utc_offset_minutes).0 == today
+        })
+        .count();
+    (to_author >= settings.per_author_per_day as usize)
+        .then_some("already replied to this author today")
 }
 
 /// How worth answering a fresh post is: views per minute of its life, less for a crowded
@@ -924,6 +995,27 @@ pub trait Hands: Send + Sync {
     async fn compose(&self, request: Value) -> Result<Composed, HandsError>;
 }
 
+/// Hands for a dry run (`[autopilot] dry_run`): Comma is never called. Every press answers
+/// [`HandsError::DryRun`], and as a [`Composer`](crate::xlab::publish::Composer) it answers
+/// `None`, so nothing is opened on X either.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DryHands;
+
+#[async_trait]
+impl crate::xlab::publish::Composer for DryHands {
+    /// A dry run opens nothing on X: the caller falls back to the intent link.
+    async fn compose(&self, _request: Value) -> Option<crate::xlab::publish::Composed> {
+        None
+    }
+}
+
+#[async_trait]
+impl Hands for DryHands {
+    async fn compose(&self, _request: Value) -> Result<Composed, HandsError> {
+        Err(HandsError::DryRun)
+    }
+}
+
 /// What Comma answered to a scheduling or sending request.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Composed {
@@ -942,6 +1034,9 @@ pub enum HandsError {
     Wall,
     #[error("{0}")]
     Other(String),
+    /// A dry run: nothing was pressed, and nothing will be.
+    #[error("dry run: nothing was pressed")]
+    DryRun,
 }
 
 #[async_trait]
@@ -1099,7 +1194,7 @@ mod tests {
     fn a_slot_is_an_hour_out_on_a_quarter_mark() {
         let settings = PostSettings::default();
         let now = ist(12, 10, 7);
-        let slot = plan_slot(now, &[], &settings, settings.per_day, &Timing::any()).unwrap();
+        let slot = plan_slot(now, &[], &settings, 2, &Timing::any()).unwrap();
         assert_eq!(slot, ist(12, 11, 15));
         assert!(slot - now >= MIN_LEAD);
     }
@@ -1111,10 +1206,7 @@ mod tests {
             ..PostSettings::default()
         };
         let now = ist(12, 10, 0);
-        assert!(
-            plan_slot(now, &[], &settings, settings.per_day, &Timing::any()).unwrap() - now
-                >= MIN_LEAD
-        );
+        assert!(plan_slot(now, &[], &settings, 2, &Timing::any()).unwrap() - now >= MIN_LEAD);
     }
 
     #[test]
@@ -1122,38 +1214,17 @@ mod tests {
         let settings = PostSettings::default();
         // 22:30 plus an hour is 23:30, outside the window: the next slot is tomorrow at 09:00.
         assert_eq!(
-            plan_slot(
-                ist(12, 22, 30),
-                &[],
-                &settings,
-                settings.per_day,
-                &Timing::any()
-            )
-            .unwrap(),
+            plan_slot(ist(12, 22, 30), &[], &settings, 2, &Timing::any()).unwrap(),
             ist(13, 9, 0)
         );
         // Small hours too.
         assert_eq!(
-            plan_slot(
-                ist(12, 3, 0),
-                &[],
-                &settings,
-                settings.per_day,
-                &Timing::any()
-            )
-            .unwrap(),
+            plan_slot(ist(12, 3, 0), &[], &settings, 2, &Timing::any()).unwrap(),
             ist(12, 9, 0)
         );
         // 22:00 plus an hour is 23:00, which is still inside.
         assert_eq!(
-            plan_slot(
-                ist(12, 22, 0),
-                &[],
-                &settings,
-                settings.per_day,
-                &Timing::any()
-            )
-            .unwrap(),
+            plan_slot(ist(12, 22, 0), &[], &settings, 2, &Timing::any()).unwrap(),
             ist(12, 23, 0)
         );
     }
@@ -1162,21 +1233,14 @@ mod tests {
     fn posts_are_three_hours_apart() {
         let settings = PostSettings::default();
         let busy = [ist(12, 12, 0)];
-        let slot = plan_slot(
-            ist(12, 10, 0),
-            &busy,
-            &settings,
-            settings.per_day,
-            &Timing::any(),
-        )
-        .unwrap();
+        let slot = plan_slot(ist(12, 10, 0), &busy, &settings, 2, &Timing::any()).unwrap();
         assert_eq!(slot, ist(12, 15, 0));
         // Both sides of an existing post.
         let before = plan_slot(
             ist(12, 6, 0),
             &[ist(12, 12, 0)],
             &settings,
-            settings.per_day,
+            2,
             &Timing::any(),
         )
         .unwrap();
@@ -1189,14 +1253,7 @@ mod tests {
         let busy = [ist(12, 9, 0), ist(12, 12, 0), ist(12, 15, 0)];
         // The day is full: the next slot is the next morning.
         assert_eq!(
-            plan_slot(
-                ist(12, 8, 0),
-                &busy,
-                &settings,
-                settings.per_day,
-                &Timing::any()
-            )
-            .unwrap(),
+            plan_slot(ist(12, 8, 0), &busy, &settings, 2, &Timing::any()).unwrap(),
             ist(13, 9, 0)
         );
     }
@@ -1210,21 +1267,57 @@ mod tests {
             reply_pacing(now, &[now - TimeDelta::minutes(2)], &settings),
             Some("too soon after the last reply")
         );
-        let three = [
-            now - TimeDelta::minutes(50),
-            now - TimeDelta::minutes(35),
-            now - TimeDelta::minutes(15),
-        ];
+        // Two an hour: the third waits.
+        let two = [now - TimeDelta::minutes(50), now - TimeDelta::minutes(35)];
         assert_eq!(
-            reply_pacing(now, &three, &settings),
+            reply_pacing(now, &two, &settings),
             Some("the hour's replies are used")
         );
-        assert_eq!(reply_pacing(now, &three[..2], &settings), None);
+        assert_eq!(reply_pacing(now, &two[..1], &settings), None);
+        // Eight a day: the ninth waits, however long ago the last was.
+        let day: Vec<_> = (0..8)
+            .map(|n| ist(12, 9, 30) + TimeDelta::minutes(n * 5))
+            .collect();
+        assert_eq!(
+            reply_pacing(now, &day, &settings),
+            Some("the day's replies are used")
+        );
+        assert_eq!(reply_pacing(now, &day[..7], &settings), None);
+        // Yesterday's replies do not count today.
+        let yesterday: Vec<_> = (0..8)
+            .map(|n| ist(11, 12, 0) + TimeDelta::minutes(n * 5))
+            .collect();
+        assert_eq!(reply_pacing(now, &yesterday, &settings), None);
+        // Sends only between 09:30 and 22:30.
         assert_eq!(
             reply_pacing(ist(12, 3, 0), &[], &settings),
-            Some("outside the reply hours")
+            Some("outside the sending hours")
         );
-        assert_eq!(reply_pacing(ist(12, 23, 59), &[], &settings), None);
+        assert_eq!(
+            reply_pacing(ist(12, 9, 29), &[], &settings),
+            Some("outside the sending hours")
+        );
+        assert_eq!(reply_pacing(ist(12, 9, 30), &[], &settings), None);
+        assert_eq!(reply_pacing(ist(12, 22, 30), &[], &settings), None);
+        assert_eq!(
+            reply_pacing(ist(12, 22, 31), &[], &settings),
+            Some("outside the sending hours")
+        );
+    }
+
+    #[test]
+    fn one_reply_to_an_author_a_day_in_auto() {
+        let settings = ReplySettings::default();
+        let now = ist(12, 15, 0);
+        let sent = [(ist(12, 10, 0), "Xenovacom".to_owned())];
+        assert_eq!(
+            author_pacing(now, &sent, "xenovacom", &settings),
+            Some("already replied to this author today")
+        );
+        assert_eq!(author_pacing(now, &sent, "someone", &settings), None);
+        // Yesterday's reply to the same author does not count.
+        let old = [(ist(11, 10, 0), "xenovacom".to_owned())];
+        assert_eq!(author_pacing(now, &old, "xenovacom", &settings), None);
     }
 
     #[test]
@@ -1585,21 +1678,33 @@ mod tests {
     }
 
     #[test]
-    fn the_gap_between_replies_varies_between_its_bounds() {
+    fn the_gap_between_replies_varies_between_20_and_40_minutes() {
         let settings = ReplySettings {
             window_start: "00:00".to_owned(),
             window_end: "24:00".to_owned(),
+            per_hour: 100,
             ..ReplySettings::default()
         };
-        let last = Utc.with_ymd_and_hms(2027, 1, 3, 4, 45, 0).unwrap();
-        assert_eq!(
-            reply_pacing(last + TimeDelta::minutes(2), &[last], &settings),
-            Some("too soon after the last reply")
-        );
-        assert_eq!(
-            reply_pacing(last + TimeDelta::minutes(8), &[last], &settings),
-            None
-        );
+        let mut gaps = std::collections::BTreeSet::new();
+        for second in 0..60 {
+            let last = Utc.with_ymd_and_hms(2027, 1, 3, 4, 45, second).unwrap();
+            assert_eq!(
+                reply_pacing(last + TimeDelta::minutes(19), &[last], &settings),
+                Some("too soon after the last reply")
+            );
+            assert_eq!(
+                reply_pacing(last + TimeDelta::minutes(41), &[last], &settings),
+                None
+            );
+            let gap = (19..=41)
+                .find(|minutes| {
+                    reply_pacing(last + TimeDelta::minutes(*minutes), &[last], &settings).is_none()
+                })
+                .unwrap();
+            assert!((20..=40).contains(&gap), "{gap}");
+            gaps.insert(gap);
+        }
+        assert!(gaps.len() > 5, "the gap is not drawn at random: {gaps:?}");
     }
 
     #[test]

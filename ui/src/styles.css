@@ -1,73 +1,96 @@
-/* Tokens follow docs/design/ui-spec.md: a quiet page, serif answers, emerald only for the user's own action and success. */
+/*
+ * Tokens (docs/design/ui-revamp-critique.md). Asterick reads like a well-edited page: words he will send are serif,
+ * controls are sans, mono is for code and keys only. Ink does the work, at three strengths, and all three pass
+ * WCAG AA as body text on every ground (--text-3 is 4.6:1 at its worst, on a hovered row). Green means "on and
+ * working", amber "needs you", red "failed". Nothing else is coloured, and the primary button is ink.
+ */
 :root {
-  --bg: #fbfaf8; --surface: #f1efeb; --surface-2: #e9e6e0;
-  --text: #171614; --text-2: #5c5a55; --text-3: #8a8780;
-  --line: rgb(23 22 20 / 0.12); --hover: rgb(23 22 20 / 0.05);
+  --ink: #1b1a17;
+  --bg: #fbfaf7; --surface: #f5f3ee; --surface-2: #f3f1ec;
+  --text: var(--ink); --text-2: rgb(27 26 23 / 0.74); --text-3: rgb(27 26 23 / 0.62);
+  --line: rgb(27 26 23 / 0.1); --hover: rgb(27 26 23 / 0.05);
 
-  --accent: #047857; --accent-soft: rgb(4 120 87 / 0.12);
-  --attention: #b45309; --attention-soft: rgb(180 83 9 / 0.12);
-  --info: #1d4ed8; --info-soft: rgb(29 78 216 / 0.12);
-  --danger: #b91c1c; --danger-soft: rgb(185 28 28 / 0.12);
-  --on-solid: #ffffff;
+  --accent: #0e7553; --accent-soft: rgb(14 117 83 / 0.11);
+  --attention: #a25a0b; --attention-soft: rgb(162 90 11 / 0.11);
+  --danger: #b3261b; --danger-soft: rgb(179 38 27 / 0.1);
+  /* Blue is retired: there is no fourth meaning. What used it reads as plain ink. */
+  --info: var(--text-2); --info-soft: var(--hover);
+  /* The text on a filled control: the primary button, a switch that is on. */
+  --on-solid: var(--bg);
+  /* The raised face of the option in force in a segmented control (after Kobra's sliding pill). */
+  --pill-face: #fff; --pill-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.04), 0 1px 2px rgb(0 0 0 / 0.06);
 
   --sans: "Geist Variable", system-ui, sans-serif;
   --serif: "Source Serif 4 Variable", Georgia, serif;
   --mono: "Geist Mono Variable", ui-monospace, monospace;
 
-  /* type scale: size / line */
-  --t-meta: 400 12px/16px var(--mono);
+  /* type scale: weight size / line. Metadata is sans; --t-code is the only mono. */
+  --t-meta: 400 12px/16px var(--sans);
+  --t-code: 400 12px/16px var(--mono);
   --t-caption: 400 13px/18px var(--sans);
   --t-ui: 400 14px/20px var(--sans);
   --t-body: 400 15px/22px var(--sans);
   --t-serif: 400 16px/26px var(--serif);
-  --t-section: 600 18px/24px var(--sans);
-  --t-page: 600 22px/28px var(--sans);
-  --t-stat: 500 24px/28px var(--mono);
+  --t-draft: 400 17px/26px var(--serif);
+  --t-section: 500 19px/26px var(--serif);
+  --t-page: 500 24px/30px var(--serif);
+  --t-stat: 500 24px/28px var(--sans);
   --t-greeting: 400 28px/34px var(--serif);
 
   --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px; --s-6: 32px; --s-7: 48px;
-  --r-xs: 6px; --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --r-composer: 22px;
+  --r-xs: 4px; --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-composer: 20px;
 
-  --shadow-popover: 0 0 0 0.5px var(--line), 0 8px 24px rgb(0 0 0 / 0.14);
-  --shadow-dialog: 0 0 0 0.5px var(--line), 0 24px 64px rgb(0 0 0 / 0.22);
-  --scrim: rgb(0 0 0 / 0.4);
+  /* A surface has a hairline or a shadow, never both. Shadows are for what floats. */
+  --shadow-popover: 0 0 0 0.5px var(--line), 0 8px 24px rgb(0 0 0 / 0.1);
+  --shadow-dialog: 0 0 0 0.5px var(--line), 0 24px 64px rgb(0 0 0 / 0.16);
+  --scrim: rgb(20 19 17 / 0.32);
+  --focus: color-mix(in srgb, var(--accent) 55%, transparent);
 
-  --ease: cubic-bezier(0.165, 0.84, 0.44, 1);
-  --dur-fast: 120ms; --dur-panel: 180ms; --dur-dialog: 240ms; --dur-live: 1.6s;
+  /* Motion: one curve and four durations (the values transitions.dev and Kobra both use). Enter is slower than
+     exit. ui/motion.ts mirrors them. */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease: var(--ease-out);
+  --dur-micro: 80ms; --dur-fast: 120ms; --dur-exit: 150ms; --dur-panel: 180ms; --dur-dialog: 250ms; --dur-enter: 250ms; --dur-resize: 300ms; --dur-toast: 350ms; --dur-stagger: 40ms; --dur-live: 1.6s;
+  --move-micro: 4px; --move-base: 8px; --scale-enter: 0.97;
 
-  --col: 45rem; --col-wide: 70rem; --sidebar: 16.5rem; --panel: 27.5rem;
+  --col: 45rem; --col-wide: 66rem; --sidebar: 15.5rem; --panel: 27.5rem;
   color-scheme: light;
 }
 
 .dark {
-  --bg: #161514; --surface: #262422; --surface-2: #1d1c1a;
-  --text: rgb(255 255 255 / 0.92); --text-2: rgb(255 255 255 / 0.64); --text-3: rgb(255 255 255 / 0.46);
-  --line: rgb(255 255 255 / 0.1); --hover: rgb(255 255 255 / 0.05);
+  --ink: #eceae4;
+  --bg: #151413; --surface: #1d1c1a; --surface-2: #121110;
+  --text: var(--ink); --text-2: rgb(236 234 228 / 0.7); --text-3: rgb(236 234 228 / 0.54);
+  --line: rgb(236 234 228 / 0.09); --hover: rgb(236 234 228 / 0.055);
 
-  --accent: #34d399; --accent-soft: rgb(52 211 153 / 0.14);
-  --attention: #f59e0b; --attention-soft: rgb(245 158 11 / 0.14);
-  --info: #7aa2f7; --info-soft: rgb(122 162 247 / 0.14);
-  --danger: #f87171; --danger-soft: rgb(248 113 113 / 0.14);
-  --on-solid: #161514;
+  --accent: #5cc296; --accent-soft: rgb(92 194 150 / 0.13);
+  --attention: #dfa043; --attention-soft: rgb(223 160 67 / 0.13);
+  --danger: #ee7a6e; --danger-soft: rgb(238 122 110 / 0.13);
+  --pill-face: #2b2a27; --pill-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
 
   --shadow-popover: 0 0 0 0.5px var(--line), 0 8px 24px rgb(0 0 0 / 0.45);
   --shadow-dialog: 0 0 0 0.5px var(--line), 0 24px 64px rgb(0 0 0 / 0.6);
+  --scrim: rgb(0 0 0 / 0.5);
   color-scheme: dark;
 }
 
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: var(--t-body); -webkit-font-smoothing: antialiased; }
-h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
-ul, ol { padding: 0; list-style: none; }
-a { color: inherit; text-decoration: none; }
-button, textarea, select, input { font: inherit; color: inherit; }
-button { cursor: pointer; }
-button:disabled { cursor: default; }
-::selection { background: var(--accent-soft); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-svg.lucide { stroke-width: 1.75; }
+/* Resets live in the `base` layer, under Tailwind's utilities (kit/tailwind.css); everything after them is unlayered. */
+@layer base {
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: var(--t-body); -webkit-font-smoothing: antialiased; }
+  h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
+  ul, ol { padding: 0; list-style: none; }
+  a { color: inherit; text-decoration: none; }
+  button, textarea, select, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  ::selection { background: var(--accent-soft); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  svg.lucide { stroke-width: 1.75; }
+}
 
+/* `.mono` is the name the code uses for a line of metadata. It is sans now; only code and keys are monospaced. */
 .mono { font: var(--t-meta); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .quiet { color: var(--text-2); font: var(--t-ui); }
 .error { color: var(--danger); font: var(--t-ui); }
@@ -76,49 +99,62 @@ svg.lucide { stroke-width: 1.75; }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 50% { opacity: 0.35; } }
-kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 var(--s-1); font: var(--t-meta); color: var(--text-3); }
-code { font: var(--t-meta); color: var(--text-3); }
+kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 var(--s-1); font: var(--t-code); color: var(--text-3); }
+code { font: var(--t-code); color: var(--text-2); }
+
+/* A fold: every <details> opens with the same quiet line and a chevron that turns. */
+details > summary { list-style: none; cursor: pointer; color: var(--text-2); font: var(--t-caption); border-radius: var(--r-xs); }
+details > summary::-webkit-details-marker { display: none; }
+details > summary:hover { color: var(--text); }
+details > summary:not(.log-line, .step-head)::before { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 9px 2px 3px; border-right: 1.5px solid var(--text-3); border-bottom: 1.5px solid var(--text-3); rotate: -45deg; transition: rotate var(--dur-enter) var(--ease-out); }
+details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 
 /* page scaffolding */
 .scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
 .column { display: flex; flex-direction: column; gap: var(--s-4); width: 100%; max-width: var(--col); margin: 0 auto; padding: var(--s-6) var(--s-4) var(--s-7); }
 .column.wide { max-width: var(--col-wide); }
-.page-title { font: var(--t-page); letter-spacing: -0.01em; }
+.page-title { font: var(--t-page); }
 .section-title { font: var(--t-section); }
+.link { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; transition: text-decoration-color var(--dur-fast); }
+.link:hover { text-decoration-color: currentColor; }
 
 /* chat */
 .chat-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.chat-page .column { gap: var(--s-5); }
+/* The thread: the reading column and its rhythm. A question and its reply are 24 apart; the next question starts
+   16 under the reply's line of actions, so an exchange ends 48 above the next; two questions in a row close up. */
+.thread { width: 100%; max-width: var(--col); margin: 0 auto; padding: var(--s-6) var(--s-4); }
+.thread > * + * { margin-top: var(--s-5); }
+.thread > [data-align="end"] + [data-align="end"] { margin-top: 6px; }
+.thread > .reply + * { margin-top: var(--s-4); }
+/* A day's name sits level between what ended and what begins. */
+.thread > .reply + :not([data-slot]) { margin-top: 0; }
+.thread > :not([data-slot]) + * { margin-top: var(--s-6); }
+.thread-loading { display: grid; gap: var(--s-3); }
+.thread-loading-said { justify-self: end; margin-bottom: var(--s-3); border-radius: var(--r-lg); }
 .dock-fade { position: relative; padding: 0 var(--s-4) var(--s-4); }
 .dock-fade::before { content: ""; position: absolute; inset: -24px 0 100% 0; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
 .chat-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s-5); padding: var(--s-4) var(--s-4) 12vh; }
 .chat-empty .composer, .dock-fade .composer { width: 100%; max-width: var(--col); margin: 0 auto; }
-.greeting { font: var(--t-greeting); letter-spacing: -0.01em; }
+.greeting { font: var(--t-greeting); text-align: center; text-wrap: balance; }
+.chat-empty-note { min-height: 18px; margin-top: calc(-1 * var(--s-3)); color: var(--text-3); font: var(--t-meta); text-align: center; }
+.chat-empty-note.error { color: var(--danger); }
 
-.composer { display: flex; align-items: flex-end; gap: var(--s-2); padding: var(--s-2) var(--s-2) var(--s-2) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-composer); background: var(--surface); transition: border-color var(--dur-fast); }
-.composer:focus-within { border-color: var(--text-3); }
-.composer textarea { flex: 1; width: 100%; min-height: 32px; max-height: 12rem; padding: var(--s-1) 0; border: 0; border-radius: 0; background: none; resize: none; font: var(--t-serif); line-height: 24px; overflow-y: auto; }
-.composer textarea:focus-visible { outline: none; }
-.send { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--accent); color: var(--on-solid); transition: opacity var(--dur-fast); }
-.send svg { width: 16px; height: 16px; }
-.send:disabled { opacity: 0.35; }
-.send.stop svg { fill: currentColor; }
-
-.turn.user { display: flex; justify-content: flex-end; }
-.bubble { max-width: 80%; padding: var(--s-2) 14px; border-radius: var(--r-lg); background: var(--surface); font: var(--t-body); white-space: pre-wrap; overflow-wrap: anywhere; }
-.turn.assistant { position: relative; display: flex; flex-direction: column; gap: var(--s-3); }
-.reply-actions { display: flex; gap: var(--s-1); margin-top: calc(-1 * var(--s-1)); margin-left: calc(-1 * var(--s-2)); opacity: 0; transition: opacity var(--dur-fast); }
-.turn.assistant:hover .reply-actions, .reply-actions:focus-within { opacity: 1; }
-.chat-wait { color: var(--text-2); font: var(--t-ui); animation: wait-fade var(--dur-fast) var(--ease); }
-@keyframes wait-fade { from { opacity: 0; } }
-.reply-meta { margin-top: calc(-1 * var(--s-2)); }
+/* A reply's parts are 12 apart. Its actions hang 8 under the last line, their first icon on the text's left edge;
+   a question's time and Copy sit beside its bubble, level with its last line. */
+.reply { gap: var(--s-3); }
+.reply-actions { margin: calc(-1 * var(--s-1)) 0 0 -6px; }
+.said-actions { position: absolute; right: 100%; bottom: 5px; padding-right: var(--s-1); }
+.reply-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
 
 /* serif markdown */
 .prose { font: var(--t-serif); overflow-wrap: anywhere; }
 .prose > * + * { margin-top: 0.9em; }
-.prose h1, .prose h2, .prose h3 { font: var(--t-section); font-family: var(--sans); margin-top: 1.4em; }
+.prose h1, .prose h2 { font: var(--t-section); margin-top: 1.5em; }
+.prose h3, .prose h4 { font: 600 16px/26px var(--serif); margin-top: 1.4em; }
+.prose > :first-child { margin-top: 0; }
+.prose hr { margin: 1.5em 0; border: 0; border-top: 1px solid var(--line); }
 .prose strong { font-weight: 600; }
-.prose a { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; }
+.prose a { text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 3px; }
 .prose ul, .prose ol { padding-left: 1.4rem; }
 .prose ul { list-style: disc; }
 .prose ol { list-style: decimal; }
@@ -127,26 +163,21 @@ code { font: var(--t-meta); color: var(--text-3); }
 .prose blockquote { margin-left: 0; border-left: 2px solid var(--line); padding-left: 14px; color: var(--text-2); }
 .prose :not(pre) > code { border-radius: var(--r-xs); background: var(--surface); padding: 0.1em 0.35em; font: 0.85em var(--mono); color: inherit; }
 .prose pre { overflow-x: auto; border-radius: var(--r-md); background: var(--surface-2); padding: 14px var(--s-4); font: 13px/1.6 var(--mono); }
-.prose table { border-collapse: collapse; font: var(--t-ui); }
-.prose th, .prose td { padding: 6px var(--s-3); border: 1px solid var(--line); text-align: left; }
+/* A table is rows on hairlines: no box, no column rules; the heading row is quieter than the cells. */
+.prose table { width: 100%; border-collapse: collapse; font: var(--t-ui); }
+.prose th, .prose td { padding: var(--s-2) var(--s-4) var(--s-2) 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.prose th { color: var(--text-2); font: var(--t-caption); font-weight: 500; }
+.prose tr > :last-child { padding-right: 0; }
+.prose tbody tr:last-child > td { border-bottom: 0; }
+/* In a reply the words keep a reading measure; tables and code may use the whole column. */
+.reply .prose > :is(p, ul, ol, blockquote, h1, h2, h3, h4) { max-width: 39rem; }
 
-/* tool rows */
-.tool-row { font: var(--t-caption); color: var(--text-2); }
-.tool-summary { display: flex; align-items: center; gap: var(--s-2); max-width: 100%; padding: 2px var(--s-1); margin-left: calc(-1 * var(--s-1)); border: 0; border-radius: var(--r-sm); background: none; color: inherit; font: inherit; text-align: left; }
-.tool-summary:hover:not(:disabled) { color: var(--text); }
-.tool-summary svg { width: 14px; height: 14px; flex: none; }
-.tool-failed { color: var(--danger); }
-.tool-label { flex: none; white-space: nowrap; }
-.tool-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
-.tool-count { flex: none; color: var(--text-3); }
-.tool-chevron { transition: transform var(--dur-panel) var(--ease); }
-.tool-chevron[data-open="true"] { transform: rotate(90deg); }
-.tool-detail { overflow: hidden; }
-.tool-detail pre { margin: var(--s-2) 0 0; max-height: 14rem; overflow: auto; padding-left: var(--s-3); border-left: 2px solid var(--line); font: var(--t-meta); white-space: pre-wrap; word-break: break-word; color: var(--text-3); }
-.source-list { display: grid; gap: 6px; margin-top: var(--s-2); padding-left: var(--s-3); border-left: 2px solid var(--line); }
-.source-list li { display: flex; gap: var(--s-3); justify-content: space-between; min-width: 0; }
-.source-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.source-list a:hover { text-decoration: underline; }
+/* tool calls: the line and its detail are kit/affect/tool-call.css; these are the parts the chat adds to it */
+.tool-count { color: var(--text-3); }
+.source-list { display: grid; }
+.source-list li { display: flex; align-items: baseline; gap: var(--s-4); justify-content: space-between; min-width: 0; min-height: 24px; }
+.source-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: var(--t-caption); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: text-decoration-color var(--dur-fast); }
+.source-list a:hover { text-decoration-color: var(--text-3); }
 .source-list span { flex: none; color: var(--text-3); font: var(--t-meta); }
 
 @media (prefers-reduced-motion: reduce) {

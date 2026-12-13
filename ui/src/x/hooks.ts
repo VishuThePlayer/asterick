@@ -101,11 +101,6 @@ export function useEngineRun<TVariables = void>(run: (variables: TVariables) => 
   });
 }
 
-/** Drafts the next story. */
-export function useDraftNext() {
-  return useEngineRun(api.draftNext);
-}
-
 /** True while any engine run is queued or running, wherever it was started. */
 export function useEngineRunning(): boolean {
   return useTasksRunning(ENGINE_KINDS);

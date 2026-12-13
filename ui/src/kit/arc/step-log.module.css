@@ -1,0 +1,30 @@
+/* Arc's Stepper (MIT), vertical, as a log: 18 px markers joined by a 2 px track whose fill follows what is done. */
+.list { --marker: 18px; --halo: 3px; display: grid; margin: 0; padding: 0; list-style: none; color: var(--text-2); font: var(--t-caption); }
+.item { position: relative; min-width: 0; }
+.head { display: grid; width: 100%; grid-template-columns: var(--marker) minmax(0, 1fr) auto auto; column-gap: var(--s-2); align-items: start; min-height: 28px; margin: 0; padding: 5px 0; border: 0; border-radius: var(--r-xs); background: none; color: inherit; font: inherit; text-align: start; cursor: default; }
+button.head { cursor: pointer; }
+/* The ring sits behind the disc and grows out of it; the disc carries the state colour and the glyph. */
+.marker { position: relative; display: grid; width: var(--marker); height: var(--marker); flex: none; place-items: center; }
+.ring { position: absolute; inset: calc(var(--halo) * -1); border-radius: 999px; background: var(--accent-soft); }
+.disc { position: relative; display: grid; width: 100%; height: 100%; place-items: center; border-radius: 999px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--text-3); color: var(--text-3); transition: background-color var(--dur-enter) var(--ease-out), box-shadow var(--dur-enter) var(--ease-out), color var(--dur-enter) var(--ease-out); }
+.glyph { display: grid; grid-area: 1 / 1; place-items: center; }
+.icon { width: 11px; height: 11px; }
+.dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.item[data-state="ok"] .disc { box-shadow: inset 0 0 0 1px var(--text-3); color: var(--text); }
+.item[data-state="busy"] .disc { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--accent); }
+.item[data-state="busy"] .dot { animation: pulse var(--dur-live) ease-in-out infinite; }
+.item[data-state="note"] .disc { box-shadow: none; background: none; }
+.item[data-state="fail"] .disc, .item[data-state="error"] .disc { background: var(--danger-soft); box-shadow: inset 0 0 0 1.5px var(--danger); color: var(--danger); }
+/* The track stays put; only the fill scales along it on a spring. Both ends keep a clear gap from the markers. */
+.connector { position: absolute; top: calc(5px + var(--marker) + 2px); bottom: -3px; left: calc(var(--marker) / 2 - 1px); width: 2px; overflow: hidden; border-radius: 999px; background: var(--line); pointer-events: none; }
+.fill { position: absolute; inset: 0; border-radius: inherit; background: color-mix(in oklab, var(--text) 30%, transparent); transform-origin: center top; }
+.label { min-width: 0; line-height: 18px; overflow-wrap: anywhere; }
+.item[data-state="busy"] .label { color: var(--text); }
+.item[data-state="note"] .label { color: var(--text-3); }
+.item[data-state="fail"] .label, .item[data-state="error"] .label { color: var(--danger); }
+.meta { color: var(--text-3); font: var(--t-meta); line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chevron { display: grid; width: 14px; height: 18px; place-items: center; color: var(--text-3); }
+.detail { margin: 0 0 var(--s-2) calc(var(--marker) + var(--s-2)); color: var(--text-3); font: var(--t-meta); white-space: pre-wrap; overflow-wrap: anywhere; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { button.head:hover .label { color: var(--text); } }
+@media (prefers-reduced-motion: reduce) { .disc { transition: none; } .item[data-state="busy"] .dot { animation: none; } }

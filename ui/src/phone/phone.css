@@ -12,3 +12,4 @@
 .pairing-card { display: grid; gap: var(--s-4); width: min(100%, 24rem); }
 .pairing-code { font: var(--t-stat); text-align: center; letter-spacing: 0.2em; }
 .phone-connecting { display: grid; place-items: center; min-height: 100dvh; }
+.phone-pilot { flex: none; padding: var(--s-2) var(--s-3); border-bottom: 1px solid var(--line); }

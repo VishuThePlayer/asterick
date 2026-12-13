@@ -1,6 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { relativeTime } from "../format";
+import { Alert } from "../kit/arc/Alert";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { useToast } from "../ui/Toast";
@@ -29,7 +31,7 @@ export function ApprovalCard({ item, job }: Props) {
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState<"submit" | "decline" | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const role = job?.title ?? run.title;
+  const role = job?.title ?? run.title.replace(/^Apply:\s*/, "");
   const company = job?.companyName ?? "the employer";
 
   const decide = async (submit: boolean) => {
@@ -48,24 +50,32 @@ export function ApprovalCard({ item, job }: Props) {
   };
 
   return (
-    <article className="approval-card" aria-label={`Approval: ${role}`}>
-      <header className="approval-head">
-        <div>
-          <h3 className="job-card-title">{role}</h3>
-          <p className="job-card-meta mono">{[company, job ? hostOf(job.applyUrl ?? job.canonicalUrl) : ""].filter(Boolean).join(" · ")}</p>
-        </div>
+    <article className="job-approval" aria-label={`Approval: ${role}`}>
+      <header className="job-approval-head">
+        <h3 className="job-card-title">{role}</h3>
+        <p className="job-card-meta">
+          <span className="job-approval-waits">
+            <i aria-hidden="true" />
+            Filled in and waiting {relativeTime(interaction.createdAt).replace(" ago", "")}
+          </span>
+          {[job?.companyName, job ? hostOf(job.applyUrl ?? job.canonicalUrl) : ""].filter(Boolean).map((part) => ` · ${part}`)}
+        </p>
       </header>
-      <div className="approval-body">
+      <div className="job-approval-body">
         <Screenshot runId={run.id} live />
-        <div className="approval-detail">
+        <div className="job-approval-detail">
           <p className="panel-heading">What the agent will do</p>
           <p className="posting">{interaction.prompt}</p>
         </div>
       </div>
-      {failure && <p className="error" role="alert">{failure}</p>}
-      <footer className="approval-foot">
-        <Button loading={sending === "decline"} disabled={sending !== null} onClick={() => void decide(false)}>Decline</Button>
-        <Button variant="primary" disabled={sending !== null} onClick={() => setConfirming(true)}>Submit application</Button>
+      <Alert tone="danger" open={failure !== null} title={failure ?? ""} />
+      <footer className="job-approval-foot">
+        <Button loading={sending === "decline"} disabled={sending !== null} onClick={() => void decide(false)}>
+          Decline
+        </Button>
+        <Button variant="primary" disabled={sending !== null} onClick={() => setConfirming(true)}>
+          Submit application
+        </Button>
       </footer>
       <Dialog
         open={confirming}
@@ -74,8 +84,12 @@ export function ApprovalCard({ item, job }: Props) {
         description="This sends the application and cannot be undone."
         footer={
           <>
-            <Button data-autofocus disabled={sending !== null} onClick={() => setConfirming(false)}>Cancel</Button>
-            <Button variant="primary" loading={sending === "submit"} onClick={() => void decide(true)}>Submit</Button>
+            <Button data-autofocus disabled={sending !== null} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" loading={sending === "submit"} onClick={() => void decide(true)}>
+              Submit
+            </Button>
           </>
         }
       />

@@ -168,12 +168,19 @@ pub async fn review_with(
     }
     let messages = [
         Message::System {
-            content: guidance.fill(REVIEWER),
+            content: reviewer_prompt(guidance),
         },
         Message::User { content: prompt },
     ];
     let reply: Reply = complete_json(model, &messages, max_tokens).await?;
     validate(reply.reviews, versions.len())
+}
+
+/// The reviewer's prompt: his voice, his moves and the owner's rule on play and facts.
+fn reviewer_prompt(guidance: &Guidance) -> String {
+    guidance
+        .fill(REVIEWER)
+        .replace("{{LARP_RULE}}", super::write::LARP_RULE.trim_end())
 }
 
 /// Keeps one in-range review per draft. Drafts the reviewer skipped are left unreviewed and
@@ -197,6 +204,21 @@ fn validate(reviews: Vec<Review>, expected: usize) -> Result<Vec<Review>, Review
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_reviewer_reads_the_larp_rule_and_his_moves() {
+        let mut guidance = super::Guidance::plain();
+        guidance.moves = vec![crate::engine::moves::Move {
+            label: "deadpan".to_owned(),
+            text: "took me three days to fix one missing comma".to_owned(),
+            said: "he deflates the effort".to_owned(),
+        }];
+        let prompt = super::reviewer_prompt(&guidance);
+        assert!(prompt.contains("A pose is not a claim."));
+        assert!(prompt.contains("HOW HE MAKES A POINT"));
+        assert!(prompt.contains("is a changelog: hook 5 or less"));
+        assert!(!prompt.contains("28 followers") && !prompt.contains("{{"));
+    }
+
     use super::super::write::parse;
     use super::*;
 

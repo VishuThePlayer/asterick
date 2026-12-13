@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::checks::{self, Mode, Style};
 use super::guidance::Guidance;
-use super::write::{PROFILE, Version, WriteError, complete_json};
+use super::write::{LARP_RULE, PROFILE, Version, WriteError, complete_json};
 use crate::model::{Message, ModelClient};
 use crate::providers::guard;
 use crate::store::StoryPlan;
@@ -28,7 +28,7 @@ const ALIKE: f64 = 0.6;
 const OPENING_WORDS: usize = 5;
 
 /// Words the "what it is" beside a project's name takes, at the least and the most.
-const GLOSS_WORDS: std::ops::RangeInclusive<usize> = 3..=8;
+const GLOSS_WORDS: std::ops::RangeInclusive<usize> = 3..=15;
 /// The most earlier reasons the plan is shown as "things he asked for before".
 pub const ASKED_BEFORE: usize = 5;
 /// The most corrections of his the prompts are shown.
@@ -83,6 +83,9 @@ pub struct Ask<'a> {
     pub before: &'a [String],
     /// What he changed or chose on earlier posts: his voice.
     pub corrections: &'a [String],
+    /// The shape of the chosen version of his last posted stories, newest first: the planner
+    /// does not offer one used twice lately.
+    pub recent_shapes: &'a [String],
 }
 
 impl Ask<'_> {
@@ -146,9 +149,10 @@ impl Ask<'_> {
                 block.push_str(
                     "\nMODE: intro: account\nNothing has been posted on this account yet. This post \
                      is the account's introduction: who he is (a backend developer building \
-                     local-first AI tools in public), what he is building (name each project below \
-                     with a few plain words on what it is), and one real proof from the FACTS. \
-                     Then a light hook. Do not make it about one day's commit.\nPROJECTS\n",
+                     local-first AI tools in public), and the one project below that proves it, \
+                     with one real proof from the FACTS. The others get at most one clause \
+                     together. Never a list of names with labels. Do not make it about one day's \
+                     commit.\nPROJECTS\n",
                 );
                 for (name, what) in self.projects {
                     let _ = writeln!(block, "- {name}: {what}");
@@ -158,16 +162,16 @@ impl Ask<'_> {
                 let _ = write!(
                     block,
                     "\nMODE: first_post: true\nThis is the first post ever about {project}. It \
-                     introduces it: what it is in plain words a stranger understands, why he built \
-                     it, what it does now with one concrete proof, then the hook. Never open with a \
-                     line that assumes the reader knows {project}.\n"
+                     introduces it: a stranger must come away knowing what it is and why he built \
+                     it. No fixed order. Never open with a line that assumes the reader knows \
+                     {project}.\n"
                 );
             }
             PostMode::Normal => {
                 let _ = write!(
                     block,
                     "\nMODE: normal\nThe post stands alone: new followers never saw the earlier \
-                     ones. The first time {project} is named, say in 3 to 8 plain words what it is, \
+                     ones. The first time {project} is named, say in 3 to 15 plain words what it is, \
                      like \"vider (my rust engine that turns scenes into gifs)\".\n"
                 );
             }
@@ -176,28 +180,74 @@ impl Ask<'_> {
     }
 }
 
-/// The words after a project's name that say what it is: ", my local AI app,", " (my local AI
-/// app)" or " is my local AI app.".
-fn gloss(after: &str) -> Option<usize> {
-    let after = after.strip_prefix("'s").unwrap_or(after);
-    let (body, closers): (&str, &[char]) = if let Some(rest) = after.strip_prefix(" (") {
-        (rest, &[')', '\n'])
-    } else {
-        let rest = after
-            .strip_prefix(", ")
-            .or_else(|| after.strip_prefix(" is "))?;
-        (rest, &[',', '\n', '.', ')'])
-    };
-    let first = body.split_whitespace().next()?;
-    if !matches!(first, "my" | "a" | "an" | "the" | "our") {
-        return None;
-    }
-    let end = body.find(closers).unwrap_or(body.len());
-    Some(body[..end].split_whitespace().count())
+/// Words that open a description of what a project is.
+const DETERMINERS: [&str; 5] = ["my", "a", "an", "the", "our"];
+/// Words a description before the name does not run through: "fixed my bug in asterick" says
+/// nothing about what asterick is.
+const NOT_A_GLOSS: [&str; 15] = [
+    "in", "on", "for", "to", "with", "of", "at", "from", "into", "about", "and", "or", "but",
+    "than", "by",
+];
+
+fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
-/// Whether the first mention of `name` in `text` says what it is. The reason it does not, in
-/// plain words, otherwise. A text that never names it is left to the subject check.
+/// The words after a project's name that say what it is: " (my local AI app)", ", my local AI
+/// app," (with or without a space before the comma) or " is my local AI app.".
+fn gloss_after(after: &str) -> Option<usize> {
+    let after = after.strip_prefix("'s").unwrap_or(after);
+    if let Some(rest) = after.strip_prefix(" (") {
+        let end = rest.find([')', '\n']).unwrap_or(rest.len());
+        return Some(word_count(&rest[..end]));
+    }
+    let rest = after
+        .strip_prefix(", ")
+        .or_else(|| after.strip_prefix(" , "))
+        .or_else(|| after.strip_prefix(" is "))?;
+    let first = rest.split_whitespace().next()?;
+    if !DETERMINERS.contains(&first) {
+        return None;
+    }
+    let end = rest
+        .find([',', '\n', '.', ')', '?', '!'])
+        .unwrap_or(rest.len());
+    Some(word_count(&rest[..end]))
+}
+
+/// The words before a project's name that say what it is, in the same sentence: "a local AI app
+/// called asterick", "my local AI app asterick", "my personal site, portfolio".
+fn gloss_before(before: &str) -> Option<usize> {
+    let (rest, openers): (&str, &[&str]) = if let Some(rest) = before.strip_suffix(" called ") {
+        (rest, &DETERMINERS)
+    } else if let Some(rest) = before.strip_suffix(", ") {
+        (rest, &["my", "our"])
+    } else {
+        (before.strip_suffix(' ')?, &["my", "our"])
+    };
+    let sentence = rest
+        .rfind(['.', '\n', '!', '?', '(', ')', ',', ':'])
+        .map_or(rest, |at| &rest[at + 1..]);
+    let words: Vec<&str> = sentence.split_whitespace().collect();
+    let mut count = 0;
+    for word in words.iter().rev() {
+        count += 1;
+        if openers.contains(word) {
+            return Some(count);
+        }
+        if openers.len() < DETERMINERS.len() && NOT_A_GLOSS.contains(word) {
+            return None;
+        }
+        if count > *GLOSS_WORDS.end() {
+            break;
+        }
+    }
+    None
+}
+
+/// Whether the first mention of `name` in `text` says what it is, right before or after it. The
+/// reason it does not, in plain words, otherwise. A text that never names it is left to the
+/// subject check. Whether the description is any good is the editor's to judge.
 fn says_what_it_is(text: &str, name: &str) -> Result<(), String> {
     let lower = text.to_lowercase();
     let name = name.to_lowercase();
@@ -208,13 +258,23 @@ fn says_what_it_is(text: &str, name: &str) -> Result<(), String> {
     }) else {
         return Ok(());
     };
-    match gloss(&lower[at + name.len()..]) {
-        Some(words) if GLOSS_WORDS.contains(&words) => Ok(()),
+    let found = [
+        gloss_after(&lower[at + name.len()..]),
+        gloss_before(&lower[..at]),
+    ];
+    if found
+        .iter()
+        .flatten()
+        .any(|words| GLOSS_WORDS.contains(words))
+    {
+        return Ok(());
+    }
+    match found.iter().flatten().next() {
         Some(words) => Err(format!(
-            "says what {name} is in {words} words; it takes 3 to 8, like \"{name} (my local AI app)\""
+            "says what {name} is in {words} words; it takes 3 to 15, like \"{name} (my local AI app)\" or \"a local AI app called {name}\""
         )),
         None => Err(format!(
-            "names {name} without saying what it is, so a stranger cannot follow; say it in 3 to 8 words, like \"{name} (my local AI app)\""
+            "names {name} without saying what it is, so a stranger cannot follow; say it in 3 to 15 words right before or after the name, like \"{name} (my local AI app)\" or \"a local AI app called {name}\""
         )),
     }
 }
@@ -270,7 +330,11 @@ pub struct Angle {
 /// What was decided before writing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    /// Stored as: `about` in `changed`, the tension in `why_care`, the one fact in `number` and
+    /// the context in `intro`.
     pub summary: StoryPlan,
+    /// What is true and stays out of this post. Not stored: the writer reads it once.
+    pub leave_out: String,
     pub angles: Vec<Angle>,
 }
 
@@ -281,58 +345,118 @@ pub enum Planned {
     Skip(String),
 }
 
+/// The shapes a post can take. A version told "your choice" picks its own.
+pub const SHAPES: [&str; 5] = ["story", "number", "hot take", "question", "larp"];
+/// A shape used this often among his recent posts is not offered again.
+const SHAPE_REPEATS: usize = 2;
+
 #[derive(Deserialize)]
 struct PlanReply {
     skip: Option<String>,
     #[serde(default)]
-    changed: String,
+    fact: String,
     #[serde(default)]
-    why_care: String,
+    tension: String,
     #[serde(default)]
-    number: String,
+    context: String,
+    #[serde(default)]
+    shape: String,
+    #[serde(default)]
+    other_shape: String,
+    #[serde(default)]
+    leave_out: String,
+    #[serde(default)]
+    about: String,
     #[serde(default)]
     picture: String,
     #[serde(default)]
-    intro: String,
+    needs_picture: bool,
     #[serde(default)]
-    angles: Vec<Angle>,
+    picture_why: String,
 }
 
-fn planned(reply: PlanReply, mode: PostMode) -> Planned {
+/// The versions the plan's shapes make: its shape, the other shape (or the writer's choice), and
+/// the boldest telling. The plan writes no line of them.
+fn versions_of(shape: &str, other: &str, needs_picture: bool, picture_why: &str) -> Vec<Angle> {
+    let other = if other == shape { "" } else { other };
+    let bold = if shape == "larp" || other == "larp" {
+        (
+            String::new(),
+            "the plainest telling: no pose, the fact said straight".to_owned(),
+        )
+    } else {
+        (
+            "larp".to_owned(),
+            "the boldest: larp, he plays it up and the fact stays exact".to_owned(),
+        )
+    };
+    let second = if other.is_empty() {
+        (
+            String::new(),
+            "your choice of shape, not the one above".to_owned(),
+        )
+    } else {
+        (other.to_owned(), format!("shape: {other}"))
+    };
+    [(shape.to_owned(), format!("shape: {shape}")), second, bold]
+        .into_iter()
+        .map(|(format, angle)| Angle {
+            format,
+            angle,
+            needs_picture,
+            picture_why: picture_why.to_owned(),
+        })
+        .collect()
+}
+
+fn planned(reply: PlanReply, mode: PostMode) -> Result<Planned, WriteError> {
     if let Some(reason) = reply.skip.filter(|reason| !reason.trim().is_empty()) {
-        return Planned::Skip(reason.trim().to_owned());
+        return Ok(Planned::Skip(reason.trim().to_owned()));
     }
-    let mut angles: Vec<Angle> = Vec::new();
-    for angle in reply.angles {
-        let said = angle.angle.trim();
-        // Two angles that say the same thing are one angle.
-        if said.is_empty() || angles.iter().any(|known| alike(&known.angle, said)) {
-            continue;
-        }
-        angles.push(Angle {
-            format: angle.format.trim().to_lowercase(),
-            angle: said.to_owned(),
-            needs_picture: angle.needs_picture,
-            picture_why: angle.picture_why.trim().to_owned(),
-        });
+    let (fact, tension) = (reply.fact.trim(), reply.tension.trim());
+    if fact.is_empty() || tension.is_empty() {
+        return Err(WriteError::ThinPlan(MIN_VERSIONS));
     }
+    let shape = reply.shape.trim().to_lowercase();
+    let shape = if shape.is_empty() {
+        "story".to_owned()
+    } else {
+        shape
+    };
+    let other = reply.other_shape.trim().to_lowercase();
+    let mut angles = versions_of(
+        &shape,
+        &other,
+        reply.needs_picture,
+        reply.picture_why.trim(),
+    );
     angles.truncate(MAX_VERSIONS);
-    if angles.len() < MIN_VERSIONS {
-        return Planned::Skip(format!(
-            "the plan found fewer than {MIN_VERSIONS} different ways to tell it"
-        ));
-    }
-    Planned::Plan(Plan {
+    Ok(Planned::Plan(Plan {
         summary: StoryPlan {
-            changed: reply.changed.trim().to_owned(),
-            why_care: reply.why_care.trim().to_owned(),
-            number: reply.number.trim().to_owned(),
+            changed: reply.about.trim().to_owned(),
+            why_care: tension.to_owned(),
+            number: fact.to_owned(),
             picture: reply.picture.trim().to_owned(),
-            intro: reply.intro.trim().to_owned(),
+            intro: reply.context.trim().to_owned(),
             mode: mode.as_str().to_owned(),
         },
+        leave_out: reply.leave_out.trim().to_owned(),
         angles,
-    })
+    }))
+}
+
+/// The shapes used twice or more among his recent posts: not on offer this time.
+fn worn_shapes(recent: &[String]) -> Vec<&str> {
+    SHAPES
+        .into_iter()
+        .filter(|shape| {
+            recent
+                .iter()
+                .filter(|used| used.trim().eq_ignore_ascii_case(shape))
+                .count()
+                >= SHAPE_REPEATS
+        })
+        .collect()
 }
 
 /// Thinks the post through before it is written. `pictures` says what each file of his shows.
@@ -352,6 +476,17 @@ pub async fn plan(
     for picture in pictures {
         let _ = writeln!(prompt, "- {picture}");
     }
+    if !ask.recent_shapes.is_empty() {
+        let _ = writeln!(
+            prompt,
+            "\nRECENT SHAPES (his last posts, newest first)\n{}",
+            ask.recent_shapes.join(", ")
+        );
+        let worn = worn_shapes(ask.recent_shapes);
+        if !worn.is_empty() {
+            let _ = writeln!(prompt, "Not available this time: {}", worn.join(", "));
+        }
+    }
     prompt.push_str(&ask.block());
     let messages = [
         Message::System {
@@ -359,10 +494,10 @@ pub async fn plan(
         },
         Message::User { content: prompt },
     ];
-    Ok(planned(
+    planned(
         complete_json(model, &messages, PLAN_TOKENS).await?,
         ask.mode,
-    ))
+    )
 }
 
 /// One version as the writer returned it.
@@ -401,42 +536,56 @@ struct WriterReply {
     posts: Vec<PostReply>,
 }
 
-/// How the first letter is typed: his house rule when it is enforced, his lowercase otherwise.
-fn case_line(style: Style) -> &'static str {
+/// His originals start with a capital this often, or more, and the writer is told so.
+const CAPITAL_SHARE: f64 = 0.6;
+
+/// How the first letter is typed: his house rule when it is enforced, his own habit when most of
+/// his originals start with a capital, his lowercase otherwise.
+fn case_line(style: Style, (capitals, originals): (usize, usize)) -> String {
     match style.capital {
         Some((Mode::Block, true)) => {
-            "his own rule: the first letter of the post is a capital. after that, type the way he does when he is not trying: a lowercase \"i\" is fine."
+            "his own rule: the first letter of the post is a capital. after that, type the way he does when he is not trying: a lowercase \"i\" is fine.".to_owned()
         }
-        _ => "lowercase, the way he types when he is not trying. a lowercase \"i\" is fine.",
+        #[allow(clippy::cast_precision_loss, reason = "he has a few hundred posts at most")]
+        _ if originals > 0 && capitals as f64 / originals as f64 >= CAPITAL_SHARE => format!(
+            "{capitals} of his {originals} posts start with a capital, so start with one. after that, type the way he does when he is not trying: a lowercase \"i\" is fine."
+        ),
+        _ => "lowercase, the way he types when he is not trying. a lowercase \"i\" is fine.".to_owned(),
     }
 }
 
-/// The writer's prompt, with his voice, his examples and his profile (private, for the guard).
+/// The writer's prompt, with his voice, his moves and his profile (private, for the guard).
 #[must_use]
 pub fn writer_prompt(guidance: &Guidance) -> String {
     guidance.fill(
         &WRITER
-            .replace("{{CASE}}", case_line(guidance.style))
+            .replace("{{CASE}}", &case_line(guidance.style, guidance.capitals))
+            .replace("{{LARP_RULE}}", LARP_RULE.trim_end())
             .replace("{{PROFILE}}", &guard::private(PROFILE.trim_end())),
     )
 }
 
+/// What the writer is told about the post: the brief (never the owner's "about"), then one
+/// shape per version.
 fn plan_block(plan: &Plan) -> String {
     let summary = &plan.summary;
     let mut block = format!(
-        "PLAN\nwhat changed: {}\nwhy a stranger would care: {}\nthe one number: {}\nthe picture: {}\n",
-        summary.changed, summary.why_care, summary.number, summary.picture
+        "BRIEF\nthe one fact: {}\nthe tension: {}\n",
+        summary.number, summary.why_care
     );
     if !summary.intro.is_empty() {
-        let _ = writeln!(block, "what the project is: {}", summary.intro);
+        let _ = writeln!(block, "context: {}", summary.intro);
     }
-    block.push_str("\nANGLES\n");
+    if !plan.leave_out.is_empty() {
+        let _ = writeln!(block, "leave out: {}", plan.leave_out);
+    }
+    block.push_str("\nVERSIONS\n");
     for (index, angle) in plan.angles.iter().enumerate() {
         let picture = if angle.needs_picture { "yes" } else { "no" };
         let _ = writeln!(
             block,
-            "{index}. ({}) {} [picture: {picture}. {}]",
-            angle.format, angle.angle, angle.picture_why
+            "{index}. {} [picture: {picture}. {}]",
+            angle.angle, angle.picture_why
         );
     }
     block
@@ -532,7 +681,7 @@ pub async fn write_again(
     brief: &Brief<'_>,
 ) -> Result<Take, WriteError> {
     let mut prompt = format!(
-        "{facts}\n{}{}\nWrite ONE new version, for angle 0 only. He asked for another take: start \
+        "{facts}\n{}{}\nWrite ONE new version, for version 0 only. He asked for another take: start \
          from a different first line and a different shape than these, and reuse none of their \
          wording.\n",
         plan_block(plan),
@@ -578,7 +727,6 @@ const TELLS: &[&str] = &[
     "mind blowing",
     "masterpiece",
     "insane",
-    "crazy",
     "huge",
     "massive",
     "blazing",
@@ -624,7 +772,57 @@ fn has_phrase(lower: &str, phrase: &str) -> bool {
     })
 }
 
-/// Whether `text` reads like he typed it. The reason it does not, in plain words, otherwise.
+/// Words of his that are playful, not a launch announcement: one right beside a real number is
+/// his tone ("huge: 427 to 656 tok/s"); stacked, or with nothing beside them, they are empty hype.
+const PLAYFUL: [&str; 7] = [
+    "insane",
+    "huge",
+    "massive",
+    "blazing",
+    "mind-blowing",
+    "mind blowing",
+    "next level",
+];
+/// How many words from its number a playful word may sit, in the same sentence.
+const BESIDE: usize = 3;
+
+/// The sentences of a post: a full stop counts only before a space or the end, so "1.5x" holds.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let ends = matches!(c, '!' | '?' | '\n')
+            || (c == '.' && chars.peek().is_none_or(|(_, next)| next.is_whitespace()));
+        if ends {
+            found.push(&text[start..at]);
+            start = at + c.len_utf8();
+        }
+    }
+    found.push(&text[start..]);
+    found
+}
+
+/// Whether the one playful word in `lower` sits within [`BESIDE`] words of a number, in the same
+/// sentence.
+fn backed_by_a_number(lower: &str, word: &str) -> bool {
+    sentences(lower).into_iter().any(|sentence| {
+        let numbers: Vec<usize> = sentence
+            .split_whitespace()
+            .enumerate()
+            .filter(|(_, token)| token.contains(|c: char| c.is_ascii_digit()))
+            .map(|(index, _)| index)
+            .collect();
+        sentence.match_indices(word).any(|(at, _)| {
+            let index = sentence[..at].split_whitespace().count();
+            numbers.iter().any(|number| number.abs_diff(index) <= BESIDE)
+        })
+    })
+}
+
+/// Whether `text` reads like he typed it. The reason it does not, in plain words, otherwise. One
+/// playful word passes right beside the number that earns it; launch talk ("just shipped", "game
+/// changer") never does. The project writer and the autopilot gate use this one rule.
 ///
 /// # Errors
 /// The text has a hype word, a long dash, a semicolon, stacked exclamation marks or emoji.
@@ -636,7 +834,15 @@ pub fn humanized(text: &str) -> Result<(), String> {
         return Err("has a semicolon, which he never types".to_owned());
     }
     let lower = text.to_lowercase();
-    if let Some(tell) = TELLS.iter().find(|tell| has_phrase(&lower, tell)) {
+    let playful: Vec<&str> = PLAYFUL
+        .into_iter()
+        .filter(|word| has_phrase(&lower, word))
+        .collect();
+    let backed = matches!(playful.as_slice(), [word] if backed_by_a_number(&lower, word));
+    if let Some(tell) = TELLS
+        .iter()
+        .find(|tell| has_phrase(&lower, tell) && !(backed && PLAYFUL.contains(tell)))
+    {
         return Err(format!("says \"{tell}\", which reads as hype or a machine"));
     }
     if text.matches('!').count() > 1 {
@@ -695,44 +901,115 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
+    const A_PLAN: &str = r#"{"fact": "the system prompt went from 4,000 to 1,155 tokens",
+        "tension": "he expected the model to be slow, and it was his own prompt",
+        "context": "asterick: his local AI app on a laptop gpu",
+        "shape": "Story", "other_shape": "question",
+        "leave_out": "the new settings page",
+        "about": "the prompt cut and why drafts are faster",
+        "picture": "the token counter", "needs_picture": true,
+        "picture_why": "the counter on screen is the proof"}"#;
+
     #[test]
-    fn a_plan_keeps_two_or_three_different_angles_or_skips() {
-        let Planned::Plan(plan) = planned(
-            reply(
-                r#"{"changed": "Asterick's prompt got shorter", "why_care": "local models are slow",
-                "number": "1,155 tokens", "picture": "the token counter",
-                "angles": [
-                  {"format": "Measured", "angle": "open with the token count and what it is"},
-                  {"format": "measured", "angle": "open with the token count and what it is"},
-                  {"format": "question", "angle": "give his number, ask what others run",
-                   "needs_picture": false, "picture_why": "the question carries it"},
-                  {"format": "story", "angle": "the draft took too long, so he cut the prompt"},
-                  {"format": "how", "angle": "one line on which parts he removed"}]}"#,
-            ),
+    fn the_plan_carries_one_fact_and_one_tension_and_no_angle_text() {
+        let Ok(Planned::Plan(plan)) = planned(reply(A_PLAN), PostMode::Normal) else {
+            panic!("a plan was expected");
+        };
+        assert_eq!(plan.summary.number, "the system prompt went from 4,000 to 1,155 tokens");
+        assert!(plan.summary.why_care.starts_with("he expected"));
+        assert_eq!(plan.summary.changed, "the prompt cut and why drafts are faster");
+        assert_eq!(plan.summary.intro, "asterick: his local AI app on a laptop gpu");
+        assert_eq!(plan.leave_out, "the new settings page");
+        // The versions are built from the shapes, not from lines the planner wrote.
+        let formats: Vec<&str> = plan.angles.iter().map(|a| a.format.as_str()).collect();
+        assert_eq!(formats, ["story", "question", "larp"]);
+        assert_eq!(plan.angles[0].angle, "shape: story");
+        assert!(plan.angles.iter().all(|a| a.needs_picture));
+        // Without another shape the writer picks one; with larp taken, the third is the plainest.
+        let Ok(Planned::Plan(plan)) = planned(
+            reply(r#"{"fact": "81 s", "tension": "it was 4 minutes", "shape": "larp"}"#),
             PostMode::Normal,
         ) else {
             panic!("a plan was expected");
         };
-        let formats: Vec<&str> = plan.angles.iter().map(|a| a.format.as_str()).collect();
-        assert_eq!(formats, ["measured", "question", "story"]);
-        assert_eq!(plan.summary.number, "1,155 tokens");
-        // The plan decides on a picture per version; without a word on it, none is needed.
-        assert!(!plan.angles[0].needs_picture && !plan.angles[1].needs_picture);
-        assert_eq!(plan.angles[1].picture_why, "the question carries it");
+        assert_eq!(plan.angles[1].angle, "your choice of shape, not the one above");
+        assert!(plan.angles[2].angle.starts_with("the plainest"));
+        assert!(!plan.angles[0].needs_picture);
+
+        // The writer gets the brief and the shapes; the owner's "about" is not in it.
+        let block = plan_block(&plan);
+        assert!(block.starts_with("BRIEF\nthe one fact: 81 s\nthe tension: it was 4 minutes"));
+        assert!(block.contains("\nVERSIONS\n0. shape: larp"));
+        let Ok(Planned::Plan(full)) = planned(reply(A_PLAN), PostMode::Normal) else {
+            panic!("a plan was expected");
+        };
+        let block = plan_block(&full);
+        assert!(block.contains("leave out: the new settings page"));
+        assert!(!block.contains("the prompt cut and why drafts are faster"));
+        assert!(!block.contains("what changed") && !block.contains("ANGLES"));
 
         assert!(matches!(
             planned(reply(r#"{"skip": "only a refactor"}"#), PostMode::Normal),
-            Planned::Skip(reason) if reason == "only a refactor"
+            Ok(Planned::Skip(reason)) if reason == "only a refactor"
         ));
+    }
+
+    #[test]
+    fn a_plan_without_a_tension_is_thin() {
+        for thin in [
+            r#"{"fact": "1,155 tokens", "tension": " ", "shape": "number"}"#,
+            r#"{"fact": "", "tension": "it was slow", "shape": "story"}"#,
+            r#"{"changed": "x", "angles": [{"format": "measured", "angle": "the number"}]}"#,
+        ] {
+            assert!(
+                matches!(planned(reply(thin), PostMode::Normal), Err(WriteError::ThinPlan(_))),
+                "{thin}"
+            );
+        }
+    }
+
+    /// Answers with one plan and keeps the message it was sent.
+    struct Planner(std::sync::Mutex<String>);
+
+    #[async_trait::async_trait]
+    impl ModelClient for Planner {
+        async fn chat(
+            &self,
+            request: crate::model::ChatRequest<'_>,
+        ) -> Result<crate::model::ChatStream, crate::model::ModelError> {
+            *self.0.lock().unwrap() = request.messages[1].text().to_string();
+            let events = [
+                Ok(crate::model::ChatEvent::TextDelta(A_PLAN.to_owned())),
+                Ok(crate::model::ChatEvent::Done {
+                    finish: crate::model::FinishReason::Stop,
+                    usage: None,
+                }),
+            ];
+            Ok(Box::pin(futures_util::stream::iter(events)))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shape_used_twice_lately_is_not_offered() {
+        let recent = ["number".to_owned(), "story".to_owned(), "Number".to_owned()];
+        let ask = Ask {
+            recent_shapes: &recent,
+            ..alone(PostMode::Normal)
+        };
+        let model = Planner(std::sync::Mutex::default());
         assert!(matches!(
-            planned(
-                reply(
-                    r#"{"changed": "x", "angles": [{"format": "measured", "angle": "the number"}]}"#
-                ),
-                PostMode::Normal
-            ),
-            Planned::Skip(_)
+            plan(&model, "FACTS\n- 81 s", &[], &ask).await,
+            Ok(Planned::Plan(_))
         ));
+        let asked = model.0.lock().unwrap().clone();
+        assert!(asked.contains("RECENT SHAPES (his last posts, newest first)\nnumber, story, Number"));
+        assert!(asked.contains("Not available this time: number\n"), "{asked}");
+        assert_eq!(worn_shapes(&recent[1..]), Vec::<&str>::new());
+        // With nothing posted yet, nothing is said about shapes.
+        plan(&model, "FACTS\n- 81 s", &[], &alone(PostMode::Normal))
+            .await
+            .unwrap();
+        assert!(!model.0.lock().unwrap().contains("RECENT SHAPES"));
     }
 
     fn alone(mode: PostMode) -> Ask<'static> {
@@ -757,7 +1034,7 @@ mod tests {
             "Vider fits 4 MCP tools in ~420 tokens",
             "cut vider's prompt to 420 tokens",
             "vider (engine) fits 4 tools",
-            "vider (my rust engine that turns scenes into gifs for people on laptops) is small",
+            "vider (my rust engine that turns the scenes i write into gifs for people on old laptops and phones) is small",
         ] {
             assert!(introduced(jargon, &normal).is_err(), "{jargon}");
         }
@@ -769,6 +1046,52 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_gloss_may_come_before_or_after_the_name_in_his_own_words() {
+        let ask = |project: &'static str| Ask {
+            mode: PostMode::Normal,
+            project: Some(project),
+            ..Ask::default()
+        };
+        for (project, fine) in [
+            (
+                "Asterick",
+                "i built a local AI app called Asterick and it drafts my posts",
+            ),
+            ("Asterick", "my local AI app Asterick starts in 81 s now"),
+            (
+                "Asterick",
+                "Asterick , my local AI app , starts in 81 s now",
+            ),
+            (
+                "Portfolio",
+                "my personal site, Portfolio, starts by saying hello in giant words",
+            ),
+            (
+                "Relay",
+                "Relay is a program on my computer that connects my projects to AI like Claude and Gemini",
+            ),
+            // Lab versions 45 and 37.
+            (
+                "Asterick",
+                "asterick, my local AI app that drafts posts and fills job forms, starts a chat with 1,155 tokens of instructions\n\nhow big is yours before the user says anything?",
+            ),
+            (
+                "Relay",
+                "Relay is a program on my computer that connects my projects to AI like Claude and Gemini\n\nmy project \u{2192} Relay \u{2192} Claude\nor \u{2192} Gemini website (2 slots by default)",
+            ),
+        ] {
+            assert_eq!(introduced(fine, &ask(project)), Ok(()), "{fine}");
+        }
+        for bare in [
+            "Asterick now starts in 81 s",
+            "Asterick is great",
+            "fixed my startup bug in Asterick",
+        ] {
+            assert!(introduced(bare, &ask("Asterick")).is_err(), "{bare}");
+        }
     }
 
     #[test]
@@ -823,7 +1146,6 @@ mod tests {
             "Excited to share that Asterick's prompt is 1,155 tokens",
             "asterick's prompt is 1,155 tokens \u{2014} down from 4,000",
             "cut asterick's prompt to 1,155 tokens; drafts are faster",
-            "asterick's prompt is 1,155 tokens now. huge win",
             "asterick drafts faster now!! 1,155 tokens!",
             "asterick's prompt is 1,155 tokens \u{1F680}\u{1F525}",
             "cut the prompt. the result? 1,155 tokens",
@@ -835,8 +1157,31 @@ mod tests {
             "running GLM-4.7-Flash locally with llama.cpp on a 12 GB VRAM RTX 5070 Ti.\n\nwhat context sizes are you guys getting before performance hits a wall?",
             // "hugepages" and "unlocked" are not the hype words inside them.
             "turned on hugepages for llama.cpp, i unlocked nothing lol",
+            // His catchphrase, not hype.
+            "The crazy thing is while working on this project I created another project called Comma",
         ] {
             assert_eq!(humanized(his), Ok(()), "{his}");
+        }
+    }
+
+    #[test]
+    fn a_big_word_beside_its_number_passes_and_alone_it_fails() {
+        for his in [
+            "huge: 427 to 656 tok/s on the same laptop",
+            "Relay is huge now lol: 427 to 656 tok/s on the same laptop",
+            "asterick (my local AI app) starts in 81 s now, insane",
+            "the 1.5x was insane honestly",
+        ] {
+            assert_eq!(humanized(his), Ok(()), "{his}");
+        }
+        for hype in [
+            "Relay got a huge upgrade today",
+            "huge day for asterick, the system prompt is 1,155 tokens now",
+            "asterick's prompt is 1,155 tokens now. huge win",
+            "an insane, massive upgrade in 8 commits",
+            "just shipped 3 features",
+        ] {
+            assert!(humanized(hype).is_err(), "{hype}");
         }
     }
 
@@ -857,8 +1202,30 @@ mod tests {
     }
 
     #[test]
+    fn the_writer_learns_his_moves_not_his_posts() {
+        let prompt = writer_prompt(&Guidance::plain());
+        assert!(!prompt.contains("his real posts"));
+        assert!(!prompt.contains("HOW HE MAKES A POINT"));
+        assert!(!prompt.contains("{{"));
+        let mut guidance = Guidance::plain();
+        guidance.moves = vec![crate::engine::moves::Move {
+            label: "bravado".to_owned(),
+            text: "I am 22\nNow building in public".to_owned(),
+            said: "he states it flat and stops".to_owned(),
+        }];
+        let prompt = writer_prompt(&guidance);
+        assert!(prompt.contains("HOW HE MAKES A POINT"));
+        assert!(prompt.contains("- [bravado] \"I am 22 / Now building in public\"\n  move: he states it flat"));
+    }
+
+    #[test]
     fn the_writer_is_told_his_case_rule_and_reads_his_voice() {
         let mut guidance = Guidance::plain();
+        assert!(writer_prompt(&guidance).contains("- lowercase, the way he types"));
+        // His own habit: 25 of 33 originals start with a capital.
+        guidance.capitals = (25, 33);
+        assert!(writer_prompt(&guidance).contains("25 of his 33 posts start with a capital"));
+        guidance.capitals = (10, 33);
         assert!(writer_prompt(&guidance).contains("- lowercase, the way he types"));
         guidance.style.capital = Some((Mode::Block, true));
         let prompt = writer_prompt(&guidance);

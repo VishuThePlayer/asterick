@@ -71,6 +71,13 @@ fn decision(reply: &Reply, candidates: usize) -> Decision {
     }
 }
 
+/// The strict editor's prompt, with the house rules and the owner's rule on play and facts.
+fn editor_prompt() -> String {
+    EDITOR
+        .replace("{{RULES}}", RULES.trim())
+        .replace("{{LARP_RULE}}", super::write::LARP_RULE.trim_end())
+}
+
 /// Asks the editor to pick among `candidates` (their texts) of the story `facts`. `picture` says
 /// what goes with the post, if anything. `note` is what this post in particular has to do.
 ///
@@ -92,7 +99,7 @@ pub async fn decide(
     }
     let messages = [
         Message::System {
-            content: EDITOR.replace("{{RULES}}", RULES.trim()),
+            content: editor_prompt(),
         },
         Message::User { content: prompt },
     ];
@@ -103,6 +110,15 @@ pub async fn decide(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_editor_reads_the_larp_rule_and_no_number_first_rule() {
+        let prompt = editor_prompt();
+        assert!(prompt.contains("A pose is not a claim."));
+        assert!(!RULES.contains("number comes first"));
+        assert!(prompt.contains("- larp: he plays it up"));
+        assert!(!prompt.contains("{{"));
+    }
 
     fn reply(json: &str) -> Reply {
         serde_json::from_str(json).unwrap()

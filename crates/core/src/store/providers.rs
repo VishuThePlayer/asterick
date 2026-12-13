@@ -93,6 +93,27 @@ pub struct TaskTotals {
 }
 
 impl Store {
+    /// Relay's Claude calls since `since` for the given kinds of work, the ones that reached it.
+    pub async fn relay_claude_calls(
+        &self,
+        tasks: Vec<String>,
+        since: DateTime<Utc>,
+    ) -> Result<u64, StoreError> {
+        self.call(move |conn| {
+            let tasks = serde_json::to_string(&tasks).unwrap_or_else(|_| "[]".to_owned());
+            let calls: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM provider_calls
+                 WHERE provider = 'relay' AND model LIKE 'claude:%' AND at >= ?1
+                   AND outcome <> 'down'
+                   AND task IN (SELECT value FROM json_each(?2))",
+                params![since, tasks],
+                |row| row.get(0),
+            )?;
+            Ok(u64::try_from(calls).unwrap_or(0))
+        })
+        .await
+    }
+
     /// Notes a call and returns its row, so the tokens can be added when the answer ends.
     pub async fn record_call(&self, call: NewCall) -> Result<i64, StoreError> {
         self.call(move |conn| {

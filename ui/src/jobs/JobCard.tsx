@@ -3,11 +3,11 @@ import type { KeyboardEvent } from "react";
 
 import { relativeTime } from "../format";
 import { Button, buttonClass } from "../ui/Button";
-import { Chip } from "../ui/Chip";
+import { Fold } from "../ui/Fold";
 import { Score } from "../ui/Score";
 import { Swipeable } from "../ui/Swipeable";
 import type { Job } from "./api";
-import { VerdictChip, jobMeta } from "./chips";
+import { jobMeta } from "./chips";
 import { pay } from "./format";
 import type { Decision } from "./useJobTriage";
 
@@ -30,6 +30,7 @@ export function JobCard({ job, expanded, busy, onActivate, onDecide, onSave }: P
   const reasons = job.fit?.reasons ?? [];
   const salary = pay(job.salaryMin, job.salaryMax);
   const excerpt = job.description.length > EXCERPT_CHARS ? `${job.description.slice(0, EXCERPT_CHARS).trimEnd()}…` : job.description;
+  const more = reasons.length - COMPACT_REASONS;
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -56,34 +57,50 @@ export function JobCard({ job, expanded, busy, onActivate, onDecide, onSave }: P
         <h3 className="job-card-title">{job.title}</h3>
         {job.fit && (
           <span className="fit-cell">
-            <Score value={job.fit.score} scale="job" />
-            <VerdictChip verdict={job.fit.verdict} />
+            {/* "Apply" is the expected verdict and is the button's word; only a stretch is said. */}
+            {job.fit.verdict === "stretch" && <span className="fit-word">Stretch</span>}
+            <Score value={job.fit.score} scale="job" bar />
           </span>
         )}
       </header>
-      <p className="job-card-meta mono">{[jobMeta(job), job.postedAt ? `posted ${relativeTime(job.postedAt)}` : ""].filter(Boolean).join(" · ")}</p>
+      <p className="job-card-meta">{[jobMeta(job), job.postedAt ? `posted ${relativeTime(job.postedAt)}` : "", job.source, salary].filter(Boolean).join(" · ")}</p>
       {reasons.length > 0 && (
         <ul className="reasons">
-          {(expanded ? reasons : reasons.slice(0, COMPACT_REASONS)).map((reason) => <li key={reason}>{reason}</li>)}
+          {reasons.slice(0, COMPACT_REASONS).map((reason) => (
+            <li key={reason}>{reason}</li>
+          ))}
+          {!expanded && more > 0 && <li className="reasons-more">and {more} more</li>}
         </ul>
       )}
-      {expanded && excerpt && <p className="job-card-excerpt">{excerpt}</p>}
-      <footer className="job-card-foot">
-        <span className="job-card-tags">
-          <Chip tone="outline">{job.source}</Chip>
-          {expanded && salary && <span className="mono">{salary}</span>}
-        </span>
-        {expanded && (
-          <span className="job-card-actions">
+      <Fold open={expanded}>
+        <div className="job-card-more">
+          {more > 0 && (
+            <ul className="reasons">
+              {reasons.slice(COMPACT_REASONS).map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          )}
+          {excerpt && <p className="job-card-excerpt">{excerpt}</p>}
+          <footer className="job-card-actions">
             <a className={buttonClass({ variant: "ghost", size: "sm" })} href={job.canonicalUrl} target="_blank" rel="noreferrer noopener">
-              Open posting <ExternalLink aria-hidden="true" />
+              <span className="btn-content">
+                Open posting <ExternalLink aria-hidden="true" /> <kbd>O</kbd>
+              </span>
             </a>
-            <Button size="sm" onClick={() => onSave(job)}>Save</Button>
-            <Button size="sm" onClick={() => onDecide(job, "skip")}>Skip</Button>
-            <Button size="sm" variant="primary" onClick={() => onDecide(job, "apply")}>Apply <ArrowRight aria-hidden="true" /></Button>
-          </span>
-        )}
-      </footer>
+            <span className="job-card-spacer" />
+            <Button size="sm" variant="ghost" onClick={() => onSave(job)}>
+              Save <kbd>S</kbd>
+            </Button>
+            <Button size="sm" onClick={() => onDecide(job, "skip")}>
+              Skip <kbd>←</kbd>
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => onDecide(job, "apply")}>
+              Apply <ArrowRight aria-hidden="true" />
+            </Button>
+          </footer>
+        </div>
+      </Fold>
     </Swipeable>
   );
 }

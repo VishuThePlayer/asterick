@@ -40,21 +40,10 @@ pub struct SourceView {
     pub sample: Vec<SampleLine>,
 }
 
-/// A judge's try at telling his real line from a draft line.
-#[derive(Debug, Clone, Serialize)]
-pub struct VoiceCheck {
-    pub at: DateTime<Utc>,
-    pub tone: String,
-    pub pairs: i64,
-    pub correct: i64,
-    pub note: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct VoicePanel {
     pub sources: Vec<SourceView>,
     pub profiles: Vec<ToneProfile>,
-    pub check: Option<VoiceCheck>,
 }
 
 /// What a collection added.
@@ -344,9 +333,9 @@ impl Store {
         .await
     }
 
-    /// Per source: switch, counts and a sample; per tone: the style profile; the last check.
+    /// Per source: switch, counts and a sample; per tone: the style profile.
     pub async fn voice_panel(&self) -> Result<VoicePanel, StoreError> {
-        let (sources, lines, check) = self
+        let (sources, lines) = self
             .call(|conn| {
                 let counts: HashMap<String, i64> = conn
                     .prepare("SELECT source, COUNT(*) FROM voice_corpus GROUP BY source")?
@@ -396,23 +385,7 @@ impl Store {
                     )?
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect::<rusqlite::Result<_>>()?;
-                let check = conn
-                    .query_row(
-                        "SELECT at, tone, pairs, correct, note FROM voice_checks
-                         ORDER BY id DESC LIMIT 1",
-                        [],
-                        |row| {
-                            Ok(VoiceCheck {
-                                at: row.get(0)?,
-                                tone: row.get(1)?,
-                                pairs: row.get(2)?,
-                                correct: row.get(3)?,
-                                note: row.get(4)?,
-                            })
-                        },
-                    )
-                    .optional()?;
-                Ok((sources, lines, check))
+                Ok((sources, lines))
             })
             .await?;
         let mut by_tone: HashMap<String, Vec<(String, Features)>> = HashMap::new();
@@ -427,11 +400,7 @@ impl Store {
             .filter_map(|(tone, lines)| corpus::tone_profile(tone, lines))
             .collect();
         profiles.sort_by_key(|profile| profile.tone != corpus::X_TONE);
-        Ok(VoicePanel {
-            sources,
-            profiles,
-            check,
-        })
+        Ok(VoicePanel { sources, profiles })
     }
 
     /// The lines of his the writers may read, oldest first so a tie goes to the newest.
@@ -456,64 +425,81 @@ impl Store {
         })
         .await
     }
+}
 
-    /// X public lines of his for the check, newest first.
-    pub async fn voice_lines_of(
-        &self,
-        tone: &str,
-        limit: usize,
-    ) -> Result<Vec<String>, StoreError> {
-        let tone = tone.to_owned();
+/// One of his X lines with the move it makes, as the moves picker reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovedLine {
+    pub id: i64,
+    /// `x_post` or `x_reply`.
+    pub source: String,
+    pub text: String,
+    pub label: String,
+    pub said: String,
+    /// Where the post stands among his own, 0 to 100, when it is measured.
+    pub standing: Option<f64>,
+}
+
+impl Store {
+    /// His X lines with no move written yet, oldest first, at most `limit`.
+    pub async fn lines_without_moves(&self, limit: usize) -> Result<Vec<(i64, String)>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.call(move |conn| {
-            Ok(conn
-                .prepare(
-                    "SELECT c.text FROM voice_corpus c
-                     JOIN voice_sources s ON s.source = c.source
-                     WHERE s.enabled = 1 AND c.tone = ?1 ORDER BY c.id DESC LIMIT ?2",
-                )?
-                .query_map(
-                    params![tone, i64::try_from(limit).unwrap_or(i64::MAX)],
-                    |row| row.get(0),
-                )?
-                .collect::<rusqlite::Result<_>>()?)
+            let mut statement = conn.prepare(
+                "SELECT id, text FROM voice_corpus
+                 WHERE source IN ('x_post', 'x_reply') AND move IS NULL ORDER BY id LIMIT ?1",
+            )?;
+            let rows = statement
+                .query_map([limit], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
         })
         .await
     }
 
-    pub async fn record_voice_check(
-        &self,
-        tone: String,
-        pairs: usize,
-        correct: usize,
-        note: String,
-    ) -> Result<(), StoreError> {
+    /// Keeps the move a line makes and its label.
+    pub async fn save_move(&self, id: i64, label: String, said: String) -> Result<(), StoreError> {
         self.call(move |conn| {
             conn.execute(
-                "INSERT INTO voice_checks (at, tone, pairs, correct, note) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    Utc::now(),
-                    tone,
-                    i64::try_from(pairs).unwrap_or(0),
-                    i64::try_from(correct).unwrap_or(0),
-                    note
-                ],
+                "UPDATE voice_corpus SET move = ?2, move_label = ?3 WHERE id = ?1",
+                params![id, said, label],
             )?;
             Ok(())
         })
         .await
     }
 
-    /// Drafts Asterick wrote that went out as written, newest first: the lines a judge must tell
-    /// from his.
-    pub async fn asterick_lines(&self, limit: usize) -> Result<Vec<String>, StoreError> {
+    /// His X lines that have a move, from sources that are on, with the standing of the post
+    /// each came from.
+    pub async fn moved_lines(&self) -> Result<Vec<MovedLine>, StoreError> {
+        let standing: HashMap<String, f64> = self
+            .outcomes()
+            .await?
+            .into_iter()
+            .filter_map(|outcome| Some((outcome.post_id, outcome.standing?)))
+            .collect();
         self.call(move |conn| {
-            Ok(conn
-                .prepare(
-                    "SELECT p.text FROM post_outcomes o JOIN posts p ON p.id = o.post_id
-                     WHERE o.writer = 'asterick' ORDER BY p.created_at DESC LIMIT ?1",
-                )?
-                .query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?)
+            let mut statement = conn.prepare(
+                "SELECT c.id, c.source, c.text, c.move_label, c.move, c.origin FROM voice_corpus c
+                 JOIN voice_sources s ON s.source = c.source
+                 WHERE s.enabled = 1 AND c.source IN ('x_post', 'x_reply')
+                   AND c.move IS NOT NULL AND c.move != ''
+                 ORDER BY c.id",
+            )?;
+            let rows = statement
+                .query_map([], |row| {
+                    let origin: Option<String> = row.get(5)?;
+                    Ok(MovedLine {
+                        id: row.get(0)?,
+                        source: row.get(1)?,
+                        text: row.get(2)?,
+                        label: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        said: row.get(4)?,
+                        standing: origin.and_then(|origin| standing.get(&origin).copied()),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
         })
         .await
     }

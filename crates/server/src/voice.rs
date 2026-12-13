@@ -1,14 +1,11 @@
 //! Routes for the voice corpus review page: what is stored for each source, the switches, the
-//! deletes, the imports folder and its upload box, and the check that a judge cannot tell his
-//! lines from the drafts. Only lines he sent are ever stored; see `asterick_core::engine::corpus`.
+//! deletes, the imports folder, its upload box and "Read the folder now". Only lines he sent
+//! are ever stored; see `asterick_core::engine::corpus`.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use asterick_core::engine::imports::{self, Scanned};
-use asterick_core::engine::voice_check::{self, CheckError, Outcome};
-use asterick_core::model::{Labelled, Lane, Purpose};
-use asterick_core::store::{Store, StoreError, VoicePanel};
+use asterick_core::store::VoicePanel;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::StatusCode;
@@ -36,7 +33,6 @@ pub fn routes() -> Router<AppState> {
             "/api/voice/upload",
             post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
-        .route("/api/voice/check", post(check))
 }
 
 #[derive(Serialize)]
@@ -153,38 +149,6 @@ async fn save(path: &Path, body: Body) -> std::io::Result<()> {
         file.write_all(&chunk).await?;
     }
     file.flush().await
-}
-
-/// A judge reads his real X lines beside lines Asterick wrote.
-async fn check(State(state): State<AppState>) -> Result<Json<Outcome>, ApiError> {
-    let model =
-        Labelled::new(&*state.router, Lane::User, "Checking the voice").task(Purpose::Judge);
-    match voice_check::run(&model, &state.agent.store).await {
-        Ok(outcome) => Ok(Json(outcome)),
-        Err(CheckError::Store(error)) => Err(error.into()),
-        Err(error) => Err(ApiError::Conflict(error.to_string())),
-    }
-}
-
-/// Reads the imports folder when Asterick starts and every ten minutes after.
-pub async fn import_loop(store: Store, dir: Arc<PathBuf>) {
-    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(600));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        ticker.tick().await;
-        match imports::scan(&store, &dir).await {
-            Ok(scanned) if scanned.files > 0 => {
-                tracing::info!(
-                    files = scanned.files,
-                    added = scanned.added,
-                    "imported his messages"
-                );
-            }
-            Ok(_) => {}
-            Err(StoreError::Invalid(why)) => tracing::warn!(why, "an import was refused"),
-            Err(error) => tracing::warn!(%error, "reading the imports folder failed"),
-        }
-    }
 }
 
 #[cfg(test)]

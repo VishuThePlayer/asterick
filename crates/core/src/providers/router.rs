@@ -236,12 +236,15 @@ impl Router {
                 .or_insert_with(|| {
                     let cloud = config.cloud(spec.provider);
                     let relay = (spec.provider == Provider::Relay).then(|| {
-                        Arc::new(RelayClient::new(
-                            http.clone(),
-                            &config.relay.base_url,
-                            &config.relay.caller,
-                            &model,
-                        ))
+                        Arc::new(
+                            RelayClient::new(
+                                http.clone(),
+                                &config.relay.base_url,
+                                &config.relay.caller,
+                                &model,
+                            )
+                            .with_thinking(&config.relay.gemini_thinking),
+                        )
                     });
                     let base_url = cloud.map_or("", |cloud| cloud.base_url.as_str());
                     let keyless = |client: Arc<dyn ModelClient>| {
@@ -330,6 +333,27 @@ impl Router {
             .map(|n| format!(" (key {n})"))
             .unwrap_or_default();
         format!("{} · {model}{number}", hop.provider.label())
+    }
+
+    /// Whether replies, quotes and the second reader have used today's Relay Claude calls. A
+    /// ledger that cannot be read does not stop them.
+    async fn reply_budget_spent(&self) -> bool {
+        let budget = self.relay.reply_claude_per_day;
+        if budget == 0 {
+            return true;
+        }
+        let tasks: Vec<String> = REPLY_SIDE.iter().map(|task| task.as_str().to_owned()).collect();
+        match self
+            .store
+            .relay_claude_calls(tasks, day::day_start(Utc::now()))
+            .await
+        {
+            Ok(calls) => calls >= u64::from(budget),
+            Err(error) => {
+                tracing::warn!(%error, "cannot read the provider ledger; not limiting replies");
+                false
+            }
+        }
     }
 
     /// Notes on the open step that a hop was passed over or failed, before the next is tried.
@@ -650,12 +674,15 @@ impl Router {
     /// keeps to the privacy rule and the ledger like any hop.
     #[must_use]
     pub fn relay_only(self: &Arc<Self>, target: &str) -> Only {
-        let client = Arc::new(RelayClient::new(
-            self.http.clone(),
-            &self.relay.base_url,
-            &self.relay.caller,
-            target,
-        ));
+        let client = Arc::new(
+            RelayClient::new(
+                self.http.clone(),
+                &self.relay.base_url,
+                &self.relay.caller,
+                target,
+            )
+            .with_thinking(&self.relay.gemini_thinking),
+        );
         Only {
             router: Arc::clone(self),
             hop: Arc::new(Hop {
@@ -831,6 +858,14 @@ impl Router {
                 tracing::debug!(model = hop.model, "left out the model that wrote the text");
                 continue;
             }
+            if is_relay_claude(hop) && is_reply_side(request.task) && self.reply_budget_spent().await {
+                let miss = Miss::Skipped(format!(
+                    "replies used their {} Relay Claude calls today; the rest are kept for posts",
+                    self.relay.reply_claude_per_day
+                ));
+                self.note_miss(hop, &miss).await;
+                continue;
+            }
             let miss = match self.try_hop(hop, &request).await {
                 Ok(stream) => return Ok(stream),
                 Err(miss) => miss,
@@ -859,6 +894,18 @@ impl Router {
             ))
         }))
     }
+}
+
+/// A `relay:claude:*` step: it spends Relay's daily Claude calls.
+fn is_relay_claude(hop: &Hop) -> bool {
+    hop.provider == Provider::Relay && hop.model.starts_with("claude:")
+}
+
+/// The kinds of work whose Relay Claude calls count against `reply_claude_per_day`.
+const REPLY_SIDE: [Purpose; 3] = [Purpose::Reply, Purpose::Quote, Purpose::Check];
+
+fn is_reply_side(task: Purpose) -> bool {
+    REPLY_SIDE.contains(&task)
 }
 
 /// "provider:model", as the ledger names a call.
@@ -1517,6 +1564,97 @@ mod tests {
             ("relay", "claude:sonnet > claude:sonnet")
         );
         assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// A Relay that answers `claude:sonnet` and `gemini-web:Neon` by name, or refuses Neon as
+    /// Gemini's web chat does when it is full.
+    async fn two_targets(neon_status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        for (target, status) in [("claude:sonnet", 200), ("gemini-web:Neon", neon_status)] {
+            let template = if status == 200 {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "choices": [{ "message": { "content": format!("from {target}") },
+                                  "finish_reason": "stop" }],
+                    "provider": target
+                }))
+            } else {
+                ResponseTemplate::new(status).set_body_json(json!({
+                    "error": { "code": "hourly_cap", "message": "hourly cap of 20 Gemini requests reached" }
+                }))
+            };
+            Mock::given(method("POST"))
+                .and(path("/v1/chat/completions"))
+                .and(wiremock::matchers::body_partial_json(json!({ "model": target })))
+                .respond_with(template)
+                .mount(&server)
+                .await;
+        }
+        server
+    }
+
+    fn reply_router(store: &Store, glm: &Arc<Local>, server: &MockServer, budget: u32) -> Arc<Router> {
+        let mut config = ProvidersConfig::default();
+        config.relay.base_url = format!("{}/v1", server.uri());
+        config.relay.reply_claude_per_day = budget;
+        let routes = RoutingConfig::from_steps(
+            Purpose::Reply,
+            &["relay:claude:sonnet", "relay:gemini-web:Neon", "glm"],
+        )
+        .resolve()
+        .unwrap();
+        Arc::new(Router::new(Setup {
+            http: reqwest::Client::new(),
+            store: store.clone(),
+            local: glm.clone(),
+            local_name: "glm-test".into(),
+            config: &config,
+            routes,
+            keys: Keys::default(),
+        }))
+    }
+
+    #[tokio::test]
+    async fn replies_leave_claude_calls_for_project_posts() {
+        let server = two_targets(200).await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = reply_router(&store, &glm, &server, 2);
+        for _ in 0..2 {
+            assert_eq!(
+                ask(&router, Purpose::Reply, "hi").await.unwrap(),
+                "from claude:sonnet"
+            );
+        }
+        // Two Claude calls today: the third reply goes to Neon, at the bake-off's thinking level.
+        assert_eq!(
+            ask(&router, Purpose::Reply, "hi").await.unwrap(),
+            "from gemini-web:Neon"
+        );
+        let sent = server.received_requests().await.unwrap();
+        let neon: Value = serde_json::from_slice(&sent.last().unwrap().body).unwrap();
+        assert_eq!((neon["model"].as_str(), neon["thinking"].as_str()), (Some("gemini-web:Neon"), Some("high")));
+        let sonnet: Value = serde_json::from_slice(&sent[0].body).unwrap();
+        assert!(sonnet.get("thinking").is_none(), "Claude takes no thinking level");
+        // A budget of 0 keeps replies off Claude from the first one.
+        let store = Store::open_in_memory().unwrap();
+        let router = reply_router(&store, &glm, &server, 0);
+        assert_eq!(
+            ask(&router, Purpose::Reply, "hi").await.unwrap(),
+            "from gemini-web:Neon"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_capped_relay_step_moves_on() {
+        // Gemini web's hourly cap answers 429; Relay busy answers 503. Either way the next step
+        // answers and the reply does not fail.
+        for status in [429, 503] {
+            let server = two_targets(status).await;
+            let store = Store::open_in_memory().unwrap();
+            let glm = local(true);
+            let router = reply_router(&store, &glm, &server, 0);
+            assert_eq!(ask(&router, Purpose::Reply, "hi").await.unwrap(), "local", "{status}");
+        }
     }
 
     #[tokio::test]

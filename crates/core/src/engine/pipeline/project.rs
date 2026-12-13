@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use super::{
     Editor, PROJECT_MIN_SCORE, PipelineError, Rejected, Report, Thought, Writing, ask_editor,
-    improve, keep, material, review, voice, with_formats, write,
+    improve, keep, material, review, voice, write,
 };
 use crate::engine::checks;
 use crate::engine::dedupe::Corpus;
@@ -27,6 +27,8 @@ use crate::store::{
 };
 use crate::trace::{self, Kind, Line, State};
 
+/// His last posted stories whose shapes the planner is shown.
+const RECENT_SHAPES: usize = 4;
 /// Write rounds for a project story: the second is told why the first fell short.
 const ROUNDS: u32 = 2;
 /// What the reviser is told besides the editor's edits, so his typing survives the edit.
@@ -57,6 +59,7 @@ pub(super) struct AskData {
     earlier: String,
     before: Vec<String>,
     corrections: Vec<String>,
+    recent_shapes: Vec<String>,
 }
 
 impl AskData {
@@ -69,6 +72,7 @@ impl AskData {
             earlier: &self.earlier,
             before: &self.before,
             corrections: &self.corrections,
+            recent_shapes: &self.recent_shapes,
         }
     }
 }
@@ -82,7 +86,7 @@ fn earlier_of(plan: Option<&StoryPlan>, versions: &[StoryVersion]) -> String {
     if let Some(plan) = plan {
         let _ = writeln!(
             earlier,
-            "plan: {} | why a stranger cares: {} | number: {}",
+            "plan: {} | the tension: {} | the fact: {}",
             plan.changed, plan.why_care, plan.number
         );
     }
@@ -130,6 +134,7 @@ pub(super) async fn ask_data(
     data.project = Some(project);
     data.before = store.recent_retry_reasons(ASKED_BEFORE + 1).await?;
     data.corrections = store.recent_corrections(CORRECTIONS).await?;
+    data.recent_shapes = store.recent_shapes(RECENT_SHAPES).await?;
     if let Some(retry) = retry {
         data.before.retain(|reason| *reason != retry.reason);
         data.reason = Some(retry.reason.clone());
@@ -206,9 +211,37 @@ impl Pictures<'_> {
         }
         if !self.asked {
             self.asked = true;
-            self.taken = self.screenshot().await;
+            self.taken = match self.app_screen(text).await {
+                Some(file) => Some(file),
+                None => self.screenshot().await,
+            };
         }
         self.taken.clone()
+    }
+
+    /// For an Asterick story, the screen of the app the post is about, taken only now that the
+    /// plan says the post needs a picture.
+    async fn app_screen(&self, text: &str) -> Option<MediaFile> {
+        let config = shiplog::shots::published()?;
+        if !self
+            .made
+            .project
+            .as_deref()
+            .is_some_and(|project| project.eq_ignore_ascii_case("asterick"))
+        {
+            return None;
+        }
+        let screen = shiplog::shots::screen_for(&format!("{}\n{text}", self.made.thinking))
+            .unwrap_or(shiplog::shots::Screen::Automation);
+        let never = self.store.never_mention().await.ok()?;
+        let name = format!("story-{}-{}", self.story_id, screen.name());
+        match shiplog::shots::capture(config, screen, &name, &never).await {
+            Ok(file) => Some(file),
+            Err(error) => {
+                tracing::warn!(%error, "no screenshot of the app");
+                None
+            }
+        }
     }
 
     /// A screenshot of the project's public page, kept with his other shots.
@@ -266,12 +299,18 @@ async fn picture_step(pictures: &mut Pictures<'_>, entries: &mut [Entry]) {
 
 /// The house rules, the privacy gate and the read-like-him check, for one version.
 fn check_one(version: &Version, writing: &Writing<'_>) -> Result<(), String> {
-    checks::check(
+    let projects: Vec<&str> = writing
+        .ask
+        .projects
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    checks::check_for(
         &version.text,
         &version.specifics,
-        writing.source,
-        write::PROFILE,
+        (writing.source, write::PROFILE),
         &writing.guidance.style,
+        &projects,
     )
     .map_err(|reason| reason.to_string())?;
     checks::check_subject(&version.text).map_err(|reason| reason.to_string())?;
@@ -279,7 +318,20 @@ fn check_one(version: &Version, writing: &Writing<'_>) -> Result<(), String> {
         return Err(reason);
     }
     craft::humanized(&version.text)?;
+    lifts_his_words(&version.text, writing.guidance)?;
     craft::introduced(&version.text, &writing.ask)
+}
+
+/// A version that shares [`crate::engine::moves::LIFTED_WORDS`] words in a row with a line of his it was shown
+/// stamped his words instead of making his move.
+fn lifts_his_words(text: &str, guidance: &Guidance) -> Result<(), String> {
+    match crate::engine::moves::lifted(text, &guidance.moves) {
+        Some(line) => Err(format!(
+            "lifts {} words in a row from a line of his it was shown (\"{line}\"): make his move, not his words",
+            crate::engine::moves::LIFTED_WORDS
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Thinks the post through, as a step on the story's timeline.
@@ -308,10 +360,12 @@ async fn plan_step(
         Ok(Planned::Plan(plan)) => {
             let summary = &plan.summary;
             let mut lines = vec![
-                Line::new(None, "what changed", summary.changed.clone()),
-                Line::new(None, "why a stranger cares", summary.why_care.clone()),
-                Line::new(None, "the one number", summary.number.clone()),
-                Line::new(None, "the picture", summary.picture.clone()),
+                Line::new(None, "about", summary.changed.clone()),
+                Line::new(None, "the tension", summary.why_care.clone()),
+                Line::new(None, "the one fact", summary.number.clone()),
+                Line::new(None, "context", summary.intro.clone()),
+                Line::new(None, "leave out", plan.leave_out.clone()),
+                Line::new(None, "picture", summary.picture.clone()),
             ];
             lines.extend(
                 plan.angles
@@ -888,11 +942,17 @@ async fn rewrite(
     let playbook = skills.playbooks(material.skills());
     let source = material.text;
     let topic = voice::topic_of(&source);
-    let learned = store.learned_prompt("original", topic).await?;
-    let learned = with_formats(store, &learned.text, &source).await?;
+    let learned = store.learned_prompt_for("original", topic, true).await?;
     let guidance = Guidance::load(store, "original", topic, &[])
         .await?
         .with_voice_lines(store, &source)
+        .await?
+        .with_moves(
+            store,
+            crate::engine::moves::For::Post,
+            &source,
+            &format!("story:{story_id}:again:{}", old.id),
+        )
         .await?;
     let never = store.never_mention().await?;
     let summary = store.story_plan(story_id).await?.unwrap_or_default();
@@ -907,6 +967,7 @@ async fn rewrite(
     };
     let plan = Plan {
         summary,
+        leave_out: String::new(),
         angles: vec![craft::Angle {
             format: old.format.clone(),
             angle: old.angle.clone(),
@@ -927,7 +988,7 @@ async fn rewrite(
     };
     let brief = Brief {
         playbook: &playbook,
-        learned: &learned,
+        learned: &learned.text,
         feedback: &feedback,
         guidance: &guidance,
         ask: asked.ask(),
@@ -987,17 +1048,19 @@ async fn judged_alone(
     others: &[String],
 ) -> Result<NewVersion, PipelineError> {
     let text = &take.version.text;
-    let check = checks::check(
+    let projects: Vec<&str> = ask.projects.iter().map(|(name, _)| name.as_str()).collect();
+    let check = checks::check_for(
         text,
         &take.version.specifics,
-        source,
-        write::PROFILE,
+        (source, write::PROFILE),
         &guidance.style,
+        &projects,
     )
     .map_err(|reason| reason.to_string())
     .and_then(|()| checks::check_subject(text).map_err(|reason| reason.to_string()))
     .and_then(|()| privacy::violation(text, never).map_or(Ok(()), Err))
     .and_then(|()| craft::humanized(text))
+    .and_then(|()| lifts_his_words(text, guidance))
     .and_then(|()| craft::introduced(text, ask));
     let copy = others
         .iter()
@@ -1085,6 +1148,8 @@ mod tests {
         account: bool,
         /// Leave what the project is out of the first version.
         bare: bool,
+        /// The plan says the post needs its picture.
+        pictured: bool,
         /// Every prompt asked: the system prompt and the message.
         prompts: std::sync::Mutex<Vec<(String, String)>>,
     }
@@ -1099,6 +1164,7 @@ mod tests {
                 edits: AtomicUsize::new(0),
                 account: false,
                 bare: false,
+                pictured: false,
                 prompts: std::sync::Mutex::default(),
             }
         }
@@ -1132,17 +1198,15 @@ mod tests {
             let reply = if system.starts_with("You plan one X post") {
                 self.plans.fetch_add(1, Ordering::SeqCst);
                 json!({
-                    "changed": "Asterick's system prompt went from 4,000 to 1,155 tokens",
-                    "why_care": "anyone running a local model waits on the prompt",
-                    "number": "1,155 tokens: what the local model reads before every draft",
+                    "about": "Asterick's system prompt went from 4,000 to 1,155 tokens",
+                    "tension": "anyone running a local model waits on the prompt",
+                    "fact": "1,155 tokens: what the local model reads before every draft",
+                    "context": "Asterick: his local AI app",
+                    "shape": "number", "other_shape": "question",
+                    "leave_out": "the settings page",
                     "picture": "the screenshot of the token counter",
-                    "angles": [
-                        {"format": "measured", "angle": "the before and after token counts first",
-                         "needs_picture": true, "picture_why": "the counter on screen is the proof"},
-                        {"format": "question", "angle": "the 40 s wait, then ask what others keep",
-                         "needs_picture": false, "picture_why": "the question carries it in words"},
-                        {"format": "story", "angle": "a day spent deleting prompt text",
-                         "needs_picture": false, "picture_why": "nothing to see"}]
+                    "needs_picture": self.pictured,
+                    "picture_why": "the counter on screen is the proof"
                 })
             } else if system.starts_with("You write X posts as Vitthal") {
                 self.writes.fetch_add(1, Ordering::SeqCst);
@@ -1284,7 +1348,10 @@ mod tests {
     #[tokio::test]
     async fn a_project_story_is_planned_and_every_version_is_kept_with_its_marks() {
         let store = Store::open_in_memory().unwrap();
-        let model = Script::picking(Some(1));
+        let model = Script {
+            pictured: true,
+            ..Script::picking(Some(1))
+        };
         let (story_id, report) = drafted(&store, &model).await;
 
         // The plan was made once, before the one write round, and is the story's thinking.
@@ -1316,7 +1383,7 @@ mod tests {
         );
         assert_eq!(versions[0].reason, "a bare before and after");
         assert_eq!(versions[0].score, Some(9.0));
-        assert_eq!(versions[0].angle, "the before and after token counts first");
+        assert_eq!(versions[0].angle, "shape: number");
         assert!(versions[1].reason.starts_with("The question gives people"));
         assert!(
             versions[2].reason.contains("\"huge\""),
@@ -1328,24 +1395,18 @@ mod tests {
             "a version that broke a rule is not marked"
         );
 
-        // The plan's call on a picture is kept per version, with the file when one is needed.
-        assert!(versions[0].needs_picture);
-        assert_eq!(
-            versions[0].picture_why,
-            "the counter on screen is the proof"
-        );
-        assert_eq!(versions[0].picture.as_deref(), Some("C:/shots/tokens.png"));
-        assert_eq!(
-            (versions[1].needs_picture, versions[1].picture.as_deref()),
-            (false, None)
-        );
+        // The plan's one call on a picture is kept with every version, with the file.
+        for version in &versions[..2] {
+            assert!(version.needs_picture);
+            assert_eq!(version.picture_why, "the counter on screen is the proof");
+            assert_eq!(version.picture.as_deref(), Some("C:/shots/tokens.png"));
+        }
 
-        // Only the editor's pick became a draft. Its words are enough, so it carries no picture
-        // even though the story has one.
+        // Only the editor's pick became a draft, and it carries the picture.
         assert_eq!(report.drafts.len(), 1, "{:?}", report.rejected);
         let draft = store.draft(report.drafts[0]).await.unwrap();
         assert_eq!(draft.text, QUESTION);
-        assert_eq!(draft.media_query, None);
+        assert!(draft.media_query.is_some());
         let candidates = store.autopilot_post_candidates().await.unwrap();
         assert_eq!(candidates.len(), 1);
         assert!(!candidates[0].held);
@@ -1359,17 +1420,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_writer_is_given_a_brief_not_an_outline() {
+        let store = Store::open_in_memory().unwrap();
+        let model = Script::picking(Some(1));
+        drafted(&store, &model).await;
+        let asked = model.asked("You write X posts as Vitthal");
+        let first = &asked[0];
+        assert!(first.contains("BRIEF\nthe one fact: 1,155 tokens"), "{first}");
+        assert!(first.contains("the tension: anyone running a local model"));
+        assert!(first.contains("leave out: the settings page"));
+        assert!(first.contains("\nVERSIONS\n0. shape: number"));
+        assert!(!first.contains("what changed") && !first.contains("ANGLES"));
+        // The owner's "about" is his, not the writer's.
+        assert!(!first.contains("Asterick's system prompt went from"));
+        // The writer is told his rule on play and facts.
+        let prompts = model.prompts.lock().unwrap();
+        let system = &prompts
+            .iter()
+            .find(|(system, _)| system.starts_with("You write X posts as Vitthal"))
+            .unwrap()
+            .0;
+        assert!(system.contains("A pose is not a claim."));
+        assert!(!system.contains("{{"));
+    }
+
+    #[tokio::test]
     async fn an_edit_that_stops_sounding_like_him_does_not_stand() {
         let store = Store::open_in_memory().unwrap();
         let model = Script {
             critique: "cut the last line",
+            pictured: true,
             ..Script::picking(Some(0))
         };
         let (story_id, report) = drafted(&store, &model).await;
         assert_eq!(model.edits.load(Ordering::SeqCst), 1);
         let draft = store.draft(report.drafts[0]).await.unwrap();
         assert_eq!(draft.text, MEASURED);
-        // This version's number has to be seen, so the story's picture goes out with it.
+        // The plan says its fact has to be seen, so the story's picture goes out with it.
         assert_eq!(draft.media_query.as_deref(), Some("C:/shots/tokens.png"));
         let versions = store.story_versions(story_id).await.unwrap();
         assert_eq!(versions[0].text, MEASURED);
@@ -1377,18 +1464,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_text_only_post_passes_without_a_picture_and_one_that_needs_it_is_dropped_alone() {
+    async fn a_text_only_post_passes_without_a_picture_and_one_that_needs_it_is_dropped() {
         // No file in his clone, no proof picture, and no Comma hook in a test: nothing to show.
         let store = Store::open_in_memory().unwrap();
         introduced(&store).await;
         let story_id = story_with(&store, Vec::new()).await;
-        let model = Script::picking(Some(0));
+        let model = Script {
+            pictured: true,
+            ..Script::picking(Some(0))
+        };
         let skills = SkillLibrary::empty();
         let report = draft_story(&model, &reqwest::Client::new(), &store, &skills, story_id)
             .await
             .unwrap();
 
-        // The version whose number has to be seen is dropped, and only that one.
+        // A post whose fact has to be seen, with no picture to show, is dropped unmarked.
         let versions = store.story_versions(story_id).await.unwrap();
         assert_eq!(versions[0].verdict, "failed");
         assert_eq!(
@@ -1399,18 +1489,25 @@ mod tests {
             versions[0].score, None,
             "it never reached the reviewer or the editor"
         );
+        assert_eq!(report.drafts.len(), 0, "{:?}", report.rejected);
+        // His own choice of it has no picture to carry, so it waits for him.
+        assert!(store.choose_version(versions[0].id).await.unwrap().held);
 
-        // The story goes on: the text-only version clears the bar and the editor, and is the
-        // draft, with no picture, waiting for the autopilot like any other.
+        // The same story planned as text alone clears the bar and the editor, with no picture.
+        let store = Store::open_in_memory().unwrap();
+        introduced(&store).await;
+        let story_id = story_with(&store, Vec::new()).await;
+        let model = Script::picking(Some(1));
+        let report = draft_story(&model, &reqwest::Client::new(), &store, &skills, story_id)
+            .await
+            .unwrap();
+        let versions = store.story_versions(story_id).await.unwrap();
         assert_eq!(versions[1].verdict, "picked");
         assert_eq!(report.drafts.len(), 1, "{:?}", report.rejected);
         let draft = store.draft(report.drafts[0]).await.unwrap();
         assert_eq!((draft.text.as_str(), draft.media_query), (QUESTION, None));
         let waiting = store.autopilot_post_candidates().await.unwrap();
         assert_eq!((waiting.len(), waiting[0].held), (1, false));
-
-        // His own choice of the dropped one has no picture to carry, so it waits for him.
-        assert!(store.choose_version(versions[0].id).await.unwrap().held);
     }
 
     /// Stands in for Comma: hands back a file it was given and counts how often it was asked.
@@ -1466,6 +1563,64 @@ mod tests {
         pictures.capture = None;
         pictures.asked = false;
         assert_eq!(pictures.find(MEASURED).await, None);
+    }
+
+    #[tokio::test]
+    async fn no_screenshot_unless_the_plan_asks() {
+        let store = Store::open_in_memory().unwrap();
+        let seeded = store.projects().await.unwrap();
+        let asterick = seeded.iter().find(|p| p.name == "Asterick").unwrap().id;
+        let patch = crate::store::ProjectPatch {
+            link: Some("https://github.com/vishu/asterick".into()),
+            ..crate::store::ProjectPatch::default()
+        };
+        store.update_project(asterick, patch).await.unwrap();
+        let story_id = story_with(&store, Vec::new()).await;
+        let made = store.made_for_story(story_id).await.unwrap().unwrap();
+        let shot = Shot {
+            file: std::env::temp_dir().join(format!("asterick-plan-shot-{story_id}.png")),
+            asked: AtomicUsize::new(0),
+        };
+        let entry = |needs_picture: bool| Entry {
+            take: Take {
+                plan: craft::Angle {
+                    format: "number".into(),
+                    angle: "shape: number".into(),
+                    needs_picture,
+                    picture_why: "the counter on screen".into(),
+                },
+                angle: "shape: number".into(),
+                why: String::new(),
+                version: Version {
+                    format: "number".into(),
+                    text: MEASURED.into(),
+                    specifics: Vec::new(),
+                    media: crate::engine::write::Media::NONE,
+                },
+            },
+            review: None,
+            total: None,
+            fail: None,
+            picture: None,
+        };
+        let mut pictures = Pictures {
+            store: &store,
+            story_id,
+            made: &made,
+            capture: Some(&shot),
+            asked: false,
+            taken: None,
+        };
+        // The plan said the words are enough: nothing is captured.
+        let mut entries = [entry(false), entry(false)];
+        picture_step(&mut pictures, &mut entries).await;
+        assert_eq!(shot.asked.load(Ordering::SeqCst), 0);
+        assert!(entries.iter().all(|entry| entry.picture.is_none()));
+        // The plan asked for one: the page is captured once for the story.
+        let mut entries = [entry(true), entry(true)];
+        picture_step(&mut pictures, &mut entries).await;
+        assert_eq!(shot.asked.load(Ordering::SeqCst), 1);
+        assert!(entries.iter().all(|entry| entry.picture.is_some()));
     }
 
     #[tokio::test]

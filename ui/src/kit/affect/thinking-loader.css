@@ -1,0 +1,21 @@
+/* affectUI Thinking Loader (clean, plain), MIT, (c) 2026 Florian Höller. On our tokens; the mark is the app's thinking beam. */
+.ui-tlc { display: inline-flex; align-items: center; gap: var(--s-2); min-width: 0; min-height: 28px; color: var(--text-2); font: var(--t-caption); animation: ui-tlc-in var(--dur-enter) var(--ease-out) backwards; }
+.ui-tlc > .thinking-beam { flex: none; width: 14px; }
+/* Labels roll through one cell: the new one sets the width, the old one leaves on top of it. */
+.ui-tlc__text { position: relative; display: inline-grid; min-width: 0; overflow: hidden; }
+.ui-tlc__label { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-tlc__label--in { animation: ui-tlc-in 460ms var(--ease-out) both; }
+.ui-tlc__label--out { position: absolute; top: 0; left: 0; animation: ui-tlc-out 320ms var(--ease-out) both; }
+.ui-tlc__detail { flex: none; color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; }
+.ui-tlc__detail .mono { color: inherit; }
+@keyframes ui-tlc-in {
+  from { opacity: 0; transform: translateY(70%); filter: blur(3px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes ui-tlc-out {
+  from { opacity: 1; transform: none; filter: none; }
+  to { opacity: 0; transform: translateY(-70%); filter: blur(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-tlc, .ui-tlc__label { animation: none !important; }
+}

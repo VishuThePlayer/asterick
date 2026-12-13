@@ -1,0 +1,22 @@
+/* Arc's Segmented Control (MIT). The frame can shrink below its content inside flex and grid parents; the track then
+   scrolls inside it. A filled track, the one place a control is filled: this is something he sets. */
+.root { display: inline-flex; min-width: 0; max-width: 100%; flex-shrink: 1; border-radius: 8px; background: var(--hover); transition: opacity var(--dur-exit) var(--ease-out); }
+.root[aria-busy="true"] { opacity: 0.7; }
+/* The track owns the stacking context so the gliding highlight passes under every label, not over earlier ones. */
+.track { --fade-start: 0px; --fade-end: 0px; isolation: isolate; display: flex; min-width: 0; gap: 2px; overflow-x: auto; overscroll-behavior-x: contain; padding: 2px; border-radius: inherit; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent); mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent); }
+.track::-webkit-scrollbar { display: none; }
+.track[data-fade-start] { --fade-start: 20px; }
+.track[data-fade-end] { --fade-end: 20px; }
+/* Items never scale or change weight; only the highlight travels and the label colour follows it. */
+.button { position: relative; flex: 0 0 auto; height: 28px; min-width: 3.25rem; border: 0; border-radius: 6px; padding: 0 var(--s-3); background: transparent; color: var(--text-2); font: var(--t-caption); font-weight: 500; white-space: nowrap; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: color var(--dur-exit) var(--ease-out); }
+.root[data-size="sm"] .button { height: 26px; min-width: 0; padding: 0 10px; }
+@media (hover: hover) and (pointer: fine) { .button:hover:not([aria-disabled="true"]) { color: var(--text); } }
+.button[aria-checked="true"] { color: var(--text); }
+.button[aria-disabled="true"] { color: var(--text-3); cursor: default; }
+/* The one option that sends by itself wears the "on and working" green when it is in force, with its running dot. */
+.button[data-tone="accent"][aria-checked="true"] { color: var(--accent); }
+.selection { position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--pill-face); box-shadow: var(--pill-shadow); }
+.label { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.count { color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse var(--dur-live) ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .button { transition: none; } .dot { animation: none; } }

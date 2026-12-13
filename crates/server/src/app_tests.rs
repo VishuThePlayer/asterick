@@ -135,6 +135,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             store: store.clone(),
             bridge: bridge.clone(),
             http: http.clone(),
+            dry: None,
         },
     )
     .unwrap();
@@ -631,4 +632,153 @@ async fn the_build_in_public_tab_shows_a_storys_versions_and_takes_his_choice() 
     assert!(tab["stories"][0]["versions"][1]["chosen_by"].is_null());
     let (status, _) = post_json(&app, "/api/build-in-public/versions/999/choose", json!({})).await;
     assert_eq!(status, 404);
+}
+
+#[test]
+fn the_committed_file_holds_the_safety_layers_ceilings() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config = Config::load(&root.join("asterick.toml")).unwrap();
+    assert!(!config.autopilot.dry_run);
+    assert_eq!(
+        config.autopilot.posts.press,
+        asterick_core::autopilot::Press::Schedule
+    );
+    let replies = &config.autopilot.replies;
+    assert_eq!((replies.per_hour, replies.per_day), (2, 8));
+    assert_eq!(replies.per_author_per_day, 1);
+    assert_eq!((replies.min_gap_minutes, replies.max_gap_minutes), (20, 40));
+    assert_eq!(
+        (&*replies.window_start, &*replies.window_end),
+        ("09:30", "22:30")
+    );
+    assert_eq!(replies.auto_kinds, ["add", "take", "question"]);
+    let reading = &config.reply_first;
+    assert_eq!(
+        (&*reading.window_start, &*reading.window_end),
+        ("09:00", "23:00")
+    );
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one walk through every route of the safety layer"
+)]
+async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everything() {
+    let app = test_app().await;
+    let client = reqwest::Client::new();
+    let put = |path: &'static str, body: Value| {
+        let client = client.clone();
+        let url = format!("{}{path}", app.base);
+        async move { client.put(url).json(&body).send().await.unwrap() }
+    };
+    let panel = get(&app, "/api/autopilot").await;
+    assert_eq!(panel["replies"]["mode"], "draft");
+    assert_eq!(panel["posts"]["mode"], "draft");
+    assert_eq!(panel["dry_run"], false);
+    assert_eq!(panel["ceilings"]["replies"]["per_hour"], 2);
+    assert_eq!(panel["limits"]["replies"]["per_day"], 8);
+    assert_eq!(panel["today"]["replies"]["remaining"], 8);
+    assert_eq!(panel["today"]["replies"]["waiting"], 0);
+
+    // A mode, then limits at or below the ceilings; anything looser is refused and not stored.
+    assert_eq!(
+        put("/api/autopilot/replies/mode", json!({"mode": "auto"}))
+            .await
+            .status(),
+        204
+    );
+    assert_eq!(get(&app, "/api/autopilot").await["replies"]["mode"], "auto");
+    for loose in [
+        json!({"replies": {"per_hour": 3}}),
+        json!({"replies": {"kinds": ["reaction"]}}),
+        json!({"replies": {"send_from": "08:00"}}),
+        json!({"posts": {"per_day": 9}}),
+        json!({"replies": {"nonsense": 1}}),
+    ] {
+        let refused = put("/api/autopilot/limits", loose).await;
+        assert_eq!(refused.status(), 422);
+    }
+    assert_eq!(
+        get(&app, "/api/autopilot").await["limits"]["replies"]["per_hour"],
+        2
+    );
+    let tighter = put(
+        "/api/autopilot/limits",
+        json!({"replies": {"per_day": 5, "kinds": ["take"]}}),
+    )
+    .await;
+    assert_eq!(tighter.status(), 200);
+    let panel = get(&app, "/api/autopilot").await;
+    assert_eq!(panel["limits"]["replies"]["per_day"], 5);
+    assert_eq!(panel["limits"]["replies"]["kinds"], json!(["take"]));
+    assert_eq!(panel["ceilings"]["replies"]["per_day"], 8);
+    assert_eq!(panel["today"]["replies"]["remaining"], 5);
+
+    // The flags per account and per search.
+    assert_eq!(
+        put("/api/authors/xenovacom/auto", json!({"on": true}))
+            .await
+            .status(),
+        204
+    );
+    let authors = get(&app, "/api/authors").await;
+    let xenova = authors["authors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|author| author["handle"] == "xenovacom")
+        .unwrap();
+    assert_eq!(xenova["auto_reply"], true);
+    assert_eq!(
+        put("/api/authors/nobody/auto", json!({"on": true}))
+            .await
+            .status(),
+        422
+    );
+    assert_eq!(
+        put("/api/searches/99/auto", json!({"on": true}))
+            .await
+            .status(),
+        422
+    );
+
+    // He opened X Manager.
+    assert!(app.store.autopilot_seen().await.unwrap().is_none());
+    let seen = client
+        .post(format!("{}/api/autopilot/seen", app.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(seen.status(), 204);
+    assert!(app.store.autopilot_seen().await.unwrap().is_some());
+
+    // Stop everything: both channels off, and the reading of accounts off.
+    assert!(
+        get(&app, "/api/authors").await["reply_loop"]["on"]
+            .as_bool()
+            .unwrap()
+    );
+    let stopped = client
+        .post(format!("{}/api/autopilot/stop", app.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 204);
+    let panel = get(&app, "/api/autopilot").await;
+    assert_eq!(panel["replies"]["mode"], "off");
+    assert_eq!(panel["posts"]["mode"], "off");
+    assert!(
+        !get(&app, "/api/authors").await["reply_loop"]["on"]
+            .as_bool()
+            .unwrap()
+    );
+    // Choosing a mode switches a channel back on.
+    assert_eq!(
+        put("/api/autopilot/posts/mode", json!({"mode": "draft"}))
+            .await
+            .status(),
+        204
+    );
+    assert_eq!(get(&app, "/api/autopilot").await["posts"]["mode"], "draft");
 }

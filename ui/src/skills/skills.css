@@ -1,10 +1,27 @@
-.skill-budget { margin-top: var(--s-2); }
-.skill-group { display: grid; gap: var(--s-2); margin-top: var(--s-5); }
-.skill-list { display: grid; }
-.skill-row { border-top: 1px solid var(--line); }
-.skill-head { display: grid; gap: var(--s-1); width: 100%; padding: var(--s-3) 0; text-align: left; font: var(--t-ui); }
-.skill-head:hover .skill-name { color: var(--text); }
-.skill-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font-weight: 500; }
-.skill-text { color: var(--text-2); }
-.skill-body { display: grid; gap: var(--s-3); padding: 0 0 var(--s-4); }
-.skill-files { display: flex; flex-wrap: wrap; gap: var(--s-1); }
+/* Skills: a list in three columns (name, what it is for, tokens) on the kit accordion; a row opens to the playbook. */
+.skill-budget { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-4); color: var(--text-2); font: var(--t-caption); font-variant-numeric: tabular-nums; }
+.skill-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-2); margin-top: var(--s-6); }
+.skill-intro { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-4); padding-right: 28px; color: var(--text-2); font: var(--t-ui); }
+.skill-intro span:last-child { flex: none; color: var(--text-3); font: var(--t-meta); }
+.skill-line { display: grid; grid-template-columns: 10rem minmax(0, 1fr) 3rem; align-items: baseline; column-gap: var(--s-3); }
+.skill-name { color: var(--text); font: var(--t-ui); font-weight: 500; overflow-wrap: anywhere; }
+.skill-text { color: var(--text-2); font: var(--t-caption); transition: color var(--dur-fast); }
+.skill-list button:hover .skill-text, .skill-list button[aria-expanded="true"] .skill-text { color: var(--text); }
+.skill-warned { color: var(--attention); white-space: nowrap; }
+.skill-tokens { color: var(--text-2); font: var(--t-caption); font-variant-numeric: tabular-nums; text-align: right; }
+/* A row of two lines keeps its number and its chevron on the first line. */
+.skill-list button { align-items: flex-start; padding: 10px 0; }
+.skill-list button > span:last-child { margin-top: 2px; }
+.skill-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); padding-top: var(--s-1); }
+.skill-facts { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: var(--s-1) var(--s-3); font: var(--t-caption); }
+.skill-facts dt { color: var(--text-3); }
+.skill-facts dd { color: var(--text-2); }
+.skill-body .segmented { justify-self: start; max-width: 100%; }
+.skill-body .prose { color: var(--text); }
+.skill-wait { display: grid; grid-template-columns: 10rem minmax(0, 1fr); align-items: center; column-gap: var(--s-3); height: 40px; border-top: 1px solid var(--line); }
+.skill-wait-body { display: grid; gap: var(--s-3); padding: var(--s-1) 0; }
+@media (max-width: 640px) {
+  .skill-line { grid-template-columns: minmax(0, 1fr) 3rem; }
+  .skill-text { grid-column: 1 / -1; grid-row: 2; }
+  .skill-facts { grid-template-columns: 5.5rem minmax(0, 1fr); }
+}

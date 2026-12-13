@@ -12,6 +12,10 @@ use crate::store::MediaFile;
 /// Changes this small are chores whatever their subject says.
 const MIN_LINES: i64 = 5;
 const MAX_CHANGES: usize = 5;
+/// Shipped lines a story's facts keep, after the lines that surprise.
+const MAX_SHIPPED: usize = 3;
+/// A day with no number is still a story with this many real changes and a picture to show.
+const PICTURED_DAY: usize = 3;
 const MAX_NUMBERS: usize = 4;
 
 /// The story the day's drafts are written from.
@@ -50,7 +54,7 @@ pub struct Candidate {
 
 static CHORE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(merge|wip|fmt|format|bump|chore|lint|clippy|rustfmt|readme|docs?:|record where|update (the )?readme|rename|revert|tidy|cleanup|clean up|minor)\b|\b(typos?|cargo fmt|formatting|whitespace)\b",
+        r"(?i)^(?:(?:merge|wip|fmt|format|bump|chore|lint|clippy|rustfmt|readme|record where|update (?:the )?readme|rename|revert|tidy|cleanup|clean up|minor)\b|docs?(?:\(.*?\))?:|chore(?:\(.*?\))?:)|\b(?:typos?|cargo fmt|formatting|whitespace)\b",
     )
     .ok()
 });
@@ -69,16 +73,25 @@ fn has_digit(text: &str) -> bool {
 
 /// How strong a project's stretch is as a post, or `None` when it has nothing real to show.
 fn strength(work: &Work) -> Option<(f64, Vec<&Change>)> {
-    let real: Vec<&Change> = work
+    let mut real: Vec<&Change> = work
         .changes
         .iter()
         .filter(|change| !is_chore(change))
         .collect();
+    // The biggest changes say what the stretch was, not the newest; a number only breaks a tie.
+    real.sort_by_key(|change| {
+        (
+            std::cmp::Reverse(change.added + change.removed),
+            !has_digit(&change.subject),
+        )
+    });
     if real.is_empty() {
         return None;
     }
-    let numbered = !work.numbers.is_empty() || real.iter().any(|change| has_digit(&change.subject));
-    let visible = !work.media.is_empty();
+    let numbered = !work.numbers.is_empty()
+        || !work.before_after.is_empty()
+        || real.iter().any(|change| has_digit(&change.subject));
+    let visible = !work.media.is_empty() || (work.pageable && real.len() >= PICTURED_DAY);
     if !numbered && !visible {
         return None;
     }
@@ -195,14 +208,9 @@ pub fn pick(days: &[Work]) -> Result<Story, String> {
             )
         });
     };
-    // The headline is the change that carries a number, else the largest.
+    // `real` is biggest first: the largest change is the headline.
     let headline = real
-        .iter()
-        .find(|change| has_digit(&change.subject))
-        .or_else(|| {
-            real.iter()
-                .max_by_key(|change| change.added + change.removed)
-        })
+        .first()
         .map_or_else(String::new, |change| change.subject.clone());
     let mut facts = vec![if work.summary.trim().is_empty() {
         format!("{} is a project he is building.", work.project)
@@ -212,16 +220,27 @@ pub fn pick(days: &[Work]) -> Result<Story, String> {
     let (added, removed) = real.iter().fold((0, 0), |(added, removed), change| {
         (added + change.added, removed + change.removed)
     });
-    facts.push(format!(
-        "That day in {}: {} commits, {added} lines added and {removed} removed.",
-        work.project,
-        real.len()
-    ));
-    for change in real.iter().take(MAX_CHANGES) {
-        facts.push(format!("Shipped: {}", change.subject));
+    // What a stranger would not expect first: a number that moved, what was wrong, the
+    // measurements, the day itself. What shipped comes last, and only a little of it.
+    for moved in &work.before_after {
+        facts.push(format!("Before/after: {moved}"));
+    }
+    for problem in &work.problems {
+        facts.push(format!("Problem: {problem}"));
     }
     for number in work.numbers.iter().take(MAX_NUMBERS) {
         facts.push(format!("Measured: {number}"));
+    }
+    facts.push(match &work.day {
+        Some(day) => format!("Day: {day}; {added} lines added and {removed} removed."),
+        None => format!(
+            "Day: {}: {} commits, {added} lines added and {removed} removed.",
+            work.project,
+            real.len()
+        ),
+    });
+    for change in real.iter().take(MAX_SHIPPED) {
+        facts.push(format!("Shipped: {}", change.subject));
     }
     let compared = candidates(days);
     Ok(Story {
@@ -268,6 +287,7 @@ mod tests {
                     why: String::new(),
                 })
                 .collect(),
+            ..Work::default()
         }
     }
 
@@ -312,7 +332,7 @@ mod tests {
         );
         let story = pick(&[plain, shown]).unwrap();
         assert_eq!(story.project, "Vider");
-        assert_eq!(story.title, "Vider: Render 4 s of animation in 0.93 s");
+        assert_eq!(story.title, "Vider: Add GIF export with the X budget");
         assert_eq!(story.facts[0], "Vider is his project: Vider does a thing.");
         assert!(
             story
@@ -324,6 +344,88 @@ mod tests {
         assert_eq!(story.media.len(), 2);
         assert!(story.thinking.contains("Picked Vider"));
         assert!(story.thinking.contains("Cut Relay"));
+    }
+
+    #[test]
+    fn the_biggest_changes_are_listed_not_the_newest() {
+        // Newest first, as git lists them.
+        let mut changes: Vec<Change> = (0..MAX_CHANGES)
+            .map(|index| change(&format!("Small fix {index}"), 20))
+            .collect();
+        changes.push(change("Three-tab X Manager", 2_400));
+        changes.push(change("Cut 7,500 lines", 7_500));
+        changes.push(change("Add the safety layer, 9 checks", 2_400));
+        let story = pick(&[work("Asterick", changes, &["drafts in 12 s"], 0)]).unwrap();
+        assert_eq!(story.title, "Asterick: Cut 7,500 lines");
+        let shipped: Vec<&str> = story
+            .facts
+            .iter()
+            .filter_map(|fact| fact.strip_prefix("Shipped: "))
+            .collect();
+        assert_eq!(
+            &shipped[..3],
+            [
+                "Cut 7,500 lines",
+                "Add the safety layer, 9 checks",
+                "Three-tab X Manager"
+            ]
+        );
+        assert_eq!(shipped.len(), MAX_SHIPPED);
+    }
+
+    #[test]
+    fn a_day_of_real_changes_with_a_picture_is_a_story() {
+        // Portfolio, 11 Dec: 14 changes, no number, and a visitor globe on its public page.
+        let changes: Vec<Change> = ('a'..='n')
+            .map(|letter| change(&format!("Globe step {letter}"), 60))
+            .collect();
+        let mut portfolio = work("Portfolio", changes.clone(), &[], 0);
+        assert!(pick(std::slice::from_ref(&portfolio)).is_err());
+        portfolio.pageable = true;
+        let story = pick(&[portfolio]).unwrap();
+        assert_eq!(story.project, "Portfolio");
+        // Two real changes are not enough without a number.
+        let mut thin = work("Portfolio", changes[..2].to_vec(), &[], 0);
+        thin.pageable = true;
+        assert!(pick(&[thin]).is_err());
+    }
+
+    #[test]
+    fn the_facts_lead_with_what_moved_and_what_was_wrong() {
+        let mut asterick = work(
+            "Asterick",
+            vec![change("Cut the system prompt", 400), change("Add a page", 300)],
+            &["drafts in 12 s"],
+            0,
+        );
+        asterick.before_after = vec!["the prompt went from 4,000 to 1,155 tokens".to_owned()];
+        asterick.problems = vec!["every draft was slow because the prompt was huge".to_owned()];
+        asterick.day = Some("Asterick: 2 commits, the first at 09:10 and the last at 23:40".to_owned());
+        let story = pick(&[asterick]).unwrap();
+        let kinds: Vec<&str> = story.facts[1..]
+            .iter()
+            .map(|fact| fact.split(':').next().unwrap())
+            .collect();
+        assert_eq!(kinds, ["Before/after", "Problem", "Measured", "Day", "Shipped", "Shipped"]);
+    }
+
+    #[test]
+    fn a_docs_commit_is_a_chore() {
+        for subject in [
+            "docs: log component UI revamp",
+            "doc: fix the runbook",
+            "docs(runbook): stop first",
+            "chore: bump",
+            "Merge branch 'x'",
+        ] {
+            assert!(is_chore(&change(subject, 500)), "{subject}");
+        }
+        for subject in [
+            "Dockerfile for the server",
+            "Documented 9 checks in the gate",
+        ] {
+            assert!(!is_chore(&change(subject, 500)), "{subject}");
+        }
     }
 
     #[test]

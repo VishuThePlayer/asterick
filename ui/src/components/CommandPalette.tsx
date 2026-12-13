@@ -1,35 +1,39 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Command } from "cmdk";
-import { GraduationCap, Keyboard, MessageSquare, MessageSquarePlus, Moon, RefreshCw, Search, Sparkles, Sun, type LucideIcon } from "lucide-react";
+import { CircleAlert, GraduationCap, Keyboard, MessageSquare, MessageSquarePlus, Moon, OctagonX, RefreshCw, Sun } from "lucide-react";
+import { AnimatePresence } from "motion/react";
 import { useTheme } from "next-themes";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { api } from "../api";
 import { useRuns } from "../chat/runs";
+import { CommandPalette as ArcCommandPalette, type CommandItem } from "../kit/arc/CommandPalette";
 import { emit, OPEN_PALETTE_EVENT, OPEN_SHORTCUTS_EVENT } from "../shell/events";
 import { PLACES } from "../shell/places";
 import { useNeedsYouCount } from "../shell/useNeedsYou";
-import { useDraftNext, useRefreshMyPosts } from "../x/hooks";
+import { useRefreshMyPosts } from "../x/hooks";
+import { useStopEverything } from "../x/pilot";
 import { useLearnNow } from "./learning";
 
-/** Search chats, jump between screens, run quick actions or start a chat. Opens with Ctrl+K. */
+type Command = CommandItem & { run: () => void };
+
+/** Search chats, jump between screens, run quick actions or start a chat. Opens with Ctrl+K. Arc's palette in a native dialog. */
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { resolvedTheme, setTheme } = useTheme();
   const { ask } = useRuns();
-  const refresh = useRefreshMyPosts();
-  const draftNext = useDraftNext();
-  const learnNow = useLearnNow();
+  // `mutate` keeps its identity between renders, so the list below is built once per change of data.
+  const { mutate: refresh } = useRefreshMyPosts();
+  const { mutate: stopEverything } = useStopEverything();
+  const { mutate: learnNow } = useLearnNow();
   const needsYou = useNeedsYouCount();
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: api.sessions });
-  const chats = sessions.data?.filter((session) => (session.kind ?? "chat") === "chat") ?? [];
   const light = resolvedTheme === "light";
 
-  const startChat = useMutation({
+  const { mutate: startChat } = useMutation({
     mutationFn: async (text: string) => {
       const id = await api.createSession();
       void ask(id, text);
@@ -57,81 +61,60 @@ export function CommandPalette() {
     };
   }, []);
 
-  const close = (next: boolean) => {
-    setOpen(next);
-    if (!next) setQuery("");
-  };
-  // Close first, then act, so the result isn't hidden behind the dialog.
-  const run = (action: () => void) => {
-    close(false);
-    action();
-  };
+  // The dialog opens with the palette and closes only after the palette has left, so the exit is seen.
+  useEffect(() => {
+    if (open && dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, [open]);
+  const close = useCallback(() => setOpen(false), []);
 
-  const question = query.trim();
+  const commands = useMemo<Command[]>(() => {
+    const chats = sessions.data?.filter((session) => (session.kind ?? "chat") === "chat") ?? [];
+    return [
+      ...(needsYou > 0 ? [{ id: "needs-you", group: "Needs you", label: `${needsYou} waiting in the Job Manager`, icon: <CircleAlert />, tone: "attention" as const, verb: "Go there", keywords: ["inbox", "approve", "failed"], run: () => void navigate("/jobs") }] : []),
+      ...PLACES.map(({ path, label, icon: Icon, keys }) => ({ id: `go:${path}`, group: "Go to", label, icon: <Icon />, shortcut: keys, verb: "Go there", run: () => void navigate(path) })),
+      { id: "stop", group: "Actions", label: "X Manager: stop everything", icon: <OctagonX />, verb: "Stop everything", keywords: ["pause", "halt", "autopilot", "off"], run: () => stopEverything() },
+      { id: "learn", group: "Actions", label: "Sync rules and voice now", icon: <GraduationCap />, verb: "Sync now", keywords: ["learning", "learn"], run: () => learnNow() },
+      { id: "refresh", group: "Actions", label: "Refresh from X", icon: <RefreshCw />, verb: "Refresh", keywords: ["reload", "posts", "numbers"], run: () => refresh() },
+      { id: "theme", group: "Actions", label: light ? "Switch to dark theme" : "Switch to light theme", icon: light ? <Moon /> : <Sun />, verb: "Switch", keywords: ["appearance", "mode", "light", "dark"], run: () => setTheme(light ? "dark" : "light") },
+      { id: "shortcuts", group: "Actions", label: "Keyboard shortcuts", icon: <Keyboard />, shortcut: "?", verb: "Show them", keywords: ["keys", "help"], run: () => emit(OPEN_SHORTCUTS_EVENT) },
+      ...chats.map((chat) => ({ id: `chat:${chat.id}`, group: "Recent chats", label: (chat.title?.trim() || `Chat ${chat.id}`).slice(0, 80), icon: <MessageSquare />, verb: "Open the chat", keywords: [String(chat.id), "chat"], run: () => void navigate(`/c/${chat.id}`) })),
+    ];
+  }, [sessions.data, needsYou, light, navigate, stopEverything, learnNow, refresh, setTheme]);
 
-  return (
-    <Command.Dialog open={open} onOpenChange={close} label="Command palette" overlayClassName="palette-overlay" contentClassName="palette">
-      <div className="palette-input-row">
-        <Search aria-hidden="true" />
-        <Command.Input className="palette-input" value={query} onValueChange={setQuery} placeholder="Search chats and screens, or type a question…" />
-        <kbd>Esc</kbd>
-      </div>
-      <Command.List className="palette-list">
-        <Command.Empty className="palette-empty">Nothing matches that.</Command.Empty>
-
-        {question && (
-          <Command.Group heading="Ask">
-            <Item icon={MessageSquarePlus} label={`Ask in a new chat: ${question}`} value={`ask ${question}`} forceMount onSelect={() => run(() => startChat.mutate(question))} />
-          </Command.Group>
-        )}
-
-        {needsYou > 0 && (
-          <Command.Group heading="Needs you">
-            <Item icon={MessageSquare} label={`${needsYou} waiting in the Job Manager`} onSelect={() => run(() => void navigate("/jobs"))} />
-          </Command.Group>
-        )}
-
-        <Command.Group heading="Go to">
-          {PLACES.map(({ path, label, icon, keys }) => (
-            <Item key={path} icon={icon} label={label} keys={keys} onSelect={() => run(() => void navigate(path))} />
-          ))}
-        </Command.Group>
-
-        <Command.Group heading="Actions">
-          <Item icon={Sparkles} label="Draft next story" onSelect={() => run(() => draftNext.mutate())} />
-          <Item icon={GraduationCap} label="Learn now" onSelect={() => run(() => learnNow.mutate())} />
-          <Item icon={RefreshCw} label="Refresh from X" onSelect={() => run(() => refresh.mutate())} />
-          <Item icon={light ? Moon : Sun} label={light ? "Switch to dark theme" : "Switch to light theme"} onSelect={() => run(() => setTheme(light ? "dark" : "light"))} />
-          <Item icon={Keyboard} label="Keyboard shortcuts" keys="?" onSelect={() => run(() => emit(OPEN_SHORTCUTS_EVENT))} />
-        </Command.Group>
-
-        {chats.length > 0 && (
-          <Command.Group heading="Recent chats">
-            {chats.map((chat) => {
-              const label = chat.title?.trim() || `Chat ${chat.id}`;
-              return <Item key={chat.id} icon={MessageSquare} label={label.slice(0, 80)} value={`chat ${chat.id} ${label}`} onSelect={() => run(() => void navigate(`/c/${chat.id}`))} />;
-            })}
-          </Command.Group>
-        )}
-      </Command.List>
-    </Command.Dialog>
+  // A question is always an answer to Enter: with nothing else matching it is the only row.
+  const askRow = useCallback((question: string): Command => ({ id: "ask", group: "Ask", label: `Ask in a new chat: ${question}`, icon: <MessageSquarePlus />, verb: "Ask in a new chat", run: () => startChat(question) }), [startChat]);
+  const asking = useRef<Command | null>(null);
+  const fallback = useCallback(
+    (question: string) => {
+      asking.current = askRow(question);
+      return asking.current;
+    },
+    [askRow],
   );
-}
 
-type ItemProps = { icon: LucideIcon; label: string; value?: string; keys?: string; forceMount?: boolean; onSelect: () => void };
+  // Close first, then act, so the result isn't hidden behind the dialog.
+  const select = (item: CommandItem) => {
+    const command = item.id === "ask" ? asking.current : commands.find((one) => one.id === item.id);
+    close();
+    command?.run();
+  };
 
-function Item({ icon: Icon, label, value = label, keys, forceMount, onSelect }: ItemProps) {
   return (
-    <Command.Item value={value} forceMount={forceMount} onSelect={onSelect}>
-      <Icon aria-hidden="true" />
-      <span className="truncate">{label}</span>
-      {keys && (
-        <span className="palette-keys">
-          {keys.split(" ").map((key) => (
-            <kbd key={key}>{key}</kbd>
-          ))}
-        </span>
-      )}
-    </Command.Item>
+    <dialog
+      ref={dialog}
+      className="palette-dialog"
+      aria-label="Command palette"
+      data-closing={!open || undefined}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      onClose={close}
+      onClick={(event) => event.target === event.currentTarget && close()}
+    >
+      <AnimatePresence onExitComplete={() => dialog.current?.close()}>
+        {open && <ArcCommandPalette key="palette" items={commands} fallback={fallback} loading={sessions.isPending ? { group: "Recent chats", rows: 3 } : undefined} placeholder="Search screens, actions and chats, or ask a question" onSelect={select} onClose={close} autoFocus />}
+      </AnimatePresence>
+    </dialog>
   );
 }

@@ -104,6 +104,8 @@ pub fn blocked_by_x(error: &str) -> Option<&'static str> {
 pub enum Idle {
     /// The reply loop is switched off, so nothing it would feed is made.
     ReplyLoopOff,
+    /// The reading window (`[reply_first]`) is closed: the search watch reads only inside it.
+    OutsideHours,
     /// X showed a wall to the reply loop recently.
     Paused,
     NothingDue,
@@ -134,6 +136,8 @@ pub struct Watch {
     xai: Option<XaiClient>,
     web_failures: u32,
     web_retry_at: Option<DateTime<Utc>>,
+    /// The reading window; `None` reads at any hour.
+    reading: Option<authors::Schedule>,
 }
 
 impl Watch {
@@ -145,7 +149,15 @@ impl Watch {
             xai,
             web_failures: 0,
             web_retry_at: None,
+            reading: None,
         }
+    }
+
+    /// Reads only inside `reading`'s hours.
+    #[must_use]
+    pub fn within(mut self, reading: authors::Schedule) -> Self {
+        self.reading = Some(reading);
+        self
     }
 
     fn backend(&self, now: DateTime<Utc>) -> Backend {
@@ -171,6 +183,9 @@ impl Watch {
     ) -> Result<Step, StoreError> {
         if authors::is_switched_off(store).await? {
             return Ok(Step::Idle(Idle::ReplyLoopOff));
+        }
+        if self.reading.is_some_and(|window| !window.is_open(now)) {
+            return Ok(Step::Idle(Idle::OutsideHours));
         }
         let backend = self.backend(now);
         if backend == Backend::Xai && self.xai.is_none() {
@@ -550,6 +565,37 @@ mod tests {
         assert!(matches!(step, Step::Failed { ref reason, .. } if reason == X_BLOCKED));
         let search = &store.searches().await.unwrap()[0];
         assert_eq!(search.last_error.as_deref(), Some(X_BLOCKED));
+    }
+
+    #[tokio::test]
+    async fn the_search_watch_reads_only_inside_the_reading_hours() {
+        // Noon, far enough ahead that a saved search is due, and clear of midnight.
+        let now = DateTime::parse_from_rfc3339("2030-01-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let server = xai_server(xai_answer(now, 30)).await;
+        let (watch, store) = watch(&server, Backend::Xai, 1_500).await;
+        let local = now.time();
+        let window = |opens: chrono::NaiveTime, closes: chrono::NaiveTime| authors::Schedule {
+            cadence: TimeDelta::minutes(20),
+            opens,
+            closes,
+            zone: chrono::FixedOffset::east_opt(0).unwrap(),
+        };
+        // A window that closed an hour ago: nothing is read, and the search stays due.
+        let hour = TimeDelta::hours(1);
+        let mut closed = watch.within(window(local - TimeDelta::hours(3), local - hour));
+        assert_eq!(
+            closed.run_next(&store, &"me".into(), now).await.unwrap(),
+            Step::Idle(Idle::OutsideHours)
+        );
+        assert!(store.due_search(now).await.unwrap().is_some());
+        // One that holds the moment lets it run.
+        closed.reading = Some(window(local - hour, local + hour));
+        assert!(matches!(
+            closed.run_next(&store, &"me".into(), now).await.unwrap(),
+            Step::Ran { .. }
+        ));
     }
 
     #[tokio::test]

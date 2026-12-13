@@ -4,7 +4,6 @@ mod app_tests;
 mod autopilot;
 mod bench;
 mod bip;
-mod calibrate;
 mod config;
 mod error;
 mod jobs_proxy;
@@ -26,6 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use asterick_core::autopilot::DryHands;
 use asterick_core::bridge::BridgeClient;
 use asterick_core::engine::authors;
 use asterick_core::engine::search;
@@ -58,9 +58,6 @@ async fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|arg| arg == "shiplog") {
         return shiplog::cli(&args[1..]).await;
     }
-    if args.first().is_some_and(|arg| arg == "calibrate") {
-        return calibrate::cli(&args[1..]).await;
-    }
     let config_path = args
         .first()
         .map_or_else(|| PathBuf::from("asterick.toml"), PathBuf::from);
@@ -70,7 +67,13 @@ async fn main() -> anyhow::Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let store = Store::open(&config.database)
+    // A database that has migrations to apply is copied first, and the copy checked; if that fails,
+    // nothing is migrated.
+    let backups = config
+        .database
+        .parent()
+        .map_or_else(|| PathBuf::from("backups"), |parent| parent.join("backups"));
+    let store = Store::open_with_backup(&config.database, &backups)
         .with_context(|| format!("opening {}", config.database.display()))?;
 
     // The X Manager conversation always exists; the UI pins it.
@@ -139,11 +142,17 @@ async fn main() -> anyhow::Result<()> {
         model_origin(&config.model.base_url).to_owned(),
     );
 
+    // A dry run runs everything but the press: Comma is never called for a reply or a post.
+    let dry = config.autopilot.dry_run.then_some(DryHands);
+    if dry.is_some() {
+        tracing::warn!("[autopilot] dry_run is on: nothing will be pressed or opened on X");
+    }
     let services = Services {
         model: model.clone(),
         store: store.clone(),
         bridge: bridge.clone(),
         http: http.clone(),
+        dry,
     };
     let Mounted {
         abilities,
@@ -177,13 +186,6 @@ async fn main() -> anyhow::Result<()> {
         asterick_core::shiplog::capture::publish(Arc::new(bridge.clone()));
         tokio::spawn(shiplog::run((*ship_log).clone()));
     }
-    if config.ship_log.home_feed {
-        tokio::spawn(shiplog::feed_loop(
-            store.clone(),
-            bridge.named("asterick-auto"),
-        ));
-    }
-
     let xai = asterick_core::xai::XaiClient::from_env(http.clone(), &config.x_search.model);
     anyhow::ensure!(
         config.x_search.every_minutes > 0,
@@ -205,7 +207,8 @@ async fn main() -> anyhow::Result<()> {
                     config.x_search.clone(),
                     bridge.named("asterick-auto"),
                     xai.clone(),
-                );
+                )
+                .within(schedule);
                 tokio::spawn(scheduler::search_loop(
                     watch,
                     store.clone(),
@@ -221,14 +224,8 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let voice_dir = Arc::new(config.voice_imports_dir());
-    tokio::spawn(voice::import_loop(store.clone(), voice_dir.clone()));
     let sync = LearningSync::new(store.clone(), model.clone(), own_handle.clone()).await?;
-    let calibrate = Arc::new(calibrate::CalibrateTask {
-        store: store.clone(),
-        model: model.clone(),
-    });
-    let runner = start_tasks(&abilities, &sync, &store, calibrate).await?;
-    tokio::spawn(sync.clone().run_schedule());
+    let runner = start_tasks(&abilities, &sync, &store).await?;
     let app = routes::router(
         AppState {
             agent: abilities.chat().clone(),
@@ -283,11 +280,9 @@ async fn start_tasks(
     abilities: &Abilities,
     sync: &LearningSync,
     store: &Store,
-    calibrate: Arc<calibrate::CalibrateTask>,
 ) -> anyhow::Result<Arc<Runner>> {
     let mut handlers = abilities.task_handlers();
     handlers.push(sync.handler());
-    handlers.push(calibrate);
     let runner = Runner::new(store.clone(), handlers);
     runner.start().await?;
     Ok(runner)

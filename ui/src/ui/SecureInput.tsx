@@ -1,18 +1,10 @@
-import { Eye, EyeOff } from "lucide-react";
-import { useState, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
 
-import { Input } from "./Field";
-import { IconButton } from "./IconButton";
+import { PasswordField } from "../kit/arc/PasswordField";
 
-type Props = Omit<ComponentProps<typeof Input>, "type"> & { /** Names the field for screen readers. */ label: string };
+type Props = Omit<ComponentProps<"input">, "type"> & { /** Names the field for screen readers. */ label: string; invalid?: boolean };
 
-/** A masked field for a password or a username. It starts hidden, never offers to remember, and the value stays with whoever owns it. */
+/** A masked field for a password or a username. It starts hidden, never offers to remember, and the value stays with whoever owns it. Arc's password field. */
 export function SecureInput({ label, autoComplete = "off", ...rest }: Props) {
-  const [shown, setShown] = useState(false);
-  return (
-    <span className="secure-input">
-      <Input {...rest} type={shown ? "text" : "password"} aria-label={label} autoComplete={autoComplete} spellCheck={false} autoCapitalize="off" />
-      <IconButton icon={shown ? EyeOff : Eye} label={shown ? "Hide" : "Show"} size="sm" aria-pressed={shown} disabled={rest.disabled} onClick={() => setShown(!shown)} />
-    </span>
-  );
+  return <PasswordField {...rest} label={label} autoComplete={autoComplete} spellCheck={false} autoCapitalize="off" />;
 }

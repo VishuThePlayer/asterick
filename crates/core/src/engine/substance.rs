@@ -65,6 +65,11 @@ const FILLER: &[&str] = &[
     "figure",
     "wadu",
     "heck",
+    // His catchphrases: his, but alone they say nothing.
+    "hagwerk",
+    "vibes",
+    "vibe",
+    "ahh",
     "hell",
     "damn",
     "whoa",
@@ -192,6 +197,14 @@ mod tests {
             "that is an insane number",
         ] {
             assert!(says_nothing(reply, POST).is_some(), "{reply}");
+        }
+    }
+
+    #[test]
+    fn a_catchphrase_or_awe_alone_says_nothing() {
+        let post = "Running a 9B model on an M5 with Metal 4: 316 tok/s";
+        for empty in ["Wadu heck", "HAGWERK vibes", "316 tok/s on Metal 4 wild"] {
+            assert!(says_nothing(empty, post).is_some(), "{empty}");
         }
     }
 

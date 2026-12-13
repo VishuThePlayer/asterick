@@ -5,12 +5,13 @@
 //! that held one is dropped rather than half-kept. File names are read only to find notes and
 //! media.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 use regex::Regex;
 use tokio::process::Command;
 
@@ -24,6 +25,11 @@ const FIELD: char = '\u{1f}';
 const END: char = '\u{1d}';
 const MAX_LINE_CHARS: usize = 180;
 const MAX_NUMBERS: usize = 8;
+/// Numbers from design notes, after the commits' own: notes talk about plans as often as results.
+const MAX_DOC_NUMBERS: usize = 2;
+/// Notes whose numbers are about the work on the work, not the project: plans, reviews, reports
+/// and test write-ups.
+const META_NOTES: [&str; 4] = ["plan", "review", "report", "test"];
 /// Added lines of design notes read per stretch: enough to find the numbers, not the whole doc.
 const MAX_DOC_BYTES: usize = 200_000;
 const MEDIA_EXTENSIONS: [&str; 6] = ["gif", "png", "jpg", "jpeg", "webp", "mp4"];
@@ -39,7 +45,7 @@ pub struct Change {
 }
 
 /// A project's work over one stretch of time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Work {
     pub project: String,
     /// The project's one line, in his words.
@@ -48,6 +54,124 @@ pub struct Work {
     /// Sentences with a number in them, from commit messages first and design notes after.
     pub numbers: Vec<String>,
     pub media: Vec<MediaFile>,
+    /// Sentences where a number moved: "427 to 656 tok/s", "from 40 s to 12 s".
+    pub before_after: Vec<String>,
+    /// What was wrong before, from the commit bodies: "the prompt was 4,000 tokens".
+    pub problems: Vec<String>,
+    /// The day in one line: how many commits, from when to when, and the same thing fixed again.
+    pub day: Option<String>,
+    /// The project has a public page a screenshot can show.
+    pub pageable: bool,
+}
+
+/// The most before-and-after lines and problems a stretch keeps.
+const MAX_MOVES: usize = 3;
+const MAX_PROBLEMS: usize = 2;
+/// Subjects sharing their first three content words this often are one thing fixed again.
+const SAME_THING: usize = 3;
+
+/// Two numbers of the same unit joined by "to", "from ... to", "was" or an arrow.
+static BEFORE_AFTER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let unit = r"(?:%|x|ms|s|sec|seconds?|minutes?|min|hours?|h|days?|mb|kb|gb|fps|tok/s|t/s|tokens?|calls?|requests?|lines?|tests?|steps?|frames?)";
+    Regex::new(&format!(
+        r"(?i)\b\d[\d,.]*\s?({unit})?[,\s]*(?:to|was|->|\u{{2192}}|=>)\s*\d[\d,.]*\s?({unit})\b"
+    ))
+    .ok()
+});
+
+/// Words a sentence about what went wrong uses.
+static TROUBLE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:was|used to|broke|broken|failed|fails|slow|stuck|instead of|because)\b").ok()
+});
+
+/// Whether a sentence moves a number: both sides of the same unit, or the first side bare.
+#[must_use]
+pub fn is_before_after(sentence: &str) -> bool {
+    BEFORE_AFTER.as_ref().is_some_and(|regex| {
+        regex.captures_iter(sentence).any(|found| {
+            match (found.get(1), found.get(2)) {
+                (Some(first), Some(second)) => {
+                    first.as_str().eq_ignore_ascii_case(second.as_str())
+                        || first.as_str().trim_end_matches('s')
+                            == second.as_str().trim_end_matches('s')
+                }
+                (None, Some(_)) => true,
+                _ => false,
+            }
+        })
+    })
+}
+
+/// The first sentence of a commit body that says what was wrong.
+#[must_use]
+pub fn problem_in(body: &str) -> Option<String> {
+    let trouble = TROUBLE.as_ref()?;
+    body.split(['\n', '.'])
+        .map(str::trim)
+        .filter(|sentence| (4..=40).contains(&sentence.split_whitespace().count()))
+        .find(|sentence| !sentence.contains('`') && trouble.is_match(sentence))
+        .map(str::to_owned)
+}
+
+/// Words too common to say what a commit is about.
+const STOP: [&str; 12] = [
+    "the", "a", "an", "to", "of", "in", "on", "and", "for", "with", "fix", "fixes",
+];
+
+fn content_words(subject: &str) -> Vec<String> {
+    subject
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|word| !word.is_empty() && !STOP.contains(&word.as_str()))
+        .take(3)
+        .collect()
+}
+
+/// The day in one line: the commit count, the first and last commit time, and "the same thing
+/// fixed N times" when three or more subjects share their first three content words.
+#[must_use]
+pub fn day_line(project: &str, subjects: &[String], times: &[DateTime<FixedOffset>]) -> Option<String> {
+    if subjects.is_empty() {
+        return None;
+    }
+    let mut line = format!(
+        "{project}: {} commit{}",
+        subjects.len(),
+        if subjects.len() == 1 { "" } else { "s" }
+    );
+    if let (Some(first), Some(last)) = (times.iter().min(), times.iter().max())
+        && first != last
+    {
+        let _ = write!(
+            line,
+            ", the first at {} and the last at {}",
+            first.format("%H:%M"),
+            last.format("%H:%M")
+        );
+    }
+    let mut groups: Vec<(Vec<String>, usize)> = Vec::new();
+    for subject in subjects {
+        let words = content_words(subject);
+        if words.len() < 3 {
+            continue;
+        }
+        match groups.iter_mut().find(|(known, _)| *known == words) {
+            Some((_, count)) => *count += 1,
+            None => groups.push((words, 1)),
+        }
+    }
+    if let Some((words, count)) = groups
+        .iter()
+        .filter(|(_, count)| *count >= SAME_THING)
+        .max_by_key(|(_, count)| *count)
+    {
+        let _ = write!(
+            line,
+            ", the same thing ({}) fixed {count} times",
+            words.join(" ")
+        );
+    }
+    Some(line)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -98,6 +222,8 @@ pub fn stored_work(
 ) -> Work {
     let mut changes = Vec::new();
     let mut numbers = Vec::new();
+    let mut before_after = Vec::new();
+    let mut times = Vec::new();
     for commit in commits
         .iter()
         .filter(|commit| commit.committed_at >= from && commit.committed_at < to)
@@ -105,23 +231,25 @@ pub fn stored_work(
         let Some(subject) = clean_line(&commit.subject, never) else {
             continue;
         };
-        for line in numbers_in(&subject) {
-            if !numbers.contains(&line) && numbers.len() < MAX_NUMBERS {
-                numbers.push(line);
-            }
-        }
+        times.push(commit.committed_at.fixed_offset());
+        sort_numbers(&subject, never, (&mut numbers, &mut before_after), MAX_NUMBERS);
         changes.push(Change {
             subject,
             added: commit.added,
             removed: commit.removed,
         });
     }
+    let subjects: Vec<String> = changes.iter().map(|change: &Change| change.subject.clone()).collect();
     Work {
         project: project.name.clone(),
         summary: project.summary.clone(),
+        day: day_line(&project.name, &subjects, &times),
         changes,
         numbers,
         media: Vec::new(),
+        before_after,
+        problems: Vec::new(),
+        pageable: pageable(project),
     }
 }
 
@@ -139,13 +267,15 @@ async fn project_work(
             "--no-merges".to_owned(),
             format!("--since={}", from.to_rfc3339()),
             format!("--until={}", to.to_rfc3339()),
-            "--pretty=format:%x1e%s%x1f%b%x1d".to_owned(),
+            "--pretty=format:%x1e%s%x1f%b%x1f%aI%x1d".to_owned(),
             "--numstat".to_owned(),
         ],
     )
     .await?;
     let commits = parse(&log);
     let mut numbers = Vec::new();
+    let mut before_after = Vec::new();
+    let mut problems = Vec::new();
     let mut changes = Vec::new();
     let mut docs = Vec::new();
     let mut media = Vec::new();
@@ -158,15 +288,12 @@ async fn project_work(
                 removed: commit.removed,
             });
         }
-        for line in numbers_in(&format!("{}\n{}", commit.subject, commit.body)) {
-            if let Some(line) = clean_line(&line, never)
-                && !numbers.contains(&line)
-            {
-                numbers.push(line);
-            }
-        }
+        // A blank line keeps the subject from running into the body's first sentence.
+        let text = format!("{}\n\n{}", commit.subject, commit.body);
+        sort_numbers(&text, never, (&mut numbers, &mut before_after), usize::MAX);
+        note_problem(&commit.body, never, &mut problems);
         for file in &commit.files {
-            if is_note(file) && !docs.contains(file) {
+            if is_note(file) && !is_meta_note(file) && !docs.contains(file) {
                 docs.push(file.clone());
             }
             if is_media(file) {
@@ -200,14 +327,16 @@ async fn project_work(
             .collect::<Vec<_>>()
             .join("\n");
         let added: String = added.chars().take(MAX_DOC_BYTES).collect();
+        let mut from_docs = 0;
         for line in numbers_in(&added) {
-            if numbers.len() >= MAX_NUMBERS {
+            if numbers.len() >= MAX_NUMBERS || from_docs >= MAX_DOC_NUMBERS {
                 break;
             }
             if let Some(line) = clean_line(&line, never)
                 && !numbers.contains(&line)
             {
                 numbers.push(line);
+                from_docs += 1;
             }
         }
     }
@@ -217,13 +346,61 @@ async fn project_work(
             media.push(media_file(&project.name, &file));
         }
     }
+    let subjects: Vec<String> = changes.iter().map(|change| change.subject.clone()).collect();
+    let times: Vec<DateTime<FixedOffset>> = commits.iter().filter_map(|commit| commit.at).collect();
     Ok(Work {
         project: project.name.clone(),
         summary: project.summary.clone(),
+        day: day_line(&project.name, &subjects, &times),
         changes,
         numbers,
         media,
+        before_after,
+        problems,
+        pageable: pageable(project),
     })
+}
+
+/// The numbered sentences of `text`, scrubbed: a number that moved is a before and after, the
+/// rest are measurements, at most `max_numbers` of them.
+fn sort_numbers(
+    text: &str,
+    never: &NeverMention,
+    (numbers, before_after): (&mut Vec<String>, &mut Vec<String>),
+    max_numbers: usize,
+) {
+    for line in numbers_in(text) {
+        let Some(line) = clean_line(&line, never) else {
+            continue;
+        };
+        if is_before_after(&line) {
+            if !before_after.contains(&line) && before_after.len() < MAX_MOVES {
+                before_after.push(line);
+            }
+        } else if !numbers.contains(&line) && numbers.len() < max_numbers {
+            numbers.push(line);
+        }
+    }
+}
+
+/// Keeps what a commit body says was wrong, scrubbed, up to [`MAX_PROBLEMS`].
+fn note_problem(body: &str, never: &NeverMention, problems: &mut Vec<String>) {
+    if problems.len() < MAX_PROBLEMS
+        && let Some(problem) = problem_in(body).and_then(|line| clean_line(&line, never))
+        && !problems.contains(&problem)
+    {
+        problems.push(problem);
+    }
+}
+
+/// Whether a screenshot of the project's public page can be had.
+fn pageable(project: &Project) -> bool {
+    super::capture::page_of(
+        project.link.as_deref(),
+        project.github_repo.as_deref(),
+        project.is_private,
+    )
+    .is_some()
 }
 
 /// The newest rendered sample of a repo, whenever it was made: for a story about the project when
@@ -264,6 +441,8 @@ async fn git(repo: &Path, args: &[String]) -> Result<String, CollectError> {
 struct Raw {
     subject: String,
     body: String,
+    /// When it was written, when the log said.
+    at: Option<DateTime<FixedOffset>>,
     files: Vec<String>,
     added: i64,
     removed: i64,
@@ -274,10 +453,16 @@ fn parse(log: &str) -> Vec<Raw> {
         .filter(|record| !record.trim().is_empty())
         .filter_map(|record| {
             let (head, stat) = record.split_once(END)?;
-            let (subject, body) = head.split_once(FIELD).unwrap_or((head, ""));
+            let (subject, rest) = head.split_once(FIELD).unwrap_or((head, ""));
+            // The author time comes last, after the body, when the log was asked for it.
+            let (body, at) = match rest.rsplit_once(FIELD) {
+                Some((body, at)) => (body, DateTime::parse_from_rfc3339(at.trim()).ok()),
+                None => (rest, None),
+            };
             let mut raw = Raw {
                 subject: subject.trim().to_owned(),
                 body: body.trim().to_owned(),
+                at,
                 ..Raw::default()
             };
             for line in stat.lines() {
@@ -300,7 +485,7 @@ fn parse(log: &str) -> Vec<Raw> {
 
 static NUMBER: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b\d+(?:[.,]\d+)?\s?(?:%|x\b|×|ms\b|s\b|sec|seconds?|minutes?|min\b|hours?|h\b|days?|mb\b|kb\b|gb\b|fps|k\b|views|tokens?|calls?|requests?|lines?|tests?|models?|of \d+|times|steps?|frames?|commits?|posts?|replies)",
+        r"(?i)\b\d+(?:[.,]\d+)?\s?k?\s?(?:%|x\b|×|ms\b|s\b|sec|seconds?|minutes?|min\b|hours?|h\b|days?|mb\b|kb\b|gb\b|fps|k\b|views|tok/s|t/s|tokens per second|tokens?|calls?|requests?|lines?|tests?|models?|of \d+|times|steps?|frames?|commits?|posts?|replies)",
     )
     .ok()
 });
@@ -313,38 +498,59 @@ pub fn numbers_in(text: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for paragraph in paragraphs(text) {
+    for (item, paragraph) in paragraphs(text) {
         for sentence in paragraph.split_inclusive(". ") {
             let sentence = sentence.trim().trim_end_matches('.').trim();
-            let words = sentence.split_whitespace().count();
-            // A sentence starts with a capital or a number; a fragment of one is no fact.
-            let starts_well = sentence
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit());
-            if (4..=40).contains(&words)
-                && starts_well
-                && !sentence.contains('`')
-                && number.is_match(sentence)
-            {
-                found.push(sentence.to_owned());
+            // A sentence starts with a capital, a number or a name like "llama.cpp"; a fragment
+            // of one is no fact. A list item may start in lowercase.
+            let starts_well = item
+                || sentence.split_whitespace().next().is_some_and(|first| {
+                    first.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+                        || first.trim_end_matches([',', ':']).contains(['.', '-'])
+                });
+            if !starts_well || sentence.contains('`') {
+                continue;
+            }
+            // Too long to be one fact: its clauses may each be one.
+            let parts: Vec<&str> = if sentence.split_whitespace().count() > 40 {
+                sentence.split([':', ';']).map(str::trim).collect()
+            } else {
+                vec![sentence]
+            };
+            for part in parts {
+                if (4..=40).contains(&part.split_whitespace().count()) && has_number(number, part) {
+                    found.push(part.to_owned());
+                }
             }
         }
     }
     found
 }
 
+/// Whether `text` has a number with a unit, as a number of its own: the "8" of "UTF-8 call
+/// bodies" is part of a name.
+fn has_number(number: &Regex, text: &str) -> bool {
+    number.find_iter(text).any(|found| {
+        !text[..found.start()]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphabetic() || c == '-')
+    })
+}
+
 /// Prose joined back into paragraphs, since notes wrap their lines: a list item, a blank line,
 /// a heading, a table or code starts a new one, and the last three are left out.
-fn paragraphs(text: &str) -> Vec<String> {
+/// Each paragraph says whether it is a list item.
+fn paragraphs(text: &str) -> Vec<(bool, String)> {
     let mut list = Vec::new();
     let mut current = String::new();
+    let mut current_item = false;
     let mut in_code = false;
     for raw in text.lines() {
         let line = raw.trim();
         if line.starts_with("```") {
             in_code = !in_code;
-            list.push(std::mem::take(&mut current));
+            list.push((current_item, std::mem::take(&mut current)));
             continue;
         }
         let skip = in_code
@@ -354,7 +560,8 @@ fn paragraphs(text: &str) -> Vec<String> {
             || line.contains("();");
         let item = line.starts_with("- ") || line.starts_with("* ") || line.starts_with("> ");
         if skip || line.is_empty() || item {
-            list.push(std::mem::take(&mut current));
+            list.push((current_item, std::mem::take(&mut current)));
+            current_item = item;
         }
         if skip || line.is_empty() {
             continue;
@@ -365,8 +572,8 @@ fn paragraphs(text: &str) -> Vec<String> {
         }
         current.push_str(line);
     }
-    list.push(current);
-    list.retain(|paragraph| !paragraph.is_empty());
+    list.push((current_item, current));
+    list.retain(|(_, paragraph)| !paragraph.is_empty());
     list
 }
 
@@ -394,7 +601,37 @@ fn clean_line(line: &str, never: &NeverMention) -> Option<String> {
     if scrubbed.contains(privacy::REMOVED) {
         return None;
     }
-    Some(scrubbed.chars().take(MAX_LINE_CHARS).collect())
+    Some(cut(&scrubbed, MAX_LINE_CHARS))
+}
+
+/// `line` at most `max` characters long, cut at a word and never inside a number or between a
+/// number and its unit: "in about 350 ms" loses the whole "350 ms", not the "0 ms".
+fn cut(line: &str, max: usize) -> String {
+    if line.chars().count() <= max {
+        return line.to_owned();
+    }
+    let head: String = line.chars().take(max + 1).collect();
+    let mut words: Vec<&str> = head.split_whitespace().collect();
+    // The last word was cut by the limit, unless the limit fell on a space.
+    if !head.ends_with(char::is_whitespace) {
+        words.pop();
+    }
+    while words
+        .last()
+        .is_some_and(|word| word.contains(|c: char| c.is_ascii_digit()))
+    {
+        words.pop();
+    }
+    words
+        .join(" ")
+        .trim_end_matches([',', ';', ':', '(', '-', ' '])
+        .to_owned()
+}
+
+fn is_meta_note(file: &str) -> bool {
+    let lower = file.to_lowercase();
+    let name = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    META_NOTES.iter().any(|word| name.contains(word))
 }
 
 fn is_note(file: &str) -> bool {
@@ -531,6 +768,132 @@ mod tests {
                 "Rendered 4 s of animation in 0.93 s"
             ]
         );
+    }
+
+    #[test]
+    fn a_before_and_after_is_one_fact() {
+        for moved in [
+            "Decode went from 427 to 656 tok/s on the same laptop",
+            "Drafts from 40 s to 12 s",
+            "The system prompt is 1,155 tokens, was 4,000 tokens",
+            "Startup 240 s \u{2192} 81 s",
+        ] {
+            assert!(is_before_after(moved), "{moved}");
+        }
+        for not in [
+            "Rendered 4 s of animation in 0.93 s",
+            "8 of 9 first-try passes",
+            "went from 3 tests to 40 s of runtime",
+        ] {
+            assert!(!is_before_after(not), "{not}");
+        }
+        let log = "\u{1e}Speed up decode\u{1f}Decode went from 427 to 656 tok/s on the same laptop.\u{1f}2026-12-11T09:10:00+05:30\u{1d}\n40\t2\tsrc/a.rs\n";
+        let commits = parse(log);
+        assert_eq!(commits[0].body, "Decode went from 427 to 656 tok/s on the same laptop.");
+        assert!(commits[0].at.is_some());
+    }
+
+    #[test]
+    fn the_problem_comes_from_the_commit_body() {
+        assert_eq!(
+            problem_in("Cut the prompt.\nEvery draft was slow because the prompt held every rule. Now it is short."),
+            Some("Every draft was slow because the prompt held every rule".to_owned())
+        );
+        assert_eq!(problem_in("Adds a settings page. Two new toggles."), None);
+        let at = |time: &str| DateTime::parse_from_rfc3339(time).unwrap();
+        let subjects: Vec<String> = [
+            "Fix the reply route timeout",
+            "fix: the reply route timeout again",
+            "Fix reply route timeout for real",
+            "Add a page",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let day = day_line(
+            "Asterick",
+            &subjects,
+            &[at("2026-12-11T09:10:00+05:30"), at("2026-12-11T23:40:00+05:30")],
+        )
+        .unwrap();
+        assert_eq!(
+            day,
+            "Asterick: 4 commits, the first at 09:10 and the last at 23:40, the same thing (reply route timeout) fixed 3 times"
+        );
+    }
+
+    #[test]
+    fn a_line_is_never_cut_inside_a_number() {
+        // The limit falls inside "350", as it did on R6's line.
+        let line = format!(
+            "{}abcd crossed the lockup twice in about 350 ms and then recovered",
+            "word ".repeat(28).trim_end()
+        );
+        assert_eq!(&line[176..180], "t 35");
+        let kept = cut(&line, 180);
+        assert!(kept.chars().count() <= 180);
+        assert!(kept.ends_with("in about"), "{kept}");
+        assert_eq!(cut("short 350 ms line", 180), "short 350 ms line");
+        // A cut that falls right after a number backs off to before it.
+        assert_eq!(cut("it took 350 ms", 11), "it took");
+        assert_eq!(cut("it took 350 ms", 12), "it took");
+    }
+
+    #[test]
+    fn tok_per_second_is_collected() {
+        // The bodies of fb3badf and 872200e.
+        let body = "GLM preset: more experts on the GPU\n\n\
+                    Measured on this laptop with llama-bench (pp2048 / tg128):\n\
+                    - before: --n-cpu-moe 21, 24 threads, ubatch 512 -> 427 / 31.9 tok/s\n\
+                    - tried:  --n-cpu-moe 18, 8 threads, ubatch 1024 -> 656 / 37.8 tok/s\n\
+                    Shipped with 19 CPU expert layers to keep VRAM headroom for the 16K KV\n\
+                    cache: the live server loads in 81 s (was ~3 min), uses 11.7/12.2 GB,\n\
+                    and read a 6.4K-token prompt at 804 tok/s; GPU peaked at 65 C.\n\n\
+                    The X Manager's state brief was glued to the system prompt. llama.cpp reuses its\n\
+                    KV cache only for the unchanged prefix, so every turn re-read the whole\n\
+                    conversation (up to ~14K tokens, ~15 s at ~950 tok/s).";
+        let found = numbers_in(body);
+        for wanted in [
+            "427 / 31.9 tok/s",
+            "656 / 37.8 tok/s",
+            "loads in 81 s (was ~3 min)",
+            "~14K tokens, ~15 s",
+        ] {
+            assert!(
+                found.iter().any(|line| line.contains(wanted)),
+                "{wanted}: {found:?}"
+            );
+        }
+        assert_eq!(
+            numbers_in("Went from 427 to 656 tok/s on the laptop"),
+            ["Went from 427 to 656 tok/s on the laptop"]
+        );
+        // The subject is its own line, not the start of the body's first sentence.
+        assert!(!found.iter().any(|line| line.starts_with("GLM preset")));
+    }
+
+    #[test]
+    fn utf_8_is_not_eight_calls() {
+        assert_eq!(
+            numbers_in("Relay now sends UTF-8 call bodies to the server"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            numbers_in("Relay now makes 8 calls where it made 20"),
+            ["Relay now makes 8 calls where it made 20"]
+        );
+    }
+
+    #[test]
+    fn plans_reviews_reports_and_tests_give_no_numbers() {
+        for note in [
+            "docs/design/bip-test-plan.md",
+            "docs/design/pipeline-review.md",
+            "docs/REPORT-12.md",
+            "docs/design/overnight-tests-e2e.md",
+        ] {
+            assert!(is_meta_note(note), "{note}");
+        }
+        assert!(!is_meta_note("docs/design/relay-queue.md"));
     }
 
     #[test]

@@ -1,0 +1,23 @@
+/* Arc's Chat Thread (MIT): the scrolling half, on our tokens. The scroller also carries the app's .scroll (its gutter and thin bar). */
+.viewport { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
+.scroller { overflow-x: hidden; overscroll-behavior: contain; }
+/* The content springs up from where it was when the thread grows; the clip keeps that travel out of the scroll range. */
+.track { overflow: clip; }
+.content { will-change: transform; }
+
+/* A new day: its name between two hairlines. */
+.day { display: flex; align-items: center; gap: var(--s-3); color: var(--text-3); font: var(--t-meta); }
+.day::before, .day::after { height: 1px; flex: 1; background: var(--line); content: ""; }
+
+/* Back to the newest line. It floats, so it has a shadow and no border. */
+.pill {
+  position: absolute; z-index: 6; bottom: var(--s-3); left: 50%; translate: -50% 0;
+  display: inline-flex; height: 32px; align-items: center; gap: 6px; padding: 0 14px 0 11px;
+  border: 0; border-radius: 16px; background: var(--surface); box-shadow: var(--shadow-popover); color: var(--text); cursor: pointer;
+  font: var(--t-meta); font-weight: 500; white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+.pill > span { display: inline-flex; gap: 0.3em; }
+.pill > .pillIcon { display: inline-grid; place-items: center; color: var(--text-2); }
+.pill:active { scale: 0.97; }
+.pill:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

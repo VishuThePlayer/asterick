@@ -1,17 +1,45 @@
-.now-building { display: grid; gap: var(--s-2); margin-bottom: var(--s-5); }
-.project { display: grid; gap: var(--s-3); padding: var(--s-4) 0; border-top: 1px solid var(--line); }
-.project-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
-.project-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font: var(--t-ui); font-weight: 600; }
-.project-summary { color: var(--text-2); }
-.project-switches { display: grid; gap: var(--s-2); }
-.project-switch { display: flex; align-items: center; gap: var(--s-3); font: var(--t-ui); }
-.project-read { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-3); }
-.activity { display: grid; gap: var(--s-2); }
-.activity-day { display: grid; gap: var(--s-1); }
-.activity-day ul { display: grid; gap: 2px; }
-.activity-day li { display: grid; gap: 1px; font: var(--t-ui); }
-.project-add { display: grid; gap: var(--s-2); padding: var(--s-4) 0; border-top: 1px solid var(--line); }
+/* Projects. The page is three parts 48 px apart: the line he is building, the list, the form. */
+.now-building { display: grid; gap: var(--s-2); }
+.now-building-row { display: flex; gap: var(--s-2); }
+.now-building-help { display: flex; justify-content: space-between; gap: var(--s-3); color: var(--text-2); font: var(--t-caption); }
+.now-building-count { flex: none; color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+/* The list: one heading per column, then a row per project between hairlines. The two switches sit under their headings. */
+.project-list { margin-top: var(--s-6); }
+.project-cols, .project-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 72px 64px; align-items: center; column-gap: var(--s-2); }
+.project-cols { height: 32px; border-bottom: 1px solid var(--line); color: var(--text-3); font: var(--t-meta); }
+.project-cols span:nth-child(n + 3), .project-cell { display: flex; justify-content: center; }
+.project-cell { color: var(--text-3); }
+.project { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1); padding: var(--s-4) 0 var(--s-2); border-bottom: 1px solid var(--line); }
+.project-row { min-height: 28px; }
+.project-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2); min-width: 0; font: var(--t-body); font-weight: 500; }
+.project-summary { padding-right: 144px; color: var(--text-2); font: var(--t-ui); }
+.project-facts { color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* Refresh and Remove wait for the pointer or the keyboard. */
+.project-actions { display: flex; align-items: center; gap: var(--s-1); opacity: 0; transition: opacity var(--dur-fast); }
+.project:hover .project-actions, .project:focus-within .project-actions, .project-actions:has([data-state="pending"], [data-state="success"], [data-loading]) { opacity: 1; }
+@media (hover: none) { .project-actions { opacity: 1; } }
+.project-note { padding: var(--s-4) 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.project-cols + .project-note { border-top: 0; }
+.project-wait { gap: var(--s-3); padding-bottom: var(--s-4); }
+/* The build log is the kit accordion with one row; the row's own hairlines are the project's. */
+.project .project-log { margin-top: var(--s-1); border-top: 0; }
+.project .project-log > div { border-bottom: 0; }
+.project .project-log > div > div > div { padding-bottom: var(--s-2); }
+.project-log-title { display: flex; align-items: baseline; gap: var(--s-3); min-width: 0; }
+.project-log-latest { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
+.project-log-wait { display: flex; align-items: center; height: 44px; }
+.project > .project-facts:last-child, .project > .project-summary:last-child { padding-bottom: var(--s-2); }
+.project-log-error { padding: var(--s-2) 0; }
+
+.project-add { display: grid; gap: var(--s-3); margin-top: var(--s-6); }
+.project-add-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-3); }
+.project-field { display: grid; gap: var(--s-1); color: var(--text-2); font: var(--t-caption); }
+.project-field.wide { grid-column: 1 / -1; }
+.project-field i { color: var(--text-3); font-style: normal; }
 .project-add-actions { display: flex; align-items: center; gap: var(--s-3); }
+.project-foot { margin-top: var(--s-4); color: var(--text-3); font: var(--t-caption); }
+@media (max-width: 560px) { .project-add-grid { grid-template-columns: 1fr; } .project-summary { padding-right: 0; } }
 .never-form { display: grid; gap: var(--s-3); }
 .never-list { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-.never-term { display: inline-flex; align-items: center; gap: var(--s-1); padding-left: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-sm); font: var(--t-ui); }
+.never-term { display: inline-flex; align-items: center; gap: var(--s-1); padding-left: 10px; border-radius: var(--r-sm); background: var(--hover); font: var(--t-ui); }

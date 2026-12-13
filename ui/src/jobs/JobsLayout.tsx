@@ -25,14 +25,14 @@ export function JobsLayout() {
 
   return (
     <div className="workspace">
-      <WorkspaceHeader title="Job Manager" tabs={tabs} action={<Link to="/jobs/jobs" className={buttonClass({ variant: "primary" })}>Find jobs</Link>} />
+      <WorkspaceHeader title="Job Manager" tabs={tabs} action={<Link to="/jobs/jobs" className={buttonClass()}>Find jobs</Link>} />
       <StatStrip
         label="Job Manager today"
         items={[
           { label: "new today", value: jobs.filter((job) => isToday(job.firstSeenAt) && job.fit?.verdict !== "skip").length, to: "/jobs/jobs" },
-          { label: "waiting on you", value: waitingOnYou, to: "/jobs" },
+          { label: "waiting on you", value: waitingOnYou, to: "/jobs", tone: "attention" },
           { label: "applied this week", value: appliedThisWeek(jobs, runs).length, to: "/jobs/tracker" },
-          { label: "runs live", value: live, to: "/jobs/runs" },
+          { label: live === 1 ? "run live" : "runs live", value: live, to: "/jobs/runs", tone: "live" },
         ]}
       />
       <Outlet />

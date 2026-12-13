@@ -13,6 +13,8 @@ const GIFS: &str = include_str!("../../prompts/gifs.tsv");
 /// True facts about the user. The writer may build posts on them, and the checks accept their
 /// numbers, so "my laptop GPU hits 90°C" is not mistaken for an invented figure.
 pub const PROFILE: &str = include_str!("../../prompts/profile.md");
+/// The owner's rule on play and facts: the writer and every judge read it.
+pub const LARP_RULE: &str = include_str!("../../prompts/larp_rule.md");
 const REVISER: &str = include_str!("../../prompts/revise.md");
 const WRITER_TOKENS: u32 = 2_600;
 /// Local models occasionally emit malformed or overlong JSON; one fresh sample usually fixes it.
@@ -90,6 +92,10 @@ pub enum WriteError {
     NoJson,
     #[error("the model's JSON has the wrong shape: {0}")]
     Shape(#[from] serde_json::Error),
+    /// The plan gave fewer than two ways to tell the story and no reason to skip it: a thin
+    /// answer, not a verdict on the story, so the next run plans it again.
+    #[error("the plan found fewer than {0} different ways to tell it and gave no reason to skip")]
+    ThinPlan(usize),
 }
 
 /// `feedback` is empty on the first round and explains the previous round's failures after.
@@ -233,14 +239,26 @@ pub async fn complete_json<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// Models sometimes wrap JSON in prose or a code fence, so take the outermost object.
+/// Models sometimes wrap JSON in prose or a code fence, or add text after it. Take the first
+/// complete JSON object that fits `T` and ignore whatever follows it.
 pub(super) fn parse<T: serde::de::DeserializeOwned>(reply: &str) -> Result<T, WriteError> {
-    let json = reply
-        .find('{')
-        .zip(reply.rfind('}'))
-        .and_then(|(start, end)| reply.get(start..=end))
-        .ok_or(WriteError::NoJson)?;
-    Ok(serde_json::from_str(json)?)
+    let mut error = None;
+    for (start, _) in reply.match_indices('{') {
+        let Some(rest) = reply.get(start..) else {
+            continue;
+        };
+        match serde_json::Deserializer::from_str(rest)
+            .into_iter::<T>()
+            .next()
+        {
+            Some(Ok(value)) => return Ok(value),
+            Some(Err(found)) => {
+                error.get_or_insert(found);
+            }
+            None => {}
+        }
+    }
+    Err(error.map_or(WriteError::NoJson, WriteError::Shape))
 }
 
 #[cfg(test)]
@@ -264,5 +282,23 @@ mod tests {
         assert!(!cloud.contains("Backend/full-stack TypeScript developer"));
         assert!(!cloud.contains("Chai aur Code"));
         assert!(cloud.contains("You ghost-write X posts"));
+    }
+
+    #[test]
+    fn json_is_taken_from_fences_and_before_trailing_text() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct Out {
+            a: u8,
+        }
+        for reply in [
+            "{\"a\": 1} and that is why",
+            "```json\n{\"a\": 1}\n```\nHope this helps {sorry}",
+            "Sure! {\"a\": 1}{\"a\": 2}",
+            "see {note} then {\"a\": 1} } end",
+        ] {
+            assert_eq!(parse::<Out>(reply).unwrap(), Out { a: 1 }, "{reply}");
+        }
+        assert!(matches!(parse::<Out>("no json"), Err(WriteError::NoJson)));
+        assert!(matches!(parse::<Out>("{\"b\": 1}"), Err(WriteError::Shape(_))));
     }
 }

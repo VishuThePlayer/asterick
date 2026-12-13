@@ -1,0 +1,40 @@
+/* Arc's Chat Thread composer (MIT), on our tokens. The field and the button share one rounded box; the button rides the bottom edge as the text grows. */
+.box {
+  position: relative; display: flex; min-width: 0; align-items: flex-end;
+  border: 1px solid var(--line); border-radius: var(--r-composer); background: var(--surface);
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.box:focus-within { border-color: var(--text-3); }
+.box[data-disabled] { opacity: 0.6; }
+.field { position: relative; min-width: 0; flex: 1; overflow: hidden; border-radius: calc(var(--r-composer) - 1px); }
+/* His words are serif. The mirror holds the same text in the same box, so its height is the field's. */
+.mirror,
+.textarea {
+  box-sizing: border-box; width: 100%; margin: 0; padding: 11px 6px 11px var(--s-4); border: 0;
+  font: var(--t-serif); line-height: 24px;
+  overflow-wrap: break-word; white-space: pre-wrap; word-break: break-word;
+}
+.mirror { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; }
+.textarea { position: absolute; inset: 0; height: 100%; display: block; resize: none; overflow-y: auto; border-radius: 0; background: transparent; color: var(--text); outline: none; scrollbar-width: none; }
+.textarea:focus-visible { outline: none; }
+.textarea::placeholder { color: var(--text-3); }
+
+/* Until there is something to send the button is only a mark; ready, it is the view's one ink button. */
+.send {
+  position: relative; display: grid; width: 32px; height: 32px; flex: none; place-items: center; margin: 0 7px 7px 0; overflow: hidden; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--text-3); cursor: default;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-enter) var(--ease-out), color var(--dur-enter) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+.send[data-ready] { background: var(--ink); color: var(--on-solid); cursor: pointer; }
+/* Stop is the quiet button with the one red mark. */
+.send[data-mode="stop"] { background: var(--hover); color: var(--danger); }
+.send[data-ready]:active { transform: scale(0.92); }
+.send:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sendIcon { display: grid; grid-area: 1 / 1; place-items: center; }
+@media (hover: hover) {
+  .send[data-mode="send"][data-ready]:hover { background: color-mix(in srgb, var(--ink) 86%, var(--bg)); }
+  .send[data-mode="stop"]:hover { background: var(--danger-soft); }
+}
+@media (pointer: coarse) { .send { width: 36px; height: 36px; margin: 0 5px 5px 0; } }
+@media (prefers-reduced-motion: reduce) { .send { transition: none; } }

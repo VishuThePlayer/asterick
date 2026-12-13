@@ -1,0 +1,101 @@
+/*
+ * Tailwind v4, as a guest. It is here so that components taken from Tailwind libraries (EvilCharts, BoardUI, beUI,
+ * Kobra) keep their own class strings, and it is set up so that it cannot disagree with the tokens in styles.css:
+ *
+ * - No preflight. The app's own resets stay in charge (they sit in `@layer base` in styles.css), so no existing page
+ *   moves. A utility that needs a border style says `border-solid` itself.
+ * - The colour palette is emptied and refilled from our variables, so `bg-blue-500` does not exist. The shadcn names
+ *   (`background`, `foreground`, `muted-foreground`, `border`, `primary`…) are aliases of the same variables, which is
+ *   what lets a pasted component come out in our ink without being recoloured by hand.
+ * - Type, radius, shadow and easing scales are ours too.
+ * - `dark:` follows the `.dark` class that next-themes sets, not the OS.
+ *
+ * Layer order: utilities come last among layers, and every older stylesheet of ours is unlayered, so a rule of ours
+ * still beats a utility on the same element. Kit components therefore use utilities on their own elements only.
+ */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-white: #fff;
+  --color-black: #000;
+
+  /* ours */
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--text);
+  --color-ink-2: var(--text-2);
+  --color-ink-3: var(--text-3);
+  --color-line: var(--line);
+  --color-hover: var(--hover);
+  --color-on: var(--accent);
+  --color-on-soft: var(--accent-soft);
+  --color-attention: var(--attention);
+  --color-attention-soft: var(--attention-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-on-solid: var(--on-solid);
+
+  /* shadcn's names, as aliases */
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--surface);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--text);
+  --color-primary-foreground: var(--on-solid);
+  --color-secondary: var(--hover);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--hover);
+  --color-muted-foreground: var(--text-2);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--danger);
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: var(--focus);
+
+  --font-sans: var(--sans);
+  --font-serif: var(--serif);
+  --font-mono: var(--mono);
+
+  --text-*: initial;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 18px;
+  --text-base: 14px;
+  --text-base--line-height: 20px;
+  --text-lg: 15px;
+  --text-lg--line-height: 22px;
+  --text-xl: 17px;
+  --text-xl--line-height: 26px;
+  --text-2xl: 19px;
+  --text-2xl--line-height: 26px;
+  --text-3xl: 24px;
+  --text-3xl--line-height: 30px;
+
+  --radius-*: initial;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-full: 999px;
+
+  --shadow-*: initial;
+  --shadow-pill: var(--pill-shadow);
+  --shadow-popover: var(--shadow-popover);
+  --shadow-dialog: var(--shadow-dialog);
+
+  --ease-*: initial;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}

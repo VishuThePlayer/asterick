@@ -6,15 +6,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use asterick_core::bridge::{BridgeClient, BridgeError};
+use asterick_core::bridge::BridgeClient;
 use asterick_core::engine::authors::{self, Idle, Schedule, Step};
-use asterick_core::engine::news::FetchError;
-use asterick_core::engine::news::{self, Source, SourceKind};
 use asterick_core::engine::search;
 use asterick_core::github;
 use asterick_core::model::Lane;
 use asterick_core::projects;
-use asterick_core::store::{DRAFT_SHELF_LIFE, OwnHandle, Store, StoreError};
+use asterick_core::store::{DRAFT_SHELF_LIFE, OwnHandle, Store};
 use asterick_core::tasks::handlers;
 use asterick_core::xlab::checker;
 use chrono::Utc;
@@ -22,114 +20,20 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 
 const TICK: Duration = Duration::from_secs(60);
-/// The engine stops drafting while this many drafts wait: more would only bury the good ones.
-const MAX_WAITING_DRAFTS: usize = 6;
+/// How often drafts past their shelf life are expired.
+const EXPIRY_EVERY: Duration = Duration::from_mins(10);
 /// How often the checker looks for a check that has come due.
 const VERIFY_TICK: Duration = Duration::from_secs(5);
-/// A failed source is tried again soon rather than after its full interval.
-const RETRY_AFTER: Duration = Duration::from_mins(5);
 const PRUNE_EVERY: Duration = Duration::from_hours(24);
 
-/// Fetches each source when it falls due, one at a time.
-pub async fn ingest_loop(
-    store: Store,
-    http: reqwest::Client,
-    bridge: BridgeClient,
-    own: OwnHandle,
-    sources: Vec<Source>,
-) {
-    let mut ticker = tokio::time::interval(TICK);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut due = vec![Instant::now(); sources.len()];
-
-    loop {
-        ticker.tick().await;
-        for (source, due) in sources.iter().zip(&mut due) {
-            if Instant::now() < *due {
-                continue;
-            }
-            *due = Instant::now() + source.every;
-            match ingest(&store, &http, &bridge, &own, source).await {
-                Ok(new) => tracing::info!(source = source.label(), new, "ingested news"),
-                Err(error) => {
-                    tracing::warn!(source = source.label(), %error, "ingest failed");
-                    // Trying X again soon after a wall, a refused read or a miss of the tab-free
-                    // read only spends more reads. Only a bridge that is down is worth retrying.
-                    if source.kind != SourceKind::X
-                        || matches!(
-                            error,
-                            IngestError::Fetch(FetchError::Bridge(BridgeError::Transport(_)))
-                        )
-                    {
-                        *due = Instant::now() + RETRY_AFTER.min(source.every);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-enum IngestError {
-    #[error(transparent)]
-    Fetch(#[from] FetchError),
-    #[error(transparent)]
-    Store(#[from] StoreError),
-}
-
-async fn ingest(
-    store: &Store,
-    http: &reqwest::Client,
-    bridge: &BridgeClient,
-    own: &OwnHandle,
-    source: &Source,
-) -> Result<usize, IngestError> {
-    let fetched = news::fetch(http, bridge, source).await?;
-    if !fetched.reposted.is_empty() {
-        let account = source
-            .url
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .unwrap_or_default();
-        store
-            .suggest_authors(
-                fetched.reposted,
-                format!("reposted by @{account}"),
-                own.clone(),
-            )
-            .await?;
-    }
-    Ok(store.record_news(fetched.items).await?)
-}
-
-/// Queues one drafting run per interval. A run writes one story when the local model writes,
-/// since back-to-back local generation overheats the laptop's GPU, and a few at once when the post
-/// route starts in the cloud (`[providers] parallel`).
-pub async fn engine_loop(store: Store, every: Duration) {
-    let mut ticker = tokio::time::interval(every);
+/// Lets drafts that nobody decided on expire once their shelf life is over.
+pub async fn expiry_loop(store: Store) {
+    let mut ticker = tokio::time::interval(EXPIRY_EVERY);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    // The first tick fires immediately; skip it so a restart does not start generating at once.
-    ticker.tick().await;
     loop {
         ticker.tick().await;
-        match store.expire_and_count_waiting(DRAFT_SHELF_LIFE).await {
-            Ok(waiting) if waiting >= MAX_WAITING_DRAFTS => {
-                tracing::debug!(waiting, "engine paused: drafts are waiting for the user");
-                continue;
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(%error, "counting waiting drafts failed");
-                continue;
-            }
-        }
-        // The button and the timer share one task, so a story is never drafted twice.
-        match store.enqueue(handlers::next_task(Lane::Background)).await {
-            Ok((task, deduped)) => {
-                tracing::debug!(task = task.id, deduped, "engine queued a story");
-            }
-            Err(error) => tracing::warn!(%error, "queueing the engine failed"),
+        if let Err(error) = store.expire_and_count_waiting(DRAFT_SHELF_LIFE).await {
+            tracing::warn!(%error, "expiring old drafts failed");
         }
     }
 }

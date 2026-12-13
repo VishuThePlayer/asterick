@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attempts::{PublishInfo, attach_publish};
 use super::reflect::credit_rules;
-use super::{Standing, Store, StoreError};
+use super::{Store, StoreError};
 use crate::engine::review::Scores;
 use crate::xlab::publish::ApprovedDraft;
 
@@ -60,8 +60,7 @@ impl fmt::Display for DraftStatus {
 pub(super) const DRAFT_SELECT: &str =
     "SELECT d.id, d.text, d.hook_type, d.status, d.created_at, d.score,
             d.review_note, d.media_kind, d.media_query, s.title,
-            (SELECT url FROM news_items WHERE story_id = s.id ORDER BY id LIMIT 1), d.scores,
-            d.reviewer
+            (SELECT url FROM news_items WHERE story_id = s.id ORDER BY id LIMIT 1), d.scores
      FROM drafts d LEFT JOIN stories s ON s.id = d.story_id";
 
 pub(super) fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Draft> {
@@ -84,9 +83,6 @@ pub(super) fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Draft>
         story_url: row.get(10)?,
         scores: row
             .get::<_, Option<String>>(11)?
-            .and_then(|json| serde_json::from_str(&json).ok()),
-        reviewer: row
-            .get::<_, Option<String>>(12)?
             .and_then(|json| serde_json::from_str(&json).ok()),
     })
 }
@@ -147,9 +143,6 @@ pub struct Draft {
     pub story_url: Option<String>,
     /// Every score the editor gave, for drafts written since they were kept.
     pub scores: Option<Scores>,
-    /// How the draft stood against known posts when the reviewer compared them; none until it
-    /// has been compared.
-    pub reviewer: Option<Standing>,
 }
 
 impl Store {
@@ -243,40 +236,36 @@ impl Store {
     /// The decision is logged for the learning loop: an edit records both versions. An approved
     /// draft can still be edited; sending it unchanged records nothing new.
     pub async fn approve_draft(&self, id: DraftId, text: String) -> Result<(), StoreError> {
-        let edited = self
-            .call(move |conn| {
-                let tx = conn.transaction()?;
-                let status = require_open(&tx, id)?;
-                let original: String =
-                    tx.query_row("SELECT text FROM drafts WHERE id = ?1", [id.0], |row| {
-                        row.get(0)
-                    })?;
-                if status == DraftStatus::Approved && text.trim() == original.trim() {
-                    return Ok(false);
-                }
-                tx.execute(
-                    "UPDATE drafts SET text = ?2, status = 'approved',
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let status = require_open(&tx, id)?;
+            let original: String =
+                tx.query_row("SELECT text FROM drafts WHERE id = ?1", [id.0], |row| {
+                    row.get(0)
+                })?;
+            if status == DraftStatus::Approved && text.trim() == original.trim() {
+                return Ok(false);
+            }
+            tx.execute(
+                "UPDATE drafts SET text = ?2, status = 'approved',
                      approved_at = COALESCE(approved_at, ?3)
                  WHERE id = ?1",
-                    params![id.0, text, Utc::now()],
-                )?;
-                let kind = if text.trim() == original.trim() {
-                    "approved"
-                } else {
-                    "edited"
-                };
-                log_event(&tx, id, kind, &original, Some(&text), None)?;
-                if kind == "approved" {
-                    credit_rules(&tx, id)?;
-                }
-                tx.commit()?;
-                Ok(kind == "edited")
-            })
-            .await?;
+                params![id.0, text, Utc::now()],
+            )?;
+            let kind = if text.trim() == original.trim() {
+                "approved"
+            } else {
+                "edited"
+            };
+            log_event(&tx, id, kind, &original, Some(&text), None)?;
+            if kind == "approved" {
+                credit_rules(&tx, id)?;
+            }
+            tx.commit()?;
+            Ok(kind == "edited")
+        })
+        .await?;
         self.notify_drafts();
-        if edited {
-            self.queue_reflection().await?;
-        }
         Ok(())
     }
 
@@ -317,7 +306,6 @@ impl Store {
         })
         .await?;
         self.notify_drafts();
-        self.queue_reflection().await?;
         Ok(())
     }
 
