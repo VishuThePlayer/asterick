@@ -1,36 +1,37 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight } from "lucide-react";
-import { useState } from "react";
+import { ArrowUpRight, Pencil, Send, Undo2 } from "lucide-react";
+import { useState, type KeyboardEvent } from "react";
 
 import { api, type Autopilot, type Draft, type XAuthor } from "../api";
 import { ago } from "../format";
+import { DraftCard, ReceiptIcon } from "../kit/affect/DraftCard";
 import { Button } from "../ui/Button";
 import { useToast } from "../ui/Toast";
-import { DraftEditor } from "./DraftEditor";
 import { clearEdit, useDraftText } from "./draftEdits";
 import { isEpisodeUrl, isXStatus, MediaSuggestion } from "./DraftExtras";
-import { draftMedia, MadeSource, madeLabel, MediaPicker, suggestionsOnly, ThreadParts } from "./MadeExtras";
+import { draftMedia, MadeSource, madeLabel, MediaPicker, suggestionsOnly } from "./MadeExtras";
 import { useAutopilot } from "./hooks";
 import { Work } from "./ReplyItem";
 import type { StoryGroup } from "./stories";
 import { usePublish } from "./usePublish";
-import { asQuoted, draftPost, XPostCard } from "./XPostCard";
 
 const MAX_CHARS = 280;
 
 const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const slotTime = (iso: string) => new Date(iso).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
 
-/** "techcrunch.com · 2 h ago": where the story came from. */
-function storyLine(story: StoryGroup, draft: Draft): string {
-  let host = "";
+/** "techcrunch.com": where the story came from, or what kind of thing was made. */
+function source(story: StoryGroup, draft: Draft): string {
   try {
-    host = draft.made ? madeLabel(draft.made) : isEpisodeUrl(story.url) ? "build in public" : story.url ? new URL(story.url).hostname.replace(/^www\./, "") : "";
+    return draft.made ? madeLabel(draft.made) : isEpisodeUrl(story.url) ? "build in public" : story.url ? new URL(story.url).hostname.replace(/^www\./, "") : "";
   } catch {
-    host = "";
+    return "";
   }
-  return [story.title ?? "story", host, ago(draft.created_at)].filter(Boolean).join(" · ");
 }
+
+const isTyping = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+/** The count of characters is shown from here on. */
+const COUNT_FROM = 240;
 
 /** What happens to the draft next, in one line, from what the server says and the posts switch. */
 function stateLine(draft: Draft, autopilot: Autopilot | undefined): { text: string; attention?: boolean } | null {
@@ -58,14 +59,23 @@ function stateLine(draft: Draft, autopilot: Autopilot | undefined): { text: stri
   }
 }
 
-/** One of his posts waiting to go out: the best version as X will show it, and what will happen to it. */
+/**
+ * One old draft as the same card as a reply on Today (affectUI Email Draft, see `today/ReadyReply.tsx`): the record
+ * line, the words in serif edited in place, the versions and tools, then where it stands and the decision. With
+ * the card focused: Ctrl+Enter posts (or schedules when posting is not allowed), E edits.
+ */
 export function DraftItem({ story, me, onDiscard }: { story: StoryGroup; me: XAuthor; onDiscard: (draft: Draft) => void }) {
-  const [best, ...others] = story.drafts;
-  if (!best) return null;
-  return <DraftCardItem key={best.id} draft={best} others={others} story={story} me={me} onDiscard={onDiscard} />;
+  const [picked, setPicked] = useState(0);
+  const draft = story.drafts[Math.min(picked, story.drafts.length - 1)];
+  if (!draft) return null;
+  return (
+    <li className="sg-card">
+      <DraftCardItem key={draft.id} draft={draft} story={story} me={me} onDiscard={onDiscard} onPick={(id) => setPicked(Math.max(0, story.drafts.findIndex((one) => String(one.id) === id)))} />
+    </li>
+  );
 }
 
-function DraftCardItem({ draft, others, story, me, onDiscard }: { draft: Draft; others: Draft[]; story: StoryGroup; me: XAuthor; onDiscard: (draft: Draft) => void }) {
+function DraftCardItem({ draft, story, onDiscard, onPick }: { draft: Draft; story: StoryGroup; me: XAuthor; onDiscard: (draft: Draft) => void; onPick: (id: string) => void }) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const autopilot = useAutopilot().data;
@@ -99,87 +109,120 @@ function DraftCardItem({ draft, others, story, me, onDiscard }: { draft: Draft; 
   const over = !thread && length > MAX_CHARS;
   const canPost = autopilot?.settings.posts.press === "post";
   const busy = press.isPending || publish.isPending;
-  const card = { ...draftPost(me, text, quote && draft.target ? asQuoted(draft.target) : null), media: draftMedia(draft) };
+  const expired = draft.expires_at !== null && new Date(draft.expires_at).getTime() < Date.now();
+  const edited = text !== draft.text;
+  const media = draftMedia(draft);
+  const main: "post" | "schedule" | null = thread ? null : canPost ? "post" : "schedule";
+
+  // An edited draft waits for him: autopilot would otherwise post the old text.
+  const leaveEditor = (next: boolean) => {
+    setEditing(next);
+    if (!next && edited && !held) hold.mutate(true);
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      if (main && !over && !busy) {
+        leaveEditor(false);
+        press.mutate(main);
+      }
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
+    if (event.key.toLowerCase() === "e") {
+      event.preventDefault();
+      setEditing(true);
+    }
+  };
 
   return (
-    <li className="sg-item">
-      <div className="sg-head">
-        <span className="mono truncate">{storyLine(story, draft)}</span>
-        {story.url && !isEpisodeUrl(story.url) && (
-          <a className="link" href={story.url} target="_blank" rel="noreferrer" aria-label="Open the story">
-            <ArrowUpRight aria-hidden="true" />
-          </a>
-        )}
-      </div>
-      {thread ? (
-        <ThreadParts text={text} card={(part) => draftPost(me, part)} />
-      ) : (
-        <XPostCard post={card} draft>
+    <DraftCard
+      label={`Old draft: ${story.title ?? "story"}`}
+      onKeyDown={onKeyDown}
+      who={source(story, draft) || "Draft"}
+      when={ago(draft.created_at)}
+      due={expired ? <span className="attention-text">expired</span> : undefined}
+      subject={quote && draft.target ? <p>{draft.target.text}</p> : story.title ? <p>{story.title}</p> : undefined}
+      text={text}
+      onText={setText}
+      editing={editing}
+      onEditing={leaveEditor}
+      editLabel="Edit the draft"
+      invalid={over}
+      variants={story.drafts.length > 1 ? story.drafts.map((one, index) => ({ id: String(one.id), label: `Version ${index + 1}` })) : []}
+      variant={String(draft.id)}
+      onVariant={(id) => {
+        leaveEditor(false);
+        onPick(id);
+      }}
+      tools={
+        <>
+          <button type="button" className="draft-card__tool" aria-pressed={editing} aria-label="Edit" title="Edit (E)" disabled={busy} onMouseDown={(event) => event.preventDefault()} onClick={() => leaveEditor(!editing)}>
+            <Pencil aria-hidden="true" />
+          </button>
+          {edited && (
+            <button type="button" className="draft-card__tool" aria-label="Back to the draft as written" title="Back to the draft as written" onClick={() => setText(draft.text)}>
+              <Undo2 aria-hidden="true" />
+            </button>
+          )}
+          {story.url && !isEpisodeUrl(story.url) && (
+            <a className="draft-card__tool" href={story.url} target="_blank" rel="noreferrer" aria-label="Open the story" title="Open the story">
+              <ArrowUpRight aria-hidden="true" />
+            </a>
+          )}
+        </>
+      }
+      hint={!thread && length >= COUNT_FROM ? `${length} of ${MAX_CHARS}` : editing ? "Esc is done" : edited ? "Edited by you" : undefined}
+      hintOver={over}
+      phase={press.isSuccess ? "done" : press.isPending ? "sending" : "draft"}
+      receipt={
+        <>
+          <ReceiptIcon tone="ok" />
+          <span className="draft-card__receipt-text">{press.variables === "post" ? "Posted. Asterick will find it on your profile." : "Scheduled on X."}</span>
+        </>
+      }
+      state={line ? <span className={line.attention ? "attention-text" : "quiet"}>{line.text}</span> : undefined}
+      buttons={
+        <>
+          <Button size="sm" variant="ghost" onClick={() => onDiscard(draft)}>
+            Discard
+          </Button>
+          {auto?.state !== "skipped" && autopilot?.posts.running && !suggestionsOnly(made) && (
+            <Button size="sm" variant="ghost" loading={hold.isPending} onClick={() => hold.mutate(!held)}>
+              {held ? "Release" : "Hold"}
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" icon={ArrowUpRight} loading={publish.isPending} disabled={over || busy} onClick={() => publish.mutate(quote ? "quote" : "post")}>
+            Open in X
+          </Button>
+          {!thread && (
+            <Button size="sm" variant={main === "schedule" ? "primary" : "secondary"} loading={press.isPending && press.variables === "schedule"} disabled={over || busy} title={main === "schedule" ? "Ctrl+Enter" : undefined} onClick={() => press.mutate("schedule")}>
+              {auto?.state === "skipped" ? "Schedule anyway" : "Schedule"}
+            </Button>
+          )}
+          {main === "post" && (
+            <Button size="sm" variant="primary" icon={Send} loading={press.isPending && press.variables === "post"} disabled={over || busy} title="Ctrl+Enter" onClick={() => press.mutate("post")}>
+              Post
+            </Button>
+          )}
+        </>
+      }
+      below={
+        <>
+          {publish.error && <p className="error">{publish.error.message}</p>}
+          {media.length > 0 && !made && (
+            <div className="sg-media">
+              {media.map((one) => (
+                <img key={one.url} src={one.url} alt="The picture it carries" loading="lazy" />
+              ))}
+            </div>
+          )}
           {draft.media_query && draft.media_kind !== "file" && <MediaSuggestion kind={draft.media_kind} query={draft.media_query} />}
-        </XPostCard>
-      )}
-      {made && !thread && <MediaPicker draft={draft} made={made} />}
-      {made && <MadeSource made={made} />}
-      {editing && (
-        <DraftEditor
-          initial={text}
-          onSave={(next) => {
-            setText(next);
-            setEditing(false);
-            // An edited draft waits for him: autopilot would otherwise post the old text.
-            if (next !== draft.text && !held) hold.mutate(true);
-          }}
-          onCancel={() => setEditing(false)}
-        />
-      )}
-      <div className="sg-state" data-tone={line?.attention ? "attention" : undefined}>
-        {line && <span>{line.text}</span>}
-        {!thread && (
-          <span className={over ? "mono over" : "mono"}>
-            {length}/{MAX_CHARS}
-          </span>
-        )}
-      </div>
-      <div className="sg-option-foot">
-        {auto?.state !== "skipped" && autopilot?.posts.running && !suggestionsOnly(made) && (
-          <Button size="sm" loading={hold.isPending} onClick={() => hold.mutate(!held)}>
-            {held ? "Release" : "Hold"}
-          </Button>
-        )}
-        <Button size="sm" variant="ghost" onClick={() => setEditing(true)} disabled={editing}>
-          Edit
-        </Button>
-        {canPost && !thread && (
-          <Button size="sm" variant="primary" loading={press.isPending && press.variables === "post"} disabled={over || busy} onClick={() => press.mutate("post")}>
-            Post now
-          </Button>
-        )}
-        {!thread && (
-          <Button size="sm" variant={canPost ? "secondary" : "primary"} loading={press.isPending && press.variables === "schedule"} disabled={over || busy} onClick={() => press.mutate("schedule")}>
-            {auto?.state === "skipped" ? "Schedule anyway" : "Schedule now"}
-          </Button>
-        )}
-        <Button size="sm" variant="ghost" icon={ArrowUpRight} loading={publish.isPending} disabled={over || busy} onClick={() => publish.mutate(quote ? "quote" : "post")}>
-          Open in X
-        </Button>
-        <Button size="sm" variant="ghost" onClick={() => onDiscard(draft)}>
-          Dismiss
-        </Button>
-      </div>
-      {publish.error && <p className="error">{publish.error.message}</p>}
-      {others.length > 0 && (
-        <details className="sg-work">
-          <summary className="mono">{others.length === 1 ? "1 more version" : `${others.length} more versions`}</summary>
-          <ul className="sg-options">
-            {others.map((other) => (
-              <li key={other.id} className="sg-option">
-                <p className="sg-option-text">{other.text}</p>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      <Work trace={`draft:${draft.id}`} />
-    </li>
+          {made && !thread && <MediaPicker draft={draft} made={made} />}
+          {made && <MadeSource made={made} />}
+          <Work trace={`draft:${draft.id}`} />
+        </>
+      }
+    />
   );
 }

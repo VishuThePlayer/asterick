@@ -2,6 +2,7 @@ import { motion } from "motion/react";
 import type { ReactNode } from "react";
 
 import { ScrollPage } from "../components/ScrollPage";
+import { Accordion } from "../kit/arc/Accordion";
 import { pageIn } from "../ui/motion";
 import { SkeletonList } from "../ui/Skeleton";
 import { History } from "./bip/History";
@@ -100,16 +101,23 @@ function OldDrafts() {
   const expired = all.filter((draft) => draft.expires_at !== null && new Date(draft.expires_at).getTime() < Date.now()).length;
   if (stories.length === 0) return <p className="quiet">No old drafts are waiting.</p>;
   return (
-    <details className="x-fold">
-      <summary>
-        {all.length} {all.length === 1 ? "draft" : "drafts"} in {stories.length} {stories.length === 1 ? "story" : "stories"}
-        {expired > 0 && ` · ${expired} expired`}
-      </summary>
-      <ul className="sg-list sg-grid">
-        {stories.map((story) => (
-          <DraftItem key={story.key} story={story} me={me} onDiscard={triage.discard} />
-        ))}
-      </ul>
-    </details>
+    <Accordion
+      className="old-drafts"
+      label="Old drafts"
+      items={[
+        {
+          id: "old",
+          title: `${stories.length} ${stories.length === 1 ? "story" : "stories"}${expired > 0 ? `, ${expired} expired` : ""}`,
+          meta: all.length,
+          content: (
+            <ul className="sg-cards">
+              {stories.map((story) => (
+                <DraftItem key={story.key} story={story} me={me} onDiscard={triage.discard} />
+              ))}
+            </ul>
+          ),
+        },
+      ]}
+    />
   );
 }

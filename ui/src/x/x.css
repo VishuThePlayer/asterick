@@ -116,7 +116,12 @@ a.xp-time:hover { text-decoration: underline; }
 /* one item on Suggestions or Automation */
 .sg-list { display: grid; gap: var(--s-5); }
 /* One item is the post as on X and what hangs under it. The post's own outline is the only box. */
-.sg-item { display: grid; gap: var(--s-3); transition: opacity var(--dur-fast); }
+.sg-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-3); transition: opacity var(--dur-fast); }
+/* Old drafts: the reply card of Today (kit/affect/DraftCard), two across at most. */
+.sg-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(min(100%, 24rem), calc(50% - var(--s-5))), 1fr)); gap: var(--s-5); align-items: start; margin: 0; padding: var(--s-2) 0 0; list-style: none; }
+.sg-card { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.sg-media { display: flex; gap: var(--s-2); }
+.sg-media img { width: 96px; height: 64px; object-fit: cover; border: 1px solid var(--line); border-radius: var(--r-sm); }
 .sg-item.late { opacity: 0.6; }
 .sg-item.late:hover, .sg-item.late:focus-within { opacity: 1; }
 .sg-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }

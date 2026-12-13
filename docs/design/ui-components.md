@@ -205,6 +205,17 @@ Measured with the composited colours (script: `%TEMP%\xpr-work\contrast.py`):
 - **Library.** `kit/arc/ActionButton` (Arc action-button, MIT).
 - **Kept.** The toast on success and on failure, the "From your own work" list under the history (its rows now `--t-caption`).
 
+## 9. Old drafts
+
+- **Job.** Post, schedule, hold or discard a draft from before the three tabs, or let it go.
+- **Seen first.** One closed accordion row: "N stories, M expired" with the draft count as its figure.
+- **Space.** Open, the drafts sit two across at most (`minmax(max(24rem, 50% - 24px), 1fr)`), 24 px apart; each grid item is `minmax(0, 1fr)`, which ends the overlap (`.sg-item` got the same fix for the pages that still use it).
+- **Colour.** The reply card of Today: record line (source, when; "expired" in amber at the far end), the story quoted behind a rule, the words in serif, the last row with where it stands (amber when autopilot stopped it) and the decision. One ink button: Post when posting is allowed, else Schedule.
+- **States.** Versions are the card's variant buttons ("Version 1", "Version 2"); editing is in place and an edit holds the draft on leaving the field, as before; sending dims the card, success folds it into a receipt line.
+- **Motion.** The accordion's spring; the card's middle glides to its new height. Reduced motion: both land at once.
+- **Library.** `kit/arc/Accordion.tsx` (Arc accordion, MIT), `kit/affect/DraftCard.tsx` (affectUI Email Draft, MIT), used as in `today/ReadyReply.tsx`.
+- **Kept.** Discard, Hold/Release, Open in X, Schedule (anyway), Post, the story link, the media suggestion, the picture picker, the made-from source and "How this was made" (under the last row). Ctrl+Enter presses the ink button and E edits with the card focused.
+
 ## Status of this tab (stopped early on the owner's word)
 
 - **Done and committed:** 1 Scheduled list, 2 Log rows (and the steps inside a row), 3 Views chart, 4 Tables.
