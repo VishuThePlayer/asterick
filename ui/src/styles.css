@@ -223,7 +223,7 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .choice-chip:disabled { opacity: 0.7; }
 .choice-chip svg { width: 14px; height: 14px; }
 .choice-cap { color: var(--text-3); }
-.choice-panel { width: 22rem; }
+.choice-panel { width: 24rem; overscroll-behavior: contain; }
 .choice-rows { display: flex; flex-direction: column; gap: 2px; }
 .choice-group-name { margin: var(--s-2) var(--s-2) 2px; color: var(--text-3); font: var(--t-meta); }
 .choice-row-wrap { display: grid; grid-template-columns: 1fr auto; align-items: start; }

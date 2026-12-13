@@ -51,16 +51,24 @@ export function Popover({ open, onClose, anchor, label, side = "top", className,
       const panel = surface.current, trigger = anchor.current;
       if (!panel || !trigger) return;
       const rect = trigger.getBoundingClientRect();
-      const width = panel.offsetWidth, height = panel.offsetHeight;
-      let left: number, top: number;
+      // The content's own height (max-height does not shrink scrollHeight), so a capped panel can grow back.
+      const width = panel.offsetWidth, natural = panel.scrollHeight;
+      const gap = 12, viewH = window.innerHeight;
+      let left: number, top: number, height: number;
       if (side === "right") {
-        left = Math.min(rect.right + 8, window.innerWidth - width - 12);
-        top = Math.min(Math.max(12, rect.bottom - height), window.innerHeight - height - 12);
+        height = Math.min(natural, viewH - gap * 2);
+        left = Math.min(rect.right + 8, window.innerWidth - width - gap);
+        top = Math.min(Math.max(gap, rect.bottom - height), viewH - height - gap);
       } else {
-        left = Math.min(Math.max(12, rect.left), window.innerWidth - width - 12);
-        const above = rect.top - 8 - height;
-        top = above > 12 ? above : rect.bottom + 8;
+        left = Math.min(Math.max(gap, rect.left), window.innerWidth - width - gap);
+        // Above when it fits, else below when that fits, else on the roomier side with the rest scrolling.
+        const roomAbove = rect.top - 8 - gap, roomBelow = viewH - rect.bottom - 8 - gap;
+        const goAbove = natural <= roomAbove || (natural > roomBelow && roomAbove >= roomBelow);
+        height = Math.min(natural, Math.max(goAbove ? roomAbove : roomBelow, 120));
+        top = goAbove ? rect.top - 8 - height : rect.bottom + 8;
+        top = Math.min(Math.max(gap, top), viewH - height - gap);
       }
+      panel.style.maxHeight = `${height}px`;
       panel.style.left = `${left}px`;
       panel.style.top = `${top}px`;
       const originX = side === "right" ? 0 : rect.left + Math.min(rect.width, 40) / 2 - left;
