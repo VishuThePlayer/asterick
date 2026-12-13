@@ -160,3 +160,13 @@ None. No library site needed a sign-up, and no payments were made.
 - Behaviour changes: closed sidebar becomes a 56 px rail; toasts stack; "needs you" badge is solid amber; "Ask again" re-sends the question as a new message; Profile list fields accept commas.
 - Not seen with real data (the fixture has none): pasted-link results, live posts, the sent-reply receipt, the stat changes and sparkline. Left open: loading hand-over and tooltip look, ContextPanel timings.
 - Run `npm install` in ui/ before building.
+
+## Fable work order, groups A and B (Opus, merged as 49e6c9a)
+- A1: the runbook stops the server before backing up, rolls back without losing the day, and says to watch the first Send.
+- B1: hype and machine tells stop a post at the gate. Larp is allowed: one playful word next to a real number passes. "just shipped", two hype words together, or hype with no number still stop the post.
+- B2/B3: three false code-check rejections and a false claims_verified rejection are fixed. A 3–15 word gloss is accepted before or after the project name.
+- B4/B5/B7: better facts (the biggest commits), voice reference cleanup, and the rest of the work order. B6: "crazy" is his catchphrase, not hype.
+- A2 click test at HEAD (dry run, 12 rows): all pass. It found and fixed a real crash (f48cd65): Setup unmounted on every section change in current Chrome, because a scroll effect returned a promise as its cleanup. The dry-run Send gives "Dry run: nothing was sent"; 50 a day gets a 422; no live rows were written.
+- Counts: 506 core + 27 server tests, clippy clean, tsc clean, vite build OK.
+- Not done: group C (reply retest, waiting for Relay's quota), group D (the owner's decisions: the 8.5 bar, Kobra), a recount over all 54 lab versions, and B4 against a real ship-log run.
+- Model bake-off (model-bakeoff.md): on build in public every model scored 4.1–5.2, so the planner's template is the bottleneck, not the model. For replies: Opus 6.15, Sonnet 6.0, Neon 5.92, Nemotron 5.48, gpt-oss 3.35. GLM on 8080 isn't responding.
