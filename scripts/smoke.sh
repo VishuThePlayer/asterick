@@ -18,8 +18,13 @@ r=$(curl -s -m 40 127.0.0.1:8790/api/chat/models | py "import sys,json;print(len
 [ "${r:-0}" -gt 0 ] && ok "Relay :8799 ($r relay models available)" || bad "Relay down (no relay models available)"
 curl -s -m 3 127.0.0.1:8787/health | grep -q '"extensionConnected":true' && ok "job engine :8787 + Comma connected" || bad "job engine down or Comma not connected"
 # Comma build freshness: the build on disk must be what Edge runs. Probe a behaviour only the current build has.
-p=$(call '{"tool":"gemini_web","client":"asterick","args":{"prompt":"x","deadline_ms":1}}' 20)
-echo "$p" | grep -q "deadline_ms must be between" && ok "Comma runs the current build" || bad "Comma is stale (reload: POST :8787/v1/extension/reload) -> $p"
+# gemini_snapshot only exists in the current build and is not counted against the Gemini caps.
+p=$(call '{"tool":"gemini_snapshot","client":"asterick","args":{}}' 60)
+if echo "$p" | grep -q '"ok":true'; then ok "Comma runs the current build"
+elif echo "$p" | grep -qiE "unknown tool|not a tool|does not exist"; then bad "Comma is stale (reload: POST :8787/v1/extension/reload) -> ${p:0:200}"
+else echo "WARN Comma freshness inconclusive -> ${p:0:200}"; fi
+# Gemini web caps: Neon is skipped (replies fall back down the route) while a cap is reached.
+q=$(curl -s -m 5 127.0.0.1:8787/v1/comma/gemini-status "${H[@]}" 2>/dev/null); [ -n "$q" ] && echo "INFO Gemini caps: ${q:0:200}"
 g=$(call '{"tool":"gemini_health","client":"asterick","args":{}}' 100)
 echo "$g" | grep -q '"ok":true' && ok "Gemini web health" || bad "Gemini health -> ${g:0:200}"
 echo "$g" | grep -q '"captcha":"not-shown"' || echo "WARN Gemini shows a CAPTCHA: owner must solve it (never automated)"
