@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { request } from "../../api";
 import { Popover, popoverRow } from "../../kit/arc/Popover";
 import { Switch } from "../../kit/arc/Switch";
-import { PICK_FOLDER } from "../parts/notices";
+import { FOLDER_PICKED, PICK_FOLDER } from "../parts/notices";
 import "../parts/permission.css";
 import type { ChipProps } from "./index";
 
@@ -46,6 +46,8 @@ export function WorkdirChip({ session, disabled, workdir: draft = null, onWorkdi
       if (session !== null) {
         const data = await request<Workdir>(`/api/sessions/${session}/workdir`, { method: "PUT", body: JSON.stringify({ workdir: path }) });
         queryClient.setQueryData(key(session), data);
+        // A Save to folder that waited for a folder carries on.
+        if (path !== null) window.dispatchEvent(new CustomEvent(FOLDER_PICKED, { detail: { session } }));
         return;
       }
       // No chat yet: the server checks the folder now, and again when the first message saves it.

@@ -16,6 +16,8 @@ import { PART_VIEWS } from "./parts";
 import { servedText } from "./parts/notices";
 import { splitArtifacts } from "./parts/artifact";
 import { ArtifactCard } from "./parts/ArtifactCard";
+import { ActionCard } from "./parts/ActionCard";
+import { actionCard, type TypedFailure } from "./parts/notes";
 import { ToolCalls } from "./ToolRow";
 import { waitFor, type Part, type ToolPart, type Turn } from "./turns";
 import { modelName } from "../modelNames";
@@ -52,6 +54,8 @@ type ReplyProps = {
   /** Still arriving. */
   pending?: boolean;
   error?: string | null;
+  /** The error's code and the action it asks for: drawn as a card with the buttons that fix it. */
+  failure?: TypedFailure | null;
   /** Part of the run in flight, not of the stored log: it comes in. */
   live?: boolean;
   /** The newest reply keeps its actions on show; older ones show them on hover or focus. */
@@ -67,7 +71,7 @@ type ReplyProps = {
 };
 
 /** An assistant reply: tool calls and serif markdown in the order they happened, then what can be done with it. */
-export function AssistantReply({ parts, at, pending = false, error, live = false, last = false, stats, onAgain, onContinue, quietSince }: ReplyProps) {
+export function AssistantReply({ parts, at, pending = false, error, failure = null, live = false, last = false, stats, onAgain, onContinue, quietSince }: ReplyProps) {
   const blocks = blocksOf(parts);
   const text = parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
   const actions: MessageActionKey[] = [...(text ? (["copy"] as const) : []), ...(onAgain ? (["regenerate"] as const) : [])];
@@ -75,7 +79,7 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
     <ConversationBubble variant="ghost" className="reply" animated={live} data-ui-message="">
       {blocks.map((block, index) =>
         block.kind === "text" ? (
-          <TextBlock key={index} text={block.text} streaming={pending && !error && index === blocks.length - 1} />
+          <TextBlock key={index} text={block.text} streaming={pending && !error && index === blocks.length - 1} at={at ?? null} model={stats?.served?.model ?? null} />
         ) : block.kind === "tools" ? (
           <ToolCalls key={block.tools[0]?.id ?? index} tools={block.tools} />
         ) : (
@@ -91,7 +95,9 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
           </Button>
         </p>
       )}
-      {error && (
+      {error && failure && actionCard(failure) ? (
+        <ActionCard failure={failure} onRetry={onAgain} />
+      ) : error && (
         <p className="error reply-error" role="alert">
           <span>{error}</span>
           {onAgain && (
@@ -110,6 +116,7 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
               {stats && (
                 <span>
                   {stats.served && `${servedLabel(stats.served)} · `}
+                  {stats.served?.build === "artifact" && <span className="served-build">artifact mode · </span>}
                   {plausibleRate(stats.tokensPerSecond) && `${stats.tokensPerSecond} tok/s · `}
                   {stats.seconds} s
                 </span>
@@ -200,12 +207,12 @@ function servedLabel(served: Served): string {
 }
 
 /** Words, with any artifact in them drawn as a card in its place. While it streams it is plain markdown. */
-function TextBlock({ text, streaming }: { text: string; streaming: boolean }) {
+function TextBlock({ text, streaming, at, model }: { text: string; streaming: boolean; at: string | null; model: string | null }) {
   if (streaming) return <Markdown streaming>{text}</Markdown>;
   return (
     <>
       {splitArtifacts(text).map((segment, index) =>
-        segment.kind === "text" ? <Markdown key={index}>{segment.text}</Markdown> : <ArtifactCard key={index} artifact={segment.artifact} />,
+        segment.kind === "text" ? <Markdown key={index}>{segment.text}</Markdown> : <ArtifactCard key={index} artifact={segment.artifact} at={at} model={model} />,
       )}
     </>
   );

@@ -1,0 +1,79 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { Link, useParams } from "react-router";
+
+import { api, type ChatChoice } from "../../api";
+import { actionCard, type TypedFailure } from "./notes";
+import "./permission.css";
+import "./artifact-preview.css";
+
+type Props = { failure: TypedFailure; onRetry?: () => void };
+
+/**
+ * A typed failure as a card in the permission card's layout: what happened in one sentence and the buttons that fix it
+ * (Open Gemini, Retry, a model to switch to). A failure with no action stays the plain error line, so this draws nothing.
+ */
+export function ActionCard({ failure, onRetry }: Props) {
+  const { id } = useParams();
+  const session = id && /^\d+$/.test(id) ? Number(id) : null;
+  const queryClient = useQueryClient();
+  const [picked, setPicked] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const choice = useQuery({ queryKey: ["chat-choice", session], queryFn: () => api.chatChoice(session as number), enabled: session !== null && picked !== null });
+  // The question is sent again once the chat has the new model, so the retry carries it.
+  useEffect(() => {
+    if (picked !== null && choice.data?.model === picked) {
+      setPicked(null);
+      onRetry?.();
+    }
+  }, [picked, choice.data?.model, onRetry]);
+  const card = actionCard(failure);
+  if (!card) return null;
+
+  const pickModel = async (model: string) => {
+    if (session === null) return;
+    setError(null);
+    try {
+      const saved = await api.setChatChoice(session, { model });
+      queryClient.setQueryData<ChatChoice>(["chat-choice", session], saved);
+      setPicked(model);
+    } catch (failed) {
+      setError(failed instanceof Error ? failed.message : String(failed));
+    }
+  };
+
+  return (
+    <section className={card.banner ? "permission-card action-card banner" : "permission-card action-card"} role="alert" aria-label="What to do">
+      <div className="permission-head">{card.title}</div>
+      {card.body && <p className="action-body">{card.body}</p>}
+      {card.buttons.length > 0 && (
+        <div className="permission-actions">
+          {card.buttons.map((button, index) =>
+            button.kind === "link" ? (
+              button.external ? (
+                <a key={index} className={index === 0 ? "permission-button primary" : "permission-button"} href={button.href} target="_blank" rel="noreferrer noopener">
+                  {button.label}
+                </a>
+              ) : (
+                <Link key={index} className="permission-button" to={button.href}>
+                  {button.label}
+                </Link>
+              )
+            ) : button.kind === "retry" ? (
+              onRetry && (
+                <button key={index} type="button" onClick={onRetry}>
+                  {button.label}
+                </button>
+              )
+            ) : (
+              <button key={index} type="button" disabled={picked !== null} onClick={() => void pickModel(button.model)}>
+                {button.label}
+              </button>
+            ),
+          )}
+        </div>
+      )}
+      {error && <p className="permission-error">{error}</p>}
+    </section>
+  );
+}

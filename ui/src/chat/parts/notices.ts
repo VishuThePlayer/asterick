@@ -4,6 +4,8 @@ import type { Part } from "../turns";
 
 /** The window event that opens the folder chip's picker. */
 export const PICK_FOLDER = "asterick:pick-folder";
+/** The window event the folder chip sends once he picked a folder (detail: `{ session }`). */
+export const FOLDER_PICKED = "asterick:folder-picked";
 
 /** Adds the "Pick a folder" action once per reply. */
 export function noFolder(parts: Part[], event: AgentEvent): Part[] {

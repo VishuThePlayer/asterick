@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { api, type ChatChoice } from "../api";
+import { api, type ChatChoice, type ImageAsk } from "../api";
 import { onRunStarted } from "../shell/serverEvents";
 import { useRuns } from "./runs";
 import { settledMessages, toTurns, type Turn } from "./turns";
 
 /** The stored messages and the in-flight run for one session. */
 export function useSessionChat(session: number | null) {
-  const { live, stats, ask, resume, stop, attach } = useRuns();
+  const { live, stats, ask, draw, resume, stop, attach } = useRuns();
   const messages = useQuery({
     queryKey: ["messages", session],
     queryFn: () => api.messages(session as number),
@@ -30,7 +30,8 @@ export function useSessionChat(session: number | null) {
     loading: messages.isLoading,
     error: messages.error,
     reload: () => void messages.refetch(),
-    send: (text: string, choice?: Pick<ChatChoice, "model" | "thinking">) => session !== null && void ask(session, text, choice),
+    send: (text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[]) => session !== null && void ask(session, text, choice, attachments),
+    draw: (request: ImageAsk) => session !== null && void draw(session, request),
     resume: () => session !== null && void resume(session),
     stop: () => session !== null && stop(session),
   };

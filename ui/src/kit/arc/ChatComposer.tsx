@@ -12,7 +12,7 @@
  */
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion } from "motion/react";
 import { ArrowUp, Square } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 
 import { motionTokens } from "./motion-tokens";
@@ -58,17 +58,27 @@ export interface ChatComposerProps {
   /** Lines before the field scrolls. */
   maxLines?: number;
   className?: string;
+  /** Words put into the box from outside (Edit prompt); a new `key` puts them in again. */
+  fill?: { text: string; key: number } | null;
+  /** Sending needs no words when something is attached. */
+  allowEmpty?: boolean;
 }
 
 /** The message box: autosizing text and one button that sends, or stops what is being written. */
-export function ChatComposer({ onSend, running = false, onStop, placeholder = "Message", disabled, autoFocus, maxLines = 8, className }: ChatComposerProps) {
+export function ChatComposer({ onSend, running = false, onStop, placeholder = "Message", disabled, autoFocus, maxLines = 8, className, fill, allowEmpty = false }: ChatComposerProps) {
   const reduced = !!useReducedMotion();
   const [text, setText] = useState("");
   const [sent, setSent] = useState(0);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
   const height = useAutoHeight(mirrorRef, maxLines * LINE + PAD, reduced);
-  const ready = !disabled && !running && text.trim().length > 0;
+  const ready = !disabled && !running && (text.trim().length > 0 || allowEmpty);
+
+  useEffect(() => {
+    if (!fill) return;
+    setText(fill.text);
+    areaRef.current?.focus();
+  }, [fill]);
 
   const send = () => {
     if (!ready) return;

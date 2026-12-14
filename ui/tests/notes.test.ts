@@ -36,3 +36,10 @@ test("the drift banner names what broke, and only when something did", () => {
   assert.equal(driftText({ ok: false, missing: ["send"], drift: [{ note: "stream-indicator:absent", count: 3 }], checked_at: null }), "Gemini's page changed: the send button, the answer's progress indicator. Neon is degraded.");
   assert.ok(watchesNeon("auto") && watchesNeon("relay:gemini-web:Neon") && !watchesNeon("relay:claude:sonnet"));
 });
+
+test("a batch question keeps every file for the one card", () => {
+  const files = [{ path: "src/App.tsx", exists: true, added: 3, removed: 1, diff: "@@\n-a\n+b" }, { path: "src/new.css", exists: false, added: 4, removed: 0, diff: "" }];
+  const parts = applyEvent([], { type: "permission_asked", id: "q1", tool: "write_file", summary: "Save 2 files", detail: "", choices: ["once", "deny"], warning: null, files });
+  assert.ok(parts[0]?.kind === "permission");
+  assert.deepEqual(parts[0].files, files);
+});

@@ -230,3 +230,28 @@ export function downloadName(prompt: string, imageId: string, mime = "image/png"
 
 /** The prompt a variation asks for. */
 export const variationPrompt = (prompt: string) => `A variation of the attached image, same subject and style. ${prompt}`.trim();
+
+/** One card's versions (Regenerate): the first picture and every later one made as a new version of it, in order. */
+export type ImageVersions = { versions: ImagePart[]; index: number };
+
+/** Groups the chat's picture cards by the card they regenerate, following `versionOf` back to the first. */
+export function imageVersions(parts: ImagePart[]): Map<string, ImageVersions> {
+  const byId = new Map(parts.map((part) => [part.id, part]));
+  const rootOf = (part: ImagePart) => {
+    let at = part;
+    const seen = new Set<string>();
+    while (at.versionOf && byId.has(at.versionOf) && !seen.has(at.id)) {
+      seen.add(at.id);
+      at = byId.get(at.versionOf) ?? at;
+    }
+    return at.id;
+  };
+  const groups = new Map<string, ImagePart[]>();
+  for (const part of parts) {
+    const root = rootOf(part);
+    groups.set(root, [...(groups.get(root) ?? []), part]);
+  }
+  const out = new Map<string, ImageVersions>();
+  for (const versions of groups.values()) versions.forEach((part, index) => out.set(part.id, { versions, index }));
+  return out;
+}

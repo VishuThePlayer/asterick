@@ -105,3 +105,13 @@ test("each failure code has its own sentence and buttons", () => {
   assert.equal(cancelled.body, "This used one request.");
   assert.deepEqual(failureView(failure("anything", { message: "Boom" })), { title: "Boom", body: null, quote: null, actions: ["try_again"], paused: false });
 });
+
+test("Regenerate makes the next version of the first card", async () => {
+  const { imageVersions } = await import("../src/chat/parts/imageReducer.ts");
+  const make = (id: string, versionOf: string | null) => ({ ...imageFromStored(id, JSON.stringify({ prompt: "p", version_of: versionOf }), JSON.stringify({ images: [{ id: `img_${id}`, width: 1, height: 1 }] }), null) });
+  const parts = [make("a", null), make("b", "a"), make("c", "b"), make("d", null)];
+  const versions = imageVersions(parts);
+  assert.deepEqual(versions.get("c")?.versions.map((part) => part.id), ["a", "b", "c"]);
+  assert.equal(versions.get("c")?.index, 2);
+  assert.equal(versions.get("d")?.versions.length, 1);
+});

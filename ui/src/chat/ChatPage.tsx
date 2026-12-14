@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, useState } from "react";
+import { X } from "lucide-react";
+import { Fragment, lazy, Suspense, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { api, type ChatChoice } from "../api";
@@ -10,7 +11,12 @@ import { ModelDownNotice } from "../shell/ModelDownNotice";
 import { useChatDown } from "../shell/useModelDown";
 import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
+import { ChatSharedContext, type ChatShared } from "./chatShared";
 import { ChipRow } from "./chips/ChipRow";
+import { composerExtras, setComposerExtras } from "./composerState";
+import { artifactHistory, artifactsIn, type Artifact } from "./parts/artifact";
+import { DriftBanner } from "./parts/DriftBanner";
+import { imageVersions, shotsIn, type ImagePart } from "./parts/imageReducer";
 import { AUTO_CHOICE } from "./ChoiceChips";
 import { Composer } from "./Composer";
 import { openPlan } from "./parts/plan";
@@ -19,7 +25,7 @@ import { useRuns } from "./runs";
 import { SidePane } from "./SidePane";
 import { hasCommands, TerminalPane } from "./TerminalPane";
 import { AssistantReply, TurnView, UserBubble } from "./TurnView";
-import { shownRun, statsOf } from "./turns";
+import { shownRun, statsOf, type Part } from "./turns";
 import { useSessionChat } from "./useSessionChat";
 
 function greeting(now = new Date()): string {
@@ -41,7 +47,8 @@ export function NewChat() {
   const start = useMutation({
     mutationFn: async (text: string) => {
       const id = await api.createSession();
-      if (choice.private || (choice.mode ?? "ask") !== "ask") await api.setChatChoice(id, { private: choice.private, mode: choice.mode });
+      if (choice.private || (choice.mode ?? "ask") !== "ask" || (choice.build ?? "auto") !== "auto")
+        await api.setChatChoice(id, { private: choice.private, mode: choice.mode, ...(choice.build && choice.build !== "auto" ? { build: choice.build } : {}) });
       if (workdir !== null) await api.setChatWorkdir(id, workdir);
       void ask(id, text, { model: choice.model, thinking: choice.thinking });
       return id;
@@ -96,6 +103,25 @@ function ThreadSkeleton() {
   );
 }
 
+const ArtifactPreview = lazy(() => import("./parts/ArtifactPreview"));
+
+/** A larger preview of an artifact, beside the thread. */
+function PanePreview({ artifact, onClose }: { artifact: Artifact; onClose: () => void }) {
+  return (
+    <section className="side-preview" aria-label={`Preview: ${artifact.title}`}>
+      <header className="side-preview-head">
+        <span>{artifact.title}</span>
+        <button type="button" aria-label="Close the preview" onClick={onClose}>
+          <X aria-hidden size={16} />
+        </button>
+      </header>
+      <Suspense fallback={<p className="artifact-stage-note">Loading the preview…</p>}>
+        <ArtifactPreview files={artifact.files} title={artifact.title} tall />
+      </Suspense>
+    </section>
+  );
+}
+
 /** `/c/:id`: the transcript, pinned to its newest line, with the composer underneath. */
 export function ChatPage() {
   const { id } = useParams();
@@ -112,7 +138,19 @@ export function ChatPage() {
     onMutate: (next) => queryClient.setQueryData<ChatChoice>(["chat-choice", session], { ...choice, ...next }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["chat-choice", session] }),
   });
-  const send = (text: string) => chat.send(text, { model: choice.model, thinking: choice.thinking });
+  const [pane, setPane] = useState<Artifact | null>(null);
+  // With the Image chip on, the message is a drawing request; attached pictures go with either.
+  const send = (text: string) => {
+    const extras = composerExtras(session);
+    const attached = extras.attachments;
+    if (attached.length) setComposerExtras(session, { attachments: [] });
+    if (extras.image) {
+      const [from, ...references] = attached;
+      chat.draw({ prompt: text, aspect: extras.aspect, ...(from ? { from_image: from } : {}), ...(references.length ? { reference_images: references } : {}) });
+      return;
+    }
+    chat.send(text, { model: choice.model, thinking: choice.thinking }, attached);
+  };
   // Approve is two ordinary calls: the mode back to Ask, then his message. No grant is made.
   const plans = {
     open: run ? null : openPlan(turns),
@@ -127,10 +165,31 @@ export function ChatPage() {
   const said = turns.filter((turn) => turn.role === "user").length;
   const shown = run ? shownRun(run) : null;
 
+  // What every card can see of the rest of the chat: artifact versions, the pictures, and how to act in it.
+  const everyPart: Part[] = useMemo(() => [...turns.flatMap((turn) => (turn.role === "assistant" ? turn.parts : [])), ...(shown?.parts ?? [])], [turns, shown?.parts]);
+  const shared: ChatShared = useMemo(() => {
+    const texts = everyPart.flatMap((part) => (part.kind === "text" ? [part.text] : []));
+    const pictures = everyPart.filter((part): part is ImagePart => part.kind === "image");
+    return {
+      session,
+      artifacts: artifactHistory(artifactsIn(texts)),
+      gallery: shotsIn(pictures),
+      images: imageVersions(pictures),
+      running,
+      ask: (text: string) => chat.send(text, { model: choice.model, thinking: choice.thinking }),
+      draw: (request) => chat.draw(request),
+      openPane: setPane,
+    };
+    // `chat` is rebuilt each render; its functions only close over the session and the runs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [everyPart, session, running, choice.model, choice.thinking]);
+  const drift = everyPart.flatMap((part) => (part.kind === "note" && part.code === "selector_drift" ? [part.text] : [])).at(-1) ?? null;
+
   return (
     <div className="chat-page">
       <div className="chat-main">
         <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (shown?.user != null ? 1 : 0)} following={running}>
+          <ChatSharedContext.Provider value={shared}>
           <PlanContext.Provider value={plans}>
             <Conversation className="thread">
               {chat.loading && <ThreadSkeleton />}
@@ -178,6 +237,7 @@ export function ChatPage() {
                     live
                     quietSince={run.quietSince}
                     error={run.error && friendlyIds(run.error)}
+                    failure={run.failure}
                     onAgain={run.error && run.user !== null ? () => send(run.user ?? "") : undefined}
                   />
                   {run.error && choice.private && (
@@ -196,8 +256,10 @@ export function ChatPage() {
               )}
             </Conversation>
           </PlanContext.Provider>
+          </ChatSharedContext.Provider>
         </ThreadScroller>
         <div className="dock-fade">
+          {session !== null && <DriftBanner model={choice.model} noted={drift} />}
           <div className="composer-notice composer-notice-dock">
             <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
           </div>
@@ -207,11 +269,19 @@ export function ChatPage() {
             placeholder={chatDown && !choice.private ? "No model is connected" : undefined}
             onSend={send}
             onStop={chat.stop}
+            session={session}
             footer={session !== null && <ChipRow session={session} choice={choice} hasMessages={turns.length > 0} disabled={running || saved.isLoading} onChange={(next) => change.mutate(next)} />}
           />
         </div>
       </div>
-      <SidePane>{hasCommands(turns, run ?? null) && <TerminalPane session={session} turns={turns} run={run ?? null} />}</SidePane>
+      <SidePane>
+        {pane && (
+          <ChatSharedContext.Provider value={shared}>
+            <PanePreview key={pane.title} artifact={pane} onClose={() => setPane(null)} />
+          </ChatSharedContext.Provider>
+        )}
+        {!pane && hasCommands(turns, run ?? null) && <TerminalPane session={session} turns={turns} run={run ?? null} />}
+      </SidePane>
     </div>
   );
 }

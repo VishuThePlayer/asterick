@@ -1,7 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { api, continueReply, saveArtifact, sendMessage, watchRun, type AgentEvent, type ChatChoice } from "../api";
+import { api, continueReply, generateImage, saveArtifact, saveImage, sendMessage, watchRun, type AgentEvent, type ChatChoice, type ImageAsk } from "../api";
+import { failureOfEvent, type TypedFailure } from "./parts/notes";
 import { applyEvent, type Part, type ReplyStats, type Served } from "./turns";
 
 export type { ReplyStats, Served } from "./turns";
@@ -12,14 +13,27 @@ export type { ReplyStats, Served } from "./turns";
  * the message: from then on the transcript has it. `before` is set on a run this page attached to
  * mid-turn: how many stored messages came before it. `quietSince` is when it last said anything.
  */
-export type Live = { user: string | null; parts: Part[]; error: string | null; stored: boolean; before: number | null; quietSince: string };
+export type Live = {
+  user: string | null;
+  parts: Part[];
+  error: string | null;
+  /** The error's code and what it asks him to do, when the server typed it (sign in, start Comma, pick a model). */
+  failure: TypedFailure | null;
+  stored: boolean;
+  before: number | null;
+  quietSince: string;
+};
 
 type RunsValue = {
   /** In-flight runs by session id; a finished run is dropped once the stored log has reloaded. */
   live: Record<number, Live>;
   stats: Record<number, ReplyStats>;
   /** `choice`, when given, is saved on the session with the message. */
-  ask: (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">) => Promise<void>;
+  ask: (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[]) => Promise<void>;
+  /** Draws a picture with no chat-model step: the Image chip, and the picture card's Regenerate, Variations and Edit. */
+  draw: (session: number, ask: ImageAsk) => Promise<void>;
+  /** Saves a picture into the chat's working folder, after his approval. */
+  saveImage: (session: number, image: string, name?: string) => Promise<void>;
   /** Carries on the last reply where the output limit cut it off. */
   resume: (session: number) => Promise<void>;
   /** Writes an artifact's files into the chat's working folder, through write_file and its permissions. */
@@ -57,7 +71,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
       let shown = !attaching;
       // Events replayed on attaching happened earlier, so they do not reset the quiet.
       let replaying = false;
-      const fresh = (): Live => ({ user, parts: [], error: null, stored: false, before: null, quietSince: new Date().toISOString() });
+      const fresh = (): Live => ({ user, parts: [], error: null, failure: null, stored: false, before: null, quietSince: new Date().toISOString() });
       if (shown) {
         setLive((runs) => ({ ...runs, [session]: fresh() }));
         setStats(({ [session]: _previous, ...rest }) => rest);
@@ -79,7 +93,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
             continue;
           }
           if (!replaying) update(session, (run) => ({ ...run, quietSince: new Date().toISOString() }));
-          if (event.type === "served") served = { model: event.model, tools: event.tools };
+          if (event.type === "served") served = { model: event.model, tools: event.tools, ...(event.build ? { build: event.build } : {}) };
           // Any event but an error means a model took the request, so the server has stored it.
           if (event.type !== "error") update(session, (run) => (run.stored ? run : { ...run, stored: true }));
           if (event.type === "finished") {
@@ -87,7 +101,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
             setStats((all) => ({ ...all, [session]: { tokensPerSecond: event.tokens_per_second ?? null, seconds, served } }));
           }
           update(session, (run) =>
-            event.type === "error" ? { ...run, error: event.message } : { ...run, parts: applyEvent(run.parts, event) },
+            event.type === "error" ? { ...run, error: event.message, failure: failureOfEvent(event) } : { ...run, parts: applyEvent(run.parts, event) },
           );
         }
       } catch (error) {
@@ -113,10 +127,12 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   );
 
   const ask = useCallback(
-    (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">) =>
-      run(session, text, (signal) => sendMessage(session, text, signal, choice)),
+    (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[]) =>
+      run(session, text, (signal) => sendMessage(session, text, signal, choice, attachments)),
     [run],
   );
+  const draw = useCallback((session: number, ask: ImageAsk) => run(session, ask.prompt, (signal) => generateImage(session, ask, signal)), [run]);
+  const savePicture = useCallback((session: number, image: string, name?: string) => run(session, null, (signal) => saveImage(session, image, name, signal)), [run]);
   const resume = useCallback((session: number) => run(session, null, (signal) => continueReply(session, signal)), [run]);
   const save = useCallback((session: number, files: { path: string; content: string }[]) => run(session, null, (signal) => saveArtifact(session, files, signal)), [run]);
   const attach = useCallback(
@@ -137,6 +153,9 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
-  const value = useMemo(() => ({ live, stats, ask, resume, save, stop, attach }), [live, stats, ask, resume, save, stop, attach]);
+  const value = useMemo(
+    () => ({ live, stats, ask, draw, saveImage: savePicture, resume, save, stop, attach }),
+    [live, stats, ask, draw, savePicture, resume, save, stop, attach],
+  );
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>;
 }

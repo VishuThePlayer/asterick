@@ -1,13 +1,37 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router";
 
-import { request, type PermissionChoice } from "../../api";
+import { request, type BatchFile, type PermissionChoice } from "../../api";
 import type { Part } from "../turns";
 import { DiffView, diffCounts } from "./DiffView";
 import type { Asked } from "./permissionReducer.ts";
 import "./permission.css";
+import "./artifact-preview.css";
 
-const EDITS = new Set(["edit_file", "write_file"]);
+const EDITS = new Set(["edit_file", "write_file", "write_bytes"]);
+
+const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+
+/** Every file of a batch in one card: the existing ones marked, with the diff of each that changes. */
+function BatchFiles({ files }: { files: BatchFile[] }) {
+  return (
+    <ul className="permission-files" aria-label={`${files.length} files`}>
+      {files.map((file) => (
+        <li key={file.path} className="permission-file">
+          <span className="permission-file-path">{file.path}</span>
+          <span className={file.exists ? "permission-file-tag exists" : "permission-file-tag"}>{file.exists ? "replaces a file" : "new"}</span>
+          <span className="permission-file-count">{file.binary ? size(file.bytes ?? 0) : `+${file.added} -${file.removed}`}</span>
+          {file.exists && !file.binary && file.diff && (
+            <details>
+              <summary>The change</summary>
+              <DiffView diff={file.diff} />
+            </details>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 const NAMES: Record<PermissionChoice, string> = {
   once: "Allow once",
@@ -42,7 +66,8 @@ export function PermissionCard({ part }: { part: Part }) {
 
   if (part.kind !== "permission") return null;
   const card = part as Asked;
-  const isEdit = EDITS.has(card.tool);
+  const batch = card.files && card.files.length > 0 ? card.files : null;
+  const isEdit = EDITS.has(card.tool) || batch !== null;
   const session = sessionId && /^\d+$/.test(sessionId) ? Number(sessionId) : null;
 
   async function answer(choice: PermissionChoice) {
@@ -75,15 +100,15 @@ export function PermissionCard({ part }: { part: Part }) {
     const applied = isEdit && card.settled.choice !== "deny";
     return (
       <div className="permission-settled" role="status">
-        {card.detail ? (
+        {card.detail || batch ? (
           <details>
             <summary>{card.settled.label}</summary>
-            {isEdit ? <DiffView diff={card.detail} /> : <p className="permission-detail">{card.detail}</p>}
+            {batch ? <BatchFiles files={batch} /> : isEdit ? <DiffView diff={card.detail} /> : <p className="permission-detail">{card.detail}</p>}
           </details>
         ) : (
           <span>{card.settled.label}</span>
         )}
-        {applied && card.callId && (undone ? <span>{undone}</span> : <button type="button" onClick={undo}>Undo</button>)}
+        {applied && card.callId && !batch && (undone ? <span>{undone}</span> : <button type="button" onClick={undo}>Undo</button>)}
       </div>
     );
   }
@@ -91,7 +116,11 @@ export function PermissionCard({ part }: { part: Part }) {
   const timed = card.choices.filter((choice) => choice !== "once" && choice !== "deny");
   const offersOnce = card.choices.includes("once");
   const scopes = timed.length > 0;
-  const { added, removed } = isEdit ? diffCounts(card.detail) : { added: 0, removed: 0 };
+  const { added, removed } = batch
+    ? batch.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 })
+    : isEdit
+      ? diffCounts(card.detail)
+      : { added: 0, removed: 0 };
 
   return (
     <section className="permission-card waiting" aria-label="Asterick asks first">
@@ -99,12 +128,12 @@ export function PermissionCard({ part }: { part: Part }) {
         {card.summary}
         {isEdit && ` (+${added} -${removed})`}
       </div>
-      {card.warning && <p className="permission-warning">Asks every time: {card.warning}</p>}
-      {isEdit ? <DiffView diff={card.detail} /> : <p className="permission-detail">{card.detail}</p>}
+      {card.warning && <p className="permission-warning">{batch ? card.warning : `Asks every time: ${card.warning}`}</p>}
+      {batch ? <BatchFiles files={batch} /> : isEdit ? <DiffView diff={card.detail} /> : <p className="permission-detail">{card.detail}</p>}
       <div className="permission-actions">
         {offersOnce && (
           <button type="button" className="primary" disabled={sent} onClick={() => answer("once")}>
-            {isEdit ? "Apply" : NAMES.once}
+            {batch ? `Save ${batch.length === 1 ? "the file" : `all ${batch.length}`}` : isEdit ? "Apply" : NAMES.once}
           </button>
         )}
         <button type="button" disabled={sent} onClick={() => answer("deny")}>
