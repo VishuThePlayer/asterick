@@ -149,13 +149,25 @@ async function slotTab(owner: string, args: Pick<GeminiArgs, 'user'>, title: str
   // The slot's open tab is reused whatever page it is on (a chat, a sign-in redirect): newChat steers it back.
   // With none, a forgotten Gemini tab in the Comma group is adopted before a new one is opened.
   const mine = await reuseTab(owner, isGeminiUrl, 'gemini web', title);
-  if (mine !== null) { log.push('tab:reuse'); await keepTab(mine); return mine; }
+  if (mine !== null) { log.push('tab:reuse'); await keepTab(mine); await revive(mine, log); return mine; }
   const entry = await openTab(owner, newChatUrl(args.user), 'gemini web', title);
   if (entry.tabId === null) throw new GeminiError('failed', 'Could not open a tab.');
   log.push('load:open');
   await keepTab(entry.tabId);
   await loaded(entry.tabId);
   return entry.tabId;
+}
+/**
+ * A tab the browser put to sleep (Edge restores tabs unloaded after a restart) never answers a page script: every
+ * request on it would hang until the tool timeout. Reload it and wait before the first script runs.
+ */
+async function revive(tabId: number, log: string[]): Promise<void> {
+  const tab = await browser.tabs.get(tabId).catch(() => null);
+  if (!tab || !(tab.discarded || tab.status === 'unloaded')) return;
+  await browser.tabs.reload(tabId).catch(() => undefined);
+  log.push('tab:revived');
+  await sleep(500);
+  await loaded(tabId);
 }
 /** A slot tab is never discarded by the browser to save memory: a discarded tab loses a request mid-answer. */
 const keepTab = (tabId: number) => browser.tabs.update(tabId, { autoDiscardable: false } as never).catch(() => undefined);
@@ -910,6 +922,7 @@ export async function geminiSnapshotTool(context: Context): Promise<Result> {
   try {
     const found = await reuseTab(owner, isGeminiUrl, 'gemini web', 'Gemini web');
     if (found === null) return fail(new GeminiError('failed', 'No Gemini tab is open yet: send one request first.'));
+    await revive(found, []);
     const html = await inPage<string>(found, geminiSnapshot, []);
     return ok({ html: html ?? '' });
   } finally { idle(); pool.release(slot); }
