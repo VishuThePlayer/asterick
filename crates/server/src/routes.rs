@@ -58,6 +58,8 @@ pub struct AppState {
     pub reply_schedule: Schedule,
     /// Chooses the model provider for each request, and keeps the usage counters.
     pub router: Arc<ModelRouter>,
+    /// Which models do which job, as changed from the app.
+    pub routing: Arc<crate::routing::RoutingService>,
     /// The ship log: where screenshots go, and whether the home feed is read.
     pub ship_log: Arc<crate::shiplog::ShipLog>,
     /// Where exports are dropped for the voice corpus.
@@ -107,6 +109,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::chat::routes())
         .merge(crate::permissions::routes())
         .merge(crate::worktree::routes())
+        .merge(crate::routing::routes())
         .route(
             "/api/sessions/{id}/messages",
             post(send_message).get(list_messages),
@@ -620,8 +623,14 @@ async fn events(
             })
         })
     });
+    // A route change, so an open routing page reloads (or warns a draft that it is stale).
+    let routing = BroadcastStream::new(state.routing.subscribe()).filter_map(|revision| async move {
+        revision.ok().map(|revision| {
+            Event::default().json_data(serde_json::json!({ "type": "routing_changed", "revision": revision }))
+        })
+    });
     Sse::new(futures_util::stream::select(
-        futures_util::stream::select(feed, runs),
+        futures_util::stream::select(feed, futures_util::stream::select(runs, routing)),
         futures_util::stream::select(
             drafts,
             futures_util::stream::select(learning, futures_util::stream::select(gate, tasks)),

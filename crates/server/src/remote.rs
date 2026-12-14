@@ -78,6 +78,7 @@ const SHOW_PREFIXES: &[&str] = &[
     "/api/build-in-public",
     "/api/github",
     "/api/chat",
+    "/api/routing",
 ];
 
 /// The first segments of the job engine's API that a show session may reach: what the desktop's
@@ -744,6 +745,20 @@ mod tests {
             "/assets/../api/jobs/remote/status",
         ] {
             assert_eq!(show(&Method::GET, path), Err(Refusal::BadPath), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_show_session_may_change_routes_and_a_phone_may_not() {
+        for method in [Method::GET, Method::PUT, Method::POST, Method::DELETE] {
+            for path in ["/api/routing", "/api/routing/local", "/api/routing/reply/test"] {
+                assert_eq!(show(&method, path), Ok(()), "{method} {path}");
+                assert_eq!(
+                    decide(Kind::Phone, None, NOW, &method, path),
+                    Err(Refusal::LocalOnly),
+                    "{method} {path}"
+                );
+            }
         }
     }
 

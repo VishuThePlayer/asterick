@@ -54,6 +54,7 @@ struct App {
     base: String,
     model: Arc<Replier>,
     store: Store,
+    router: Arc<Router>,
 }
 
 /// An in-memory store with one fresh post by `xenovacom` that has 2 replies, so no thread is read.
@@ -122,6 +123,20 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
         routes: RoutingConfig::default().resolve().unwrap(),
         keys: Keys::default(),
     }));
+    // The code's defaults as the file layer, so the tests keep the local model first.
+    let routing = Arc::new(
+        crate::routing::RoutingService::start(
+            store.clone(),
+            router.clone(),
+            RoutingConfig::default(),
+            &config.providers,
+            &config.chat.models,
+            true,
+        )
+        .await
+        .unwrap(),
+    );
+    let kept_router = router.clone();
     let Mounted {
         abilities,
         skills,
@@ -164,6 +179,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             monitor,
             gate: gated.watch(),
             router,
+            routing,
             ship_log: test_ship_log(&store),
             voice_dir: Arc::new(root.join("voice-imports")),
             x_search: Arc::new(crate::searches::Info {
@@ -183,6 +199,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
         base,
         model,
         store: kept,
+        router: kept_router,
     }
 }
 
@@ -1024,4 +1041,304 @@ async fn a_chat_run_goes_on_without_its_client_and_a_page_opened_later_watches_a
     assert_eq!(client.get(&live).send().await.unwrap().status(), 204);
     let (_, again) = post(&app, &format!("/api/sessions/{session}/stop")).await;
     assert_eq!(again["stopped"], false);
+}
+
+// The routing page's API.
+
+async fn send(app: &App, method: reqwest::Method, path: &str, body: Value) -> (u16, Value) {
+    let response = reqwest::Client::new()
+        .request(method, format!("{}{path}", app.base))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (response.status().as_u16(), response.json().await.unwrap())
+}
+
+fn job<'a>(state: &'a Value, name: &str) -> &'a Value {
+    state["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["job"] == name)
+        .unwrap()
+}
+
+fn steps_of(state: &Value, name: &str) -> Vec<String> {
+    job(state, name)["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["step"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+const FLASH: &str = "gemini:gemini-3.5-flash";
+const LITE: &str = "gemini:gemini-3.1-flash-lite";
+
+#[tokio::test]
+async fn get_routing_lists_every_job_with_its_source() {
+    let app = test_app().await;
+    let state = get(&app, "/api/routing").await;
+    assert_eq!(state["revision"], 0);
+    assert_eq!(state["jobs"].as_array().unwrap().len(), 12);
+    let reply = job(&state, "reply");
+    assert_eq!(reply["source"], "code_default");
+    assert_eq!(reply["steps"].as_array().unwrap().len(), 8);
+    assert!(job(&state, "private_chat")["locked"].is_string());
+    assert_eq!(job(&state, "private_chat")["addable"].as_array().unwrap().len(), 0);
+    // No key is set here, so a Gemini step reads as such, and glm is down (nothing listens).
+    let flash = &reply["steps"][3];
+    assert_eq!(flash["state"]["kind"], "no_key");
+    assert_eq!(job(&state, "post")["needs_local"], true);
+    // The picker greys out what the rules refuse, with the server's reason.
+    let vision = job(&state, "vision");
+    let glm = vision["addable"].as_array().unwrap().iter().find(|a| a["step"] == "glm").unwrap();
+    assert_eq!(glm["allowed"], false);
+    assert!(glm["why_not"].as_str().unwrap().contains("pictures"));
+}
+
+#[tokio::test]
+async fn put_with_a_stale_revision_is_409_and_changes_nothing() {
+    let app = test_app().await;
+    let body = json!({ "base_revision": 0, "changes": { "reply": [FLASH, LITE] } });
+    let (status, state) = put_json(&app, "/api/routing", body.clone()).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["revision"], 1);
+    assert_eq!(steps_of(&state, "reply"), [FLASH, LITE]);
+    assert_eq!(job(&state, "reply")["source"], "override");
+    let (status, refused) = put_json(&app, "/api/routing", json!({ "base_revision": 0, "changes": { "reply": ["glm"] } })).await;
+    assert_eq!(status, 409);
+    assert_eq!(refused["revision"], 1);
+    assert_eq!(steps_of(&get(&app, "/api/routing").await, "reply"), [FLASH, LITE]);
+    assert_eq!(app.router.table().revision, 1);
+}
+
+#[tokio::test]
+async fn put_that_breaks_a_rule_is_422_and_changes_nothing() {
+    let app = test_app().await;
+    for changes in [
+        json!({ "judge": [LITE, "glm"] }),
+        json!({ "check": ["relay:claude:sonnet"] }),
+        json!({ "reply": [FLASH, FLASH] }),
+        json!({ "reply": ["gemini:gemini-9-ultra"] }),
+        json!({ "vision": [FLASH, "glm"] }),
+    ] {
+        let (status, refused) =
+            put_json(&app, "/api/routing", json!({ "base_revision": 0, "changes": changes })).await;
+        assert_eq!(status, 422, "{changes} {refused}");
+        assert_ne!(refused["violations"].as_array().unwrap().len(), 0);
+    }
+    assert_eq!(app.store.route_revisions(10).await.unwrap().len(), 0);
+    assert_eq!(app.router.table().revision, 0);
+    let (_, report) = post_json(&app, "/api/routing/check", json!({ "changes": { "judge": [LITE, "glm"] } })).await;
+    assert_eq!(report["violations"][0]["rule"], "judge_local");
+}
+
+#[tokio::test]
+async fn put_private_chat_is_422() {
+    let app = test_app().await;
+    for name in ["private_chat", "other"] {
+        let (status, refused) =
+            put_json(&app, "/api/routing", json!({ "base_revision": 0, "changes": { name: ["glm"] } })).await;
+        assert_eq!(status, 422);
+        assert_eq!(refused["violations"][0]["rule"], "locked");
+    }
+}
+
+#[tokio::test]
+async fn reset_returns_the_file_route() {
+    let app = test_app().await;
+    let file = steps_of(&get(&app, "/api/routing").await, "study");
+    put_json(&app, "/api/routing", json!({ "base_revision": 0, "changes": { "study": [FLASH, "glm"] } })).await;
+    let (status, state) = send(&app, reqwest::Method::DELETE, "/api/routing/study", json!({ "base_revision": 1 })).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(steps_of(&state, "study"), file);
+    assert_eq!(job(&state, "study")["source"], "code_default");
+    assert_eq!(app.store.route_revisions(1).await.unwrap()[0].source, "reset");
+    let (status, _) = send(&app, reqwest::Method::DELETE, "/api/routing/study", json!({ "base_revision": 2 })).await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn undo_restores_the_state_before_that_revision_as_a_new_revision() {
+    let app = test_app().await;
+    put_json(&app, "/api/routing", json!({ "base_revision": 0, "changes": { "study": [FLASH, "glm"] } })).await;
+    let (_, state) = send(&app, reqwest::Method::PUT, "/api/routing/local", json!({ "off": true, "base_revision": 1 })).await;
+    assert_eq!(state["local_off"], true);
+    assert_eq!(job(&state, "study")["steps"][1]["state"]["kind"], "off");
+    let (status, state) = post_json(&app, "/api/routing/undo", json!({ "revision": 1, "base_revision": 2 })).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["revision"], 3);
+    // The state before revision 1: no override, and the switch as it was then (on).
+    assert_eq!(job(&state, "study")["source"], "code_default");
+    assert_eq!(state["local_off"], false);
+    let history = get(&app, "/api/routing/history?limit=5").await;
+    assert_eq!(history[0]["source"], "undo:1");
+    assert_eq!(history.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn undo_to_a_state_that_no_longer_passes_is_refused() {
+    use asterick_core::store::RoutingSnapshot;
+    let app = test_app().await;
+    // A state from before a rule existed, then a change after it.
+    let old = RoutingSnapshot {
+        overrides: [(asterick_core::model::Purpose::Judge, vec![LITE.to_owned(), "glm".to_owned()])].into(),
+        local_off: false,
+    };
+    app.store.save_routing(None, old, "manual".into(), None).await.unwrap();
+    app.store.save_routing(None, RoutingSnapshot::default(), "manual".into(), None).await.unwrap();
+    let (status, refused) = post_json(&app, "/api/routing/undo", json!({ "revision": 2, "base_revision": 2 })).await;
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(refused["violations"][0]["rule"], "judge_local");
+}
+
+#[tokio::test]
+async fn an_override_that_fails_at_start_is_dropped_and_noted() {
+    use asterick_core::model::Purpose;
+    use asterick_core::store::RoutingSnapshot;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config = Config::load(&root.join("asterick.toml")).unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let saved = RoutingSnapshot {
+        overrides: [
+            (Purpose::PrivateChat, vec!["glm".to_owned()]),
+            (Purpose::Study, vec![FLASH.to_owned(), "glm".to_owned()]),
+        ]
+        .into(),
+        local_off: true,
+    };
+    store.save_routing(None, saved, "manual".into(), None).await.unwrap();
+    let (_, temperature) = watch::channel(Some(40));
+    let model = Arc::new(Replier {
+        calls: AtomicUsize::new(0),
+        release: Semaphore::new(0),
+    });
+    let router = Arc::new(Router::new(Setup {
+        http: reqwest::Client::new(),
+        store: store.clone(),
+        local: Arc::new(GatedModel::new(model, temperature)),
+        local_name: "test-model".into(),
+        config: &config.providers,
+        routes: RoutingConfig::default().resolve().unwrap(),
+        keys: Keys::default(),
+    }));
+    let service = crate::routing::RoutingService::start(
+        store.clone(),
+        router.clone(),
+        RoutingConfig::default(),
+        &config.providers,
+        &[],
+        true,
+    )
+    .await
+    .unwrap();
+    let state = service.state(false).await.unwrap();
+    assert_eq!(state.boot_notes.len(), 1, "{:?}", state.boot_notes);
+    assert!(state.boot_notes[0].contains("Private chat"));
+    // The good change and the switch are kept.
+    let saved = store.routing().await.unwrap();
+    assert_eq!(saved.snapshot.overrides.len(), 1);
+    assert!(saved.snapshot.local_off && router.table().local_off);
+    assert_eq!(store.route_revisions(1).await.unwrap()[0].source, "boot-drop");
+    assert_eq!(router.table().revision, saved.revision);
+}
+
+#[tokio::test]
+async fn test_route_does_not_call_a_capped_step() {
+    use asterick_core::providers::{Cap, Key};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config = Config::load(&root.join("asterick.toml")).unwrap();
+    let mut providers = config.providers.clone();
+    // Nothing listens here: a call that was made would fail, not answer.
+    providers.gemini.base_url = "http://127.0.0.1:9".into();
+    providers.caps = vec![Cap {
+        step: FLASH.into(),
+        per_day: Some(0),
+        per_hour: None,
+        tasks: vec![],
+    }];
+    let store = Store::open_in_memory().unwrap();
+    let (_, temperature) = watch::channel(Some(40));
+    let model = Arc::new(Replier {
+        calls: AtomicUsize::new(0),
+        release: Semaphore::new(0),
+    });
+    let keys = Keys {
+        gemini: vec![Key {
+            env: "GEMINI_API_KEY".into(),
+            value: "test".into(),
+        }],
+        ..Keys::default()
+    };
+    let router = Arc::new(Router::new(Setup {
+        http: reqwest::Client::new(),
+        store: store.clone(),
+        local: Arc::new(GatedModel::new(model.clone(), temperature)),
+        local_name: "test-model".into(),
+        config: &providers,
+        routes: RoutingConfig::default().resolve().unwrap(),
+        keys,
+    }));
+    let service = crate::routing::RoutingService::start(
+        store.clone(),
+        router,
+        RoutingConfig::default(),
+        &providers,
+        &[],
+        true,
+    )
+    .await
+    .unwrap();
+    let run = service
+        .test(asterick_core::model::Purpose::Study, Some(vec![FLASH.into(), "glm".into()]), false, false)
+        .await
+        .unwrap();
+    let outcomes: Vec<String> = run
+        .results
+        .iter()
+        .map(|result| format!("{:?} {}", result.outcome, result.words))
+        .collect();
+    assert_eq!(outcomes, ["NotCalled its cap is reached", "NotCalled not running; a test does not start it"]);
+    assert_eq!(store.step_ledger("gemini".into(), "gemini-3.5-flash".into(), String::new(), Utc::now() - TimeDelta::days(1)).await.unwrap().calls, 0);
+    assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn test_route_does_not_start_the_local_model() {
+    let app = test_app().await;
+    let (status, run) = post_json(&app, "/api/routing/private_chat/test", json!({})).await;
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(run["results"][0]["outcome"], "not_called");
+    assert!(run["results"][0]["words"].as_str().unwrap().contains("does not start it"));
+    assert_eq!(app.model.calls.load(Ordering::SeqCst), 0);
+    // A draft is held to the rules before anything is called.
+    let (status, _) = post_json(&app, "/api/routing/judge/test", json!({ "steps": ["glm"] })).await;
+    assert_eq!(status, 422);
+}
+
+#[tokio::test]
+async fn a_preset_preview_writes_nothing() {
+    let app = test_app().await;
+    let (status, preview) = post_json(&app, "/api/routing/presets/free_first/preview", json!({ "jobs": "all" })).await;
+    assert_eq!(status, 200, "{preview}");
+    // Replies start with Claude by default; free first puts the free models ahead.
+    let reply = preview["changes"]["reply"].as_array().unwrap();
+    assert_eq!(reply[0], "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free");
+    assert_eq!(preview["violations"].as_array().unwrap().len(), 0);
+    assert!(preview["unchanged"].as_array().unwrap().iter().any(|u| u["job"] == "private_chat"));
+    let (_, best) = post_json(&app, "/api/routing/presets/best_quality/preview", json!({ "jobs": ["shiplog", "reply"] })).await;
+    let shiplog = best["unchanged"].as_array().unwrap().iter().find(|u| u["job"] == "shiplog").unwrap();
+    assert!(shiplog["why"].as_str().unwrap().contains("unmeasured"));
+    assert_eq!(best["changes"]["reply"][0], "relay:claude:sonnet");
+    let (_, local) = post_json(&app, "/api/routing/presets/no_local/preview", json!({ "jobs": "all" })).await;
+    assert_eq!(local["local_off"], true);
+    assert!(local["stops"].as_array().unwrap().iter().any(|job| job == "private_chat"));
+    assert_eq!(app.store.route_revisions(10).await.unwrap().len(), 0);
+    assert_eq!(get(&app, "/api/routing").await["revision"], 0);
+    let presets = get(&app, "/api/routing/presets").await;
+    assert_eq!(presets.as_array().unwrap().len(), 4);
+    let suggestions = get(&app, "/api/routing/suggestions").await;
+    assert!(suggestions.is_array());
 }
