@@ -27,7 +27,7 @@ else echo "WARN Comma freshness inconclusive -> ${p:0:200}"; fi
 q=$(curl -s -m 5 127.0.0.1:8787/v1/comma/gemini-status "${H[@]}" 2>/dev/null); [ -n "$q" ] && echo "INFO Gemini caps: ${q:0:200}"
 g=$(call '{"tool":"gemini_health","client":"asterick","args":{}}' 100)
 echo "$g" | grep -q '"ok":true' && ok "Gemini web health" || bad "Gemini health -> ${g:0:200}"
-echo "$g" | grep -q '"captcha":"not-shown"' || echo "WARN Gemini shows a CAPTCHA: owner must solve it (never automated)"
+if echo "$g" | grep -q '"ok":true' && ! echo "$g" | grep -q '"captcha":"not-shown"'; then echo "WARN Gemini shows a CAPTCHA: owner must solve it (never automated)"; fi
 t=$(curl -s -m 5 127.0.0.1:8787/v1/remote/status "${H[@]}" | py "import sys,json;d=json.load(sys.stdin);print(d.get('url') or '')")
 [ -n "$t" ] && { c=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$t/"); [ "$c" = 200 ] && ok "tunnel $t" || bad "tunnel $t -> HTTP $c"; } || echo "INFO tunnel off"
 tasklist 2>/dev/null | grep -qi llama-server && echo "WARN GLM is running (owner said keep it off)" || ok "GLM off"
