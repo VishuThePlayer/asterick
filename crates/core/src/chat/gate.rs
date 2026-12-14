@@ -24,6 +24,33 @@ pub enum Action {
     Command {
         line: String,
     },
+    /// Several files written together (an artifact's Save to folder): one question for all.
+    WriteBatch {
+        files: Vec<BatchFile>,
+    },
+}
+
+/// One file of a batch: as a single write, plus what the card needs to show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchFile {
+    pub path: PathKey,
+    /// The unified diff, or a one-line note for a picture.
+    pub diff: String,
+    pub before: Option<[u8; 32]>,
+    pub binary: bool,
+    pub bytes: usize,
+}
+
+impl BatchFile {
+    /// This file as a single write, which every rule already knows.
+    #[must_use]
+    pub fn as_write(&self) -> Action {
+        Action::Write {
+            path: self.path.clone(),
+            diff: self.diff.clone(),
+            before: self.before,
+        }
+    }
 }
 
 /// What he can answer a question with. The server lists the ones each question offers.
@@ -69,13 +96,18 @@ impl Permit {
     pub fn covers_read(&self, path: &PathKey) -> bool {
         match &self.action {
             Action::Read { path: allowed } | Action::Write { path: allowed, .. } => allowed == path,
+            Action::WriteBatch { files } => files.iter().any(|file| file.path == *path),
             Action::Command { .. } => false,
         }
     }
 
     #[must_use]
     pub fn covers_write(&self, path: &PathKey) -> bool {
-        matches!(&self.action, Action::Write { path: allowed, .. } if allowed == path)
+        match &self.action {
+            Action::Write { path: allowed, .. } => allowed == path,
+            Action::WriteBatch { files } => files.iter().any(|file| file.path == *path),
+            _ => false,
+        }
     }
 
     #[must_use]

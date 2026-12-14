@@ -58,6 +58,39 @@ impl Mode {
     }
 }
 
+/// What a chat builds with, from the Build chip. Artifact: complete files in the answer, to look
+/// at, preview and save with one click (no folder needed; thinking High works). Files: the tools
+/// write into the working folder as they go. Auto picks per request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Build {
+    #[default]
+    Auto,
+    Artifact,
+    Files,
+}
+
+impl Build {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Build::Auto => "auto",
+            Build::Artifact => "artifact",
+            Build::Files => "files",
+        }
+    }
+
+    /// The stored choice; anything unknown reads as Auto.
+    #[must_use]
+    pub fn from_stored(text: &str) -> Self {
+        match text {
+            "artifact" => Build::Artifact,
+            "files" => Build::Files,
+            _ => Build::Auto,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -60,6 +60,32 @@ static DO_IT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)^\W*(?:(?:please|pls|plz|ok|okay|yes|now|go|kindly|just|u|you)\W+)*(?:do\s+it|go\s+ahead|proceed|make\s+it\s+so)\b")
 });
 static SENTENCE: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?](?:\s|$)|\n"));
+/// A thing to look at that stands alone: a page, a component, a chart, a small game.
+static STANDALONE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(?:landing\s+page|web\s*page|webpage|page|website|site|component|widget|chart|graph|dashboard|mock-?up|prototype|ui|game|animation|svg|logo|form|calculator|todo\s+app|single[-\s]file|html|react|jsx|tsx)\b")
+});
+/// Words that point at an existing project, which only the tools can change.
+static IN_PROJECT: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(?:my|our|this|the\s+existing|existing)\s+(?:project|repo(?:sitory)?|codebase|code|app|file|folder|tests?|server)\b|\b(?:fix|debug|refactor|run|test|install|commit|deploy|migrate)\b|\b[\w-]+/[\w./-]+\.\w+\b")
+});
+
+/// Doing that needs a machine, not files to look at: running, installing, testing, deploying.
+static HANDS: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(?:run|runs|running|execute|install|start|launch|deploy|serve|test|tests|tunnel|npm|pnpm|yarn|cargo|git|terminal|commands?|server)\b")
+});
+
+/// True when the request needs commands run on his machine ("scaffold it and run it").
+#[must_use]
+pub fn needs_hands(text: &str) -> bool {
+    HANDS.is_match(text)
+}
+
+/// True when he asks for a self-contained thing to look at ("make me a landing page", "a React
+/// component for a pricing table") rather than a change to a project.
+#[must_use]
+pub fn self_contained(text: &str) -> bool {
+    ASK_VERB.is_match(text) && STANDALONE.is_match(text) && !IN_PROJECT.is_match(text)
+}
 
 /// `text` without its fenced code blocks: code is never a claim.
 fn prose(text: &str) -> String {
@@ -113,6 +139,9 @@ mod tests {
             &*ASK_OBJECT,
             &*DO_IT,
             &*SENTENCE,
+            &*STANDALONE,
+            &*IN_PROJECT,
+            &*HANDS,
         ] {
             assert_ne!(source.as_str(), "");
         }
@@ -184,6 +213,25 @@ mod tests {
             "what would you do it differently",
         ] {
             assert!(!asks_for_action(ask), "{ask}");
+        }
+    }
+
+    #[test]
+    fn a_thing_to_look_at_is_self_contained_and_a_project_change_is_not() {
+        for ask in [
+            "make me a landing page for a coffee shop",
+            "build a React component that shows a pricing table",
+            "create a small snake game in html",
+        ] {
+            assert!(self_contained(ask), "{ask}");
+        }
+        for ask in [
+            "fix the bug in my project's login page",
+            "update src/pages/index.tsx to add a footer",
+            "run the tests",
+            "what is a landing page?",
+        ] {
+            assert!(!self_contained(ask), "{ask}");
         }
     }
 }

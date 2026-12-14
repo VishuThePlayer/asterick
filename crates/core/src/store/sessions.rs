@@ -229,6 +229,22 @@ pub struct ReplyMeta {
     /// It stopped at the output limit with its continues used up; Continue picks it up.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// The quiet lines said under it: another model answered, thinking not applied, shortened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ReplyNote>,
+    /// Pictures the model drew inside this answer, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+    /// What the Build chip came to for it: artifact or files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<crate::chat::Build>,
+}
+
+/// One note under a reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyNote {
+    pub code: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

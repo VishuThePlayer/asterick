@@ -17,10 +17,10 @@ use tokio::sync::oneshot;
 
 use super::Mode;
 use super::commands::{self, Split};
-use super::gate::{Action, Choice, Gate, Permit, Refused, Scope};
+use super::gate::{Action, BatchFile, Choice, Gate, Permit, Refused, Scope};
 use super::paths::{PathKey, key_of};
 use super::protected::{is_own, path_reason, write_reason};
-use crate::agent::AgentEvent;
+use crate::agent::{AgentEvent, AskedFile};
 use crate::store::{Grant, GrantKind, NewGrant, SessionId, Store, StoreError};
 use crate::tools::{ToolCtx, fs};
 
@@ -89,6 +89,45 @@ fn under(path: &str, root: &str) -> bool {
 
 #[must_use]
 pub fn decide(facts: &Facts<'_>, grants: &[Grant], action: &Action) -> Verdict {
+    if let Action::WriteBatch { files } = action {
+        return batch_verdict(facts, grants, files);
+    }
+    decide_one(facts, grants, action)
+}
+
+/// A batch as each of its files would be decided alone, taken together: refused when any one is,
+/// allowed when every one is, and otherwise one question offering only what every file offers.
+fn batch_verdict(facts: &Facts<'_>, grants: &[Grant], files: &[BatchFile]) -> Verdict {
+    if files.is_empty() {
+        return Verdict::Refuse("there are no files to write");
+    }
+    let mut choices = ALL;
+    let mut warning = None;
+    let mut asks = false;
+    for file in files {
+        match decide_one(facts, grants, &file.as_write()) {
+            Verdict::Refuse(why) => return Verdict::Refuse(why),
+            Verdict::Allow => {}
+            Verdict::Ask {
+                choices: offered,
+                warning: why,
+            } => {
+                asks = true;
+                if offered.len() < choices.len() {
+                    choices = offered;
+                }
+                warning = warning.or(why);
+            }
+        }
+    }
+    if asks {
+        Verdict::Ask { choices, warning }
+    } else {
+        Verdict::Allow
+    }
+}
+
+fn decide_one(facts: &Facts<'_>, grants: &[Grant], action: &Action) -> Verdict {
     // 1. Plan mode has no hands. First, so nothing below can let a change through.
     if facts.mode == Mode::Plan && !matches!(action, Action::Read { .. }) {
         return Verdict::Refuse(PLAN_MODE);
@@ -180,7 +219,8 @@ fn protected(facts: &Facts<'_>, action: &Action) -> Option<&'static str> {
     match action {
         Action::Read { path } => path_reason(path, facts.asterick),
         Action::Write { path, .. } => write_reason(path, facts.asterick),
-        Action::Command { .. } => None,
+        // A batch is decided file by file, before this is reached.
+        Action::Command { .. } | Action::WriteBatch { .. } => None,
     }
 }
 
@@ -200,6 +240,9 @@ fn covered(grants: &[Grant], now: DateTime<Utc>, action: &Action) -> bool {
         }
         // Commands always ask: a command grant, live or not, covers nothing.
         Action::Command { .. } => false,
+        Action::WriteBatch { files } => files
+            .iter()
+            .all(|file| covered(grants, now, &file.as_write())),
     }
 }
 
@@ -257,6 +300,21 @@ pub fn grant_for(
         Action::Write { path, .. } => (GrantKind::Write, path),
         // Commands always ask: no answer leaves a command grant.
         Action::Command { .. } => return Vec::new(),
+        // One grant per folder the batch wrote in, each as wide as a single write's would be.
+        Action::WriteBatch { files } => {
+            let mut rows: Vec<NewGrant> = Vec::new();
+            for file in files {
+                let prefix = prefix_for(&file.path, false, answer.scope, facts);
+                if !rows.iter().any(|row| row.prefix == prefix) {
+                    rows.push(NewGrant {
+                        kind: GrantKind::Write,
+                        prefix,
+                        expires_at,
+                    });
+                }
+            }
+            return rows;
+        }
     };
     vec![NewGrant {
         kind,
@@ -304,6 +362,16 @@ fn summary(action: &Action, facts: &Facts<'_>) -> String {
             format!("{verb} {}", shown(path.as_str(), facts))
         }
         Action::Command { line } => format!("Run {line}"),
+        Action::WriteBatch { files } => {
+            let replaced = files.iter().filter(|file| file.before.is_some()).count();
+            let count = files.len();
+            let noun = if count == 1 { "file" } else { "files" };
+            match replaced {
+                0 => format!("Save {count} new {noun}"),
+                n if n == count => format!("Save {count} {noun}, replacing what is there"),
+                n => format!("Save {count} {noun} ({n} replace existing ones)"),
+            }
+        }
     }
 }
 
@@ -313,7 +381,34 @@ fn detail(action: &Action) -> String {
         Action::Read { path } => path.to_string(),
         Action::Write { diff, .. } => diff.clone(),
         Action::Command { line } => line.clone(),
+        Action::WriteBatch { files } => files
+            .iter()
+            .map(|file| file.diff.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
+}
+
+/// Each file of a batch as the card lists it; empty for any other action.
+fn asked_files(action: &Action, facts: &Facts<'_>) -> Vec<AskedFile> {
+    let Action::WriteBatch { files } = action else {
+        return Vec::new();
+    };
+    files
+        .iter()
+        .map(|file| {
+            let (added, removed) = if file.binary { (0, 0) } else { counts(&file.diff) };
+            AskedFile {
+                path: shown(file.path.as_str(), facts),
+                exists: file.before.is_some(),
+                added,
+                removed,
+                diff: if file.binary { String::new() } else { file.diff.clone() },
+                binary: file.binary,
+                bytes: file.bytes,
+            }
+        })
+        .collect()
 }
 
 /// The line the card folds to.
@@ -361,6 +456,36 @@ fn label(
             Choice::Deny => format!("Denied: {line}"),
             _ => format!("Allowed once: {line}"),
         },
+        Action::WriteBatch { files } => {
+            let what = batch_words(files, facts);
+            match (answer.choice, wide) {
+                (Choice::Deny, _) if timed_out => {
+                    format!("Not answered in time: nothing was saved ({what})")
+                }
+                (Choice::Deny, _) => format!("Rejected: nothing was saved ({what})"),
+                (_, Some(wide)) => format!("Saved {what}. Edits in {wide} allowed {span}"),
+                _ => format!("Saved {what}"),
+            }
+        }
+    }
+}
+
+/// "3 files: index.html, app.js, style.css" (at most four names).
+fn batch_words(files: &[BatchFile], facts: &Facts<'_>) -> String {
+    let names: Vec<String> = files
+        .iter()
+        .take(4)
+        .map(|file| shown(file.path.as_str(), facts))
+        .collect();
+    let more = files.len().saturating_sub(4);
+    let list = if more > 0 {
+        format!("{} and {more} more", names.join(", "))
+    } else {
+        names.join(", ")
+    };
+    match files.len() {
+        1 => list,
+        count => format!("{count} files: {list}"),
     }
 }
 
@@ -588,23 +713,34 @@ impl Permissions {
 
     /// An edit that went ahead without a question still leaves its one line in the thread.
     async fn note_auto(&self, ctx: &ToolCtx, action: &Action, facts: &Facts<'_>) {
-        if let Action::Write { path, diff, .. } = action {
-            let (added, removed) = counts(diff);
-            let file = shown(path.as_str(), facts);
-            let line = if facts.mode == Mode::AutoEdits {
-                format!("Edited automatically: {file} +{added} -{removed}")
-            } else {
-                format!("Applied: {file} +{added} -{removed}")
-            };
-            let _ = ctx
-                .events
-                .send(AgentEvent::PermissionSettled {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    choice: Choice::Once,
-                    label: line,
-                })
-                .await;
-        }
+        let line = match action {
+            Action::Write { path, diff, .. } => {
+                let (added, removed) = counts(diff);
+                let file = shown(path.as_str(), facts);
+                if facts.mode == Mode::AutoEdits {
+                    format!("Edited automatically: {file} +{added} -{removed}")
+                } else {
+                    format!("Applied: {file} +{added} -{removed}")
+                }
+            }
+            Action::WriteBatch { files } => {
+                let what = batch_words(files, facts);
+                if facts.mode == Mode::AutoEdits {
+                    format!("Saved automatically: {what}")
+                } else {
+                    format!("Saved {what}")
+                }
+            }
+            Action::Read { .. } | Action::Command { .. } => return,
+        };
+        let _ = ctx
+            .events
+            .send(AgentEvent::PermissionSettled {
+                id: uuid::Uuid::new_v4().to_string(),
+                choice: Choice::Once,
+                label: line,
+            })
+            .await;
     }
 
     async fn ask(
@@ -635,7 +771,11 @@ impl Permissions {
             summary: summary(&action, facts),
             detail: detail(&action),
             choices: choices.to_vec(),
-            warning: warning.map(str::to_owned),
+            warning: ctx
+                .warning
+                .clone()
+                .or_else(|| warning.map(str::to_owned)),
+            files: asked_files(&action, facts),
         };
         if ctx.events.send(asked).await.is_err() {
             return Err(Refused::TimedOut);

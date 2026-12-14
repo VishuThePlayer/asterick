@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use asterick_core::chat::{Mode, PathKey, key_of, write_reason};
+use asterick_core::chat::{Build, Mode, PathKey, key_of, write_reason};
 use asterick_core::model::Thinking;
 use asterick_core::providers::{ChatModel, HopSpec};
 use asterick_core::store::{ChatCap, ChatChoice, SessionId, StoreError};
@@ -89,6 +89,8 @@ pub struct ChoiceChange {
     pub private: Option<bool>,
     /// Set only from his click on the mode switch; never from anything the model writes.
     pub mode: Option<Mode>,
+    /// The Build chip: auto, artifact or files.
+    pub build: Option<Build>,
 }
 
 async fn set_choice(
@@ -126,6 +128,9 @@ pub async fn apply(
     }
     if let Some(mode) = change.mode {
         choice.mode = mode;
+    }
+    if let Some(build) = change.build {
+        choice.build = build;
     }
     store.set_chat_choice(session, choice.clone()).await?;
     Ok(choice)

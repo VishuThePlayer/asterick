@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use super::{SessionId, Store, StoreError};
-use crate::chat::Mode;
+use crate::chat::{Build, Mode};
 
 /// One chat's choice. `model` is `auto` or a route step such as `relay:gemini-web:Neon`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +20,9 @@ pub struct ChatChoice {
     /// Ask, Plan or Auto-accept edits. Only he sets it; no tool can.
     #[serde(default)]
     pub mode: Mode,
+    /// Auto, Artifact or Files, from the Build chip.
+    #[serde(default)]
+    pub build: Build,
 }
 
 impl Default for ChatChoice {
@@ -29,6 +32,7 @@ impl Default for ChatChoice {
             thinking: "off".to_owned(),
             private: false,
             mode: Mode::Ask,
+            build: Build::Auto,
         }
     }
 }
@@ -54,7 +58,7 @@ impl Store {
     pub async fn chat_choice(&self, session: SessionId) -> Result<ChatChoice, StoreError> {
         self.call(move |conn| {
             conn.query_row(
-                "SELECT model, thinking, private, mode FROM sessions WHERE id = ?1",
+                "SELECT model, thinking, private, mode, build FROM sessions WHERE id = ?1",
                 [session.raw()],
                 |row| {
                     Ok(ChatChoice {
@@ -62,6 +66,7 @@ impl Store {
                         thinking: row.get(1)?,
                         private: row.get::<_, i64>(2)? != 0,
                         mode: Mode::from_stored(&row.get::<_, String>(3)?),
+                        build: Build::from_stored(&row.get::<_, String>(4)?),
                     })
                 },
             )
@@ -123,13 +128,14 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.call(move |conn| {
             let changed = conn.execute(
-                "UPDATE sessions SET model = ?2, thinking = ?3, private = ?4, mode = ?5 WHERE id = ?1",
+                "UPDATE sessions SET model = ?2, thinking = ?3, private = ?4, mode = ?5, build = ?6 WHERE id = ?1",
                 params![
                     session.raw(),
                     choice.model,
                     choice.thinking,
                     i64::from(choice.private),
-                    choice.mode.as_str()
+                    choice.mode.as_str(),
+                    choice.build.as_str()
                 ],
             )?;
             if changed == 0 {
@@ -193,6 +199,7 @@ mod tests {
             thinking: "high".into(),
             private: true,
             mode: Mode::Plan,
+            build: Build::Artifact,
         };
         store
             .set_chat_choice(session, picked.clone())

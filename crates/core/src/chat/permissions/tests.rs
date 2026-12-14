@@ -873,6 +873,8 @@ async fn words_from_the_model_or_a_tool_approve_nothing() {
         },
         max_steps: 4,
         gate: h.permissions.clone(),
+        images: None,
+        undo: h.permissions.undo_dir().to_path_buf(),
     });
     let (sender, mut events) = mpsc::channel(64);
     let running = {
@@ -1272,6 +1274,8 @@ async fn plan_mode_cannot_write() {
         },
         max_steps: 4,
         gate: h.permissions.clone(),
+        images: None,
+        undo: h.permissions.undo_dir().to_path_buf(),
     };
     let (sender, mut events) = mpsc::channel(64);
     agent.run(h.session, "", &sender).await.unwrap();
@@ -1305,4 +1309,98 @@ async fn plan_mode_cannot_write() {
         decide(&f, &always, &command("cargo test")),
         Verdict::Refuse(PLAN_MODE)
     );
+}
+
+fn batch() -> Vec<crate::tools::BatchWrite> {
+    vec![
+        crate::tools::BatchWrite {
+            call_id: "save-1".into(),
+            path: "site/index.html".into(),
+            bytes: b"<p>hi</p>\n".to_vec(),
+        },
+        crate::tools::BatchWrite {
+            call_id: "save-2".into(),
+            path: "src/x.rs".into(),
+            bytes: b"fn a() {\n    2\n}\n".to_vec(),
+        },
+        crate::tools::BatchWrite {
+            call_id: "save-3".into(),
+            path: "images/fox.png".into(),
+            bytes: b"\x89PNG\r\n\x1a\n\xff\xfe".to_vec(),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_batch_asks_once_listing_every_path_and_marking_the_existing_ones() {
+    let h = Harness::new("batch-once").await;
+    let (ctx, mut events) = h.ctx(h.session);
+    let undo = h.permissions.undo_dir().to_path_buf();
+    let writes = batch();
+    let saving = crate::tools::write_batch(&ctx, &undo, writes);
+    let answering = async {
+        let mut asked = 0;
+        loop {
+            match events.recv().await {
+                Some(AgentEvent::PermissionAsked { id, files, summary, .. }) => {
+                    asked += 1;
+                    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+                    assert_eq!(paths, ["site/index.html", "src/x.rs", "images/fox.png"]);
+                    assert_eq!(files.iter().map(|file| file.exists).collect::<Vec<_>>(), [false, true, false]);
+                    assert!(files[2].binary && files[2].diff.is_empty());
+                    assert!(files[1].diff.contains("+    2"), "{}", files[1].diff);
+                    assert!(summary.contains("3 files"), "{summary}");
+                    let answer = Answer { choice: Choice::Once, scope: Scope::File };
+                    h.permissions.answer(h.session, &id, answer).unwrap();
+                }
+                Some(AgentEvent::PermissionSettled { label, .. }) => {
+                    assert!(label.starts_with("Saved 3 files"), "{label}");
+                    break;
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+        asked
+    };
+    let (results, asked) = tokio::join!(saving, answering);
+    assert_eq!(asked, 1, "one question for the whole batch");
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(std::fs::read_to_string(h.dir.join("src/x.rs")).unwrap(), "fn a() {\n    2\n}\n");
+    assert!(h.dir.join("site/index.html").exists() && h.dir.join("images/fox.png").exists());
+}
+
+#[tokio::test]
+async fn a_denied_batch_writes_nothing() {
+    let h = Harness::new("batch-deny").await;
+    let (ctx, mut events) = h.ctx(h.session);
+    let undo = h.permissions.undo_dir().to_path_buf();
+    let saving = crate::tools::write_batch(&ctx, &undo, batch());
+    let answering = answer_next(&mut events, &h.permissions, h.session, Choice::Deny);
+    let (results, _) = tokio::join!(saving, answering);
+    assert!(results.iter().all(|result| result.as_ref().is_ok_and(|output| output.denied)));
+    assert!(!h.dir.join("site/index.html").exists());
+    assert_eq!(std::fs::read_to_string(h.dir.join("src/x.rs")).unwrap(), "fn a() {\n    1\n}\n");
+}
+
+#[tokio::test]
+async fn a_batch_path_outside_the_folder_is_refused_and_the_rest_still_ask_once() {
+    let h = Harness::new("batch-outside").await;
+    let (ctx, mut events) = h.ctx(h.session);
+    let undo = h.permissions.undo_dir().to_path_buf();
+    let mut writes = batch();
+    writes.push(crate::tools::BatchWrite {
+        call_id: "save-4".into(),
+        path: "data/evil.txt".into(),
+        bytes: b"x".to_vec(),
+    });
+    let saving = crate::tools::write_batch(&ctx, &undo, writes);
+    // Asterick's own data is refused for the whole batch: nothing is asked, nothing written.
+    let (results, ()) = tokio::join!(saving, async {
+        while let Ok(Some(event)) = tokio::time::timeout(std::time::Duration::from_millis(300), events.recv()).await {
+            assert!(!matches!(event, AgentEvent::PermissionAsked { .. }), "asked about a refused batch");
+        }
+    });
+    assert!(results.iter().all(Result::is_err), "{results:?}");
+    assert!(!h.dir.join("site/index.html").exists());
 }

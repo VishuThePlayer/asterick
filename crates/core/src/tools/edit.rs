@@ -10,6 +10,7 @@ use similar::{ChangeTag, TextDiff};
 
 use super::fs::{self, UndoRecord};
 use super::{Effect, Tool, ToolCtx, ToolError, ToolOutput};
+use crate::chat::gate::BatchFile;
 use crate::chat::{Action, PathKey, Refused, canon, key_of};
 use crate::model::ToolSpec;
 use crate::store::StoreError;
@@ -212,6 +213,161 @@ async fn apply(ctx: &ToolCtx, undo: &Path, change: Change) -> Result<ToolOutput,
         .into())
     })
     .await
+}
+
+/// One file of a batch to write: the call it is stored as, the path as given, and its bytes.
+pub struct BatchWrite {
+    pub call_id: String,
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A batch's file worked out in memory: its change, or why it is not written.
+enum Planned {
+    Write(Box<Change>),
+    Skip(ToolError),
+}
+
+/// Writes several files after one question for all of them (an artifact's Save to folder, a
+/// picture saved into the folder): each is checked as `write_file` checks one, the card lists
+/// every path and marks those that exist, and one answer settles the batch. A denial writes
+/// nothing. Each file's result is in `files`' order.
+pub async fn write_batch(ctx: &ToolCtx, undo: &Path, files: Vec<BatchWrite>) -> Vec<Result<ToolOutput, ToolError>> {
+    let mut planned = Vec::with_capacity(files.len());
+    for file in &files {
+        planned.push(match plan_write(ctx, &file.path, file.bytes.clone()).await {
+            Ok(change) => Planned::Write(Box::new(change)),
+            Err(error) => Planned::Skip(error),
+        });
+    }
+    let batch: Vec<BatchFile> = planned
+        .iter()
+        .filter_map(|plan| match plan {
+            Planned::Write(change) => Some(BatchFile {
+                path: change.key.clone(),
+                diff: change.diff.clone(),
+                before: change.before.as_deref().map(fs::hash),
+                binary: std::str::from_utf8(&change.after).is_err(),
+                bytes: change.after.len(),
+            }),
+            Planned::Skip(_) => None,
+        })
+        .collect();
+    let permit = if batch.is_empty() {
+        None
+    } else {
+        Some(ctx.gate.settle(ctx, Action::WriteBatch { files: batch }).await)
+    };
+    let mut results = Vec::with_capacity(files.len());
+    for (file, plan) in files.into_iter().zip(planned) {
+        let change = match plan {
+            Planned::Skip(error) => {
+                results.push(Err(error));
+                continue;
+            }
+            Planned::Write(change) => *change,
+        };
+        let result = match &permit {
+            Some(Ok(permit)) => write_planned(ctx, undo, permit, &file.call_id, &change),
+            Some(Err(Refused::Rule(why))) => Err(refused(format!("{}: {why}", change.shown))),
+            Some(Err(no)) => Ok(ToolOutput {
+                text: format!("error: {no}"),
+                denied: true,
+                ..ToolOutput::default()
+            }),
+            None => Err(refused("nothing to write")),
+        };
+        results.push(result);
+    }
+    results
+}
+
+/// A whole-file write of `bytes` to `given`, worked out but not done.
+async fn plan_write(ctx: &ToolCtx, given: &str, bytes: Vec<u8>) -> Result<Change, ToolError> {
+    let (_, key, real, shown) = located(ctx, given)?;
+    let given = given.to_owned();
+    blocking(move || {
+        let before = match std::fs::metadata(&real) {
+            Ok(meta) if meta.is_dir() => return Err(refused(format!("{shown} is a folder"))),
+            Ok(meta) if meta.len() > MAX_FILE_BYTES => {
+                return Err(refused(format!("{shown} is {} bytes, too large to replace here", meta.len())));
+            }
+            Ok(_) => Some(std::fs::read(&real).map_err(|error| refused(format!("{shown}: {error}")))?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(refused(format!("{shown}: {error}"))),
+        };
+        if before.as_deref() == Some(bytes.as_slice()) {
+            return Err(refused(format!("{shown} already has that content")));
+        }
+        let text = |raw: &[u8]| std::str::from_utf8(raw).ok().map(lf);
+        let (diff, added, removed) = match (before.as_deref().map(text), text(&bytes)) {
+            (None | Some(Some(_)), Some(after)) => {
+                let old = before.as_deref().and_then(text).unwrap_or_default();
+                diff_of(&old, &after, &shown)
+            }
+            _ => (
+                format!("{shown}: a picture or other binary file, {} bytes", bytes.len()),
+                0,
+                0,
+            ),
+        };
+        if diff.len() > MAX_DIFF_BYTES {
+            return Err(refused(format!(
+                "{shown}: the diff is over 200 KB, too long to read before approving"
+            )));
+        }
+        Ok(Change {
+            key,
+            real,
+            shown,
+            given,
+            before,
+            after: bytes,
+            diff,
+            added,
+            removed,
+        })
+    })
+    .await
+}
+
+/// Writes one planned file under the batch's permit, after checking nothing moved meanwhile.
+fn write_planned(
+    ctx: &ToolCtx,
+    undo: &Path,
+    permit: &crate::chat::Permit,
+    call: &str,
+    change: &Change,
+) -> Result<ToolOutput, ToolError> {
+    let dir = ctx.workdir.clone().ok_or_else(|| refused(NO_WORKDIR))?;
+    let now = match std::fs::read(&change.real) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(refused(format!("{}: {error}", change.shown))),
+    };
+    if now.as_deref().map(fs::hash) != change.before.as_deref().map(fs::hash) {
+        return Err(refused(format!(
+            "{} changed while you were deciding; it was not written",
+            change.shown
+        )));
+    }
+    if canon(&dir, &change.given).ok().as_ref() != Some(&change.key) {
+        return Err(refused("the path now leads somewhere else; it was not written"));
+    }
+    let record = UndoRecord {
+        path: change.real.clone(),
+        before: change
+            .before
+            .as_ref()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
+        after_hash: fs::hex(&fs::hash(&change.after)),
+    };
+    fs::save_undo(undo, ctx.session, call, &record)
+        .map_err(|error| refused(format!("the undo copy could not be kept: {error}")))?;
+    fs::write(permit, &change.key, &change.real, &change.after)
+        .map_err(|error| refused(format!("{}: {error}", change.shown)))?;
+    let verb = if change.before.is_some() { "replaced" } else { "created" };
+    Ok(format!("{verb} {}: +{} -{}", change.shown, change.added, change.removed).into())
 }
 
 fn spec_object(properties: &Value, required: &[&str]) -> Value {
