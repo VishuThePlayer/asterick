@@ -76,7 +76,6 @@ impl Default for ChatConfig {
             models: [
                 "relay:claude:sonnet",
                 "relay:claude:opus",
-                "relay:claude:haiku",
                 "comma:gemini-web:Neon",
                 "comma:gemini-web:Hydrogen",
                 "gemini:gemini-3.5-flash",

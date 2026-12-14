@@ -4,7 +4,9 @@ import { Link } from "react-router";
 import { api, type Autopilot, type AutopilotChannelName, type AutopilotMode } from "../api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Meter } from "../kit/arc/Meter";
-import { useModelDown } from "../shell/useModelDown";
+import { friendlyIds } from "../modelNames";
+import { quietWords } from "./cardNotice";
+import { useWriterDown } from "../shell/useModelDown";
 import { AgentCard } from "../ui/AgentCard";
 import { Button } from "../ui/Button";
 import { ModeSwitch } from "../ui/ModeSwitch";
@@ -12,6 +14,8 @@ import { Skeleton } from "../ui/Skeleton";
 import { useToast } from "../ui/Toast";
 import { useAutopilot } from "./hooks";
 import { CHANNEL_WORD, hasModes, modeOf, todayOf, useSetMode } from "./pilot";
+
+const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 const STATE: Record<AutopilotChannelName, Record<AutopilotMode, string>> = {
   replies: {
@@ -48,7 +52,7 @@ type Props = {
 /** The head of a channel's section on Today: the heading, what went out today against the cap, the mode (Off, Draft, Auto), and a pause with Resume. */
 export function ChannelCard({ channel, title, titleId, status, sentFallback = null, capFallback = null, children }: Props) {
   const { data, error } = useAutopilot();
-  const modelDown = useModelDown();
+  const writerDown = useWriterDown(channel);
   const setMode = useSetMode(data);
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -82,7 +86,7 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
       titleId={titleId}
       name={name}
       status={status}
-      state={removed ? "Switched off in the settings file" : state.paused ? "Paused itself" : STATE[channel][mode]}
+      state={removed ? "Switched off in the settings file" : state.paused ? "Paused itself" : (mode !== "off" && quietWords(state.quiet)) || STATE[channel][mode]}
       control={
         <ModeSwitch
           label={`${name} mode`}
@@ -135,10 +139,10 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
         )
       }
       alert={
-        modelDown && !state.paused ? (
+        writerDown && !state.paused ? (
           <span className="model-down">
             <i className="model-down-mark" aria-hidden="true" />
-            The model is not connected: nothing new is written. What is ready can still be sent.
+            {writerDown}: nothing new is written. What is ready can still be sent.
           </span>
         ) : state.paused ? (
           <>
@@ -147,6 +151,11 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
               Resume
             </Button>
           </>
+        ) : state.no_judge ? (
+          <span>
+            No judge strong enough answered, so {state.no_judge.left === 1 ? "1 reply was" : `${state.no_judge.left} replies were`} left for you since{" "}
+            {clockTime(state.no_judge.since)}: {friendlyIds(state.no_judge.why)}. It tries again at {clockTime(state.no_judge.retry_at)}.
+          </span>
         ) : state.fell_back ? (
           <span>
             Went from Auto to Draft by itself: {state.fell_back}. Choose Auto again when you are ready.

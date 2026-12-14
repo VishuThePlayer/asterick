@@ -391,7 +391,7 @@ mod tests {
     fn claude_saver_leaves_a_claude_only_route() {
         let scores = HashMap::new();
         let facts = Facts { scores: &scores };
-        let shiplog = owned(&["relay:claude:sonnet", "relay:claude:haiku"]);
+        let shiplog = owned(&["relay:claude:sonnet", "relay:claude:opus"]);
         assert!(matches!(
             apply(PresetId::ClaudeSaver, Purpose::ShipLog, &shiplog, &facts),
             PresetOutcome::Unchanged { .. }

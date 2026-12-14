@@ -25,6 +25,19 @@ pub struct DayCounts {
     pub drafted: usize,
 }
 
+/// A channel's alert that no judge strong enough could read what it wrote.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NoJudge {
+    /// When this spell began.
+    pub since: DateTime<Utc>,
+    /// When it last happened.
+    pub at: DateTime<Utc>,
+    /// How many texts were left for him in this spell.
+    pub left: u32,
+    /// What became of each model on the judge's route.
+    pub why: String,
+}
+
 const APPROVAL: &str = "%\"name\":\"approval\"%";
 
 impl Store {
@@ -84,6 +97,51 @@ impl Store {
             .setting(channel.fell_back_key())
             .await?
             .filter(|why| !why.is_empty()))
+    }
+
+    /// No judge strong enough answered for the channel: kept with when it began, when it last
+    /// happened and how many texts were left for him, for the alert and the wait before a retry.
+    pub async fn autopilot_set_no_judge(
+        &self,
+        channel: Channel,
+        why: String,
+    ) -> Result<(), StoreError> {
+        let now = Utc::now();
+        let before = self.autopilot_no_judge(channel).await?;
+        let alert = NoJudge {
+            since: before.as_ref().map_or(now, |alert| alert.since),
+            at: now,
+            left: before.map_or(0, |alert| alert.left) + 1,
+            why,
+        };
+        tracing::warn!(
+            channel = channel.as_str(),
+            why = alert.why,
+            left = alert.left,
+            "no judge strong enough; left for the owner"
+        );
+        self.set_setting(channel.no_judge_key(), serde_json::to_string(&alert)?)
+            .await
+    }
+
+    /// A judge strong enough answered again: the alert comes down.
+    pub async fn autopilot_clear_no_judge(&self, channel: Channel) -> Result<(), StoreError> {
+        if self.autopilot_no_judge(channel).await?.is_some() {
+            self.set_setting(channel.no_judge_key(), String::new())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The channel's "no judge" alert, while it is up.
+    pub async fn autopilot_no_judge(
+        &self,
+        channel: Channel,
+    ) -> Result<Option<NoJudge>, StoreError> {
+        Ok(self
+            .setting(channel.no_judge_key())
+            .await?
+            .and_then(|saved| serde_json::from_str(&saved).ok()))
     }
 
     /// When the user last put the channel on Auto.

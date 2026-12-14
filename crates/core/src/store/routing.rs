@@ -352,7 +352,7 @@ mod tests {
     #[tokio::test]
     async fn revisions_are_newest_first() {
         let store = Store::open_in_memory().unwrap();
-        for steps in [["glm"], ["gemini:gemini-3.5-flash"], ["relay:claude:haiku"]] {
+        for steps in [["glm"], ["gemini:gemini-3.5-flash"], ["relay:claude:opus"]] {
             store
                 .save_routing(None, snapshot(&steps, false), "manual".into(), None)
                 .await

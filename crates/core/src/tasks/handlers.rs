@@ -296,7 +296,7 @@ fn write_error(error: &WriteError) -> TaskError {
 fn reply_error(error: &ReplyError) -> TaskError {
     match error {
         ReplyError::Bridge(error) => bridge_error(error),
-        ReplyError::Write(error) => write_error(error),
+        ReplyError::Write(error) | ReplyError::Judge(error) => write_error(error),
         _ => TaskError::Fatal(error.to_string()),
     }
 }

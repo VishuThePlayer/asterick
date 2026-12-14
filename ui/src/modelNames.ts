@@ -56,7 +56,7 @@ export function servedName(model: string): string {
 
 const STEP = /\b(?:relay|comma|gemini|groq|openrouter):[\w.\/-]+(?::[\w.\/-]+)*/g;
 
-/** Free text from the server with route steps in it ("the judge fell back to relay:claude:haiku") reads with names. */
+/** Free text from the server with route steps in it ("the judge that answered (gemini:gemini-3.5-flash) is weaker") reads with names. */
 export function friendlyIds(text: string): string {
   return text.replace(STEP, (step) => {
     // A trailing full stop belongs to the sentence, not to the id.

@@ -20,6 +20,13 @@
 //!                "running": true,
 //!                "mode": "draft",            // effective: "off" when switched off or not configured
 //!                "fell_back": null,          // why the autopilot dropped it to Draft itself, or text
+//!                "writer_down": null,        // or { "why": "Relay is down", "until": null }: no model on
+//!                                            // the channel's own route can write now (never the
+//!                                            // local model alone: a cloud route runs without it)
+//!                "quiet": null,              // replies, outside the sending hours: { "until": "09:30",
+//!                                            // "at": "..." }; nothing is sent by itself, drafts wait
+//!                "no_judge": null,           // or { "why", "since", "at", "left", "retry_at" }: no judge
+//!                                            // strong enough answered, so replies are left for him
 //!                "waiting": 0 },             // drafts waiting for his Send (at most 5)
 //!   "replies": { /* same shape */ },
 //!   "limits":   { /* what the autopilot works with now: toml ceilings tightened by what he set */
@@ -66,9 +73,12 @@ use asterick_core::autopilot::safety::{self, ChannelMode, Limits};
 use asterick_core::autopilot::{self, Channel, Hands, Settings, posts, replies};
 use asterick_core::bridge::BridgeClient;
 use asterick_core::engine::authors;
-use asterick_core::model::ModelClient;
+use asterick_core::model::{ModelClient, Purpose};
+use asterick_core::providers::{Blocker, blocker};
 use asterick_core::skills::SkillLibrary;
-use asterick_core::store::{ChannelState, LogRow, LowReach, OwnHandle, Store, StoreError};
+use asterick_core::store::{
+    ChannelState, LogRow, LowReach, NoJudge, OwnHandle, Store, StoreError,
+};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -261,8 +271,52 @@ struct ChannelView {
     mode: ChannelMode,
     /// Why the autopilot dropped the channel from Auto to Draft itself, while it stays dropped.
     fell_back: Option<String>,
+    /// Why no model on the channel's own route can write now, and until when if that is known.
+    /// `null` while any step of the route can: the local model being off is no blocker then.
+    writer_down: Option<Blocker>,
+    /// Replies, outside the sending hours: when they open again. Nothing is sent by itself
+    /// meanwhile; what is written waits as a draft.
+    quiet: Option<Quiet>,
+    /// No judge strong enough could read what the channel wrote, so it is left for him: why,
+    /// since when, how many, and when the channel tries again. `null` while a judge answers.
+    no_judge: Option<NoJudgeView>,
     /// Drafts waiting for his Send.
     waiting: usize,
+}
+
+#[derive(Serialize)]
+struct Quiet {
+    /// The hour the sending hours open, on his own clock: "09:30".
+    until: String,
+    at: chrono::DateTime<Utc>,
+}
+
+/// Why nothing can be written for a channel now: its own routes, with the state the routing page
+/// shows. Replies are written on the reply route; posts on the post and project-post routes.
+async fn writer_down(state: &AppState, channel: Channel) -> Option<Blocker> {
+    let local_up = crate::routes::local_model_up(state).await;
+    let (routes, work): (&[Purpose], &str) = match channel {
+        Channel::Replies => (&[Purpose::Reply], "reply"),
+        Channel::Posts => (&[Purpose::ShipLog, Purpose::Post], "post"),
+    };
+    let mut first = None;
+    for route in routes {
+        let steps = state.router.route_status(*route, local_up).await;
+        match blocker(&steps, work) {
+            // Any route that can write is enough.
+            None => return None,
+            Some(found) => first = first.or(Some(found)),
+        }
+    }
+    first
+}
+
+#[derive(Serialize)]
+struct NoJudgeView {
+    #[serde(flatten)]
+    alert: NoJudge,
+    /// When the channel writes again to see whether a judge answers.
+    retry_at: chrono::DateTime<Utc>,
 }
 
 /// What one channel did today, and has left.
@@ -302,18 +356,37 @@ struct Panel {
     dry_run: bool,
 }
 
-async fn view(store: &Store, channel: Channel, file: &Settings) -> Result<ChannelView, ApiError> {
+async fn view(
+    app: &AppState,
+    channel: Channel,
+    file: &Settings,
+    effective: &Settings,
+) -> Result<ChannelView, ApiError> {
+    let store = &app.agent.store;
     let configured = match channel {
         Channel::Posts => file.posts.enabled,
         Channel::Replies => file.replies.enabled,
     };
     let state = store.autopilot_state(channel).await?;
+    let quiet = (channel == Channel::Replies)
+        .then(|| autopilot::quiet_until(Utc::now(), &effective.replies))
+        .flatten()
+        .map(|(at, until)| Quiet { until, at });
     Ok(ChannelView {
         channel,
         configured,
+        writer_down: writer_down(app, channel).await,
+        quiet,
         running: configured && !state.off && state.paused.is_none(),
         mode: safety::mode_of(store, file, channel).await?,
         fell_back: store.autopilot_fell_back(channel).await?,
+        no_judge: store
+            .autopilot_no_judge(channel)
+            .await?
+            .map(|alert| NoJudgeView {
+                retry_at: alert.at + replies::JUDGE_RETRY,
+                alert,
+            }),
         waiting: store.autopilot_waiting(channel, Utc::now()).await?,
         state,
     })
@@ -367,8 +440,8 @@ async fn panel(State(state): State<AppState>) -> Result<Json<Panel>, ApiError> {
         .await?,
     };
     Ok(Json(Panel {
-        posts: view(store, Channel::Posts, &file).await?,
-        replies: view(store, Channel::Replies, &file).await?,
+        posts: view(&state, Channel::Posts, &file, &settings).await?,
+        replies: view(&state, Channel::Replies, &file, &settings).await?,
         limits: settings.limits(),
         ceilings: file.limits(),
         today,

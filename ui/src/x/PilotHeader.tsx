@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import { api, type Autopilot, type AutopilotChannelName, type ReplyLoop } from "../api";
 import { ActionButton } from "../kit/arc/ActionButton";
 import { TextSwap } from "../kit/transitions/TextSwap";
+import { friendlyIds } from "../modelNames";
 import { Button } from "../ui/Button";
 import { useToast } from "../ui/Toast";
 import { useAuthors, useAutopilot } from "./hooks";
@@ -66,6 +67,11 @@ export function PilotHeader() {
             Resume
           </Button>
         </span>
+      )}
+      {!reason && data?.replies.no_judge && (
+        <Link to="/x" className="pill-reason" role="status" title={friendlyIds(data.replies.no_judge.why)}>
+          No judge strong enough: {data.replies.no_judge.left === 1 ? "1 reply" : `${data.replies.no_judge.left} replies`} left for you
+        </Link>
       )}
       {data?.dry_run && (
         <Link to="/x/setup" className="pill-dry" title="Dry run: nothing is sent; each send is skipped and logged as what would have happened. Nothing reaches X.">

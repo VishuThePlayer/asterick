@@ -549,6 +549,30 @@ impl ModelClient for Labelled<'_> {
             .await
     }
 
+    async fn chat_judging(
+        &self,
+        request: ChatRequest<'_>,
+        writer: &str,
+    ) -> Result<ChatStream, ModelError> {
+        let (lane, label) = (self.lane, self.label);
+        let task = if request.task == Purpose::Other {
+            self.task
+        } else {
+            request.task
+        };
+        self.inner
+            .chat_judging(
+                ChatRequest {
+                    lane,
+                    label,
+                    task,
+                    ..request
+                },
+                writer,
+            )
+            .await
+    }
+
     fn parallel(&self, task: Purpose) -> usize {
         self.inner.parallel(task)
     }
@@ -579,6 +603,33 @@ impl ModelClient for Avoiding<'_> {
     }
 }
 
+/// Sends every request to a model that may judge what `writer` ("provider:model") wrote: never
+/// the writer itself, never a weaker model, never a light one (`providers::strength`). With
+/// Sonnet writing that is Opus. When no such model can answer the request fails and says why;
+/// it is never handed to a weaker one.
+pub struct Judging<'a> {
+    inner: &'a dyn ModelClient,
+    writer: String,
+}
+
+impl<'a> Judging<'a> {
+    #[must_use]
+    pub fn new(inner: &'a dyn ModelClient, writer: String) -> Self {
+        Self { inner, writer }
+    }
+}
+
+#[async_trait]
+impl ModelClient for Judging<'_> {
+    async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        self.inner.chat_judging(request, &self.writer).await
+    }
+
+    fn parallel(&self, task: Purpose) -> usize {
+        self.inner.parallel(task)
+    }
+}
+
 pub type ChatStream = Pin<Box<dyn Stream<Item = Result<ChatEvent, ModelError>> + Send>>;
 
 #[async_trait]
@@ -601,6 +652,16 @@ pub trait ModelClient: Send + Sync {
         _avoid: &str,
     ) -> Result<ChatStream, ModelError> {
         self.chat(request).await
+    }
+
+    /// The same as [`Self::chat_avoiding`], for a judge of what `writer` wrote: also never on a
+    /// model weaker than the writer. Only the router has a choice to make.
+    async fn chat_judging(
+        &self,
+        request: ChatRequest<'_>,
+        writer: &str,
+    ) -> Result<ChatStream, ModelError> {
+        self.chat_avoiding(request, writer).await
     }
 
     /// How many requests for `task` one piece of work may have in flight at once. More than one

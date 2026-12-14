@@ -32,7 +32,7 @@ This explains Vitthal's three connected projects: what each one is, how they fit
 - `8080`: GLM, a local llama.cpp model. **Currently OFF by the owner's order** (it crashed the PC); don't start it.
 
 ### Chat assistant: key features
-- **Model picker:** Claude Sonnet, Opus and Haiku (via Relay), Neon and Hydrogen (Gemini web via Relay and Comma), Gemini API models, Groq gpt-oss, OpenRouter Nemotron, and GLM (local).
+- **Model picker:** Claude Sonnet and Opus (via Relay; never Haiku), Neon and Hydrogen (Gemini web via Relay and Comma), Gemini API models, Groq gpt-oss, OpenRouter Nemotron, and GLM (local).
 - **Thinking levels** Off, Low and High. **Neon on High answers without tools by design.**
 - **Tools:** read, list, search, write and edit files; terminal commands; web search; project tools. Models without native tool calls use a **text tool protocol** (`crates/core/src/providers/text_tools.rs`).
 - **The working-folder chip** (any folder under `C:\coding`), plus **work in a copy** (a git worktree `chat/s<id>`).
@@ -103,7 +103,7 @@ body (send from a FILE with curl --data-binary @file):
 ## 3. Relay: a local OpenAI-compatible gateway
 
 **What it is:** a small Rust server at `127.0.0.1:8799` that gives Asterick and agents one OpenAI-style `POST /v1/chat/completions` endpoint in front of:
-- **Claude** (Sonnet, Opus, Haiku), through his Claude plan. `thinking` is off, low (4k), medium (10k) or high (32k).
+- **Claude** (Sonnet or Opus; Haiku is refused), through his Claude plan. `thinking` is off, low (4k), medium (10k) or high (32k).
 - **Gemini web** (Neon, Hydrogen), through Comma's `gemini_web`.
 
 **Location:** `C:\coding\relay` (branch master, no remote). It runs from `target\release\relay.exe`, started with PowerShell `Start-Process` from `C:\coding\relay`. Config is `relay.toml`. Caps are optional (0 means none).

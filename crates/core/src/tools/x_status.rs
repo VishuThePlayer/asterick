@@ -73,6 +73,15 @@ impl Tool for XStatus {
             if let Some(why) = self.store.autopilot_fell_back(channel).await? {
                 write!(text, ", dropped to draft ({})", short(&why)).ok();
             }
+            if let Some(alert) = self.store.autopilot_no_judge(channel).await? {
+                write!(
+                    text,
+                    ", no judge strong enough so {} left for him ({})",
+                    alert.left,
+                    short(&alert.why)
+                )
+                .ok();
+            }
             let waiting = self.store.autopilot_waiting(channel, now).await?;
             writeln!(text, "; {waiting} waiting for his Send").ok();
         }

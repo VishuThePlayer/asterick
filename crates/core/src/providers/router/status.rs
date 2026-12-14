@@ -43,6 +43,80 @@ impl StepState {
     }
 }
 
+/// Why nothing on a route can write now, for the cards whose work it does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Blocker {
+    /// The blocker by name: "Relay is down", "All reply models are out of quota".
+    pub why: String,
+    /// When the first model on the route may take work again, where that is known.
+    pub until: Option<DateTime<Utc>>,
+}
+
+/// What holds a step back, after its name.
+fn held_words(state: &StepState) -> String {
+    match state {
+        StepState::Ready | StepState::Paced => "is ready".to_owned(),
+        StepState::NoKey => "has no API key".to_owned(),
+        StepState::KeyRefused => "has its key refused".to_owned(),
+        StepState::Cooling { .. } => "is resting after a limit".to_owned(),
+        StepState::Capped { .. } => "is at its cap".to_owned(),
+        StepState::QuotaOut { .. } => "is out of quota".to_owned(),
+        StepState::Down { why } => format!("is {why}"),
+        StepState::Off => "is switched off".to_owned(),
+    }
+}
+
+/// Why no step of a route can take work now, or `None` while any step can: the route's real
+/// state, never the local model's alone (a route that is all cloud runs with the local model
+/// off). `work` names the models in the sentence: "reply".
+#[must_use]
+pub fn blocker(steps: &[StepStatus], work: &str) -> Option<Blocker> {
+    if steps.iter().any(|step| step.state.takes_work()) {
+        return None;
+    }
+    let until = steps
+        .iter()
+        .filter_map(|step| match &step.state {
+            StepState::QuotaOut { resets_at } => Some(*resets_at),
+            StepState::Capped { resets_at, .. } => *resets_at,
+            StepState::Cooling { until } => Some(*until),
+            _ => None,
+        })
+        .min();
+    let relay_down = |step: &&StepStatus| {
+        step.step.starts_with("relay:") && matches!(step.state, StepState::Down { .. })
+    };
+    let spent = |step: &&StepStatus| {
+        matches!(
+            step.state,
+            StepState::QuotaOut { .. } | StepState::Capped { .. }
+        )
+    };
+    let relay = steps.iter().filter(relay_down).count();
+    let rest: Vec<&StepStatus> = steps.iter().filter(|step| !relay_down(step)).collect();
+    let rest_spent = !rest.is_empty() && rest.iter().all(spent);
+    let why = if steps.is_empty() {
+        format!("No {work} model is on the route")
+    } else if relay > 0 && rest.is_empty() {
+        "Relay is down".to_owned()
+    } else if relay == 0 && rest_spent {
+        format!("All {work} models are out of quota")
+    } else if rest_spent {
+        format!("Relay is down and the other {work} models are out of quota")
+    } else {
+        let mut parts: Vec<String> = Vec::new();
+        if relay > 0 {
+            parts.push("Relay is down".to_owned());
+        }
+        parts.extend(
+            rest.iter()
+                .map(|step| format!("{} {}", step.step, held_words(&step.state))),
+        );
+        format!("No {work} model can answer: {}", parts.join("; "))
+    };
+    Some(Blocker { why, until })
+}
+
 /// How much of a step's tightest limit is used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Quota {
@@ -288,5 +362,102 @@ impl Router {
             }
         };
         (state, quota)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(name: &str, state: StepState) -> StepStatus {
+        StepStatus {
+            step: name.to_owned(),
+            state,
+            quota: None,
+            last_ok: None,
+            last_error: None,
+            calls_24h: 0,
+            failures_24h: 0,
+            latency_ms: None,
+            dry_days: 0,
+            skipped: None,
+            score: None,
+        }
+    }
+
+    fn down() -> StepState {
+        StepState::Down {
+            why: "not running".to_owned(),
+        }
+    }
+
+    const SONNET: &str = "relay:claude:sonnet";
+    const FLASH: &str = "gemini:gemini-3.5-flash";
+    const LITE: &str = "gemini:gemini-3.1-flash-lite";
+
+    #[test]
+    fn a_route_with_a_ready_cloud_step_is_not_blocked_by_the_local_model_being_off() {
+        // The owner's replies on 2026-12-14: Relay writes, the Gemini API is spent, GLM is off.
+        let at = Utc::now() + TimeDelta::hours(5);
+        let route = [
+            step(SONNET, StepState::Ready),
+            step(FLASH, StepState::QuotaOut { resets_at: at }),
+            step("glm", StepState::Off),
+        ];
+        assert_eq!(blocker(&route, "reply"), None);
+        // Gemini web alone, paced by Comma, also writes.
+        let paced = [step("glm", down()), step("comma:gemini-web:Neon", StepState::Paced)];
+        assert_eq!(blocker(&paced, "reply"), None);
+    }
+
+    #[test]
+    fn the_blocker_is_named_relay_down_or_out_of_quota_until_when() {
+        let soon = Utc::now() + TimeDelta::hours(2);
+        let later = Utc::now() + TimeDelta::hours(9);
+        let relay = blocker(&[step(SONNET, down()), step("relay:claude:opus", down())], "reply");
+        assert_eq!(
+            relay,
+            Some(Blocker {
+                why: "Relay is down".to_owned(),
+                until: None
+            })
+        );
+        let spent = [
+            step(FLASH, StepState::QuotaOut { resets_at: later }),
+            step(LITE, StepState::QuotaOut { resets_at: soon }),
+        ];
+        assert_eq!(
+            blocker(&spent, "reply"),
+            Some(Blocker {
+                why: "All reply models are out of quota".to_owned(),
+                until: Some(soon)
+            }),
+            "until the first one is back"
+        );
+        let both = [
+            step(SONNET, down()),
+            step(FLASH, StepState::QuotaOut { resets_at: later }),
+        ];
+        assert_eq!(
+            blocker(&both, "reply"),
+            Some(Blocker {
+                why: "Relay is down and the other reply models are out of quota".to_owned(),
+                until: Some(later)
+            })
+        );
+        let mixed = [step(SONNET, down()), step(FLASH, StepState::NoKey), step("glm", StepState::Off)];
+        assert_eq!(
+            blocker(&mixed, "reply").map(|blocker| blocker.why).as_deref(),
+            Some("No reply model can answer: Relay is down; gemini:gemini-3.5-flash has no API key; glm is switched off")
+        );
+        assert_eq!(
+            blocker(&[], "post").map(|blocker| blocker.why).as_deref(),
+            Some("No post model is on the route")
+        );
+        // The local model alone and down is said as it is.
+        assert_eq!(
+            blocker(&[step("glm", down())], "reply").map(|blocker| blocker.why).as_deref(),
+            Some("No reply model can answer: glm is not running")
+        );
     }
 }

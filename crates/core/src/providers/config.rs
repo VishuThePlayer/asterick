@@ -17,7 +17,7 @@ pub enum Provider {
     Groq,
     /// `OpenRouter`'s free models, through its OpenAI-compatible API.
     OpenRouter,
-    /// Relay on this machine, which now fronts Claude only (`relay:claude:<haiku|sonnet|opus>`).
+    /// Relay on this machine, which now fronts Claude only (`relay:claude:<sonnet|opus>`).
     /// Treated as cloud.
     Relay,
     /// Gemini's web chat straight through the jobs API's bridge to Comma
@@ -96,8 +96,9 @@ pub enum ToolUse {
 }
 
 /// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>`, `openrouter:<model>` or
-/// `relay:claude:<haiku|sonnet|opus>`, `relay:gemini-web:<name>` or `comma:gemini-web:<name>`
-/// (`comma:gemini-web` alone on the image route).
+/// `relay:claude:<sonnet|opus>`, `relay:gemini-web:<name>` or `comma:gemini-web:<name>`
+/// (`comma:gemini-web` alone on the image route). Claude Haiku is never a step: it is refused by
+/// name wherever a step is read (the file, the app, the chat picker).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HopSpec {
     pub provider: Provider,
@@ -111,6 +112,10 @@ pub enum RoutingError {
         "{0:?} is not a provider step; write glm, gemini:<model>, groq:<model>, openrouter:<model>, relay:<target> or comma:gemini-web:<name>"
     )]
     BadStep(String),
+    #[error(
+        "{0:?} is Claude Haiku, which Asterick never uses: write relay:claude:sonnet or relay:claude:opus"
+    )]
+    Haiku(String),
     #[error("{task:?} work is private, so its route may only be [\"glm\"], not {step:?}")]
     PrivateOnCloud { task: Purpose, step: String },
     #[error("{task:?} needs a model that reads pictures, not {step:?}")]
@@ -146,6 +151,9 @@ impl FromStr for HopSpec {
 
     fn from_str(step: &str) -> Result<Self, Self::Err> {
         let bad = || RoutingError::BadStep(step.to_owned());
+        if is_haiku(step) {
+            return Err(RoutingError::Haiku(step.to_owned()));
+        }
         match step.split_once(':') {
             None if step == "glm" => Ok(Self {
                 provider: Provider::Glm,
@@ -171,6 +179,13 @@ impl FromStr for HopSpec {
             _ => Err(bad()),
         }
     }
+}
+
+/// Whether a step names Claude Haiku (`relay:claude:haiku`, or a full Haiku id through Relay).
+#[must_use]
+pub fn is_haiku(step: &str) -> bool {
+    step.strip_prefix("relay:")
+        .is_some_and(|target| target.to_ascii_lowercase().contains("haiku"))
 }
 
 /// What we hold ourselves to for one model. The providers' real limits are per project and shown
@@ -489,27 +504,16 @@ const STUDY_ROUTE: [&str; 4] = [
     "glm",
 ];
 
-/// The second reader is never the model that wrote the text: with Sonnet writing it is Flash or
-/// Nemotron, with Neon or Nemotron writing it can be Sonnet. It also runs the worth step on every
-/// candidate, so Sonnet does not lead it.
-const CHECK_ROUTE: [&str; 6] = [
-    "gemini:gemini-3.5-flash",
-    NEMOTRON,
-    "relay:claude:sonnet",
-    "groq:openai/gpt-oss-120b",
-    "relay:claude:haiku",
-    "glm",
-];
+/// The second reader is never the model that wrote the text, and when it judges replies it is
+/// never weaker than their writer (`strength`): with Sonnet writing it is Opus. Flash judges what
+/// Neon or the Gemini API wrote when Opus cannot answer, and takes the worth step then too.
+/// The local model is last for the steps that judge nothing, on a machine with no cloud at all.
+const CHECK_ROUTE: [&str; 3] = ["relay:claude:opus", "gemini:gemini-3.5-flash", "glm"];
 
-/// The reviewer compares a draft with posts whose outcome is known. It is a judge, so it does not
-/// start with the model that writes most posts, and it never falls back to the local model: a
-/// score from a judge nobody measured is not a score.
-const JUDGE_ROUTE: [&str; 4] = [
-    "gemini:gemini-3.1-flash-lite",
-    "groq:openai/gpt-oss-120b",
-    NEMOTRON,
-    "relay:claude:haiku",
-];
+/// The reviewer compares a draft with posts whose outcome is known. It is a judge, so it is the
+/// strongest model there is and not the one that writes most posts, and it never falls back to a
+/// light model or the local one: a score from a judge nobody measured is not a score.
+const JUDGE_ROUTE: [&str; 1] = ["relay:claude:opus"];
 
 impl RoutingConfig {
     /// One kind of work with the given steps, the rest at their defaults.
@@ -683,6 +687,55 @@ mod tests {
     }
 
     #[test]
+    fn haiku_is_refused_by_name_wherever_a_step_is_read() {
+        for step in [
+            "relay:claude:haiku",
+            "relay:haiku",
+            "relay:claude:claude-haiku-5-5",
+            "relay:claude:Haiku",
+        ] {
+            let error = step.parse::<HopSpec>().unwrap_err();
+            assert_eq!(error, RoutingError::Haiku(step.to_owned()), "{step}");
+            let words = error.to_string();
+            assert!(
+                words.contains("Claude Haiku") && words.contains("relay:claude:opus"),
+                "{words}"
+            );
+        }
+        // Sonnet and Opus are steps, and no default route names Haiku.
+        for step in ["relay:claude:sonnet", "relay:claude:opus"] {
+            assert!(step.parse::<HopSpec>().is_ok(), "{step}");
+        }
+        for (task, steps) in RoutingConfig::code_defaults() {
+            assert!(!steps.iter().any(|step| is_haiku(step)), "{task:?}: {steps:?}");
+        }
+        // A file that names it does not load, and says which step.
+        for task in [Purpose::Judge, Purpose::Check, Purpose::ShipLog, Purpose::Reply] {
+            let config = routing(&[(task, &["relay:claude:sonnet", "relay:claude:haiku"])]);
+            assert_eq!(
+                config.resolve_with(PrivacyConfig {
+                    posts_to_cloud: true,
+                    ..PrivacyConfig::NONE
+                }),
+                Err(RoutingError::Haiku("relay:claude:haiku".to_owned())),
+                "{task:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_judges_are_opus_first_and_never_a_light_model() {
+        assert_eq!(JUDGE_ROUTE, ["relay:claude:opus"]);
+        assert_eq!(CHECK_ROUTE[..2], ["relay:claude:opus", "gemini:gemini-3.5-flash"]);
+        // Sonnet writes replies first, so the model that judges them must not be weaker.
+        assert_eq!(REPLY_ROUTE[0], "relay:claude:sonnet");
+        assert!(
+            super::super::strength::strength(CHECK_ROUTE[0])
+                >= super::super::strength::strength(REPLY_ROUTE[0])
+        );
+    }
+
+    #[test]
     fn relay_gemini_web_is_a_route_step() {
         let step: HopSpec = "relay:gemini-web:Neon".parse().unwrap();
         assert_eq!(
@@ -694,7 +747,7 @@ mod tests {
             REPLY_ROUTE[..3],
             ["relay:claude:sonnet", "comma:gemini-web:Neon", NEMOTRON]
         );
-        assert_eq!(CHECK_ROUTE[0], "gemini:gemini-3.5-flash");
+        assert_eq!(CHECK_ROUTE[0], "relay:claude:opus");
         let relay = RelayConfig::default();
         assert_eq!(relay.gemini_thinking, "high");
         // No step is capped unless the file says so.
@@ -779,11 +832,15 @@ mod tests {
             .map(|hop| hop.provider)
             .collect();
         assert_eq!(
-            check[0],
-            Provider::Gemini,
-            "the reader starts away from the writer, which is Sonnet first"
+            routes[&Purpose::Check][0].model,
+            "claude:opus",
+            "the reader is Opus: never the writer (Sonnet first) and never weaker than it"
         );
-        assert_ne!(check[0], Provider::Relay, "Sonnet does not lead the check");
+        assert_ne!(
+            routes[&Purpose::Check][0].model,
+            routes[&Purpose::Reply][0].model,
+            "Sonnet does not lead the check"
+        );
         assert_eq!(check.last(), Some(&Provider::Glm));
         let mut study: Vec<_> = routes[&Purpose::Study]
             .iter()

@@ -84,7 +84,7 @@ pub use reflect::DraftContext;
 pub use report::{DraftOutcome, KindReport, Report};
 pub use retries::{ScheduledOnX, StoryRetry, XStage};
 pub use routing::{RouteRevision, RoutingSnapshot, Saved, SavedRouting, Score};
-pub use safety::DayCounts;
+pub use safety::{DayCounts, NoJudge};
 pub use searches::{Search, SearchRead};
 pub use sessions::{
     AnswerPictures, PictureGap, ReplyMeta, ReplyNote, SessionId, SessionSummary, TimedMessage,

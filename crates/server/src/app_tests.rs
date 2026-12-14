@@ -1349,6 +1349,57 @@ async fn undo_to_a_state_that_no_longer_passes_is_refused() {
 }
 
 #[tokio::test]
+async fn a_cards_writer_state_is_its_routes_own_and_not_the_local_models() {
+    use asterick_core::autopilot::{published_settings, quiet_until};
+    let app = test_app().await;
+    // No local model runs here, and the reply route still has a cloud step that can write.
+    assert_eq!(get(&app, "/api/status").await["model"], false);
+    let panel = get(&app, "/api/autopilot").await;
+    assert!(panel["replies"]["writer_down"].is_null(), "{}", panel["replies"]);
+    // Quiet hours are said when they apply, with the hour they end, and only for replies.
+    let quiet = quiet_until(chrono::Utc::now(), &published_settings().replies);
+    assert_eq!(panel["replies"]["quiet"].is_null(), quiet.is_none(), "{}", panel["replies"]);
+    if let Some((_, clock)) = quiet {
+        assert_eq!(panel["replies"]["quiet"]["until"], clock);
+    }
+    assert!(panel["posts"]["quiet"].is_null());
+    // With the local model alone on the route, the blocker is named.
+    let changes = json!({ "reply": ["glm"], "quote": ["glm"] });
+    let (status, saved) = put_json(&app, "/api/routing", json!({ "base_revision": 0, "changes": changes })).await;
+    assert_eq!(status, 200, "{saved}");
+    let panel = get(&app, "/api/autopilot").await;
+    assert_eq!(panel["replies"]["writer_down"]["why"], "No reply model can answer: glm is not running");
+    assert!(panel["replies"]["writer_down"]["until"].is_null());
+}
+
+#[tokio::test]
+async fn haiku_is_refused_on_every_route_and_in_a_chat_and_is_never_offered() {
+    let app = test_app().await;
+    for job in ["judge", "check", "shiplog", "reply"] {
+        let changes = json!({ job: ["relay:claude:opus", "relay:claude:haiku"] });
+        let (status, refused) = put_json(&app, "/api/routing", json!({ "base_revision": 0, "changes": changes })).await;
+        assert_eq!(status, 422, "{job}: {refused}");
+        let haiku = refused["violations"].as_array().unwrap().iter().find(|violation| violation["rule"] == "haiku");
+        let haiku = haiku.unwrap_or_else(|| panic!("{job}: {refused}"));
+        assert_eq!(haiku["step"], "relay:claude:haiku");
+        assert!(haiku["message"].as_str().unwrap().contains("Claude Sonnet or Claude Opus"), "{haiku}");
+    }
+    // Nothing was saved, and no route, picker row or model to add names it.
+    let state = get(&app, "/api/routing").await;
+    assert_eq!(state["revision"], 0);
+    assert!(!state.to_string().to_lowercase().contains("haiku"), "{state}");
+    assert!(!crate::config::ChatConfig::default().models.iter().any(|step| step.contains("haiku")));
+    // The owner's file: the judges are Opus first, and it names Haiku nowhere.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let file = Config::load(&root.join("asterick.toml")).unwrap();
+    let routes = file.routing.steps();
+    assert_eq!(routes[&asterick_core::model::Purpose::Judge], ["relay:claude:opus"]);
+    assert_eq!(routes[&asterick_core::model::Purpose::Check], ["relay:claude:opus", FLASH]);
+    assert_eq!(routes[&asterick_core::model::Purpose::ShipLog], ["relay:claude:sonnet", "relay:claude:opus"]);
+    assert!(!routes.values().flatten().chain(&file.chat.models).any(|step| step.contains("haiku")));
+}
+
+#[tokio::test]
 async fn an_override_that_fails_at_start_is_dropped_and_noted() {
     use asterick_core::model::Purpose;
     use asterick_core::store::RoutingSnapshot;

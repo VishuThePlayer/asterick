@@ -29,6 +29,7 @@ use super::guard;
 use super::keys::{Hold, Key, KeyBook, Keys, hold_for};
 use super::openrouter::OpenRouterClient;
 use super::relay::RelayClient;
+use super::strength;
 use super::text_tools;
 use crate::model::{
     ChatEvent, ChatRequest, ChatStream, Image, Message, ModelClient, ModelError, OpenAiClient,
@@ -40,7 +41,7 @@ use crate::store::{
 use crate::trace;
 
 pub use picker::{ChatModel, ToolUse};
-pub use status::{Quota, Skipped, StepError, StepState, StepStatus};
+pub use status::{Blocker, Quota, Skipped, StepError, StepState, StepStatus, blocker};
 
 /// After a 429 a model is left alone this long, whatever the counters say.
 const RATE_LIMIT_COOLDOWN: TimeDelta = TimeDelta::seconds(60);
@@ -1091,7 +1092,7 @@ impl Router {
     }
 
     /// One route step written as in `[routing]`, such as `gemini:gemini-3.5-flash` or
-    /// `relay:claude:haiku`, asked on its own with no fallback. A Relay target need not be on any
+    /// `relay:claude:opus`, asked on its own with no fallback. A Relay target need not be on any
     /// route; any other must be. `None` when the step is not one or its model is on no route.
     #[must_use]
     pub fn pinned(self: &Arc<Self>, step: &str) -> Option<Only> {
@@ -1259,7 +1260,7 @@ impl Router {
 #[async_trait]
 impl ModelClient for Router {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
-        self.chat_on_route(request, None).await
+        self.chat_on_route(request, Reader::Any).await
     }
 
     async fn chat_avoiding(
@@ -1267,7 +1268,15 @@ impl ModelClient for Router {
         request: ChatRequest<'_>,
         avoid: &str,
     ) -> Result<ChatStream, ModelError> {
-        self.chat_on_route(request, Some(avoid)).await
+        self.chat_on_route(request, Reader::Not(avoid)).await
+    }
+
+    async fn chat_judging(
+        &self,
+        request: ChatRequest<'_>,
+        writer: &str,
+    ) -> Result<ChatStream, ModelError> {
+        self.chat_on_route(request, Reader::Judge(writer)).await
     }
 
     /// Several at once only when the first step that has a key is a cloud model that may see
@@ -1341,12 +1350,21 @@ impl Router {
         }
     }
 
-    /// Each step of the request's route in turn, leaving out `avoid` ("provider:model").
+    /// Each step of the request's route in turn, leaving out the writer's own model
+    /// ("provider:model") for a second reader, and for a judge every model weaker than the writer
+    /// too. A judge's route that ends with no answer says what became of each step.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one walk down the route: who is passed over, who is tried, what is said at the end"
+    )]
     async fn chat_on_route(
         &self,
         request: ChatRequest<'_>,
-        avoid: Option<&str>,
+        reader: Reader<'_>,
     ) -> Result<ChatStream, ModelError> {
+        let avoid = reader.writer();
+        // What became of each step, for a judge that could not run.
+        let mut tried: Vec<String> = Vec::new();
         if let Some(spec) = &request.pin {
             return self.chat_pinned(spec, &request).await;
         }
@@ -1372,12 +1390,22 @@ impl Router {
                 tracing::debug!(model = hop.model, "left out the model that wrote the text");
                 continue;
             }
+            let step = spec_text(&hop_spec(hop));
+            if let Reader::Judge(writer) = reader
+                && !strength::may_judge(Some(writer), &hop_key(hop))
+            {
+                let miss = Miss::Skipped(format!("{TOO_WEAK} {writer}"));
+                self.note_miss(hop, request.task, &miss).await;
+                tried.push(format!("{step} {TOO_WEAK} it"));
+                continue;
+            }
             if direct_failed && hop.provider == Provider::Relay && is_gemini_web(hop) {
                 let miss = Miss::Skipped(SAME_COMMA.to_owned());
                 self.note_miss(hop, request.task, &miss).await;
                 continue;
             }
             if let Some(reason) = self.capped(hop, request.task).await {
+                tried.push(format!("{step} {reason}"));
                 let miss = Miss::Skipped(reason);
                 self.note_miss(hop, request.task, &miss).await;
                 continue;
@@ -1394,6 +1422,7 @@ impl Router {
             match miss {
                 Miss::Skipped(reason) => {
                     tracing::debug!(model = hop.model, reason, "skipped a provider");
+                    tried.push(format!("{step}: {reason}"));
                 }
                 Miss::Failed(error) | Miss::Refused(error) if falls_back(&error) => {
                     tracing::warn!(
@@ -1402,10 +1431,23 @@ impl Router {
                         %error,
                         "provider failed; trying the next"
                     );
+                    tried.push(format!("{step} {}", failure_words(hop.provider, &error)));
                     last = Some(error);
                 }
                 Miss::Failed(error) | Miss::Refused(error) => return Err(error),
             }
+        }
+        if let Reader::Judge(writer) = reader {
+            // Never handed down to a weaker model: the caller leaves the text for the owner.
+            let tried = if tried.is_empty() {
+                "the route has no other model".to_owned()
+            } else {
+                tried.join("; ")
+            };
+            tracing::warn!(writer, tried, "no judge strong enough could answer");
+            return Err(ModelError::Unavailable(format!(
+                "{NO_JUDGE} {writer} could answer ({tried})"
+            )));
         }
         Err(last.unwrap_or_else(|| {
             ModelError::Unavailable(format!(
@@ -1415,6 +1457,32 @@ impl Router {
         }))
     }
 }
+
+/// Who a request is for, when it reads text a model wrote.
+#[derive(Debug, Clone, Copy)]
+enum Reader<'a> {
+    /// Nobody's text: every step of the route.
+    Any,
+    /// A second reader: every step but the writer's ("provider:model").
+    Not(&'a str),
+    /// A judge: never the writer, and never a model weaker than it or a light one.
+    Judge(&'a str),
+}
+
+impl<'a> Reader<'a> {
+    fn writer(self) -> Option<&'a str> {
+        match self {
+            Self::Any => None,
+            Self::Not(writer) | Self::Judge(writer) => Some(writer),
+        }
+    }
+}
+
+/// Why a step is passed over for a judge, before the writer's name.
+const TOO_WEAK: &str = "is too weak to judge";
+/// How the error of a judge that could not run starts, before the writer's name. The autopilot
+/// reads it to tell "no judge" from any other failure.
+pub const NO_JUDGE: &str = "no judge at least as strong as";
 
 /// "provider:model", as the ledger names a call.
 fn hop_key(hop: &Hop) -> String {
@@ -3688,6 +3756,156 @@ mod tests {
             .unwrap();
         assert!(matches!(&events[0], ChatEvent::TextDelta(text) if text == "from groq"));
         assert_eq!(calls_to(&server, "/gemini").await, 0);
+    }
+
+    /// A router whose second reader is Opus through Relay, then Flash, as the owner's is. Relay
+    /// answers Opus with `opus` (a status and a body); Flash answers "from flash".
+    async fn judge_router(server: &MockServer, store: &Store, opus: ResponseTemplate) -> Arc<Router> {
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({ "model": "claude:opus" }),
+            ))
+            .respond_with(opus)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/gemini/models/gemini-3.5-flash:generateContent"))
+            .respond_with(gemini_answer("from flash"))
+            .mount(server)
+            .await;
+        let mut config = config(server);
+        config.relay.base_url = format!("{}/v1", server.uri());
+        let mut table = routes_for(&LOCAL_FIRST);
+        table.insert(
+            Purpose::Check,
+            steps(&["relay:claude:opus", "gemini:gemini-3.5-flash"]),
+        );
+        let keys = Keys {
+            gemini: vec![key("GEMINI_API_KEY", "g")],
+            groq: vec![],
+            openrouter: vec![],
+        };
+        router_with(store, &local(true), &config, keys, table)
+    }
+
+    /// A judge's request for what `writer` wrote: the text that came back, or the error.
+    async fn judged_by(router: &Router, writer: &str) -> Result<String, ModelError> {
+        let messages = [Message::User {
+            content: "judge this".to_owned(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 100,
+            json: false,
+            lane: Lane::Background,
+            label: "test",
+            task: Purpose::Check,
+            pin: None,
+            thinking: None,
+        };
+        let events: Vec<ChatEvent> = router
+            .chat_judging(request, writer)
+            .await?
+            .try_collect()
+            .await?;
+        Ok(events
+            .into_iter()
+            .filter_map(|event| match event {
+                ChatEvent::TextDelta(text) => Some(text),
+                _ => None,
+            })
+            .collect())
+    }
+
+    #[tokio::test]
+    async fn with_sonnet_writing_the_judge_is_opus() {
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        let opus = ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "message": { "content": "from opus" }, "finish_reason": "stop" }],
+            "provider": "claude:opus"
+        }));
+        let router = judge_router(&server, &store, opus).await;
+        assert_eq!(
+            judged_by(&router, "relay:claude:sonnet").await.unwrap(),
+            "from opus"
+        );
+        assert_eq!(calls_to(&server, "/gemini").await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_judge_never_collapses_to_a_weaker_model_when_opus_is_rate_limited() {
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        // Relay's own answer when the Claude plan is rate-limited.
+        let limited = ResponseTemplate::new(429).set_body_json(json!({
+            "error": { "code": "rate_limited", "action": "wait",
+                       "message": "the Claude plan is rate-limited: 5-hour limit reached" }
+        }));
+        let router = judge_router(&server, &store, limited).await;
+        // Sonnet wrote: Opus cannot answer, and Flash is weaker than Sonnet, so nobody judges.
+        let error = judged_by(&router, "relay:claude:sonnet").await.unwrap_err();
+        let ModelError::Unavailable(why) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(why.starts_with(NO_JUDGE), "{why}");
+        assert!(why.contains("relay:claude:sonnet"), "{why}");
+        assert!(why.contains("relay:claude:opus rate limited"), "{why}");
+        assert!(
+            why.contains("gemini:gemini-3.5-flash is too weak to judge it"),
+            "{why}"
+        );
+        assert_eq!(calls_to(&server, "/gemini").await, 0, "Flash was never asked");
+        // The route page shows why Flash was passed over.
+        let status = router.route_status(Purpose::Check, true).await;
+        let flash = status
+            .iter()
+            .find(|step| step.step == "gemini:gemini-3.5-flash")
+            .unwrap();
+        assert!(
+            flash
+                .skipped
+                .as_ref()
+                .is_some_and(|skipped| skipped.last_reason.contains("too weak to judge")),
+            "{:?}",
+            flash.skipped
+        );
+        // Neon wrote: Flash is as strong as the writer, so the route goes on to it.
+        assert_eq!(
+            judged_by(&router, "comma:gemini-web:Neon").await.unwrap(),
+            "from flash"
+        );
+        // A second reader that judges nothing (the worth step) still falls through to Flash.
+        assert_eq!(ask(&router, Purpose::Check, "worth it?").await.unwrap(), "from flash");
+    }
+
+    #[tokio::test]
+    async fn a_light_model_never_judges_even_a_light_writer() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/gemini/models/gemini-3.1-flash-lite:generateContent"))
+            .respond_with(gemini_answer("from lite"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let mut table = routes_for(&LOCAL_FIRST);
+        table.insert(
+            Purpose::Check,
+            steps(&["gemini:gemini-3.1-flash-lite", "glm"]),
+        );
+        let keys = Keys {
+            gemini: vec![key("GEMINI_API_KEY", "g")],
+            groq: vec![],
+            openrouter: vec![],
+        };
+        let glm = local(true);
+        let router = router_with(&store, &glm, &config(&server), keys, table);
+        let error = judged_by(&router, "gemini:gemini-3.5-flash-lite").await.unwrap_err();
+        assert!(matches!(&error, ModelError::Unavailable(why) if why.starts_with(NO_JUDGE)), "{error:?}");
+        assert_eq!(calls_to(&server, "/gemini").await, 0);
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
     }
 
     /// The bridge's SSE answer to `/v1/gemini/chat`: progress, two deltas, then `done`.
