@@ -44,6 +44,25 @@ pub fn scrub(text: &str) -> String {
     })
 }
 
+/// What is identifying but not secret: fine in the owner's own chat, never in a post.
+const PERSONAL: [&str; 3] = [
+    "an e-mail address",
+    "a local path",
+    "a URL with a query string",
+];
+
+/// Replaces only the secrets (tokens, keys, credentials) with [`REMOVED`], keeping paths,
+/// addresses and links. For the owner's own chat with a cloud model he chose.
+#[must_use]
+pub fn scrub_secrets(text: &str) -> String {
+    ALWAYS
+        .iter()
+        .filter(|(label, _)| !PERSONAL.contains(label))
+        .fold(text.to_owned(), |text, (_, pattern)| {
+            pattern.replace_all(&text, REMOVED).into_owned()
+        })
+}
+
 /// The kind of text that must not be posted, when `text` holds one.
 #[must_use]
 pub fn leak(text: &str) -> Option<&'static str> {

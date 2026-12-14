@@ -140,11 +140,25 @@ pub fn for_cloud_with(
     if !task.may_leave(privacy) {
         return Err(Refusal::PrivateTask(task));
     }
-    let visible = map_text(messages, |text| cloud_text(text, privacy));
+    // His own chat with a cloud model he picked: his paths, addresses and links may go, since
+    // file tools need them; secrets are cut out rather than refusing (one pasted key or one
+    // file read would otherwise break every later turn of the chat).
+    let chat = task == Purpose::Chat;
+    let visible = map_text(messages, |text| {
+        let text = cloud_text(text, privacy);
+        if chat {
+            privacy::scrub_secrets(&text)
+        } else {
+            text
+        }
+    });
     for message in &visible {
         let text = message.text();
         if let Some(term) = never.find(text) {
             return Err(Refusal::NeverMention(term.to_owned()));
+        }
+        if chat {
+            continue;
         }
         if let Some(what) = privacy::leak(text) {
             return Err(Refusal::Secret(what));
@@ -173,6 +187,31 @@ mod tests {
         Message::System {
             content: text.to_owned(),
         }
+    }
+
+    #[test]
+    fn his_own_chat_may_carry_paths_but_never_secrets() {
+        let never = NeverMention::default();
+        let asked = Message::User {
+            content: r"Read C:\coding\asterick\data\asterick.sqlite, key sk-abcdefghijklmnopqrstuv"
+                .to_owned(),
+        };
+        let chat = PrivacyConfig {
+            chat_to_cloud: true,
+            ..PrivacyConfig::NONE
+        };
+        let sent = for_cloud_with(Purpose::Chat, &[asked.clone()], &never, chat).unwrap();
+        assert!(
+            sent[0]
+                .text()
+                .contains(r"C:\coding\asterick\data\asterick.sqlite")
+        );
+        assert!(!sent[0].text().contains("sk-abcdef"));
+        assert!(sent[0].text().contains(privacy::REMOVED));
+        assert!(matches!(
+            for_cloud(Purpose::Reply, &[asked], &never),
+            Err(Refusal::Secret(_))
+        ));
     }
 
     #[test]
