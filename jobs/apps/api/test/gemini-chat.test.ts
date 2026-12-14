@@ -98,6 +98,22 @@ describe('POST /v1/gemini/chat as one JSON reply', () => {
     const { chat } = await setup(async () => ({ isError: true, text: JSON.stringify({ error: 'quota', message: 'Limit reached.', retry_at: '2026-12-14T18:40:00Z' }) }));
     expect(await (await chat(base())).json()).toEqual({ ok: false, error: { code: 'quota', message: 'Limit reached.', retry_at: '2026-12-14T18:40:00Z' } });
   });
+  it('a failure passes on what Comma knew: sent, stage, paths, timings and the rest, at the top of the error', async () => {
+    const failure = { error: 'stalled', message: 'Gemini did not start answering.', sent: true, stage: 'answering', paths: ['lane:A', 'type:cdp', 'answer:stalled'], timings: { type: 2049, send: 300, total: 152_000, type_via: 'cdp' }, since_send_ms: 150_100, streaming: true, thinking: false, prompt_chars: 20_000, type_via: 'cdp', composer_chars: 19_990 };
+    const { app, chat } = await setup(async () => ({ isError: true, text: JSON.stringify({ ...failure, junk: { x: 1 }, timings: { ...failure.timings, bad: { no: 1 } } }) }));
+    const { error: _code, ...rest } = failure;
+    const wanted = { ok: false, error: { code: 'stalled', ...rest } };
+    expect(await (await chat(base())).json()).toEqual(wanted);
+    const got = events(await (await chat(base({ stream: true }))).text());
+    expect(got).toEqual([{ event: 'error', data: wanted.error }]);
+    const call = await app.request('/v1/comma/call', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify({ tool: 'gemini_web', client: 'relay', args: { prompt: 'hi' } }) });
+    expect(await call.json()).toEqual(wanted);
+  });
+  it('asks Comma for partials as suffixes', async () => {
+    const { calls, chat } = await setup();
+    await chat(base({ stream: true }));
+    expect(calls.find(call => call.tool === 'gemini_web')!.args.partials).toBe('suffix');
+  });
 });
 
 describe('the caps on the new route', () => {
@@ -135,6 +151,21 @@ describe('POST /v1/gemini/chat as SSE', () => {
     expect(got[0]!.data).toEqual({ stage: 'opening', at: 'a' });
     expect(got.filter(item => item.event === 'delta').map(item => item.data)).toEqual([{ seq: 1, text: 'Hello' }, { seq: 2, text: ' there.' }, { seq: 3, text: '\n\nMore.' }]);
     expect(got.at(-1)!.data).toMatchObject({ text: 'Hello there.\n\nMore. The end.', timings: { bridge_ms: expect.any(Number) } });
+  });
+  it('suffix partials go out as deltas, and a reset goes out whole with reset: true', async () => {
+    const { chat } = await setup(async (call, progress) => {
+      const id = call.args.request_id as string;
+      progress.suffix(id, 1, 0, '1. Hello');
+      progress.suffix(id, 2, 8, ' there.');
+      progress.suffix(id, 3, 0, '2. Hello there.', true);
+      progress.suffix(id, 4, 15, '\n\nMore.');
+      return answer('2. Hello there.\n\nMore. The end.');
+    });
+    const got = events(await (await chat(base({ stream: true }))).text());
+    expect(got.filter(item => item.event === 'delta').map(item => item.data)).toEqual([
+      { seq: 1, text: '1. Hello' }, { seq: 2, text: ' there.' }, { seq: 3, text: '2. Hello there.', reset: true }, { seq: 4, text: '\n\nMore.' },
+    ]);
+    expect(got.at(-1)!.event).toBe('done');
   });
   it('an error ends the stream', async () => {
     const { chat } = await setup(async () => ({ isError: true, text: JSON.stringify({ error: 'captcha', message: 'Paused.' }) }));
@@ -181,11 +212,34 @@ describe('POST /v1/gemini/cancel', () => {
 });
 
 describe('DeltaFeed', () => {
-  it('sends only what extends the text already sent', () => {
+  it('sends only what extends the text already sent (the legacy whole-text shape)', () => {
     const feed = new DeltaFeed();
     expect(feed.next('ab')).toEqual({ seq: 1, text: 'ab' });
     expect(feed.next('ab')).toBeNull();
     expect(feed.next('xb')).toBeNull();
     expect(feed.next('abc')).toEqual({ seq: 2, text: 'c' });
+  });
+  it('sends suffixes in order', () => {
+    const feed = new DeltaFeed();
+    expect(feed.next({ at: 0, add: 'ab' })).toEqual({ seq: 1, text: 'ab' });
+    expect(feed.next({ at: 2, add: 'cd' })).toEqual({ seq: 2, text: 'cd' });
+    expect(feed.next({ at: 4, add: '' })).toBeNull();
+  });
+  it('a gap (a lost message) sends nothing more until a reset', () => {
+    const feed = new DeltaFeed();
+    expect(feed.next({ at: 0, add: 'ab' })).toEqual({ seq: 1, text: 'ab' });
+    expect(feed.next({ at: 5, add: 'fg' })).toBeNull();
+    // Even a piece that happens to line up again is not trusted: the text between was lost.
+    expect(feed.next({ at: 2, add: 'cd' })).toBeNull();
+    expect(feed.next({ at: 0, add: 'abcdefg', reset: true })).toEqual({ seq: 2, text: 'abcdefg', reset: true });
+    expect(feed.next({ at: 7, add: 'h' })).toEqual({ seq: 3, text: 'h' });
+  });
+  it('after a reset the text sent is the reset\'s, so the stream goes on from it', () => {
+    const feed = new DeltaFeed();
+    feed.next({ at: 0, add: '1. One' });
+    expect(feed.next({ at: 0, add: '2. One', reset: true })).toEqual({ seq: 2, text: '2. One', reset: true });
+    expect(feed.next({ at: 6, add: ' two' })).toEqual({ seq: 3, text: ' two' });
+    // A legacy whole text after it is measured against the reset's text.
+    expect(feed.next('2. One two three')).toEqual({ seq: 4, text: ' three' });
   });
 });

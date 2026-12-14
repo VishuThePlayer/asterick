@@ -19,24 +19,53 @@ export const PRIORITIES: readonly string[] = ['user', 'auto', 'background'];
 export const DEFAULT_MODEL = 'Auto';
 /** `requestId`: the caller's id for this request ('' when none), so a repeat is never typed twice. `deadlineMs`: the time the caller gives the whole request (0: the defaults). */
 /** `canvas`: ask for Gemini's Canvas tool on purpose (it is used when the page offers it, and asked for in words otherwise). */
-export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string; requestId: string; deadlineMs: number; canvas: boolean; priority: '' | 'user' | 'auto' | 'background' };
+/** `partials`: how the answer so far is sent while it streams: `suffix` (only what was added, and a reset after a rewrite) for a bridge that reads that shape, else the whole text each time (older bridges). */
+export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string; requestId: string; deadlineMs: number; canvas: boolean; priority: '' | 'user' | 'auto' | 'background'; partials: PartialShape };
+export type PartialShape = 'text' | 'suffix';
+export const PARTIAL_SHAPES: readonly PartialShape[] = ['text', 'suffix'];
 export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed' | 'wrong_account' | 'cancelled' | 'empty' | 'tab_unresponsive'
   | 'selector_drift' | 'needs_confirmation' | 'dialog' | 'no_image' | 'image_unreadable' | 'lost_after_send' | 'comma_offline' | 'stalled';
 
-/** What a failure carries besides its code and words: when to try again, the kept chat to open, and Gemini's own words. */
-export type GeminiErrorExtra = { retryAt?: string; chatUrl?: string; detail?: string };
+/** What a failure carries besides its code and words: when to try again, the kept chat to open, and Gemini's own words. `sent`: the prompt had reached Gemini (a request lost after a restart). */
+export type GeminiErrorExtra = { retryAt?: string; chatUrl?: string; detail?: string; sent?: boolean };
 
 export class GeminiError extends Error {
   constructor(readonly code: GeminiCode, message: string, readonly extra: GeminiErrorExtra = {}) { super(message); }
 }
 
-/** A failure as the tool returns it: `{ error, message, retry_at?, chat_url?, detail? }` (the bridge passes the extras on). */
-export function failurePayload(error: GeminiError): Record<string, string> {
+/** Where a request was when it failed. */
+export type FailStage = 'queued' | 'opening' | 'setup' | 'typing' | 'sending' | 'answering' | 'reading';
+/**
+ * What a request knew when it failed, for the failure reply (live 2026-12-14: a failure carried no timings, so a flaky
+ * one could not be explained). `sent` turns true at the first press of Send and never back: a failure after it is
+ * never typed again under a new id.
+ */
+export type FailFacts = {
+  stage: FailStage; sent: boolean; sentAt: number; paths: string[]; timings: Timings | null;
+  promptChars: number; typeVia: TypeVia | ''; composerChars: number; streaming: boolean; thinking: boolean;
+};
+export const newFacts = (paths: string[] = [], timings: Timings | null = null): FailFacts => ({ stage: 'queued', sent: false, sentAt: 0, paths, timings, promptChars: 0, typeVia: '', composerChars: -1, streaming: false, thinking: false });
+
+/**
+ * A failure as the tool returns it: `{ error, message, retry_at?, chat_url?, detail?, sent, stage?, paths?, timings?,
+ * since_send_ms?, streaming?, thinking?, prompt_chars?, type_via?, composer_chars? }` (the bridge passes them all on).
+ */
+export function failurePayload(error: GeminiError, facts: FailFacts | null = null, now = Date.now()): Record<string, unknown> {
+  const sent = facts?.sent === true || error.extra.sent === true;
   return {
     error: error.code, message: error.message,
     ...(error.extra.retryAt ? { retry_at: error.extra.retryAt } : {}),
     ...(error.extra.chatUrl ? { chat_url: error.extra.chatUrl } : {}),
     ...(error.extra.detail ? { detail: error.extra.detail.slice(0, 600) } : {}),
+    sent,
+    ...(facts ? {
+      stage: facts.stage, paths: facts.paths.slice(-80), ...(facts.timings ? { timings: facts.timings.report() } : {}),
+      ...(facts.sentAt ? { since_send_ms: Math.max(0, now - facts.sentAt) } : {}),
+      streaming: facts.streaming, thinking: facts.thinking,
+      ...(facts.promptChars ? { prompt_chars: facts.promptChars } : {}),
+      ...(facts.typeVia ? { type_via: facts.typeVia } : {}),
+      ...(facts.composerChars >= 0 ? { composer_chars: facts.composerChars } : {}),
+    } : {}),
   };
 }
 
@@ -54,15 +83,34 @@ export const STALL_GROWTH_MS = 45_000;
 /** A prompt this long goes in with one CDP insert: the page script and its read-back wait cost more than they save. */
 export const CDP_TYPE_FROM = 4_000;
 
-export type StallRead = { sentAt: number; now: number; high: boolean; sawText: boolean; lastGrowthAt: number; streaming: boolean; thinking: boolean };
+/** `sawIndicator`: the Stop button or the thinking mark showed in any sample since the send (not only the last one). */
+export type StallRead = { sentAt: number; now: number; high: boolean; sawText: boolean; lastGrowthAt: number; streaming: boolean; thinking: boolean; sawIndicator?: boolean };
 
 /**
  * Whether an answer stands still: `no_start` (no word long after the send) fails fast instead of spending the whole
  * deadline; `no_growth` (words, then nothing and no indicator) ends with the words there are. Null while it moves.
+ * Before the first word the long limit holds at High (asked for, or shown in the tab), and once a Stop button or a
+ * thinking mark was seen at all: a mark that flickers off for one sample does not shorten it (live 2026-12-14).
  */
 export function stallOf(read: StallRead): 'no_start' | 'no_growth' | null {
-  if (!read.sawText) return read.now - read.sentAt >= (read.high || read.thinking ? STALL_START_THINKING_MS : STALL_START_MS) ? 'no_start' : null;
+  if (!read.sawText) return read.now - read.sentAt >= (read.high || read.thinking || read.streaming || read.sawIndicator ? STALL_START_THINKING_MS : STALL_START_MS) ? 'no_start' : null;
   return !read.streaming && !read.thinking && read.now - read.lastGrowthAt >= STALL_GROWTH_MS ? 'no_growth' : null;
+}
+
+/** A picture request: no drawing mark and no picture this long after the send is `no_image`. */
+export const PICTURE_START_MS = 45_000;
+/** A picture request: the drawing mark gone and still no picture after this long is `no_image`. */
+export const PICTURE_GONE_MS = 15_000;
+/** How long the read-back of a typed prompt may wait for the prompt box: 1 s, and 1 ms per 20 characters, at most 6 s. */
+export const typeWaitMs = (chars: number) => Math.min(6_000, 1_000 + Math.ceil(chars / 20));
+/** Text compared with every space and line break taken out (the prompt box has no line breaks in its text). */
+export const squeeze = (text: string) => text.replace(/\s+/g, '');
+/** Whether the prompt box holds the prompt: its start and its end, whitespace ignored. */
+export function composerHolds(composer: string, prompt: string): boolean {
+  const box = squeeze(composer);
+  const want = squeeze(prompt);
+  if (!want) return true;
+  return box.includes(want.slice(0, 24)) && box.includes(want.slice(-24));
 }
 
 /** How long the answer may be watched: the default for the mode, or what the deadline leaves after setup and the margin. */
@@ -96,7 +144,9 @@ export function parseGeminiArgs(raw: Record<string, unknown>): GeminiArgs | stri
   if (raw.canvas !== undefined && typeof raw.canvas !== 'boolean') return 'canvas must be true or false.';
   const priority = raw.priority === undefined || raw.priority === '' ? '' : raw.priority;
   if (priority !== '' && !PRIORITIES.includes(priority as string)) return `priority must be one of ${PRIORITIES.join(', ')} (it can only lower a caller's own).`;
-  return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool, requestId, deadlineMs: Math.floor(deadline), canvas: raw.canvas === true, priority: priority as GeminiArgs['priority'] };
+  const partials = raw.partials === undefined || raw.partials === '' ? 'text' : raw.partials;
+  if (!PARTIAL_SHAPES.includes(partials as PartialShape)) return `partials must be one of ${PARTIAL_SHAPES.join(', ')}.`;
+  return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool, requestId, deadlineMs: Math.floor(deadline), canvas: raw.canvas === true, priority: priority as GeminiArgs['priority'], partials: partials as PartialShape };
 }
 
 /**
@@ -459,7 +509,7 @@ export function uniquePaths<T extends { path: string }>(files: T[]): T[] {
 // ---- evidence of a page that changed ----
 
 /** Notes that mean the page no longer matches what Comma expects; three requests in a row with one is `selector_drift`. */
-export const DEGRADED_NOTES: ReadonlySet<string> = new Set(['stream-indicator:absent', 'response:fallback-selector', 'send:cdp-enter', 'thinking:absent', 'canvas:unread']);
+export const DEGRADED_NOTES: ReadonlySet<string> = new Set(['stream-indicator:absent', 'response:fallback-selector', 'send:cdp-enter', 'thinking:absent', 'canvas:unread', 'picture:fallback']);
 export const DRIFT_AFTER = 3;
 
 /** Counts, per degraded note, the requests in a row that had it. */
@@ -576,8 +626,11 @@ export const STATUS_PASSTHROUGH = ['lanes', 'lane_b_place', 'lane_a_warm', 'clea
 /** The steps of one request whose time is measured (ms), in the order they run. `first_text` is from the send. */
 export const TIMING_STEPS = ['queued', 'pace', 'open', 'health', 'temp', 'model', 'thinking', 'attach', 'tools', 'type', 'send', 'chat_id', 'answer', 'read'] as const;
 export type TimingStep = (typeof TIMING_STEPS)[number];
+/** Counts of the streamed answer so far: partials sent, rewrites skipped (or reset), page reads that failed, and the first partial's time from the send. */
+export const PARTIAL_COUNTS = ['partials', 'partial_rewrites', 'partial_fails', 'partial_first_ms'] as const;
+export type PartialCount = (typeof PARTIAL_COUNTS)[number];
 /** `type_via` is how the prompt went in (a page script or one CDP insert); `stalled_ms`, how long an answer had stood still when the watch ended it. */
-export type TimingsReport = Partial<Record<TimingStep | 'first_text' | 'total' | 'stalled_ms', number>> & { type_via?: TypeVia };
+export type TimingsReport = Partial<Record<TimingStep | 'first_text' | 'total' | 'stalled_ms' | PartialCount, number>> & { type_via?: TypeVia };
 export type TypeVia = 'script' | 'cdp';
 /**
  * Times the steps of one request (the `timings` of its result): each `lap` gives the time since the last one to a
@@ -593,5 +646,7 @@ export class Timings {
   /** How the prompt was typed, kept with the times so a slow `type` explains itself. */
   via(how: TypeVia) { this.values.type_via = how; }
   stalled(ms: number) { this.values.stalled_ms = Math.max(0, Math.round(ms)); }
+  /** A count of the streamed answer (not a step: it is not part of `total`). */
+  count(name: PartialCount, value: number) { this.values[name] = Math.max(0, Math.round(value)); }
   report(): TimingsReport { return { ...this.values, total: Math.max(0, this.now() - this.start) }; }
 }

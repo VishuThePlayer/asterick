@@ -1113,6 +1113,65 @@ async fn the_send_stream_starts_with_before_and_an_unanswered_question_is_not_st
 }
 
 #[tokio::test]
+async fn retry_after_a_tool_step_answers_the_stored_question_and_stores_it_once() {
+    use asterick_core::model::{Message, ToolCall};
+    let app = test_app().await;
+    let client = reqwest::Client::new();
+    let (_, session) = post(&app, "/api/sessions").await;
+    let id: asterick_core::store::SessionId = serde_json::from_value(session.clone()).unwrap();
+    let path = format!("/api/sessions/{session}/messages");
+    let url = format!("{}{path}", app.base);
+    // A run stored his question, ran a tool, then failed: the log ends with the tool result.
+    let call = ToolCall { id: "c1".into(), name: "read_file".into(), arguments: "{}".into() };
+    for message in [
+        Message::User { content: "hello".into() },
+        Message::Assistant { content: String::new(), tool_calls: vec![call] },
+        Message::Tool { tool_call_id: "c1".into(), content: "text".into(), sources: Vec::new() },
+    ] {
+        app.store.append(id, message).await.unwrap();
+    }
+    app.model.release.add_permits(1);
+    let body = client.post(&url).json(&json!({"retry": true})).send().await.unwrap().text().await.unwrap();
+    let first = body.lines().find_map(|line| line.strip_prefix("data:")).unwrap();
+    let first: Value = serde_json::from_str(first.trim()).unwrap();
+    assert_eq!(first, json!({"type": "started", "before": 3}), "{body}");
+    assert!(body.contains(r#""type":"finished""#), "{body}");
+    let log = get(&app, &path).await;
+    let roles: Vec<&str> = log.as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "assistant"], "{log}");
+    // Answered now: nothing to try again.
+    let refused = client.post(&url).json(&json!({"retry": true})).send().await.unwrap();
+    assert_eq!(refused.status(), 409);
+
+    // An old client sends the same words again after a tool step: also answered where it stands.
+    let (_, other) = post(&app, "/api/sessions").await;
+    let other_id: asterick_core::store::SessionId = serde_json::from_value(other.clone()).unwrap();
+    let call = ToolCall { id: "c2".into(), name: "read_file".into(), arguments: "{}".into() };
+    for message in [
+        Message::User { content: "again?".into() },
+        Message::Assistant { content: String::new(), tool_calls: vec![call] },
+        Message::Tool { tool_call_id: "c2".into(), content: "text".into(), sources: Vec::new() },
+    ] {
+        app.store.append(other_id, message).await.unwrap();
+    }
+    app.model.release.add_permits(1);
+    let other_path = format!("/api/sessions/{other}/messages");
+    let body = client
+        .post(format!("{}{other_path}", app.base))
+        .json(&json!({"text": "again?"}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains(r#""before":3"#), "{body}");
+    let log = get(&app, &other_path).await;
+    let users = log.as_array().unwrap().iter().filter(|m| m["role"] == "user").count();
+    assert_eq!(users, 1, "{log}");
+}
+
+#[tokio::test]
 async fn a_new_chat_is_made_with_its_choice_in_one_call() {
     let app = test_app().await;
     let (status, id) = post_json(&app, "/api/sessions", json!({"choice": {"mode": "plan", "build": "files"}})).await;

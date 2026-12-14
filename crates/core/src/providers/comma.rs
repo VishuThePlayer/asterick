@@ -44,6 +44,7 @@ pub struct How {
 }
 
 /// One Gemini web model through the bridge, such as `gemini-web:Neon`.
+#[derive(Clone)]
 pub struct CommaClient {
     http: reqwest::Client,
     /// The jobs API root, `http://127.0.0.1:8787/v1`.
@@ -238,7 +239,23 @@ impl CommaClient {
     ) -> Result<ChatStream, ModelError> {
         let id = request_id("ast");
         let body = self.body(&request, how, &id);
-        let response = self.open(&body).await?;
+        let asked = self.level(request.thinking).map(str::to_owned);
+        let stream = self.request(&body, how, asked.clone()).await?;
+        let stream = once_more(self.clone(), body, how, asked, stream);
+        if how.live {
+            return Ok(stream);
+        }
+        first_text(stream).await
+    }
+
+    /// Sends one body and reads its answer as events.
+    async fn request(
+        &self,
+        body: &Value,
+        how: How,
+        asked: Option<String>,
+    ) -> Result<ChatStream, ModelError> {
+        let response = self.open(body).await?;
         let json_reply = !response
             .headers()
             .get("content-type")
@@ -247,7 +264,7 @@ impl CommaClient {
         let reader = Reader {
             streamed: String::new(),
             buffered: how.buffered,
-            asked: self.level(request.thinking).map(str::to_owned),
+            asked,
             files: self.files(),
             ended: false,
         };
@@ -265,11 +282,91 @@ impl CommaClient {
                 wait.as_secs(),
             ))
         };
-        if how.live {
-            return Ok(stream);
-        }
-        first_text(stream).await
+        Ok(stream)
     }
+}
+
+/// Failures that are a refusal or a limit: the same request again would meet the same answer.
+const NOT_AGAIN: [&str; 21] = [
+    "bad_args",
+    "forbidden_caller",
+    "site_not_allowed",
+    "not_logged_in",
+    "wrong_account",
+    "quota",
+    "refused",
+    "model_not_found",
+    "captcha",
+    "captcha_paused",
+    "backoff",
+    "busy",
+    "hourly_cap",
+    "daily_cap",
+    "cancelled",
+    "needs_confirmation",
+    "comma_offline",
+    "bridge_down",
+    "chat_changed",
+    "chat_gone",
+    "chat_full",
+];
+
+/// A failure Comma raised before the prompt reached Gemini that is not a refusal: worth one
+/// more try with a new request id (a repeated id is answered from its first run).
+fn unsent(error: &ModelError) -> bool {
+    error
+        .typed()
+        .is_some_and(|typed| typed.sent == Some(false) && !NOT_AGAIN.contains(&typed.code.as_str()))
+}
+
+/// `body` with a new request id.
+fn renewed(body: &Value) -> Value {
+    let mut body = body.clone();
+    body["request_id"] = json!(request_id("ast"));
+    body
+}
+
+/// The stream, tried once more in place when it fails before any text with a failure that
+/// typed nothing (`sent: false`). Never after a send: the prompt is never typed twice.
+fn once_more(
+    client: CommaClient,
+    body: Value,
+    how: How,
+    asked: Option<String>,
+    stream: ChatStream,
+) -> ChatStream {
+    struct Again {
+        client: CommaClient,
+        body: Value,
+        how: How,
+        asked: Option<String>,
+        stream: ChatStream,
+        tried: bool,
+        texted: bool,
+    }
+    let state = Again { client, body, how, asked, stream, tried: false, texted: false };
+    Box::pin(stream::unfold(Some(state), |state| async move {
+        let mut state = state?;
+        loop {
+            match state.stream.next().await {
+                None => return None,
+                Some(Err(error)) if !state.tried && !state.texted && unsent(&error) => {
+                    state.tried = true;
+                    tracing::warn!(%error, "neon failed before its send; trying once more");
+                    let body = renewed(&state.body);
+                    match state.client.request(&body, state.how, state.asked.clone()).await {
+                        Ok(next) => state.stream = next,
+                        Err(error) => return Some((Err(error), None)),
+                    }
+                }
+                Some(item) => {
+                    state.texted |= matches!(item, Ok(ChatEvent::TextDelta(_) | ChatEvent::TextReplace(_)));
+                    let ended = item.is_err();
+                    return Some((item, (!ended).then_some(state)));
+                }
+            }
+        }
+    }))
 }
 
 /// The pages Gemini's answer cites (`sources: [{ title, url }]`), http and https only, at most 12.
@@ -296,6 +393,8 @@ fn sources_of(result: &Value) -> Vec<crate::model::Source> {
 /// Waits for the first text, end or failure, dropping the progress before it: a failure before
 /// any text comes back as the error, so the route can try its next step.
 async fn first_text(mut stream: ChatStream) -> Result<ChatStream, ModelError> {
+    // Notes (a failed first try's timings) wait for the answer they go with.
+    let mut notes = Vec::new();
     loop {
         match stream.next().await {
             None => {
@@ -305,8 +404,10 @@ async fn first_text(mut stream: ChatStream) -> Result<ChatStream, ModelError> {
             }
             Some(Err(error)) => return Err(error),
             Some(Ok(ChatEvent::Progress { .. })) => {}
+            Some(Ok(note @ ChatEvent::Note { .. })) => notes.push(Ok(note)),
             Some(Ok(event)) => {
-                return Ok(Box::pin(stream::iter([Ok(event)]).chain(stream)));
+                notes.push(Ok(event));
+                return Ok(Box::pin(stream::iter(notes).chain(stream)));
             }
         }
     }
@@ -344,6 +445,11 @@ impl<F: Fn(&str) -> String> Reader<F> {
                 if self.buffered || text.is_empty() {
                     return Vec::new();
                 }
+                // Gemini rewrote text already sent: the bridge sends it all again, once.
+                if data["reset"] == true {
+                    text.clone_into(&mut self.streamed);
+                    return vec![Ok(ChatEvent::TextReplace(text.to_owned()))];
+                }
                 self.streamed.push_str(text);
                 vec![Ok(ChatEvent::TextDelta(text.to_owned()))]
             }
@@ -353,7 +459,29 @@ impl<F: Fn(&str) -> String> Reader<F> {
             }
             "error" => {
                 self.ended = true;
-                vec![Err(ModelError::Provider(Box::new(typed_error(&data))))]
+                let mut out = Vec::new();
+                // A failure carries its timings too: kept with the turn, so it can be proven.
+                let timings = timings_line(&data);
+                tracing::warn!(
+                    code = data["code"].as_str().unwrap_or_default(),
+                    stage = data["stage"].as_str().unwrap_or_default(),
+                    sent = ?data["sent"].as_bool(),
+                    since_send_ms = ?data["since_send_ms"].as_u64(),
+                    streaming = ?data["streaming"].as_bool(),
+                    thinking = ?data["thinking"].as_bool(),
+                    prompt_chars = ?data["prompt_chars"].as_u64(),
+                    composer_chars = ?data["composer_chars"].as_u64(),
+                    type_via = data["type_via"].as_str().unwrap_or_default(),
+                    paths = %data["paths"],
+                    timings = timings.as_deref().unwrap_or_default(),
+                    "neon failed"
+                );
+                if let Some(line) = timings {
+                    let stage = data["stage"].as_str().map_or_else(String::new, |stage| format!("failed at {stage}, "));
+                    out.push(Ok(ChatEvent::Note { code: "timings".to_owned(), text: format!("{stage}{line}") }));
+                }
+                out.push(Err(ModelError::Provider(Box::new(typed_error(&data)))));
+                out
             }
             _ => Vec::new(),
         }
@@ -967,6 +1095,97 @@ mod tests {
     /// A bridge that answers only calls carrying `x-asterick: 1`, as the live one does (anything
     /// else gets its 403 `MISSING_HEADER`). Live 2026-12-14: the direct step sent none and every Neon
     /// chat failed after the deploy.
+    #[tokio::test]
+    async fn a_reset_delta_replaces_the_text_and_a_failure_keeps_its_timings() {
+        let events = vec![
+            event("delta", &json!({ "seq": 1, "text": "1. one" })),
+            event("delta", &json!({ "seq": 2, "text": "- one", "reset": true })),
+            event("delta", &json!({ "seq": 3, "text": " two" })),
+            event("done", &json!({ "text": "- one two" })),
+        ];
+        let got = read(events, false).await.unwrap();
+        assert_eq!(got[0], ChatEvent::TextDelta("1. one".into()));
+        assert_eq!(got[1], ChatEvent::TextReplace("- one".into()));
+        assert_eq!(got[2], ChatEvent::TextDelta(" two".into()));
+        assert!(matches!(got[3], ChatEvent::Done { .. }), "{got:?}");
+
+        let source = stream::iter([Ok::<_, eventsource_stream::EventStreamError<std::io::Error>>(event(
+            "error",
+            &json!({ "code": "stalled", "message": "no start", "sent": true, "stage": "answering", "timings": { "type": 900, "send": 40 } }),
+        ))]);
+        let got: Vec<_> = read_events(source, reader(false), tokio::time::Instant::now() + Duration::from_secs(5), 5)
+            .collect()
+            .await;
+        assert!(
+            matches!(&got[0], Ok(ChatEvent::Note { code, text }) if code == "timings" && text == "failed at answering, type 900 ms, send 40 ms"),
+            "{got:?}"
+        );
+        let Err(ModelError::Provider(typed)) = &got[1] else { panic!("{got:?}") };
+        assert_eq!((typed.code.as_str(), typed.sent), ("stalled", Some(true)));
+    }
+
+    /// A bridge whose first answer is `first` (an error event) and every later one a plain answer.
+    async fn failing_once(first: Value) -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .and(path("/v1/gemini/chat"))
+            .respond_with(move |_: &wiremock::Request| {
+                let body = if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    format!("event: error\ndata: {first}\n\n")
+                } else {
+                    "event: done\ndata: {\"text\":\"second try\"}\n\n".to_owned()
+                };
+                ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+            })
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn ask(server: &wiremock::MockServer) -> Result<Vec<ChatEvent>, ModelError> {
+        let neon = NeonConfig { bridge: format!("{}/v1", server.uri()), ..NeonConfig::default() };
+        let client = CommaClient::new(reqwest::Client::new(), &neon, "gemini-web:Neon");
+        let messages = [crate::model::Message::User { content: "hi".into() }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 10,
+            json: false,
+            lane: crate::model::Lane::Interactive,
+            label: "test",
+            task: crate::model::Purpose::Chat,
+            pin: None,
+            thinking: None,
+        };
+        let how = How { live: true, buffered: false, priority: "user" };
+        client.chat_with(request, how).await?.try_collect().await
+    }
+
+    #[tokio::test]
+    async fn a_failure_before_the_send_is_tried_once_more_with_a_new_id_and_never_after() {
+        let server = failing_once(json!({ "code": "failed", "message": "the prompt could not be typed", "sent": false })).await;
+        let got = ask(&server).await.unwrap();
+        assert!(got.contains(&ChatEvent::TextDelta("second try".into())), "{got:?}");
+        let asked = server.received_requests().await.unwrap();
+        let ids: Vec<Value> = asked.iter().map(|request| serde_json::from_slice::<Value>(&request.body).unwrap()["request_id"].clone()).collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+
+        // Typed into Gemini: never again. A refusal: never again either.
+        for first in [
+            json!({ "code": "stalled", "message": "no start", "sent": true }),
+            json!({ "code": "failed", "message": "lost" }),
+            json!({ "code": "busy", "message": "queue full", "sent": false }),
+        ] {
+            let server = failing_once(first.clone()).await;
+            assert!(ask(&server).await.is_err(), "{first}");
+            assert_eq!(server.received_requests().await.unwrap().len(), 1, "{first}");
+        }
+    }
+
     async fn strict_bridge() -> wiremock::MockServer {
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};

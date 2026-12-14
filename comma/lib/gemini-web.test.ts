@@ -85,6 +85,26 @@ describe('code blocks and sources', () => {
     const read = geminiRead();
     expect(read.text).toBe('Vite is fast.');
     expect(read.sources).toEqual([{ title: 'Vite guide', url: 'https://vitejs.dev/guide/' }, { title: 'Example B', url: 'https://example.com/b' }]);
+    expect(read.sourcesVia).toBe('holder');
+  });
+  it('with no holder, the external links in the answer body stand in (at most 12, never a Google search)', () => {
+    const links = Array.from({ length: 14 }, (_, index) => `<a href="https://site${index}.example/page">Site ${index}</a>`).join(' ');
+    load(answer(`<p>See <a href="https://www.google.com/search?q=vite">a search</a>, <a href="/u/1/app/x">a chat</a>, <a href="https://gemini.google.com/app">Gemini</a> and ${links}.</p>`));
+    const read = geminiRead();
+    expect(read.sourcesVia).toBe('links');
+    expect(read.sources).toHaveLength(12);
+    expect(read.sources![0]).toEqual({ title: 'Site 0', url: 'https://site0.example/page' });
+    expect(read.sources!.some(source => /google\.com/.test(source.url))).toBe(false);
+  });
+  it('a body with no link has no sources', () => {
+    load(answer('<p>Vite is fast.</p>'));
+    const read = geminiRead();
+    expect(read.sources).toBeUndefined();
+    expect(read.sourcesVia).toBeUndefined();
+  });
+  it('the holders are a control in the selector table, so gemini_health reports which one matched', () => {
+    load(answer('<p>Vite.<source-footnote><a href="https://vitejs.dev/">v</a></source-footnote></p>'));
+    expect(page.geminiHealth(S, [], []).controls.sources).toBe('source-footnote');
   });
 });
 

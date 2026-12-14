@@ -6,6 +6,7 @@ import { request } from "../api";
 
 import { CodeBlock } from "../kit/affect/CodeBlock";
 import { ToolCallCard, ToolCallGroup, ToolCode } from "../kit/affect/ToolCall";
+import { groupMode } from "./blocks";
 import { DiffView } from "./parts/DiffView";
 import { titleOf } from "./toolHint";
 import type { ToolPart } from "./turns";
@@ -207,14 +208,20 @@ function EditCaption({ tool, applied }: { tool: ToolPart; applied: boolean }) {
   );
 }
 
-/** The calls made between two stretches of text. One call is its own line; several fold into one, open while its turn is the newest. */
+/**
+ * The calls made between two stretches of text. While its turn is live or the newest, each call is its own card,
+ * keyed by its id, so a second call never turns the first into a group (and its open state and Undo are kept). Only a
+ * turn already old when it mounts folds several into one head.
+ */
 export function ToolCalls({ tools, open = false }: { tools: ToolPart[]; open?: boolean }) {
+  // Read once, at mount: nothing he watched being drawn changes shape.
+  const [mode] = useState(() => groupMode(tools.length, open));
   const [first] = tools;
   if (!first) return null;
-  if (tools.length === 1) return toolCard(first);
+  if (mode === "flat" || tools.length === 1) return <>{tools.map(toolCard)}</>;
   const same = tools.every((tool) => tool.name === first.name);
   return (
-    <ToolCallGroup defaultOpen={open} label={same ? `${labelFor(first.name).done} ${tools.length} times` : undefined}>
+    <ToolCallGroup label={same ? `${labelFor(first.name).done} ${tools.length} times` : undefined}>
       {tools.map(toolCard)}
     </ToolCallGroup>
   );

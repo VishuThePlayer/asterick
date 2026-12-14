@@ -28,3 +28,32 @@ describe('key parsing', () => {
     expect(parseKeys('Bogus')).toMatch(/not a key I know/);
   });
 });
+
+describe('the page-script fallback for keys', () => {
+  it('presses ctrl+z as key "z" with ctrlKey set, and a plain key with no flags', async () => {
+    const { parseHTML } = await import('linkedom');
+    const { pageKey } = await import('./page-scripts');
+    const dom = parseHTML('<html><body><button id="b">b</button></body></html>');
+    class Keyboard extends dom.window.Event {
+      key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean;
+      constructor(type: string, init: Record<string, unknown> = {}) {
+        super(type, init);
+        this.key = String(init.key ?? ''); this.code = String(init.code ?? '');
+        this.ctrlKey = init.ctrlKey === true; this.shiftKey = init.shiftKey === true; this.altKey = init.altKey === true; this.metaKey = init.metaKey === true;
+      }
+    }
+    const globals = globalThis as Record<string, unknown>;
+    Object.assign(globals, { document: dom.document, window: dom.window, KeyboardEvent: Keyboard, HTMLInputElement: dom.window.HTMLInputElement, HTMLElement: dom.window.HTMLElement });
+    const seen: Array<Record<string, unknown>> = [];
+    dom.document.addEventListener('keydown', (event: Event) => { const key = event as unknown as Keyboard; seen.push({ key: key.key, code: key.code, ctrlKey: key.ctrlKey, shiftKey: key.shiftKey, altKey: key.altKey, metaKey: key.metaKey }); });
+    try {
+      expect(pageKey('ctrl+z').ok).toBe(true);
+      pageKey('Ctrl+Shift+Z Escape');
+      expect(seen).toEqual([
+        { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: false, altKey: false, metaKey: false },
+        { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true, altKey: false, metaKey: false },
+        { key: 'Escape', code: 'Escape', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false },
+      ]);
+    } finally { for (const name of ['document', 'window', 'KeyboardEvent', 'HTMLInputElement', 'HTMLElement']) delete globals[name]; }
+  });
+});

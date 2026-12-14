@@ -53,9 +53,9 @@ const GROUPS: { title: string; rows: { keys: string[]; label: string }[] }[] = [
   },
 ];
 
-/** Opened by `?` or from the command palette. */
-export function ShortcutSheet() {
-  const [open, setOpen] = useState(false);
+/** Opened by `?` or from the command palette. Loaded on first use, so `startOpen` stands for the ask that loaded it. */
+export function ShortcutSheet({ startOpen = false }: { startOpen?: boolean }) {
+  const [open, setOpen] = useState(startOpen);
   useEffect(() => {
     const onOpen = () => setOpen(true);
     window.addEventListener(OPEN_SHORTCUTS_EVENT, onOpen);

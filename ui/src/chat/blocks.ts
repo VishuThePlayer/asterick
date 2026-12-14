@@ -21,12 +21,21 @@ export function blocksOf(parts: Part[]): Block[] {
     if (raw.kind === "permission" && raw.settled && permits.has((raw as Asked).callId ?? "")) continue;
     const part = raw.kind === "tool" && permits.has(raw.id) ? { ...raw, permit: permits.get(raw.id) } : raw;
     const last = blocks.at(-1);
-    // The Gemini web status line is drawn by the wait line, not as a block.
-    if (part.kind === "progress") continue;
+    // The Gemini web status line is drawn by the wait line, and a command's output by the terminal pane: neither is a
+    // block, so neither ends a group (a command part exists only while the run is live).
+    if (part.kind === "progress" || part.kind === "command") continue;
     if (part.kind === "text") blocks.push(part);
     else if (part.kind !== "tool") blocks.push({ kind: "part", part });
     else if (last?.kind === "tools") last.tools.push(part);
     else blocks.push({ kind: "tools", tools: [part] });
   }
   return blocks;
+}
+
+/**
+ * How a block of calls is drawn: flat cards while its turn is live or the newest, so none is mounted again as more
+ * arrive; the collapsed head ("Wrote a file 4 times") only for a turn already old when it mounts.
+ */
+export function groupMode(count: number, open: boolean): "flat" | "collapsed" {
+  return open || count < 2 ? "flat" : "collapsed";
 }

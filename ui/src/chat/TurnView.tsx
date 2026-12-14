@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useParams } from "react-router";
 
 import { api, type ChatChoice } from "../api";
-import { Markdown } from "../components/Markdown";
+import { Markdown } from "../components/MarkdownLazy";
 import { Popover, popoverRow } from "../kit/arc/Popover";
 import { MessageActions, type MessageActionKey } from "../kit/affect/MessageActions";
 import { ConversationBubble, ConversationContent } from "../kit/Bubble";
@@ -15,7 +15,6 @@ import type { ReplyStats, Served } from "./runs";
 import { PART_VIEWS } from "./parts";
 import { buildWords, servedText } from "./parts/notices";
 import { splitArtifacts } from "./parts/artifact";
-import { ArtifactCard } from "./parts/ArtifactCard";
 import { ActionCard } from "./parts/ActionCard";
 import { actionCard, type TypedFailure } from "./parts/notes";
 import { stageLine, textBlocks } from "./parts/streaming";
@@ -229,6 +228,9 @@ function servedLabel(served: Served): string {
  * its card (in its writing state), so the end of the run swaps nothing. While it streams, finished blocks are frozen
  * and only the last one is parsed again.
  */
+// On first use: most replies hold no artifact.
+const ArtifactCard = lazy(() => import("./parts/ArtifactCard").then((module) => ({ default: module.ArtifactCard })));
+
 function TextBlock({ text, streaming, at, model }: { text: string; streaming: boolean; at: string | null; model: string | null }) {
   return (
     <>
@@ -236,7 +238,9 @@ function TextBlock({ text, streaming, at, model }: { text: string; streaming: bo
         segment.kind === "text" ? (
           <ProseBlocks key={index} text={segment.text} streaming={streaming && index === all.length - 1} />
         ) : (
-          <ArtifactCard key={index} artifact={segment.artifact} at={at} model={model} />
+          <Suspense key={index} fallback={<section className="artifact" aria-busy="true" style={{ height: 160 }} />}>
+            <ArtifactCard artifact={segment.artifact} at={at} model={model} />
+          </Suspense>
         ),
       )}
     </>

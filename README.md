@@ -573,6 +573,7 @@ Comma (`comma/`, built with WXT) is a Chrome MV3 extension. Its service worker h
 - The tab registry is persisted in `chrome.storage.local` (up to 25 tabs), so it survives service worker and browser restarts. A closed tab is reopened at its last URL, in the background.
 - `oneAtATime` runs one call at a time per owner; different owners run side by side. `web_search`, `linkedin_search`, `tabs_list` and `reload_extension` skip the queue because they never touch the owner's tab.
 - The pause switch (`comma/lib/control.ts`) is checked before every call, for everything or for one owner. A paused call returns text telling the agent to stop and not retry.
+- An outside caller's tabs stay open 10 minutes after its last call. `keep: false` on any call lets them close after 2 minutes (for the next 10). Every close Comma makes is logged with its reason (the last 50, in `storage.local`); `tabs_list` shows it beside a closed tab, and the reply of the call that reopens a tab that was gone says when and why it closed.
 
 **Tools over `/v1/comma/call`** (`jobs/apps/api/src/app.ts`):
 

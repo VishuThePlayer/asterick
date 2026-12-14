@@ -28,7 +28,7 @@ import { PlanContext } from "./parts/PlanCard";
 import { nameSession, useRuns } from "./runs";
 import { SidePane } from "./SidePane";
 import { BackgroundProcesses, useBackgroundProcesses } from "./BackgroundProcesses";
-import { hasCommands, newestCommandId, TerminalPane } from "./TerminalPane";
+import { hasCommands, newestCommandId } from "./parts/commands";
 import { AssistantReply, TurnView, UserBubble, type LiveProps } from "./TurnView";
 import { shownRun, statsOf, type Part, type Turn } from "./turns";
 import { useSessionChat } from "./useSessionChat";
@@ -134,6 +134,8 @@ function ThreadSkeleton() {
 }
 
 const ArtifactPreview = lazy(() => import("./parts/ArtifactPreview"));
+// On the first command that shows: most chats run none.
+const TerminalPane = lazy(() => import("./TerminalPane").then((module) => ({ default: module.TerminalPane })));
 
 /** A larger preview of an artifact, beside the thread. */
 function PanePreview({ artifact, onClose }: { artifact: Artifact; onClose: () => void }) {
@@ -250,7 +252,12 @@ export function ChatPage() {
     ...(shown?.user != null ? [{ turn: { role: "user" as const, text: shown.user, at: null }, live: liveView }] : []),
     ...(run && shown ? [{ turn: { role: "assistant" as const, parts: shown.parts, at: null, reply: null }, live: liveView }] : []),
   ];
-  const liveAgain = run?.error && run.user !== null ? () => (run.drawing ? chat.draw(run.drawing) : send(run.user ?? "")) : undefined;
+  // Try again is a retry, not the same words sent again: a picture is drawn in place of its failed call, and a
+  // reply goes on from the log. Only a message the server never took is sent again.
+  const liveAgain =
+    run?.error && (run.user !== null || run.retry)
+      ? () => (run.drawing ? chat.draw({ ...run.drawing, again: true }) : run.stored || run.user === null ? chat.retry() : send(run.user))
+      : undefined;
 
   // What every card can see of the rest of the chat: artifact versions, the pictures, and how to act in it.
   const everyPart: Part[] = useMemo(() => [...turns.flatMap((turn) => (turn.role === "assistant" ? turn.parts : [])), ...(shown?.parts ?? [])], [turns, shown?.parts]);
@@ -404,7 +411,11 @@ export function ChatPage() {
         {terminal && paneShut !== newestCommand && (
           <>
             <BackgroundProcesses session={session} />
-            {hasCommands(turns, run ?? null) && <TerminalPane session={session} turns={turns} run={run ?? null} />}
+            {hasCommands(turns, run ?? null) && (
+              <Suspense fallback={<section aria-label="Terminal" aria-busy="true" style={{ width: 420, maxWidth: "100%", height: 240 }} />}>
+                <TerminalPane session={session} turns={turns} run={run ?? null} />
+              </Suspense>
+            )}
           </>
         )}
       </SidePane>

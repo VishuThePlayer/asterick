@@ -29,17 +29,20 @@ export type GeminiSample = {
   /** The last answer's action row (copy, rate) is there: Gemini shows it once an answer is finished. */
   actions: boolean;
 };
-export type WatchReason = 'done' | 'timeout' | 'notice' | 'login' | 'empty' | 'words';
-export type WatchOutcome = { done: boolean; reason: WatchReason; sample: GeminiSample; sawIndicator: boolean; sawText: boolean; firstTextAt?: number };
+export type WatchReason = 'done' | 'timeout' | 'notice' | 'login' | 'empty' | 'words' | 'no_picture';
+/** `markAt`: when a picture request last showed a drawing mark (the picture frame, Stop or thinking), 0 for never. */
+export type WatchOutcome = { done: boolean; reason: WatchReason; sample: GeminiSample; sawIndicator: boolean; sawText: boolean; firstTextAt?: number; markAt?: number };
 
 /**
  * Without `timeoutMs` (0): what the page shows right now. With it: resolves when an answer after `baseline` responses
  * is finished: nothing streaming, thinking or writing a Canvas, and the text unchanged for `quietMs` (with
  * `wantPicture`, a picture is there). Also ends on an error notice, a login, an answer that stays empty for `emptyMs`
- * (`empty`), or, when a picture was wanted, words and no picture frame for 15 s (`words`). Watches with a
- * MutationObserver and a slow tick, so it never needs screenshots.
+ * (`empty`), or, when a picture was wanted, words and no picture frame for 15 s (`words`). With `drawSince` (the
+ * clock time of a picture request's send): no drawing mark and no picture 45 s after it, or the mark gone 15 s with no
+ * picture, is `no_picture` (`markBefore` carries the last mark of an earlier round). Watches with a MutationObserver and
+ * a slow tick, so it never needs screenshots.
  */
-export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number, wantPicture: boolean, sel: GeminiSelectors, emptyMs = 10_000, actionQuietMs = 0, indicatorBefore = false): GeminiSample & Promise<WatchOutcome> {
+export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number, wantPicture: boolean, sel: GeminiSelectors, emptyMs = 10_000, actionQuietMs = 0, indicatorBefore = false, drawSince = 0, markBefore = 0): GeminiSample & Promise<WatchOutcome> {
   const geminiSample = (): GeminiSample => {
     // A page without layout (a test document) shows everything; a real one hides what has no size.
     const laidOut = document.documentElement.getBoundingClientRect().width > 0;
@@ -112,15 +115,21 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
     let sawText = false;
     // When the new answer's first words showed (the clock time), for the request's timings.
     let firstTextAt = 0;
+    // When a picture request last showed a drawing mark (its frame, Stop, or the thinking mark).
+    let markAt = markBefore;
     const finish = (reason: WatchReason, sample: GeminiSample) => {
       observer?.disconnect();
       if (timer) clearTimeout(timer);
-      resolve({ done: reason === 'done', reason, sample, sawIndicator, sawText, firstTextAt });
+      resolve({ done: reason === 'done', reason, sample, sawIndicator, sawText, firstTextAt, markAt });
     };
     const check = () => {
       timer = null;
       const sample = geminiSample();
       if (sample.streaming || sample.thinking) sawIndicator = true;
+      const drawing = sample.picturePending || sample.streaming || sample.thinking;
+      if (wantPicture && drawing) markAt = Date.now();
+      // The picture stall rule (polish 4.6 for pictures): no mark at all for 45 s, or the mark gone for 15 s, and no picture.
+      if (wantPicture && drawSince > 0 && sample.pictures === 0 && !drawing && (markAt ? Date.now() - markAt >= 15_000 : Date.now() - drawSince >= 45_000)) return finish('no_picture', sample);
       if (sample.responses > baseline && sample.textLength > 0) { sawText = true; firstTextAt ||= Date.now(); }
       if (sample.loginNeeded) return finish('login', sample);
       const answered = sample.responses > baseline;
@@ -153,7 +162,8 @@ export const geminiSample = (sel: GeminiSelectors): GeminiSample => geminiWatch(
 /** A source Gemini grounded its answer on: the link under a footnote or in the sources panel. */
 export type GeminiSource = { title: string; url: string };
 /** `thinking`: Gemini shows its thinking mark; `sources`: the links its answer cites, unique by address, at most 12. */
-export type GeminiReading = { text: string; images: string[]; stopped: boolean; plan: boolean; video: number; audio: number; responseVia: 'primary' | 'fallback' | 'none'; responses?: number; thinking?: boolean; sources?: GeminiSource[] };
+/** `sourcesVia`: the sources came from Gemini's own holders, or (none there) from the links in the answer's text. */
+export type GeminiReading = { text: string; images: string[]; stopped: boolean; plan: boolean; video: number; audio: number; responseVia: 'primary' | 'fallback' | 'none'; responses?: number; thinking?: boolean; sources?: GeminiSource[]; sourcesVia?: 'holder' | 'links' };
 
 /**
  * The last answer as markdown, and the addresses of the pictures in it. With `scope` "canvas-doc", the open Canvas
@@ -241,19 +251,26 @@ export function geminiRead(sel: GeminiSelectors, scope: 'answer' | 'canvas-doc' 
     // Gemini puts a made picture in <generated-image> (the picture is inside a button there); anything else must be a real picture, not a control.
     .filter(img => /^(https?:|blob:|data:image)/.test(img.getAttribute('src') ?? '') && (img.closest('generated-image, single-image') || (!img.closest('button') && !/avatar|logo|icon/i.test(`${img.className} ${img.alt}`) && (img.naturalWidth || 256) >= 128)))
     .map(img => img.getAttribute('src') as string);
-  // Gemini's own grounding: the links under its footnotes and carousels, and in the answer's sources panel. Kept out of the text.
+  // Gemini's own grounding: the links under its footnotes and carousels, and in the answer's sources panel (every
+  // `sources` candidate that matches). Kept out of the text. None there: external links in the answer body stand in.
   const seen = new Set<string>();
   const sources: GeminiSource[] = [];
-  const holders = [...last!.querySelectorAll('source-footnote, sources-carousel-inline, sources-list, source-inline-chip, [data-test-id="sources"], .source-list')];
-  for (const link of holders.flatMap(holder => [...holder.querySelectorAll('a[href]')])) {
+  const holders: Element[] = [];
+  for (const candidate of sel.sources ?? []) { try { holders.push(...last!.querySelectorAll(candidate.css)); } catch { /* a bad candidate is skipped */ } }
+  const add = (link: Element, external: boolean) => {
     const url = link.getAttribute('href') ?? '';
-    if (!/^https?:\/\//i.test(url) || seen.has(url) || sources.length >= 12) continue;
+    if (!/^https?:\/\//i.test(url) || seen.has(url) || sources.length >= 12) return;
+    let host = '';
+    try { const parsed = new URL(url); host = parsed.hostname.toLowerCase(); if (external && (host === location.hostname || host === 'accounts.google.com' || (/(^|\.)google\.[a-z.]+$/.test(host) && /^\/(search|url)\b/.test(parsed.pathname)))) return; } catch { return; }
     seen.add(url);
-    const title = norm(link.getAttribute('aria-label')) || norm(link.textContent) || (() => { try { return new URL(url).hostname; } catch { return url; } })();
+    const title = norm(link.getAttribute('aria-label')) || norm(link.textContent) || host || url;
     sources.push({ title: title.slice(0, 200), url });
-  }
+  };
+  for (const link of holders.flatMap(holder => [...holder.querySelectorAll('a[href]')])) add(link, false);
+  const sourcesVia: 'holder' | 'links' | 'none' = sources.length ? 'holder' : 'none';
+  if (!sources.length) for (const link of [...body!.querySelectorAll('a[href]')]) if (!link.closest('button')) add(link, true);
   const thinking = pick('thinking-mark').els.length > 0;
-  return { text, images: [...new Set(images)], stopped, plan: pick('research-plan', last!).els.length > 0, video: pick('video', last!).els.length, audio: pick('audio', last!).els.length, responseVia, responses: responses.els.length, thinking, ...(sources.length ? { sources } : {}) };
+  return { text, images: [...new Set(images)], stopped, plan: pick('research-plan', last!).els.length > 0, video: pick('video', last!).els.length, audio: pick('audio', last!).els.length, responseVia, responses: responses.els.length, thinking, ...(sources.length ? { sources, sourcesVia: sourcesVia === 'none' ? 'links' : sourcesVia } : {}) };
 }
 
 /** A file of a Canvas artifact: its name (from the panel or the title), language and code. */
@@ -585,7 +602,7 @@ export function geminiHealth(sel: GeminiSelectors, idle: string[], required: str
 }
 
 export type ClickKind = 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option' | 'canvas' | 'canvas-off' | 'canvas-close' | 'canvas-code-tab' | 'tool-off' | 'tools-menu' | 'tool-item' | 'temp-toggle' | 'sidebar-toggle' | 'mode-chat';
-type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' } | { op: 'temp-state' } | { op: 'first-turn' } | { op: 'sidebar-state' } | { op: 'prepare' } | { op: 'mode-state' };
+type Op = { op: 'type'; text: string } | { op: 'composer-clear' } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' } | { op: 'temp-state' } | { op: 'first-turn' } | { op: 'sidebar-state' } | { op: 'prepare' } | { op: 'mode-state' };
 /** What a fresh new-chat page shows, read in one page call (`prepare`) instead of one call per control. */
 export type GeminiPrepared = { label: string; temp: string; account: string; tools: string[]; dialog: boolean; composer: boolean; blocked: boolean; mode: 'chat' | 'task' | 'absent' };
 export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[]; prepare?: GeminiPrepared };
@@ -727,6 +744,17 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
       return { ok: true, text: inserted ? 'execCommand' : 'input event' };
     }
     case 'composer-text': return { ok: true, text: norm(composer()?.textContent) };
+    // Empties the prompt box before a second try at typing (the page's own delete, else plain emptying).
+    case 'composer-clear': {
+      const box = composer();
+      if (!box) return { ok: false, text: 'no composer' };
+      box.focus();
+      const selection = window.getSelection?.();
+      if (selection) { selection.removeAllRanges(); const range = document.createRange(); range.selectNodeContents(box); selection.addRange(range); }
+      const deleted = document.execCommand?.('delete', false) ?? false;
+      if (!deleted || norm(box.textContent)) { box.textContent = ''; box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })); }
+      return { ok: !norm(box.textContent), text: deleted ? 'execCommand' : 'emptied' };
+    }
     case 'send': {
       const button = target('send') as HTMLElement | null;
       if (!button || button.getAttribute('aria-disabled') === 'true' || (button as HTMLButtonElement).disabled) return { ok: false, text: 'send button missing or disabled' };

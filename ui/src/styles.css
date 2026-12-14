@@ -336,6 +336,7 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .bg-process-url { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font: var(--t-code); }
 .bg-process-stop { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; height: 24px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-meta); }
 .bg-process-stop:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.bg-process-survived { margin: var(--s-1) 0; color: var(--danger); font: var(--t-meta); overflow-wrap: anywhere; }
 .bg-process-command { margin: var(--s-1) 0; color: var(--text-2); overflow-wrap: anywhere; }
 .bg-process-tail { max-height: 180px; overflow: auto; margin: 0; padding: var(--s-2); border-radius: var(--r-sm); background: var(--surface-2); font: var(--t-code); white-space: pre-wrap; }
 .bg-count { position: absolute; top: var(--s-2); right: var(--s-3); z-index: 5; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text-2); font: var(--t-meta); }

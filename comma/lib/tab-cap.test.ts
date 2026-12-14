@@ -13,7 +13,7 @@ const slot = 'gemini-web:shared:0';
 const gemini = (url: string) => url.startsWith('https://gemini.google.com/');
 const sweep = (now = Date.now()) => tabs.sweepOrphans({ owners: [slot], isSlotTab: gemini, purpose: 'gemini web', now });
 
-beforeEach(() => { resetFake(); tabs.setOpenTabLimit(); tabs.enableTabCleanup(); });
+beforeEach(() => { resetFake(); tabs.setOpenTabLimit(); tabs.enableTabCleanup(); tabs.forgetActivity(); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('at most 4 Comma tabs at once', () => {
@@ -163,7 +163,7 @@ describe('tabs close when their work is done', () => {
     expect(openIds()).toEqual(expect.arrayContaining([own.id, chosen.id, looked.tabId]));
   });
 
-  it('the sweep closes a caller\'s tabs after 2 idle minutes and a run\'s after 10, never mid-call, focused, a composer or a Gemini slot', async () => {
+  it('the sweep closes a caller\'s tabs after 10 idle minutes (2 with keep: false) and a run\'s after 10, never mid-call, focused, a composer or a Gemini slot', async () => {
     const t0 = Date.now();
     const caller = await tabs.openTab('caller:whatsapp', 'https://web.whatsapp.com/', 'work');
     const run = await tabs.openTab('run-7', 'https://jobs.example/apply', 'Apply: x');
@@ -175,6 +175,9 @@ describe('tabs close when their work is done', () => {
     const call = tabs.markBusy('caller:whatsapp');
     expect(await sweep(t0 + 3 * 60_000)).toMatchObject({ idle: 0 });
     call();
+    // Kept by default: 2 idle minutes close nothing; `keep: false` asks for the old 2 minutes.
+    expect(await sweep(Date.now() + tabs.CALLER_IDLE_MS + 1_000)).toMatchObject({ idle: 0 });
+    tabs.keepTabs('caller:whatsapp', false);
     expect(await sweep(Date.now() + tabs.CALLER_IDLE_MS + 1_000)).toMatchObject({ idle: 1 });
     expect(openIds()).not.toContain(caller.tabId);
     expect(openIds()).toContain(run.tabId);
@@ -193,7 +196,8 @@ describe('tabs close when their work is done', () => {
       entry('a', 1, 'caller:a'), entry('b', 2, 'caller:b'), entry('c', 3, 'caller:c'), entry('c2', 3, 'run-busy'),
       entry('d', 4, 'caller:d', 'active tab', false), entry('e', 5, 'caller:e', 'opened by click', false), entry('f', 6, 'caller:f', 'work', false),
     ], { now, open: new Set([1, 2, 3, 4, 5, 6]), focused: new Set([2]), busy: new Set(['run-busy']), lastCall: new Map(), kept: new Set() });
-    expect(plan.sort()).toEqual([1, 5]);
+    expect(plan.map(item => item.tabId).sort()).toEqual([1, 5]);
+    expect(plan.find(item => item.tabId === 1)).toMatchObject({ key: 'a', runId: 'caller:a', reason: 'no call for 10 min' });
   });
 });
 
@@ -201,18 +205,73 @@ describe('outside callers in a long test', () => {
   const entry = (key: string, tabId: number, runId: string, openedAt?: string) => ({ key, tabId, runId, purpose: 'work', made: true, lastUsed: '2026-01-02T00:00:00Z', ...(openedAt ? { openedAt } : {}) });
   const now = Date.parse('2026-01-02T00:05:00Z');
   const rules = { now, open: new Set([1, 2, 3]), focused: new Set<number>(), busy: new Set<string>(), lastCall: new Map<string, number>(), kept: new Set<string>() };
-  it('a caller that asked to keep its tabs keeps them past 2 minutes; one that did not, does not', () => {
+  const ids = (plan: Array<{ tabId: number }>) => plan.map(item => item.tabId).sort();
+  it('a caller keeps its tabs past 2 minutes by default; one that passed keep: false does not', () => {
     const entries = [entry('a', 1, 'caller:tester'), entry('b', 2, 'caller:other')];
-    expect(tabs.planIdleClose(entries, { ...rules, keep: new Set(['caller:tester']) })).toEqual([2]);
-    // Past the run limit even a kept caller's tabs go.
-    expect(tabs.planIdleClose(entries, { ...rules, now: now + 10 * 60_000, keep: new Set(['caller:tester']) }).sort()).toEqual([1, 2]);
+    expect(ids(tabs.planIdleClose(entries, rules))).toEqual([]);
+    expect(tabs.planIdleClose(entries, { ...rules, short: new Set(['caller:other']) })).toEqual([{ tabId: 2, key: 'b', runId: 'caller:other', reason: 'no call for 2 min (keep: false)' }]);
+    // Past the run limit every caller's tabs go.
+    expect(ids(tabs.planIdleClose(entries, { ...rules, now: now + 10 * 60_000 }))).toEqual([1, 2]);
   });
   it('a tab still blank 20 s after it was made, with no call running, is closed', () => {
     const fresh = entry('c', 3, 'run-1', new Date(now - 25_000).toISOString());
     const recent = { ...fresh, lastUsed: new Date(now - 1_000).toISOString() };
-    expect(tabs.planIdleClose([recent], { ...rules, urls: new Map([[3, 'about:blank']]) })).toEqual([3]);
-    expect(tabs.planIdleClose([recent], { ...rules, urls: new Map([[3, 'https://example.com/']]) })).toEqual([]);
-    expect(tabs.planIdleClose([recent], { ...rules, busy: new Set(['run-1']), urls: new Map([[3, 'about:blank']]) })).toEqual([]);
+    expect(tabs.planIdleClose([recent], { ...rules, urls: new Map([[3, 'about:blank']]) })).toEqual([{ tabId: 3, key: 'c', runId: 'run-1', reason: 'still blank 20 s after it opened' }]);
+    expect(ids(tabs.planIdleClose([recent], { ...rules, urls: new Map([[3, 'https://example.com/']]) }))).toEqual([]);
+    expect(ids(tabs.planIdleClose([recent], { ...rules, busy: new Set(['run-1']), urls: new Map([[3, 'about:blank']]) }))).toEqual([]);
+  });
+});
+
+describe('a restarted service worker, and tabs closed from outside (3.10)', () => {
+  it('with both maps empty (a fresh worker), a tab screenshotted 30 s ago stays', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const t0 = Date.now();
+    const tester = await tabs.openTab('caller:tester', 'https://app.example/', 'work');
+    // Eleven minutes later, a screenshot (no navigation): every call marks its owner busy and refreshes its tab.
+    vi.setSystemTime(t0 + 11 * 60_000);
+    tabs.markBusy('caller:tester')();
+    vi.setSystemTime(t0 + 11 * 60_000 + 30_000);
+    // The worker restarts: memory is empty; session storage still knows the call.
+    tabs.forgetActivity();
+    expect(await sweep()).toMatchObject({ idle: 0 });
+    // Even with session storage gone too, the tab's own lastUsed was refreshed by the call.
+    await fake.storage.session.remove('commaTabActivity');
+    tabs.forgetActivity();
+    expect(await sweep()).toMatchObject({ idle: 0 });
+    expect(openIds()).toContain(tester.tabId);
+  });
+  it('the who-called-when map is read back from session storage before the first sweep', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const t0 = Date.now();
+    const entry = await tabs.openTab('caller:tester', 'https://app.example/', 'work');
+    tabs.keepTabs('caller:tester', false);
+    await flush();
+    tabs.forgetActivity();
+    // keep: false survives the restart: 2 idle minutes close the tab.
+    vi.setSystemTime(t0 + tabs.CALLER_IDLE_MS + 1_000);
+    expect(await sweep()).toMatchObject({ idle: 1 });
+    expect(openIds()).not.toContain(entry.tabId);
+  });
+  it('a tab closed by the sweep is reported with its reason on the caller\'s next call; one closed from outside says so too', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const t0 = Date.now();
+    const entry = await tabs.openTab('caller:tester', 'https://app.example/page', 'work');
+    tabs.keepTabs('caller:tester', false);
+    vi.setSystemTime(t0 + tabs.CALLER_IDLE_MS + 1_000);
+    expect(await sweep()).toMatchObject({ idle: 1 });
+    const listed = await tabs.listTabs('caller:tester');
+    expect(listed[0]).toMatchObject({ open: false, closed: { reason: 'no call for 2 min (keep: false)' } });
+    expect((await tabs.readCloses()).at(-1)).toMatchObject({ tabId: entry.tabId, key: entry.key, owner: 'caller:tester', url: 'https://app.example/page', reason: 'no call for 2 min (keep: false)' });
+    vi.setSystemTime(t0 + 5 * 60_000);
+    const again = await tabs.runTab('caller:tester');
+    expect(again).not.toBe(entry.tabId);
+    const note = tabs.takeReopenNote('caller:tester');
+    expect(note).toMatch(new RegExp(`your tab ${entry.key} was closed \\d+ min ago by Comma \\(no call for 2 min \\(keep: false\\)\\); it was opened again at https://app.example/page`));
+    expect(tabs.takeReopenNote('caller:tester')).toBe('');
+    // Closed by hand: the reply says it was not Comma.
+    await fake.tabs.remove(again);
+    await tabs.runTab('caller:tester');
+    expect(tabs.takeReopenNote('caller:tester')).toMatch(/closed outside Comma's cleanup/);
   });
 });
 

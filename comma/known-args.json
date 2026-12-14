@@ -49,7 +49,8 @@
       "request_id",
       "deadline_ms",
       "canvas",
-      "priority"
+      "priority",
+      "partials"
     ],
     "gemini_cancel": [
       "request_id"
@@ -96,6 +97,10 @@
     "deadline_ms": [
       30000,
       900000
+    ],
+    "partials": [
+      "text",
+      "suffix"
     ]
   }
 }

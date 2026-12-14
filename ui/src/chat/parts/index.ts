@@ -2,7 +2,7 @@ import type { ComponentType } from "react";
 
 import type { AgentEvent } from "../../api";
 import type { Part } from "../turns";
-import { ImageCard } from "./ImageCard";
+import { ImageCard } from "./ImageParts";
 import { NoFolderCard } from "./NoFolderCard";
 import { NoteLine } from "./NoteLine";
 import { PermissionCard } from "./PermissionCard";

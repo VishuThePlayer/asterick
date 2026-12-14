@@ -804,9 +804,15 @@ impl Agent {
             Some(id) => format!("{} (from {id})", args.prompt.trim()),
             None => args.prompt.trim().to_owned(),
         };
-        self.store
-            .append(session, Message::User { content: shown })
-            .await?;
+        // Try again on a failed drawing: the question stays where it is, the failed call and its
+        // result become an earlier version.
+        if args.again && failed_draw_after(&self.store.session_messages(session).await?, &shown) {
+            self.store.supersede_answer(session).await?;
+        } else {
+            self.store
+                .append(session, Message::User { content: shown })
+                .await?;
+        }
         let call = ToolCall {
             id: format!("{CHIP_CALL}{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
             name: GENERATE_IMAGE.to_owned(),
@@ -1439,6 +1445,34 @@ async fn emit(events: &mpsc::Sender<AgentEvent>, event: AgentEvent) -> Result<()
         .send(event)
         .await
         .map_err(|_| AgentError::Disconnected)
+}
+
+/// Whether the log in force ends with `shown` as his last message followed only by one failed
+/// `generate_image` call and its result: what Try again on a failed drawing may draw again.
+fn failed_draw_after(log: &[Message], shown: &str) -> bool {
+    let Some(at) = log.iter().rposition(|message| matches!(message, Message::User { .. })) else {
+        return false;
+    };
+    let [Message::User { content }, Message::Assistant { tool_calls, .. }, Message::Tool { tool_call_id, content: result, .. }] = &log[at..] else {
+        return false;
+    };
+    let body = result.strip_prefix("error: ").unwrap_or(result);
+    let failed = serde_json::from_str::<serde_json::Value>(body).is_ok_and(|value| value["error"].is_object());
+    content == shown
+        && matches!(tool_calls.as_slice(), [call] if call.name == GENERATE_IMAGE && &call.id == tool_call_id)
+        && failed
+}
+
+/// Whether a Retry may run: his last message in force has no final answer after it (an answer
+/// is an assistant message that calls no tool). Finished tool steps after it are kept.
+#[must_use]
+pub fn awaits_answer(log: &[Message]) -> bool {
+    let Some(at) = log.iter().rposition(|message| matches!(message, Message::User { .. })) else {
+        return false;
+    };
+    !log[at + 1..]
+        .iter()
+        .any(|message| matches!(message, Message::Assistant { tool_calls, .. } if tool_calls.is_empty()))
 }
 
 #[cfg(test)]
@@ -2534,6 +2568,68 @@ mod tests {
         let locked = crate::images::DrawArgs { prompt: "x".into(), ..Default::default() };
         assert!(agent.draw_turn(session, locked, &sender).await.is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Draws nothing: Gemini answered in words.
+    struct NoPicture;
+
+    #[async_trait]
+    impl crate::providers::image::ImageClient for NoPicture {
+        async fn generate(
+            &self,
+            _: &crate::providers::image::ImageAsk,
+        ) -> Result<crate::providers::image::Drawn, ModelError> {
+            Err(ModelError::Provider(Box::new(crate::model::ProviderError {
+                status: 502,
+                code: "no_image".into(),
+                message: "Gemini answered in words instead of drawing.".into(),
+                action: None,
+                retry_at: None,
+                chat_url: None,
+                detail: None,
+                choices: Vec::new(),
+                sent: None,
+            })))
+        }
+
+        async fn fetch(&self, url: &str) -> Result<crate::providers::image::ImageBytes, ModelError> {
+            OnePicture.fetch(url).await
+        }
+    }
+
+    #[tokio::test]
+    async fn try_again_on_a_failed_drawing_stores_his_message_once() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        let dir = std::env::temp_dir().join(format!("asterick-again-{}", uuid::Uuid::new_v4().simple()));
+        let images = Arc::new(ChatImages::new(dir.clone(), Arc::new(NoPicture), agent.store.clone(), "relay:gemini-web"));
+        agent.tools.register(Arc::new(crate::tools::GenerateImage::new(Arc::clone(&images))));
+        agent.images = Some(images);
+        let ask = |again: bool| crate::images::DrawArgs { prompt: "a fox".into(), again, ..Default::default() };
+        let (sender, _receiver) = mpsc::channel(256);
+        agent.draw_turn(session, ask(false), &sender).await.unwrap();
+        agent.draw_turn(session, ask(true), &sender).await.unwrap();
+        let log = agent.store.session_messages(session).await.unwrap();
+        let users = log.iter().filter(|message| matches!(message, Message::User { content } if content == "a fox")).count();
+        let calls = log.iter().filter(|message| matches!(message, Message::Assistant { tool_calls, .. } if !tool_calls.is_empty())).count();
+        assert_eq!((users, calls), (1, 1), "{log:?}");
+        // Without `again` (a new message with the same words) it is a second question.
+        agent.draw_turn(session, ask(false), &sender).await.unwrap();
+        let log = agent.store.session_messages(session).await.unwrap();
+        assert_eq!(log.iter().filter(|message| matches!(message, Message::User { content } if content == "a fox")).count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_retry_waits_only_while_the_last_question_has_no_final_answer() {
+        let call = ToolCall { id: "c".into(), name: "read_file".into(), arguments: "{}".into() };
+        let user = Message::User { content: "q".into() };
+        let asked = Message::Assistant { content: String::new(), tool_calls: vec![call] };
+        let result = Message::Tool { tool_call_id: "c".into(), content: "x".into(), sources: Vec::new() };
+        let answer = Message::Assistant { content: "a".into(), tool_calls: Vec::new() };
+        assert!(awaits_answer(std::slice::from_ref(&user)));
+        assert!(awaits_answer(&[user.clone(), asked.clone(), result.clone()]));
+        assert!(!awaits_answer(&[user.clone(), asked, result, answer]));
+        assert!(!awaits_answer(&[]));
     }
 
     /// Draws like [`OnePicture`], counting each request.

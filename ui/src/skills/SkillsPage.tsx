@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { api, type SkillMeta } from "../api";
-import { Markdown } from "../components/Markdown";
+import { Markdown } from "../components/MarkdownLazy";
 import { ScrollPage } from "../components/ScrollPage";
 import { WorkspaceHeader } from "../shell/WorkspaceHeader";
 import { Accordion } from "../kit/arc/Accordion";

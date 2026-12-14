@@ -20,6 +20,8 @@ export type Live = {
   failure: TypedFailure | null;
   /** A drawing request: Try again draws it again rather than sending its prompt as a message. */
   drawing: ImageAsk | null;
+  /** A Try again with no text: it has no question of its own, and its own Try again retries once more. */
+  retry?: boolean;
   stored: boolean;
   before: number | null;
   quietSince: string;

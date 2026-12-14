@@ -185,6 +185,37 @@ describe('pictures', () => {
     const { value } = await drive(ask({ mode: 'image', prompt: 'a fox' }));
     expect(body(value)).toMatchObject({ error: 'refused', detail: "I can't create that image." });
   });
+  it('an answer with a bare <img> and button text returns the picture (the `words` exit reads the answer first)', async () => {
+    sim.answers = [{ html: '<img src="https://lh3.googleusercontent.com/bare=s512" alt="a fox"><button aria-label="Share">Share</button>' }];
+    const { value } = await drive(ask({ mode: 'image', prompt: 'a fox' }));
+    expect(value.ok).toBe(true);
+    expect(value.images).toHaveLength(1);
+    expect(body(value).notes).toContain('picture:fallback');
+  });
+  it('nothing said and nothing drawn is `selector_drift: picture`, not "no picture"', async () => {
+    // Live 2026-12-14: the answer held only button labels (they count as text in the watch, not in the answer read).
+    sim.answers = [{ html: '<div class="mystery-frame"><button aria-label="Share image">Share image</button></div>', noActions: true }];
+    const failed = body((await drive(ask({ mode: 'image', prompt: 'a fox' }))).value);
+    expect(failed).toMatchObject({ error: 'selector_drift', detail: 'picture', sent: true });
+  });
+  it('no drawing mark and no picture 45 s after the send is `no_image`, with what the page said', async () => {
+    // Words that keep coming with no Stop button and no picture frame: the `words` exit never sees 15 s of quiet.
+    const steps = Array.from({ length: 30 }, (_, index) => `<message-content><div class="markdown"><p>${'Thinking about the fox. '.repeat(index + 1)}</p></div></message-content>`);
+    sim.answers = [{ html: steps.at(-1)!, steps, streamMs: 180_000, noStop: true }];
+    const { value, ms } = await drive(ask({ mode: 'image', prompt: 'a fox', deadline_ms: 320_000 }));
+    expect(body(value)).toMatchObject({ error: 'no_image' });
+    expect(ms).toBeGreaterThanOrEqual(45_000);
+    expect(ms).toBeLessThan(75_000);
+  });
+  it('a page with Temporary on gets New chat before a picture is sent', async () => {
+    sim.startTemp = true;
+    sim.tempSticky = 1;
+    sim.answers = [{ html: answerOf(imageFixture) }];
+    const { value } = await drive(ask({ mode: 'image', prompt: 'a red fox' }));
+    expect(value.ok).toBe(true);
+    expect(sim.tempAtSend).toEqual([false]);
+    expect(body(value).paths).toContain('temp:on-before-image');
+  });
   it('a picture that cannot be fetched keeps its chat, so it opens in Gemini', async () => {
     sim.answers = [{ html: answerOf(imageFixture) }];
     sim.fetched = { images: [], failed: 1, sizes: [] };
@@ -401,8 +432,11 @@ describe('lane A is reused right after an answer', () => {
 
 describe('an answer that stands still', () => {
   const silent = '<message-content><div class="markdown"><p>Never.</p></div></message-content>';
+  // An answer that never gets a word, with no Stop button and no thinking mark (a Canvas chip still "Generating" keeps
+  // the watch from calling it empty).
+  const nothing = { html: silent, streamMs: 900_000, noStop: true, startHtml: '<message-content><div class="markdown"></div></message-content><immersive-entry-chip aria-busy="true">Generating</immersive-entry-chip>' };
   it('no first word 60 s after the send ends as `stalled`, long before the deadline, and backs the path off with retry_at', async () => {
-    sim.answers = [{ html: silent, streamMs: 900_000 }];
+    sim.answers = [nothing];
     const { value, ms } = await drive(ask({ deadline_ms: 320_000 }));
     expect(body(value).error).toBe('stalled');
     expect(ms).toBeGreaterThanOrEqual(60_000);
@@ -415,11 +449,45 @@ describe('an answer that stands still', () => {
     expect(Date.parse(refused.retry_at)).toBeGreaterThan(Date.now());
   });
   it('at thinking High the first word may take up to 150 s', async () => {
-    sim.answers = [{ html: silent, streamMs: 900_000 }];
+    sim.answers = [nothing];
     const { value, ms } = await drive(ask({ thinking: 'high', deadline_ms: 320_000 }));
     expect(body(value).error).toBe('stalled');
     expect(ms).toBeGreaterThanOrEqual(150_000);
     expect(ms).toBeLessThan(180_000);
+  });
+  it('a Stop button with no text is not a stall at 61 s, and is one at 151 s', async () => {
+    sim.answers = [{ html: silent, streamMs: 900_000 }];
+    const { value, ms } = await drive(ask({ deadline_ms: 320_000 }));
+    expect(body(value).error).toBe('stalled');
+    expect(ms).toBeGreaterThanOrEqual(150_000);
+    expect(ms).toBeLessThan(180_000);
+  });
+  it('a thinking mark seen once keeps the long limit, even after it goes', async () => {
+    sim.answers = [{ ...nothing, thinkingMs: 2_000 }];
+    const { value, ms } = await drive(ask({ deadline_ms: 320_000 }));
+    expect(body(value).error).toBe('stalled');
+    expect(ms).toBeGreaterThanOrEqual(150_000);
+  });
+  it('High shown in the tab keeps the long limit for a request that asked for no level', async () => {
+    sim.answers = [nothing];
+    sim.startLabel = 'Neon High';
+    const { value, ms } = await drive(ask({ model: 'Neon', deadline_ms: 320_000 }));
+    expect(body(value).error).toBe('stalled');
+    expect(ms).toBeGreaterThanOrEqual(150_000);
+  });
+  it('a failure reply holds what the request knew: stage, paths, timings, and that it was sent', async () => {
+    sim.answers = [nothing];
+    const failed = body((await drive(ask({ deadline_ms: 320_000 }))).value);
+    expect(failed).toMatchObject({ error: 'stalled', sent: true, stage: 'answering', streaming: false, thinking: false, prompt_chars: 9, type_via: 'script', composer_chars: 9 });
+    expect(failed.paths).toEqual(expect.arrayContaining(['answer:stalled']));
+    expect(failed.timings).toMatchObject({ type: expect.any(Number), send: expect.any(Number), total: expect.any(Number) });
+    expect(failed.since_send_ms).toBeGreaterThanOrEqual(60_000);
+  });
+  it('a failure before the send says `sent: false`', async () => {
+    sim.noComposer = true;
+    const failed = body((await drive(ask())).value);
+    expect(failed).toMatchObject({ error: 'selector_drift', sent: false, stage: 'opening' });
+    expect(failed.timings.total).toBeGreaterThanOrEqual(0);
   });
   it('an answer that comes in time is not cut', async () => {
     sim.answers = [{ html: '<message-content><div class="markdown"><p>Late but whole.</p></div></message-content>', streamMs: 40_000 }];
@@ -434,7 +502,7 @@ describe('the answer so far, while it streams', () => {
   const final = '<message-content><div class="markdown"><p>First block.</p><p>Second block.</p><pre><code>let a = 1;</code></pre><p>Tail done.</p></div></message-content>';
   it('sends only finished blocks, cumulative and growing, each a prefix of the final answer', async () => {
     const partials: Array<{ seq: number; text: string }> = [];
-    setProgressSink(message => { if (message.kind === 'partial') partials.push({ seq: message.seq, text: message.text }); });
+    setProgressSink(message => { if (message.kind === 'partial' && 'text' in message) partials.push({ seq: message.seq, text: message.text }); });
     sim.answers = [{ html: final, streamMs: 4_000, steps }];
     const result = body((await drive(ask())).value);
     expect(partials.length).toBeGreaterThanOrEqual(2);
@@ -469,6 +537,45 @@ describe('the answer so far, while it streams', () => {
     await drive(running);
     await vi.advanceTimersByTimeAsync(20_000);
     expect(sent - before).toBeLessThanOrEqual(1);
+  });
+  it('a bridge that asks for suffixes gets only what was added; joined they are the whole stable text', async () => {
+    const parts: Array<Record<string, unknown>> = [];
+    setProgressSink(message => { if (message.kind === 'partial') parts.push({ ...message }); });
+    sim.answers = [{ html: final, streamMs: 4_000, steps }];
+    const result = body((await drive(ask({ partials: 'suffix' }))).value);
+    expect(parts.length).toBeGreaterThanOrEqual(2);
+    let joined = '';
+    for (const part of parts) {
+      expect(part).not.toHaveProperty('text');
+      expect(part.at).toBe(joined.length);
+      joined += part.add as string;
+    }
+    expect(result.text.startsWith(joined)).toBe(true);
+    expect(result.timings).toMatchObject({ partials: parts.length, partial_rewrites: 0, partial_fails: 0, partial_first_ms: expect.any(Number) });
+  });
+  const rewritten = ['<ol><li>One.</li></ol><p>First block.</p>', '<ol><li>Uno.</li></ol><p>First block.</p><p>Second block.</p>', '<ol><li>Uno.</li></ol><p>First block.</p><p>Second block.</p><p>Third block.</p>', '<ol><li>Uno.</li></ol><p>First block.</p><p>Second block.</p><p>Third block.</p><p>Fourth</p>'].map(html => `<message-content><div class="markdown">${html}</div></message-content>`);
+  const rewrittenFinal = '<message-content><div class="markdown"><ol><li>Uno.</li></ol><p>First block.</p><p>Second block.</p><p>Third block.</p><p>Fourth block.</p></div></message-content>';
+  it('a page that rewrites an early character: a reset with the whole text, then later partials again', async () => {
+    const parts: Array<Record<string, unknown>> = [];
+    setProgressSink(message => { if (message.kind === 'partial') parts.push({ ...message }); });
+    sim.answers = [{ html: rewrittenFinal, streamMs: 8_000, steps: rewritten }];
+    const result = body((await drive(ask({ partials: 'suffix' }))).value);
+    const reset = parts.findIndex(part => part.reset === true);
+    expect(reset).toBeGreaterThan(0);
+    expect(parts[reset]).toMatchObject({ at: 0, add: expect.stringContaining('Uno.') });
+    // After the reset the stream goes on: the next part extends the reset's text.
+    expect(parts.length).toBeGreaterThan(reset + 1);
+    expect(parts[reset + 1]!.at).toBe((parts[reset]!.add as string).length);
+    expect(result.timings.partial_rewrites).toBeGreaterThanOrEqual(1);
+  });
+  it('the old shape skips a rewrite, as before (a bridge that does not ask for suffixes)', async () => {
+    const texts: string[] = [];
+    setProgressSink(message => { if (message.kind === 'partial' && 'text' in message) texts.push(message.text); });
+    sim.answers = [{ html: rewrittenFinal, streamMs: 8_000, steps: rewritten }];
+    await drive(ask());
+    expect(texts.length).toBeGreaterThanOrEqual(1);
+    expect(texts.every(text => text.startsWith(texts[0]!))).toBe(true);
+    expect(texts.some(text => text.includes('Uno.'))).toBe(false);
   });
   it('a picture request sends no partials', async () => {
     const partials: unknown[] = [];
@@ -607,10 +714,25 @@ describe('timings', () => {
     for (const step of ['queued', 'pace', 'open', 'temp', 'model', 'thinking', 'tools', 'type', 'send', 'chat_id', 'answer', 'read', 'total']) expect(timings[step], step).toBeGreaterThanOrEqual(0);
     // `type_via` says how the prompt went in; it is not a step.
     expect(timings.type_via as unknown).toBe('script');
-    const steps = Object.entries(timings).filter(([key, ms]) => key !== 'total' && key !== 'first_text' && key !== 'stalled_ms' && typeof ms === 'number').reduce((sum, [, ms]) => sum + ms, 0);
+    const steps = Object.entries(timings).filter(([key, ms]) => key !== 'total' && key !== 'first_text' && key !== 'stalled_ms' && !key.startsWith('partial') && typeof ms === 'number').reduce((sum, [, ms]) => sum + ms, 0);
     expect(Math.abs(steps - timings.total!)).toBeLessThanOrEqual(5);
     expect(timings.first_text).toBeGreaterThan(0);
     expect(timings.first_text).toBeLessThanOrEqual(timings.chat_id! + timings.answer! + 5);
+  });
+  it('a 20,000-character prompt that shows 1.5 s after the insert types fine (the wait grows with its length)', async () => {
+    sim.typeDelayMs = 1_500;
+    const prompt = `Long ${'word\n'.repeat(4_000)}end`;
+    const result = body((await drive(ask({ prompt }))).value);
+    expect(result.text).toBe('Hello there.');
+    expect(result.timings.type_via).toBe('cdp');
+    expect(result.paths).not.toContain('type:retype');
+  });
+  it('a prompt the box never shows is typed once more, then fails before the send', async () => {
+    sim.typeDelayMs = 60_000;
+    const failed = body((await drive(ask({ prompt: 'x'.repeat(5_000) }))).value);
+    expect(failed).toMatchObject({ error: 'failed', sent: false, stage: 'typing', prompt_chars: 5_000, type_via: 'cdp', composer_chars: 0 });
+    expect(failed.paths).toContain('type:retype');
+    expect(sim.sent).toEqual([]);
   });
   it('the status names every field the bridge passes on', async () => {
     const { STATUS_PASSTHROUGH } = await import('./gemini-web-rules');

@@ -239,6 +239,7 @@ pub(super) fn typed_error(error: &Value) -> ProviderError {
         chat_url: text("chat_url"),
         detail: text("detail"),
         choices: choices_of(&code, &message),
+        sent: error["sent"].as_bool(),
         code,
         message,
     }

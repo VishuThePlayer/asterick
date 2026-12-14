@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { Popover } from "../../kit/arc/Popover";
 import { setComposerExtras, useComposerExtras } from "../composerState";
 import { ASPECTS, ratioOf } from "../parts/imageReducer";
+import { loadImageParts } from "../parts/ImageParts";
 import type { ChipProps } from "./index";
 import "../parts/image-card.css";
 
@@ -43,7 +44,11 @@ export function ImageChip({ session, choice, disabled }: ChipProps) {
           aria-pressed={on}
           title={on ? "The next message draws a picture. Pick the shape here" : "Draw a picture with Gemini instead of answering"}
           disabled={disabled}
-          onClick={() => setOpen((was) => !was)}
+          onClick={() => {
+            // The picture card will be needed: its chunk is fetched now, not when the first picture comes.
+            void loadImageParts();
+            setOpen((was) => !was);
+          }}
         >
           {on ? <RatioMark aspect={extras.aspect} /> : <ImageIcon aria-hidden />}
           <span>{on ? `Image ${extras.aspect}` : "Image"}</span>

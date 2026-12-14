@@ -58,7 +58,8 @@ export type ChatImage = {
   created_at: string;
 };
 /** What the Image chip and the card's actions ask for. */
-export type ImageAsk = { prompt: string; aspect?: string; count?: number; from_image?: string; reference_images?: string[]; version_of?: string; request_id?: string };
+/** `again`: Try again on a failed picture, which the server answers in place of its failed call instead of storing the ask twice. */
+export type ImageAsk = { prompt: string; aspect?: string; count?: number; from_image?: string; reference_images?: string[]; version_of?: string; request_id?: string; again?: boolean };
 
 /** Pictures Gemini drew inside one step of an answer, kept on that step's message so the card comes back where it was drawn. */
 export type AnswerPictures = { ids: string[]; missing?: { code: string; message: string }[] };
@@ -1487,6 +1488,11 @@ export async function* sendMessage(
   attachments?: string[],
 ): AsyncGenerator<AgentEvent> {
   yield* agentEvents(`/api/sessions/${session}/messages`, { text, ...choice, ...(attachments?.length ? { attachments } : {}) }, signal);
+}
+
+/** Try again on a failed reply: the server goes on from the log as it stands and stores no new message. 409 once it has a final answer. */
+export async function* retryReply(session: number, signal: AbortSignal): AsyncGenerator<AgentEvent> {
+  yield* agentEvents(`/api/sessions/${session}/messages`, { retry: true }, signal);
 }
 
 /** Asks the newest question again: the answer it had is kept as an earlier version. Streams like a message. */

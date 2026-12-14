@@ -1,5 +1,5 @@
 import type { AgentEvent } from "../../api";
-import type { CommandPart, Part, ToolPart, Turn } from "../turns";
+import type { CommandPart, Part, RunView, ToolPart, Turn } from "../turns";
 
 /** The tool whose calls the terminal pane shows. */
 export const RUN_COMMAND = "run_command";
@@ -85,4 +85,17 @@ export function commandEntries(turns: Turn[], live: Part[] = []): CommandEntry[]
     const fresh = live.find((part): part is ToolPart => part.kind === "tool" && part.id === entry.id);
     return fresh ? entryOf(fresh, streamed.get(entry.id)) : entry;
   });
+}
+
+/**
+ * True when this chat has a command to show: one that printed or ended. A command still waiting on his answer
+ * has nothing to show yet, so the pane does not open on a question.
+ */
+export function hasCommands(turns: Turn[], run: RunView | null): boolean {
+  return commandEntries(turns, run?.parts).some((entry) => entry.state !== "running" || entry.output !== "");
+}
+
+/** The newest command's id, so a pane he closed opens again for the next one. */
+export function newestCommandId(turns: Turn[], run: RunView | null): string | null {
+  return commandEntries(turns, run?.parts).at(-1)?.id ?? null;
 }

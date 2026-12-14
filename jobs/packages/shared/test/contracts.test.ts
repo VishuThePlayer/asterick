@@ -7,3 +7,16 @@ describe('anti-lying contracts', () => {
   it('keeps user attestation distinct from machine proof', () => expect(ApplicationSchema.safeParse({ ...app, status:'SELF_REPORTED', evidence:[{kind:'user_attested', userId:app.userId, at:new Date().toISOString()}] }).success).toBe(true));
   it('rejects generated answers with empty provenance', () => expect(GroundedAnswerSchema.safeParse({ value:'I am authorized to work', provenance:[], confidence:.8 }).success).toBe(false));
 });
+
+describe('the bridge partial message', () => {
+  const base = { kind: 'partial', request_id: 'ast-1', seq: 3 };
+  it('takes both shapes for a release: the whole text (older Comma) and a suffix, with or without reset', async () => {
+    const { BridgePartialSchema } = await import('../src/index.js');
+    expect(BridgePartialSchema.safeParse({ ...base, text: 'Hello' }).success).toBe(true);
+    expect(BridgePartialSchema.safeParse({ ...base, at: 5, add: ' there.' }).success).toBe(true);
+    expect(BridgePartialSchema.safeParse({ ...base, at: 0, add: 'Hello there.', reset: true }).success).toBe(true);
+    expect(BridgePartialSchema.safeParse({ ...base, at: -1, add: 'x' }).success).toBe(false);
+    expect(BridgePartialSchema.safeParse({ ...base, at: 0, add: 'x', reset: false }).success).toBe(false);
+    expect(BridgePartialSchema.safeParse({ ...base }).success).toBe(false);
+  });
+});

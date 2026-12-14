@@ -123,6 +123,10 @@ export function useServerEvents() {
           // A chat trashed, restored or purged anywhere: its open page switches to that state at once.
           const notice = event as unknown as { session: number };
           for (const queryKey of [["messages", notice.session], ["sessions"], ["trash"]]) void queryClient.invalidateQueries({ queryKey });
+        } else if (event.type === "processes") {
+          // A process started, stopped or found ended, in any tab or on the phone: the chat's list reloads.
+          const notice = event as unknown as { session: number };
+          void queryClient.invalidateQueries({ queryKey: ["chat-processes", notice.session] });
         } else if (event.type === "routing_changed") {
           // Another tab, the phone's show session or an undo changed the routes: every view of them reloads.
           for (const queryKey of [["routing"], ["routing-suggestions"], ["routing-history"], ["provider-usage"], ["chat-models"]]) void queryClient.invalidateQueries({ queryKey });

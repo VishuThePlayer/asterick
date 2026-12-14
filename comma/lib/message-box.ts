@@ -1,4 +1,4 @@
-import { ASPECT_RATIOS, MAX_DEADLINE_MS, MIN_DEADLINE_MS, PRIORITIES, THINKING_LEVELS } from './gemini-web-rules';
+import { ASPECT_RATIOS, MAX_DEADLINE_MS, MIN_DEADLINE_MS, PARTIAL_SHAPES, PRIORITIES, THINKING_LEVELS } from './gemini-web-rules';
 import { AUTOPILOT_CALLERS, isComposerUrl } from './x-compose-rules';
 
 /**
@@ -17,7 +17,7 @@ export const KNOWN: Record<string, string[]> = {
   scroll: ['direction', 'amount', 'ref', 'x', 'y'],
   video_frames: ['ref', 'count', 'from', 'to', 'at'],
   download: ['url'],
-  gemini_web: ['prompt', 'model', 'images', 'mode', 'keep_chat', 'user', 'pool', 'thinking', 'aspect_ratio', 'request_id', 'deadline_ms', 'canvas', 'priority'],
+  gemini_web: ['prompt', 'model', 'images', 'mode', 'keep_chat', 'user', 'pool', 'thinking', 'aspect_ratio', 'request_id', 'deadline_ms', 'canvas', 'priority', 'partials'],
   gemini_cancel: ['request_id'],
   gemini_models: ['refresh', 'user', 'pool'],
   gemini_status: [],
@@ -32,7 +32,7 @@ export const knownArgsJson = () => `${JSON.stringify({
   generated_by: 'comma/scripts/known-args.mjs from comma/lib/message-box.ts; do not edit',
   common: [...COMMON],
   known: KNOWN,
-  values: { thinking: THINKING_LEVELS, aspect_ratio: ASPECT_RATIOS, mode: ['text', 'image'], priority: PRIORITIES, deadline_ms: [MIN_DEADLINE_MS, MAX_DEADLINE_MS] },
+  values: { thinking: THINKING_LEVELS, aspect_ratio: ASPECT_RATIOS, mode: ['text', 'image'], priority: PRIORITIES, deadline_ms: [MIN_DEADLINE_MS, MAX_DEADLINE_MS], partials: PARTIAL_SHAPES },
 }, null, 2)}\n`;
 export function unknownArgs(tool: string, args: Record<string, unknown>): string | null {
   const known = KNOWN[tool];

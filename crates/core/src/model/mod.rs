@@ -338,6 +338,10 @@ pub struct ProviderError {
     /// The names to pick from, for `pick_model`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// Whether the prompt had reached the provider when it failed (Comma says so): a request
+    /// that failed before its send may be tried once more, one after it never.
+    #[serde(skip)]
+    pub sent: Option<bool>,
 }
 
 impl ProviderError {
@@ -372,6 +376,7 @@ impl ProviderError {
                         .collect()
                 })
                 .unwrap_or_default(),
+            sent: None,
         })
     }
 }

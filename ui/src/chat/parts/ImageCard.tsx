@@ -273,7 +273,8 @@ export function ImageCard({ part: given }: { part: Part }) {
     setNote(null);
     shared.draw(ask);
   };
-  const again = () => draw(askOf(part));
+  // Drawn in place of the failed call: the server does not store the ask a second time.
+  const again = () => draw({ ...askOf(part), again: true });
   const onAction = (action: ImageAction) => {
     switch (action) {
       case "edit_prompt":

@@ -4,7 +4,7 @@
  * Canvas chips, tool chips, dialogs). Answers are scripted per test. Used with fake-chrome and vitest's fake timers.
  */
 import { parseHTML } from 'linkedom';
-import { fake, scriptRunner } from './fake-chrome';
+import { fake, pageReacts, scriptRunner } from './fake-chrome';
 
 export type Answer = {
   /** The inside of the new <model-response> once it is finished. */
@@ -21,6 +21,12 @@ export type Answer = {
   steps?: string[];
   /** Panels the Canvas chips open, by chip index. */
   panels?: string[];
+  /** The answer element (and its stop button) shows this long after the send (default 300 ms). */
+  startMs?: number;
+  /** A thinking mark shows in the answer from its start for this long, then goes again (a mark that flickers off). */
+  thinkingMs?: number;
+  /** The inside of the answer element when it first shows (default: an empty markdown body). */
+  startHtml?: string;
 };
 type Page = { document: Document; window: Window; location: { href: string; pathname: string; hostname: string }; chats: number; deleted: string[]; temp: boolean; chatsEl: Element };
 
@@ -62,6 +68,18 @@ export class FakeGemini {
   tempNoMarker = false;
   /** Temporary chat that does not hold: the chat gets an id anyway (the leak guard's case). */
   tempLeaks = false;
+  /** What the model picker's label says on a new page (a lane another chat left on High: "Neon High"). */
+  startLabel = '';
+  /** Every page starts in Temporary chat (a tab left so by hand). */
+  startTemp = false;
+  /** Page loads (New chat included) that Temporary chat survives, unlike the live page. */
+  tempSticky = 0;
+  /** Whether Temporary chat was on at each send. */
+  tempAtSend: boolean[] = [];
+  /** How long a CDP Input.insertText takes to show in the prompt box (a long prompt shows late). */
+  typeDelayMs = 0;
+  /** The tab the last page script ran in (CDP input goes there). */
+  private lastTab = -1;
   /** The confirm dialog of Delete says something else (an unknown dialog): Comma must press nothing in it. */
   deleteDialogText = 'Delete chat?';
   /** How the page heads a prompt: Gemini's screen-reader label "You said" (hidden, as live), the same label as plain text, or none. */
@@ -101,9 +119,18 @@ export class FakeGemini {
       return tab;
     }) as typeof fake.tabs.update;
     fake.tabs.reload = (async (id: number) => { const tab = await fake.tabs.get(id); if (!sim.stuck) sim.frozen.delete(id); sim.navigate(id, tab.url); }) as typeof fake.tabs.reload;
+    // A real insert (Input.insertText) fills the prompt box of the tab last scripted, `typeDelayMs` later.
+    pageReacts.current = (method, params) => {
+      if (method !== 'Input.insertText' || sim.lastTab < 0) return {};
+      const box = sim.page(sim.lastTab).document.querySelector('.ql-editor');
+      const text = String(params.text ?? '');
+      if (box) setTimeout(() => { box.textContent = text; }, sim.typeDelayMs);
+      return {};
+    };
     scriptRunner.current = async ({ target, func, args = [] }) => {
       // A closed tab runs no script (as in Chrome); a frozen one never answers (`frozen`).
       await fake.tabs.get(target.tabId);
+      sim.lastTab = target.tabId;
       if (sim.frozen.has(target.tabId)) return new Promise(() => undefined);
       const page = sim.page(target.tabId);
       if (func.name === 'geminiFetchImages') return [{ result: structuredClone(sim.fetched) }];
@@ -115,7 +142,7 @@ export class FakeGemini {
     return this;
   }
 
-  uninstall() { fake.tabs.update = this.originalUpdate; fake.tabs.create = this.originalCreate; fake.tabs.reload = this.originalReload; scriptRunner.current = null; }
+  uninstall() { fake.tabs.update = this.originalUpdate; fake.tabs.create = this.originalCreate; fake.tabs.reload = this.originalReload; scriptRunner.current = null; pageReacts.current = null; }
 
   /** The tab's page, made on first use from the tab's address. */
   page(tabId: number): Page {
@@ -129,7 +156,17 @@ export class FakeGemini {
     this.pages.set(tabId, page);
     this.wire(tabId, page);
     this.navigate(tabId, 'https://gemini.google.com/u/1/app');
+    if (this.startTemp) this.setTemp(page, true);
+    if (this.startLabel) page.document.querySelector('[data-test-id="bard-mode-menu-button"]')!.setAttribute('aria-label', `Open mode picker, currently ${this.startLabel}`);
     return page;
+  }
+
+  private setTemp(page: Page, on: boolean) {
+    const doc = page.document;
+    page.temp = on;
+    doc.querySelector('#temp-toggle')?.setAttribute('aria-label', on ? 'Turn off temporary chat' : 'Turn on temporary chat');
+    doc.querySelector('#temp-heading')?.remove();
+    if (on && !this.tempNoMarker) doc.querySelector('#main')!.insertAdjacentHTML('afterbegin', '<h1 id="temp-heading">Just stopping by?</h1>');
   }
 
   private setUrl(tabId: number, page: Page, url: string) {
@@ -145,9 +182,10 @@ export class FakeGemini {
     this.setUrl(tabId, page, target);
     const doc = page.document;
     doc.querySelector('#main')!.innerHTML = '';
-    // Temporary chat turns off on New chat and on a reload (live test T4).
-    page.temp = false;
-    doc.querySelector('#temp-toggle')?.setAttribute('aria-label', 'Turn on temporary chat');
+    // Temporary chat turns off on New chat and on a reload (live test T4), unless a test makes it stick.
+    const sticky = page.temp && this.tempSticky > 0;
+    if (sticky) this.tempSticky -= 1;
+    this.setTemp(page, sticky);
     // An open chat shows its first prompt (the delete check reads it).
     const open = /\/app\/([\w-]+)$/.exec(new URL(target).pathname)?.[1];
     const first = open ? this.firstPrompts.get(open) : undefined;
@@ -231,6 +269,7 @@ export class FakeGemini {
     const box = doc.querySelector('.ql-editor')!;
     this.sent.push(box.textContent ?? '');
     this.toolsAtSend.push([...this.tools]);
+    this.tempAtSend.push(page.temp);
     box.textContent = '';
     const answer = this.answers[Math.min(this.answered, this.answers.length - 1)]!;
     this.answered += 1;
@@ -248,10 +287,13 @@ export class FakeGemini {
         page.chatsEl.insertAdjacentHTML('beforeend', `<div class="conversation"><a href="/u/1/app/${id}" title="Chat ${id}">Chat ${id}</a><button aria-label="More options for Chat ${id}">more_vert</button></div>`);
       }
     }, 300 + (answer.idDelayMs ?? 0));
+    const startAt = answer.startMs ?? 300;
     setTimeout(() => {
-      doc.querySelector('#main')!.insertAdjacentHTML('beforeend', '<model-response><message-content><div class="markdown"></div></message-content></model-response>');
+      const mark = answer.thinkingMs ? '<div class="thinking-indicator" id="thinking-mark"></div>' : '';
+      doc.querySelector('#main')!.insertAdjacentHTML('beforeend', `<model-response>${answer.startHtml ?? '<message-content><div class="markdown"></div></message-content>'}${mark}</model-response>`);
       if (!answer.noStop) doc.body.insertAdjacentHTML('beforeend', '<button aria-label="Stop response" id="stop">stop</button>');
-    }, 300);
+    }, startAt);
+    if (answer.thinkingMs) setTimeout(() => doc.querySelector('#thinking-mark')?.remove(), startAt + answer.thinkingMs);
     for (const [index, html] of (answer.steps ?? []).entries()) {
       setTimeout(() => { const all = doc.querySelectorAll('model-response'); const last = all[all.length - 1]; if (last) last.innerHTML = html; }, 300 + Math.round(((index + 0.5) * (answer.streamMs ?? 1_000)) / (answer.steps!.length + 1)));
     }

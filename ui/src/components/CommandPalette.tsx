@@ -17,9 +17,12 @@ import { useLearnNow } from "./learning";
 
 type Command = CommandItem & { run: () => void };
 
-/** Search chats, jump between screens, run quick actions or start a chat. Opens with Ctrl+K. Arc's palette in a native dialog. */
-export function CommandPalette() {
-  const [open, setOpen] = useState(false);
+/**
+ * Search chats, jump between screens, run quick actions or start a chat. Opens with Ctrl+K. Arc's palette in a native
+ * dialog. Loaded on first use, so `startOpen` stands for the press that loaded it.
+ */
+export function CommandPalette({ startOpen = false }: { startOpen?: boolean }) {
+  const [open, setOpen] = useState(startOpen);
   const dialog = useRef<HTMLDialogElement>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();

@@ -593,18 +593,32 @@ export function pageSetValue(ref: string, value: string | boolean, mode: 'type' 
     : `${ref} ("${what}") cannot take typed text. If it is a custom dropdown, use select_option; otherwise check the refs in the last read_page.` };
 }
 
+/**
+ * The page-script fallback for `key` (when real keys failed). "ctrl+z", "Shift+Tab" and the like are pressed as the bare
+ * key with its modifier flags set: a page that checks `ctrlKey` (Asterick's Ctrl+Z undo) sees a real Ctrl+Z.
+ */
 export function pageKey(keys: string): PageResult {
   const target = (document.activeElement ?? document.body) as HTMLElement;
-  for (const key of keys.split(/\s+/).filter(Boolean)) {
-    const init = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, bubbles: true, cancelable: true, composed: true };
+  const FLAGS: Record<string, 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'> = { ctrl: 'ctrlKey', control: 'ctrlKey', shift: 'shiftKey', alt: 'altKey', option: 'altKey', meta: 'metaKey', cmd: 'metaKey', command: 'metaKey', win: 'metaKey' };
+  for (const stroke of keys.split(/\s+/).filter(Boolean)) {
+    const parts = stroke.split('+');
+    // "ctrl++" is Ctrl and the plus key.
+    const named = parts.length > 1 && parts.at(-1) === '' ? [...parts.slice(0, -2), '+'] : parts;
+    const flags = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+    for (const part of named.slice(0, -1)) { const flag = FLAGS[part.toLowerCase()]; if (flag) flags[flag] = true; }
+    const raw = named.at(-1) ?? '';
+    // A letter under Ctrl, Alt or Meta is its lower-case key ("ctrl+Z" is key "z"), as a browser reports it.
+    const key = /^space$/i.test(raw) ? ' ' : raw.length === 1 && !flags.shiftKey && (flags.ctrlKey || flags.altKey || flags.metaKey) ? raw.toLowerCase() : raw;
+    const code = key === ' ' ? 'Space' : /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : /^\d$/.test(key) ? `Digit${key}` : key;
+    const init = { key, code, ...flags, bubbles: true, cancelable: true, composed: true };
     const notCancelled = target.dispatchEvent(new KeyboardEvent('keydown', init));
     target.dispatchEvent(new KeyboardEvent('keyup', init));
     // Synthetic events don't trigger default actions; emulate the important ones.
-    if (notCancelled && key === 'Enter' && target instanceof HTMLInputElement && target.form) target.form.requestSubmit();
-    if (key === 'Tab') {
+    if (notCancelled && key === 'Enter' && !flags.ctrlKey && !flags.altKey && !flags.metaKey && target instanceof HTMLInputElement && target.form) target.form.requestSubmit();
+    if (key === 'Tab' && !flags.ctrlKey && !flags.altKey && !flags.metaKey) {
       const focusable = [...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(item => !item.hasAttribute('disabled'));
       const index = focusable.indexOf(target);
-      focusable[index + 1]?.focus();
+      focusable[index + (flags.shiftKey ? -1 : 1)]?.focus();
     }
   }
   return { ok: true, text: `Pressed ${keys} on ${target.tagName.toLowerCase()}.` };

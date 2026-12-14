@@ -105,7 +105,7 @@ impl Tool for StartProcess {
             Err(failure) => return Ok(error(format!("it could not be started: {failure}"))),
         };
         let started_at = processes.launcher.started_at(pid).unwrap_or_default();
-        let entry = Entry { id: id.clone(), session: ctx.session, name: args.name.clone(), command: args.command.clone(), cwd, pid, started_at, log, ended: false, url: None };
+        let entry = Entry { id: id.clone(), session: ctx.session, name: args.name.clone(), command: args.command.clone(), cwd, pid, started_at, log, ended: false, url: None, members: Vec::new() };
         processes.register(entry.clone());
         let wait = Duration::from_secs(args.ready_timeout_s.unwrap_or(READY_DEFAULT_S).clamp(1, READY_MAX_S));
         let ready = ready(processes, &entry, pattern.as_ref(), args.ready_url.as_deref(), wait).await;
@@ -145,7 +145,7 @@ async fn ready(processes: &Processes, entry: &Entry, pattern: Option<&regex::Reg
             processes.set_url(&entry.id, url);
             return Ready::Yes(format!("{url} answered {status}\n{}", checked_line(url, status)));
         }
-        if processes.launcher.started_at(entry.pid) != Some(entry.started_at) {
+        if !processes.running(entry) {
             return Ready::Exited;
         }
         if tokio::time::Instant::now() >= until {
@@ -192,16 +192,23 @@ impl Tool for StopProcess {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "stop_process",
-            description: "Stop a process started with start_process, and everything it started.",
+            description: "Stop a process started with start_process, and everything it started. It says stopped only once nothing of it runs and its address refuses connections; otherwise it names what still runs.",
             parameters: json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
         }
     }
 
     async fn call_in(&self, ctx: &ToolCtx, arguments: Value) -> Result<ToolOutput, ToolError> {
         let IdArgs { id } = serde_json::from_value(arguments)?;
-        Ok(match self.0.stop(ctx.session, &id) {
-            Ok(entry) => format!("stopped {} ({id})", entry.name).into(),
-            Err(failure) => error(failure),
+        let processes = Arc::clone(&self.0);
+        let session = ctx.session;
+        let asked = id.clone();
+        // Stopping looks for a few seconds whether anything of it still runs.
+        let stopped = tokio::task::spawn_blocking(move || processes.stop(session, &asked))
+            .await
+            .unwrap_or_else(|failure| Err(std::io::Error::other(failure)));
+        Ok(match stopped {
+            Ok(entry) => format!("stopped {} ({id}): nothing of it runs and its address, if any, refuses connections", entry.name).into(),
+            Err(failure) => error(format!("{failure}; it was NOT stopped, do not say it was")),
         })
     }
 }
@@ -257,11 +264,13 @@ mod tests {
         next: AtomicU32,
         print: String,
         alive: Mutex<Vec<(u32, u64)>>,
+        /// Its kill says Ok and kills nothing, as `taskkill /T` did on a broken parent chain.
+        stubborn: Mutex<bool>,
     }
 
     impl Fake {
         fn new(print: &str) -> Arc<Self> {
-            Arc::new(Self { next: AtomicU32::new(100), print: print.to_owned(), alive: Mutex::new(Vec::new()) })
+            Arc::new(Self { next: AtomicU32::new(100), print: print.to_owned(), alive: Mutex::new(Vec::new()), stubborn: Mutex::new(false) })
         }
     }
 
@@ -275,8 +284,10 @@ mod tests {
         fn started_at(&self, pid: u32) -> Option<u64> {
             self.alive.lock().unwrap().iter().find(|(known, _)| *known == pid).map(|(_, at)| *at)
         }
-        fn kill_tree(&self, pid: u32) -> io::Result<()> {
-            self.alive.lock().unwrap().retain(|(known, _)| *known != pid);
+        fn kill_tree(&self, pid: u32, _: &[crate::processes::Member]) -> io::Result<()> {
+            if !*self.stubborn.lock().unwrap() {
+                self.alive.lock().unwrap().retain(|(known, _)| *known != pid);
+            }
             Ok(())
         }
     }
@@ -337,13 +348,73 @@ mod tests {
         let session: SessionId = serde_json::from_value(json!(1)).unwrap();
         let log = dir.join("a.log");
         let pid = fake.start(&Permit::for_test(Action::Command { line: "x".into() }), "x", &dir, &log).unwrap();
-        let entry = |id: &str, pid: u32, started_at: u64| Entry { id: id.into(), session, name: id.into(), command: "x".into(), cwd: dir.clone(), pid, started_at, log: log.clone(), ended: false, url: None };
+        let entry = |id: &str, pid: u32, started_at: u64| Entry { id: id.into(), session, name: id.into(), command: "x".into(), cwd: dir.clone(), pid, started_at, log: log.clone(), ended: false, url: None, members: Vec::new() };
         processes.register(entry("live", pid, fake.started_at(pid).unwrap()));
         // The same pid, but it started at another time: another process now has it.
         processes.register(entry("reused", pid, 1));
         let again = Processes::open(dir.clone(), fake);
         let list = again.of(session);
         assert_eq!(list.iter().map(|entry| (entry.id.as_str(), entry.ended)).collect::<Vec<_>>(), [("reused", true), ("live", false)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_stop_that_leaves_a_member_alive_fails_and_the_process_stays_running() {
+        let dir = scratch("stubborn");
+        let fake = Fake::new("ready\n");
+        let processes = Arc::new(Processes::open(dir.join("data"), fake.clone()).with_checks(2, Duration::from_millis(1)));
+        let args = json!({"command": "npm run dev", "name": "vite", "ready_pattern": "ready"});
+        StartProcess(Arc::clone(&processes)).call_in(&ctx(&dir), args).await.unwrap();
+        let session = ctx(&dir).session;
+        let [entry] = processes.of(session).try_into().unwrap();
+        *fake.stubborn.lock().unwrap() = true;
+        let mut changes = processes.subscribe();
+        let failure = processes.stop(session, &entry.id).unwrap_err();
+        assert!(failure.to_string().contains(&format!("pids {} are still alive", entry.pid)), "{failure}");
+        assert!(!processes.of(session)[0].ended);
+        assert_eq!(changes.try_recv().unwrap(), session);
+        let out = StopProcess(Arc::clone(&processes)).call_in(&ctx(&dir), json!({ "id": entry.id })).await.unwrap();
+        assert!(out.text.contains("NOT stopped"), "{}", out.text);
+        *fake.stubborn.lock().unwrap() = false;
+        processes.stop(session, &entry.id).unwrap();
+        assert!(processes.of(session)[0].ended);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The live case of the after-retest: Git Bash `exec`s into a listener, which breaks the
+    /// parent link `taskkill /T` follows. The job still ends it, and the port refuses after.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stop_ends_an_execed_listener_and_its_port_refuses() {
+        let bash = PathBuf::from(crate::tools::spawn::GIT_BASH);
+        if !bash.exists() {
+            return;
+        }
+        let dir = scratch("listener");
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::fs::write(dir.join("listen.js"), format!("require('http').createServer((q, r) => r.end('ok')).listen({port}, '127.0.0.1')")).unwrap();
+        let launcher = Arc::new(crate::processes::Detached::new(bash, std::env::vars().collect()));
+        let processes = Arc::new(Processes::open(dir.join("data"), launcher));
+        let line = "exec bash -c 'exec node listen.js'";
+        let url = format!("http://127.0.0.1:{port}/");
+        let args = json!({"command": line, "name": "listener", "ready_url": url, "ready_timeout_s": 20});
+        let out = StartProcess(Arc::clone(&processes)).call_in(&ctx(&dir), args).await.unwrap();
+        if !out.text.contains("answered 200") {
+            // No node on this machine: nothing to stop.
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let session = ctx(&dir).session;
+        let [entry] = processes.of(session).try_into().unwrap();
+        let stopped = tokio::task::spawn_blocking({
+            let processes = Arc::clone(&processes);
+            move || processes.stop(session, &entry.id)
+        })
+        .await
+        .unwrap();
+        assert!(stopped.is_ok(), "{stopped:?}");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(processes.of(session)[0].ended);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
