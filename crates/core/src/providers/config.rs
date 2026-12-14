@@ -20,6 +20,9 @@ pub enum Provider {
     /// Relay on this machine, which now fronts Claude only (`relay:claude:<haiku|sonnet|opus>`).
     /// Treated as cloud.
     Relay,
+    /// Gemini's web chat straight through the jobs API's bridge to Comma
+    /// (`comma:gemini-web:<name>`), no Relay in between. Treated as cloud.
+    Comma,
 }
 
 impl Provider {
@@ -31,6 +34,7 @@ impl Provider {
             Self::Groq => "groq",
             Self::OpenRouter => "openrouter",
             Self::Relay => "relay",
+            Self::Comma => "comma",
         }
     }
 
@@ -46,7 +50,7 @@ impl Provider {
     pub fn tool_use(self) -> ToolUse {
         match self {
             Self::Glm | Self::Groq => ToolUse::Native,
-            Self::Gemini | Self::OpenRouter | Self::Relay => ToolUse::Text,
+            Self::Gemini | Self::OpenRouter | Self::Relay | Self::Comma => ToolUse::Text,
         }
     }
 
@@ -59,6 +63,7 @@ impl Provider {
             Self::Groq => "Groq",
             Self::OpenRouter => "OpenRouter",
             Self::Relay => "Claude via Relay",
+            Self::Comma => "Gemini web",
         }
     }
 
@@ -71,6 +76,7 @@ impl Provider {
             Self::Groq,
             Self::OpenRouter,
             Self::Relay,
+            Self::Comma,
         ]
         .into_iter()
         .find(|provider| provider.as_str() == name)
@@ -90,7 +96,8 @@ pub enum ToolUse {
 }
 
 /// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>`, `openrouter:<model>` or
-/// `relay:claude:<haiku|sonnet|opus>` or `relay:gemini-web:<name>`.
+/// `relay:claude:<haiku|sonnet|opus>`, `relay:gemini-web:<name>` or `comma:gemini-web:<name>`
+/// (`comma:gemini-web` alone on the image route).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HopSpec {
     pub provider: Provider,
@@ -101,7 +108,7 @@ pub struct HopSpec {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RoutingError {
     #[error(
-        "{0:?} is not a provider step; write glm, gemini:<model>, groq:<model>, openrouter:<model> or relay:<target>"
+        "{0:?} is not a provider step; write glm, gemini:<model>, groq:<model>, openrouter:<model>, relay:<target> or comma:gemini-web:<name>"
     )]
     BadStep(String),
     #[error("{task:?} work is private, so its route may only be [\"glm\"], not {step:?}")]
@@ -127,7 +134,7 @@ impl HopSpec {
     #[must_use]
     pub fn thinking_levels(&self) -> &'static [Thinking] {
         match self.provider {
-            Provider::Relay => &[Thinking::Off, Thinking::Low, Thinking::High],
+            Provider::Relay | Provider::Comma => &[Thinking::Off, Thinking::Low, Thinking::High],
             Provider::Glm => &[Thinking::Off, Thinking::High],
             _ => &[],
         }
@@ -150,6 +157,10 @@ impl FromStr for HopSpec {
                     "groq" => Provider::Groq,
                     "openrouter" => Provider::OpenRouter,
                     "relay" => Provider::Relay,
+                    // Comma reaches Gemini's web chat only.
+                    "comma" if model == "gemini-web" || model.starts_with("gemini-web:") => {
+                        Provider::Comma
+                    }
                     _ => return Err(bad()),
                 };
                 Ok(Self {
@@ -209,7 +220,8 @@ pub struct RelayConfig {
     pub caller: String,
     /// Long enough for Claude, which Relay allows 180 seconds.
     pub timeout_seconds: u64,
-    /// The thinking level sent with a Gemini web step (`relay:gemini-web:<name>`): Relay takes
+    /// The thinking level sent with a Gemini web step (`relay:` or `comma:gemini-web:<name>`) when
+    /// the chat picked none: Relay takes
     /// `thinking` as none, minimal, low, medium, high or xhigh, and uses its own default
     /// (medium) when none is sent. The model bake-off ran Neon at high.
     pub gemini_thinking: String,
@@ -228,6 +240,63 @@ impl Default for RelayConfig {
     }
 }
 
+/// Which client a `comma:gemini-web` step uses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NeonVia {
+    /// Straight to the jobs API's `/v1/gemini/chat`, streamed.
+    #[default]
+    Comma,
+    /// Through Relay, as before: the kill switch if the direct client has a bug.
+    Relay,
+}
+
+/// `[neon]`: Gemini web for Asterick's own work, straight through the bridge.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NeonConfig {
+    /// `comma` (default) or `relay`.
+    pub via: NeonVia,
+    /// The jobs API root, such as `http://127.0.0.1:8787/v1`. Empty takes it from `[comma]
+    /// endpoint`.
+    pub bridge: String,
+    /// The bridge client name: Comma gives each its own lanes and counts them as one account.
+    pub client: String,
+    /// The whole wait for one request. The bridge is given 10 s less as `deadline_ms`, and
+    /// Comma 10 s less again, so each layer answers inside the one above.
+    pub timeout_seconds: u64,
+}
+
+impl Default for NeonConfig {
+    fn default() -> Self {
+        Self {
+            via: NeonVia::Comma,
+            bridge: "http://127.0.0.1:8787/v1".into(),
+            client: "asterick".into(),
+            timeout_seconds: 330,
+        }
+    }
+}
+
+impl NeonConfig {
+    /// The jobs API root from `[comma] endpoint` (`http://127.0.0.1:8787/v1/comma/call`).
+    #[must_use]
+    pub fn bridge_of(endpoint: &str) -> String {
+        let trimmed = endpoint.trim_end_matches('/');
+        trimmed
+            .strip_suffix("/comma/call")
+            .unwrap_or(trimmed)
+            .to_owned()
+    }
+
+    /// The `deadline_ms` sent to the bridge: the wait less 10 s, and never under the bridge's
+    /// least (40 s).
+    #[must_use]
+    pub fn deadline_ms(&self) -> u64 {
+        self.timeout_seconds.saturating_sub(10).max(40) * 1_000
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProvidersConfig {
@@ -235,6 +304,10 @@ pub struct ProvidersConfig {
     pub groq: CloudConfig,
     pub openrouter: CloudConfig,
     pub relay: RelayConfig,
+    /// How `comma:gemini-web` steps reach Comma. Not read from `[providers]`: the app fills it
+    /// from `[neon]` and `[comma]`.
+    #[serde(skip)]
+    pub neon: NeonConfig,
     pub privacy: PrivacyConfig,
     /// Optional limits on how often a route step may be called (`[[providers.caps]]`). A step
     /// with none is unlimited here; the provider's own refusal still moves on to the next step.
@@ -337,6 +410,7 @@ impl Default for ProvidersConfig {
             parallel: PARALLEL,
             chat_output: CHAT_OUTPUT,
             relay: RelayConfig::default(),
+            neon: NeonConfig::default(),
             groq: CloudConfig {
                 key_envs: envs(&["GROQ_API_KEY"]),
                 key_env: String::new(),
@@ -378,7 +452,7 @@ impl ProvidersConfig {
     #[must_use]
     pub fn cloud(&self, provider: Provider) -> Option<&CloudConfig> {
         match provider {
-            Provider::Glm | Provider::Relay => None,
+            Provider::Glm | Provider::Relay | Provider::Comma => None,
             Provider::Gemini => Some(&self.gemini),
             Provider::Groq => Some(&self.groq),
             Provider::OpenRouter => Some(&self.openrouter),
@@ -393,12 +467,12 @@ impl ProvidersConfig {
 pub struct RoutingConfig(HashMap<Purpose, Vec<String>>);
 
 const NEMOTRON: &str = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free";
-/// The bake-off's order (2026-12-13): Sonnet through Relay (6.0), Gemini web Neon through Relay
-/// (5.92), Nemotron (5.48), the Gemini API models, gpt-oss (3.35), the local model last. A
+/// The bake-off's order (2026-12-13): Sonnet through Relay (6.0), Gemini web Neon (5.92, measured
+/// through Relay; now sent straight to Comma), Nemotron (5.48), the Gemini API models, gpt-oss (3.35), the local model last. A
 /// `[[providers.caps]]` entry can hold replies to a share of a step's calls.
 const REPLY_ROUTE: [&str; 8] = [
     "relay:claude:sonnet",
-    "relay:gemini-web:Neon",
+    "comma:gemini-web:Neon",
     NEMOTRON,
     "gemini:gemini-3.5-flash",
     "gemini:gemini-3.1-flash-lite",
@@ -496,8 +570,8 @@ impl RoutingConfig {
                 "gemini:gemini-3.5-flash",
                 "openrouter:nvidia/nemotron-3.5-super-vl:free",
             ],
-            // Relay's image endpoints on Gemini web, with Relay's own image-capable default.
-            Purpose::Image => &["relay:gemini-web"],
+            // Gemini web straight through the bridge, with the bridge's own default model.
+            Purpose::Image => &["comma:gemini-web"],
             Purpose::Chat
             | Purpose::PrivateChat
             | Purpose::Post
@@ -618,7 +692,7 @@ mod tests {
         // The default reply route is the bake-off's: Sonnet, then Neon, then Nemotron.
         assert_eq!(
             REPLY_ROUTE[..3],
-            ["relay:claude:sonnet", "relay:gemini-web:Neon", NEMOTRON]
+            ["relay:claude:sonnet", "comma:gemini-web:Neon", NEMOTRON]
         );
         assert_eq!(CHECK_ROUTE[0], "gemini:gemini-3.5-flash");
         let relay = RelayConfig::default();
@@ -685,13 +759,13 @@ mod tests {
             .iter()
             .map(|hop| hop.provider)
             .collect();
-        // The bake-off's order: Relay (Sonnet, then Gemini web Neon), Nemotron, the Gemini API,
-        // gpt-oss, the local model.
+        // The bake-off's order: Sonnet through Relay, Gemini web Neon straight to Comma,
+        // Nemotron, the Gemini API, gpt-oss, the local model.
         assert_eq!(
             reply,
             [
                 Provider::Relay,
-                Provider::Relay,
+                Provider::Comma,
                 Provider::OpenRouter,
                 Provider::Gemini,
                 Provider::Gemini,

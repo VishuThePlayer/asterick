@@ -191,6 +191,10 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             live: Arc::default(),
             relay_url: "http://127.0.0.1:9/v1".into(),
             relay_caller: "asterick".into(),
+            neon: Arc::new(asterick_core::providers::NeonConfig {
+                bridge: "http://127.0.0.1:9/v1".into(),
+                ..asterick_core::providers::NeonConfig::default()
+            }),
         },
         &root.join("web/dist"),
     );
@@ -1407,11 +1411,17 @@ async fn saving_with_no_folder_is_409_no_workdir_and_pictures_stay_in_their_chat
 }
 
 #[tokio::test]
-async fn neon_health_and_status_say_when_relay_is_not_running() {
+async fn neon_health_and_status_say_when_the_bridge_is_not_running() {
     let app = test_app().await;
     let health = get(&app, "/api/neon/health").await;
     assert_eq!(health["ok"], false);
-    assert!(health["error"].as_str().unwrap().contains("Relay is not running"), "{health}");
+    assert!(
+        health["error"]
+            .as_str()
+            .unwrap()
+            .contains("The jobs API is not running"),
+        "{health}"
+    );
     let status = get(&app, "/api/neon/status").await;
     assert_eq!(status["paused"], false);
 }

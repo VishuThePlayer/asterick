@@ -6,6 +6,7 @@ use base64::Engine;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
+use super::gemini_reply::{canvas_text, gemini_notes};
 use crate::model::{
     ChatEvent, ChatRequest, ChatStream, FinishReason, Image, Message, ModelClient, ModelError,
     ProviderError, Thinking, Usage,
@@ -143,142 +144,6 @@ impl RelayClient {
         let reply: Value = response.json().await?;
         parse_asked(&reply, asked.as_deref())
     }
-}
-
-/// Comma's Canvas files as the note line and `lang file="path"` fences the chat reads back.
-fn canvas_text(artifacts: &Value) -> String {
-    let Some(list) = artifacts.as_array() else {
-        return String::new();
-    };
-    let mut out = Vec::new();
-    for artifact in list {
-        let title = artifact["title"].as_str().unwrap_or_default().replace('"', "'");
-        let named = if title.is_empty() { String::new() } else { format!(" (\"{title}\")") };
-        out.push(format!("> Made in Gemini Canvas{named}: shown here, nothing was saved to your PC."));
-        for file in artifact["files"].as_array().into_iter().flatten() {
-            let content = file["content"].as_str().unwrap_or_default();
-            let longest = content
-                .split(|c| c != '`')
-                .map(str::len)
-                .max()
-                .unwrap_or(0);
-            let fence = "`".repeat(longest.max(2) + 1);
-            out.push(format!(
-                "{fence}{} file=\"{}\"\n{content}\n{fence}",
-                file["language"].as_str().filter(|lang| !lang.is_empty()).unwrap_or("text"),
-                file["path"].as_str().unwrap_or("canvas.txt").replace('"', "")
-            ));
-        }
-    }
-    out.join("\n\n")
-}
-
-/// Thinking levels Gemini's picker shows after a model's name.
-const LEVEL_WORDS: [&str; 7] = ["low", "medium", "high", "minimal", "thinking", "standard", "extended"];
-
-/// A Gemini model label as a bare name to compare: no case, no "Gemini" or version in front, no
-/// thinking level after it. "Neon High", "Gemini 4 Neon (Low)" and "neon" are all "neon".
-fn model_base(label: &str) -> String {
-    let lower = label.to_lowercase();
-    let mut words: Vec<&str> = lower
-        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | '\u{b7}' | '-' | ':'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    while words
-        .first()
-        .is_some_and(|word| *word == "gemini" || word.chars().all(|c| c.is_ascii_digit() || c == '.'))
-    {
-        words.remove(0);
-    }
-    while words.len() > 1 && words.last().is_some_and(|word| LEVEL_WORDS.contains(word)) {
-        words.pop();
-    }
-    words.join(" ")
-}
-
-/// What Comma said about how a Gemini web answer was made, as notes for the chat: another
-/// model answered, the thinking level was not applied, the page looked degraded, it queued.
-/// `asked` is the thinking level the request named.
-fn gemini_notes(gemini: &Value, asked: Option<&str>) -> Vec<ChatEvent> {
-    let note = |code: &str, text: String| ChatEvent::Note {
-        code: code.to_owned(),
-        text,
-    };
-    let mut notes = Vec::new();
-    if !gemini.is_object() {
-        return notes;
-    }
-    let (model, after) = (
-        gemini["model"].as_str().unwrap_or_default(),
-        gemini["model_after"].as_str().unwrap_or_default(),
-    );
-    // The picker names the model with its thinking level ("Neon High"): only another model is a
-    // downgrade. The level in the label is not compared: `thinking_set` says whether it was set.
-    let (model_base, after_base) = (model_base(model), model_base(after));
-    if !model_base.is_empty() && !after_base.is_empty() && model_base != after_base {
-        notes.push(note(
-            "model_downgraded",
-            format!("Gemini answered with {after}, not {model}; its limit for {model} may be reached."),
-        ));
-    }
-    if let Some(level) = asked.filter(|level| !matches!(*level, "none" | "off"))
-        && gemini["thinking_set"].as_bool() == Some(false)
-    {
-        let mut word = level.to_owned();
-        if let Some(first) = word.get_mut(..1) {
-            first.make_ascii_uppercase();
-        }
-        notes.push(note(
-            "thinking_unset",
-            format!("Thinking: {word} was not available; Gemini used its default."),
-        ));
-    }
-    let said: Vec<&str> = gemini["notes"]
-        .as_array()
-        .map(|list| list.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    for item in said {
-        if item == "stream-indicator:absent" {
-            notes.push(note(
-                "stream_indicator_absent",
-                "Gemini's page showed no answer-in-progress sign, so Neon waited for a long pause before reading it.".to_owned(),
-            ));
-        } else if item == "canvas:unread" {
-            notes.push(note(
-                "canvas_unread",
-                "Gemini made a Canvas that could not be read from the page.".to_owned(),
-            ));
-        } else if let Some(tool) = item.strip_prefix("tool-chip:off:") {
-            notes.push(note(
-                "tool_off",
-                format!("Gemini had {tool} switched on; Neon switched it off and asked again."),
-            ));
-        } else if let Some(tool) = item.strip_prefix("tool-chip:stuck:") {
-            notes.push(note(
-                "tool_stuck",
-                format!("Gemini had {tool} switched on and Neon could not switch it off."),
-            ));
-        } else if item == "media:video" || item == "media:audio" {
-            let what = if item == "media:video" { "a video" } else { "audio" };
-            notes.push(note(
-                "media",
-                format!("Gemini made {what}, which is not brought here. Open the chat in Gemini to see it."),
-            ));
-        } else if item == "dialog:closed" {
-            notes.push(note(
-                "dialog_closed",
-                "Gemini showed a notice over the page; Neon closed it.".to_owned(),
-            ));
-        }
-    }
-    let queued = gemini["queued_ms"].as_u64().unwrap_or(0);
-    if queued >= 5_000 {
-        notes.push(note(
-            "queued",
-            format!("Neon waited {} s for a free Gemini tab.", queued / 1_000),
-        ));
-    }
-    notes
 }
 
 /// Relay's `{ "error": { "code", "message" } }` as "message (code)"; any other body as it is.
@@ -419,6 +284,7 @@ mod tests {
     use futures_util::TryStreamExt;
 
     use super::*;
+    use crate::providers::gemini_reply::model_base;
 
     #[tokio::test]
     async fn a_reply_becomes_text_usage_and_the_serving_target() {

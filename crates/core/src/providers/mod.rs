@@ -6,11 +6,13 @@
 //! route says they should.
 
 pub mod canvas;
+pub mod comma;
 mod config;
 mod day;
 mod gemini;
-pub mod image;
+mod gemini_reply;
 pub mod guard;
+pub mod image;
 mod keys;
 mod openrouter;
 pub mod presets;
@@ -21,8 +23,8 @@ pub mod suggest;
 pub mod text_tools;
 
 pub use config::{
-    Cap, CloudConfig, HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig,
-    RoutingConfig, RoutingError,
+    Cap, CloudConfig, HopSpec, Limit, NeonConfig, NeonVia, PrivacyConfig, Provider,
+    ProvidersConfig, RelayConfig, RoutingConfig, RoutingError,
 };
 pub use day::{day_start, next_reset};
 pub use gemini::{GeminiClient, GeminiModel};

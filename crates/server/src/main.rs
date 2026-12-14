@@ -272,6 +272,7 @@ async fn main() -> anyhow::Result<()> {
             live: Arc::default(),
             relay_url: config.providers.relay.base_url.as_str().into(),
             relay_caller: config.providers.relay.caller.as_str().into(),
+            neon: Arc::new(config.neon.clone()),
         },
         &config.web_dir,
     );

@@ -252,6 +252,16 @@ pub enum ChatEvent {
         tools: bool,
     },
     TextDelta(String),
+    /// The whole text so far, instead of what was streamed: Gemini web's final answer did not
+    /// start with the prefix shown while it was written. The chat swaps the message's text.
+    TextReplace(String),
+    /// Where a Gemini web request is before its text comes (queued, opening, typing, sent,
+    /// answering), for the chat's status line. Never stored.
+    Progress {
+        stage: String,
+        /// Requests ahead of it, while queued.
+        ahead: Option<u32>,
+    },
     ToolCall(ToolCall),
     /// Something about how the answer was made that he should know (Gemini used another model,
     /// the thinking level was not applied, older output was shortened). One quiet line.
@@ -440,9 +450,11 @@ pub async fn complete(
     while let Some(event) = stream.next().await {
         match event? {
             ChatEvent::TextDelta(delta) => text.push_str(&delta),
+            ChatEvent::TextReplace(whole) => text = whole,
             ChatEvent::ToolCall(_)
             | ChatEvent::Served { .. }
             | ChatEvent::Note { .. }
+            | ChatEvent::Progress { .. }
             | ChatEvent::Images(_) => {}
             ChatEvent::Done {
                 finish: FinishReason::Length,

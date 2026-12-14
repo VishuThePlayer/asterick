@@ -38,6 +38,8 @@ pub enum Rule {
     PacedOnBusyJob,
     AllCapped,
     OneStep,
+    /// Gemini web direct and through Relay on one route: the second is no real second try.
+    SameComma,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -187,7 +189,18 @@ fn violation(rule: Rule, job: Purpose, step: Option<&str>, message: String) -> V
 }
 
 fn is_paced(step: &str) -> bool {
-    step.starts_with("relay:gemini-web:")
+    step.starts_with("relay:gemini-web:") || step.starts_with("comma:gemini-web:")
+}
+
+/// Whether a step is Gemini web through Relay (`relay:gemini-web...`) or direct (`comma:...`).
+fn gemini_web_via(step: &str) -> Option<bool> {
+    if step.starts_with("comma:gemini-web") {
+        Some(false)
+    } else if step.starts_with("relay:gemini-web") {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 /// Every rule over the whole proposed table.
@@ -334,6 +347,20 @@ fn warnings(
                 None,
                 format!(
                     "Every model on {} has a cap; the route can run dry.",
+                    title(job)
+                ),
+            ));
+        }
+        let relay = steps.iter().find(|step| gemini_web_via(step) == Some(true));
+        if let Some(relay) = relay
+            && steps.iter().any(|step| gemini_web_via(step) == Some(false))
+        {
+            out.push(violation(
+                Rule::SameComma,
+                job,
+                Some(relay),
+                format!(
+                    "{} has Gemini web both direct and through Relay; both reach the same Comma and Google account, so {relay} is skipped after the direct step fails. Use [neon] via = \"relay\" to switch instead.",
                     title(job)
                 ),
             ));

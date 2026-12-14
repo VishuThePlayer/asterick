@@ -90,7 +90,7 @@ fn outcome_words(provider: Provider, outcome: &str) -> String {
         "rate_limited" => "rate limited".to_owned(),
         "server_error" => "had a server error".to_owned(),
         "timeout" => "timed out".to_owned(),
-        "down" if matches!(provider, Provider::Glm | Provider::Relay) => {
+        "down" if matches!(provider, Provider::Glm | Provider::Relay | Provider::Comma) => {
             "was not running".to_owned()
         }
         "down" => "could not be reached".to_owned(),
@@ -207,7 +207,7 @@ impl Router {
                 quota,
             );
         }
-        if hop.provider == Provider::Relay {
+        if matches!(hop.provider, Provider::Relay | Provider::Comma) {
             let down = ledger.last_error.as_ref().filter(|(at, outcome)| {
                 outcome == "down"
                     && now - *at < DOWN_FOR
@@ -216,7 +216,11 @@ impl Router {
             if down.is_some() {
                 return (
                     StepState::Down {
-                        why: "Relay is not running".to_owned(),
+                        why: if hop.provider == Provider::Comma {
+                            "the jobs API is not running".to_owned()
+                        } else {
+                            "Relay is not running".to_owned()
+                        },
                     },
                     quota,
                 );

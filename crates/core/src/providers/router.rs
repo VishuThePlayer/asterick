@@ -19,7 +19,10 @@ use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::StreamExt;
 use serde::Serialize;
 
-use super::config::{Cap, HopSpec, Limit, PrivacyConfig, Provider, ProvidersConfig, RelayConfig};
+use super::comma::{CommaClient, How};
+use super::config::{
+    Cap, HopSpec, Limit, NeonVia, PrivacyConfig, Provider, ProvidersConfig, RelayConfig,
+};
 use super::day;
 use super::gemini::{GeminiClient, GeminiModel, Generated};
 use super::guard;
@@ -46,6 +49,8 @@ const NO_KEY: &str = "no key is ready";
 /// The least output a cloud chat step is given when a per-minute token limit is tight.
 const MIN_CHAT_OUTPUT: u32 = 1_024;
 const DESCRIBE_TOKENS: u32 = 400;
+/// Why a Relay Gemini web step was passed over after the direct one failed in the same turn.
+const SAME_COMMA: &str = "the direct Gemini web step just failed, and Relay reaches the same Comma";
 /// Why the local model was passed over while the app's switch has it off.
 pub const LOCAL_OFF: &str = "the local model is off";
 
@@ -78,6 +83,9 @@ pub struct Hop {
     slots: Vec<Slot>,
     /// Set for a Relay hop: the same client, kept so the answer's serving target can be read.
     relay: Option<Arc<RelayClient>>,
+    /// Set for a `comma:gemini-web` hop sent straight to the bridge, so the router can say how
+    /// to read it (live, or with tool text held back).
+    comma: Option<Arc<CommaClient>>,
     /// `None` for the local model, which is as slow as the GPU is.
     timeout: Option<Duration>,
     limit: Limit,
@@ -154,7 +162,9 @@ impl HopFactory {
         let (provider, model) = self.key(spec);
         let config = &self.config;
         let cloud = config.cloud(provider);
-        let relay = (provider == Provider::Relay).then(|| {
+        // `[neon] via = "relay"` sends a `comma:` step through Relay as before: the kill switch.
+        let via_relay = provider == Provider::Comma && config.neon.via == NeonVia::Relay;
+        let relay = (provider == Provider::Relay || via_relay).then(|| {
             Arc::new(
                 RelayClient::new(
                     self.http.clone(),
@@ -164,6 +174,12 @@ impl HopFactory {
                 )
                 .with_thinking(&config.relay.gemini_thinking)
                 .with_deadline(config.relay.timeout_seconds),
+            )
+        });
+        let comma = (provider == Provider::Comma && !via_relay).then(|| {
+            Arc::new(
+                CommaClient::new(self.http.clone(), &config.neon, &model)
+                    .with_thinking(&config.relay.gemini_thinking),
             )
         });
         let base_url = cloud.map_or("", |cloud| cloud.base_url.as_str());
@@ -177,6 +193,11 @@ impl HopFactory {
         let slots = match provider {
             Provider::Glm => keyless(self.local.clone()),
             Provider::Relay => relay.iter().flat_map(|r| keyless(r.clone())).collect(),
+            Provider::Comma => match (&comma, &relay) {
+                (Some(comma), _) => keyless(comma.clone()),
+                (None, Some(relay)) => keyless(relay.clone()),
+                (None, None) => Vec::new(),
+            },
             provider => self
                 .keys
                 .of(provider)
@@ -192,11 +213,16 @@ impl HopFactory {
                 .unwrap_or_default(),
             timeout: match provider {
                 Provider::Relay => Some(Duration::from_secs(config.relay.timeout_seconds)),
+                Provider::Comma if via_relay => {
+                    Some(Duration::from_secs(config.relay.timeout_seconds))
+                }
+                Provider::Comma => comma.as_ref().map(|comma| comma.wait()),
                 _ => cloud.map(|cloud| Duration::from_secs(cloud.timeout_seconds)),
             },
             model,
             slots,
             relay,
+            comma,
         }
     }
 }
@@ -221,7 +247,9 @@ fn failure_words(provider: Provider, error: &ModelError) -> String {
         ModelError::Status { status, .. } => format!("answered {status}"),
         ModelError::Timeout(seconds) => format!("timed out after {seconds} s"),
         ModelError::Transport(error) if error.is_timeout() => "timed out".to_owned(),
-        ModelError::Transport(_) if matches!(provider, Provider::Glm | Provider::Relay) => {
+        ModelError::Transport(_)
+            if matches!(provider, Provider::Glm | Provider::Relay | Provider::Comma) =>
+        {
             "is not running".to_owned()
         }
         ModelError::Transport(_) => "could not be reached".to_owned(),
@@ -252,9 +280,26 @@ fn hold_words(hold: &Hold, now: DateTime<Utc>) -> String {
     }
 }
 
-/// A step that is Gemini's web chat through Relay and Comma.
+/// A step that is Gemini's web chat, through Relay or straight to Comma.
 fn is_gemini_web(hop: &Hop) -> bool {
-    hop.provider == Provider::Relay && hop.model.starts_with("gemini-web")
+    matches!(hop.provider, Provider::Relay | Provider::Comma) && hop.model.starts_with("gemini-web")
+}
+
+/// How a direct Gemini web step is read. A pinned chat is read live: its status lines and text
+/// show as they come, and its failure is its own. On a route the first text is waited for, so a
+/// failure before it moves on to the next step. Tool prompts (`text`) and work nobody watches read
+/// the whole answer at the end: a rewritten answer must not slip past the tool reader, or reach a
+/// reader that counts text deltas only.
+fn comma_how(request: &ChatRequest<'_>, text: bool) -> How {
+    How {
+        live: request.pin.is_some() && request.task.is_chat(),
+        buffered: text || !request.task.is_chat(),
+        priority: if request.task.is_chat() {
+            "user"
+        } else {
+            "auto"
+        },
+    }
 }
 
 /// Whether the next provider should get a go when this one failed.
@@ -310,12 +355,19 @@ fn room_in(limit: Limit, window: Window, estimate: u32, now: DateTime<Utc>) -> O
         || (limit.tpm > 0 && window.tokens_minute + i64::from(estimate) > i64::from(limit.tpm));
     if minute_full {
         let minute = TimeDelta::minutes(1);
-        waits.push(window.oldest_in_minute.map_or(minute, |at| at + minute - now));
+        waits.push(
+            window
+                .oldest_in_minute
+                .map_or(minute, |at| at + minute - now),
+        );
     }
     if full(limit.rpd, window.requests_day) {
         waits.push(day::next_reset(now) - now);
     }
-    waits.into_iter().max().map(|wait| wait.max(TimeDelta::zero()))
+    waits
+        .into_iter()
+        .max()
+        .map(|wait| wait.max(TimeDelta::zero()))
 }
 
 fn estimate_tokens(messages: &[Message], max_tokens: u32) -> u32 {
@@ -904,7 +956,8 @@ impl Router {
         let mut shortened = false;
         let (messages, tools): (&[Message], &[ToolSpec]) = if text {
             rendered = {
-                let mut rendered = text_tools::render(&messages, request.tools, &text_tools::code());
+                let mut rendered =
+                    text_tools::render(&messages, request.tools, &text_tools::code());
                 if is_gemini_web(hop) {
                     shortened = text_tools::fit(&mut rendered, text_tools::WEB_PROMPT_CHARS);
                 }
@@ -919,7 +972,8 @@ impl Router {
         let max_tokens = self.output_for(hop, request).await;
         // The rendered messages, so the protocol text counts against the model's room.
         let estimate = estimate_tokens(messages, max_tokens);
-        let relay = &hop.relay;
+        let (relay, comma) = (&hop.relay, &hop.comma);
+        let how = comma_how(request, text);
         let ((stream, served), id) = self
             .with_keys(hop, request.task, estimate, move |slot| async move {
                 let sent = ChatRequest {
@@ -935,12 +989,16 @@ impl Router {
                     pin: request.pin.clone(),
                     thinking,
                 };
-                match relay {
-                    Some(relay) => relay
+                match (relay, comma) {
+                    (Some(relay), _) => relay
                         .chat_served(sent)
                         .await
                         .map(|(stream, served)| (stream, Some(served))),
-                    None => slot.client.chat(sent).await.map(|stream| (stream, None)),
+                    (None, Some(comma)) => comma
+                        .chat_with(sent, how)
+                        .await
+                        .map(|stream| (stream, None)),
+                    (None, None) => slot.client.chat(sent).await.map(|stream| (stream, None)),
                 }
             })
             .await?;
@@ -1038,6 +1096,10 @@ impl Router {
         let spec: HopSpec = step.parse().ok()?;
         match spec.provider {
             Provider::Relay => Some(self.relay_only(&spec.model)),
+            Provider::Comma => self.step_hop(&spec).map(|hop| Only {
+                router: Arc::clone(self),
+                hop,
+            }),
             provider => self.only(provider, &spec.model),
         }
     }
@@ -1073,6 +1135,7 @@ impl Router {
                 gemini: None,
             }],
             relay: Some(client),
+            comma: None,
             timeout: Some(Duration::from_secs(self.relay.timeout_seconds)),
             limit: Limit::default(),
         })
@@ -1087,6 +1150,8 @@ impl Router {
         match found {
             Some(hop) => Some(hop),
             None if spec.provider == Provider::Relay => Some(self.relay_hop(&spec.model)),
+            // Any Gemini web name may be pinned, routed or not, as through Relay.
+            None if spec.provider == Provider::Comma => Some(self.hop(spec)),
             None => None,
         }
     }
@@ -1297,9 +1362,17 @@ impl Router {
                 .to_owned(),
             ));
         }
+        // Both Gemini web steps reach the same Comma, bridge and Google account: after the direct
+        // one failed, the Relay one would fail the same way, so it is passed over this turn.
+        let mut direct_failed = false;
         for hop in route {
             if avoid.is_some_and(|avoid| avoid == hop_key(hop)) {
                 tracing::debug!(model = hop.model, "left out the model that wrote the text");
+                continue;
+            }
+            if direct_failed && hop.provider == Provider::Relay && is_gemini_web(hop) {
+                let miss = Miss::Skipped(SAME_COMMA.to_owned());
+                self.note_miss(hop, request.task, &miss).await;
                 continue;
             }
             if let Some(reason) = self.capped(hop, request.task).await {
@@ -1312,6 +1385,10 @@ impl Router {
                 Err(miss) => miss,
             };
             self.note_miss(hop, request.task, &miss).await;
+            if hop.provider == Provider::Comma && matches!(miss, Miss::Failed(_) | Miss::Refused(_))
+            {
+                direct_failed = true;
+            }
             match miss {
                 Miss::Skipped(reason) => {
                     tracing::debug!(model = hop.model, reason, "skipped a provider");
@@ -2228,7 +2305,10 @@ mod tests {
             ("web_search", r#"{"query":"lifetimes"}"#)
         );
         let sent = bodies(&server).await;
-        assert!(sent[0].get("tools").is_none(), "Relay was sent no tool definitions");
+        assert!(
+            sent[0].get("tools").is_none(),
+            "Relay was sent no tool definitions"
+        );
         let system = sent[0]["messages"][0]["content"].as_str().unwrap();
         assert!(system.contains("# Tools") && system.contains("- web_search: Search the web."));
 
@@ -2263,9 +2343,20 @@ mod tests {
             pin: None,
             thinking: None,
         };
-        let _: Vec<ChatEvent> = router.chat(request).await.unwrap().try_collect().await.unwrap();
+        let _: Vec<ChatEvent> = router
+            .chat(request)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
         let sent = bodies(&server).await;
-        let last = sent[1]["messages"].as_array().unwrap().last().unwrap().clone();
+        let last = sent[1]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
         assert_eq!(last["role"], "user");
         let result = last["content"].as_str().unwrap();
         assert!(result.starts_with("TOOL RESULT web_search #"), "{result}");
@@ -2480,7 +2571,14 @@ mod tests {
         let server = two_targets(429).await;
         let store = Store::open_in_memory().unwrap();
         let glm = local(true);
-        let router = chat_router(&store, &glm, &server, &CHAT_STEPS, Keys::default(), Vec::new());
+        let router = chat_router(
+            &store,
+            &glm,
+            &server,
+            &CHAT_STEPS,
+            Keys::default(),
+            Vec::new(),
+        );
         let pinned = ask_chat(&router, Purpose::Chat, Some("relay:gemini-web:Neon"), None).await;
         assert!(
             matches!(&pinned, Err(ModelError::Status { status: 429, .. }))
@@ -2493,10 +2591,15 @@ mod tests {
         let (who, text) = ask_chat(&router, Purpose::Chat, Some("relay:claude:sonnet"), None)
             .await
             .unwrap();
-        assert_eq!((who.as_str(), text.as_str()), ("relay:claude:sonnet", "from claude:sonnet"));
+        assert_eq!(
+            (who.as_str(), text.as_str()),
+            ("relay:claude:sonnet", "from claude:sonnet")
+        );
         // A model on no route is refused, not swapped for the route's first.
         let lost = ask_chat(&router, Purpose::Chat, Some("groq:nobody"), None).await;
-        assert!(matches!(lost, Err(ModelError::Unavailable(reason)) if reason.contains("no route")));
+        assert!(
+            matches!(lost, Err(ModelError::Unavailable(reason)) if reason.contains("no route"))
+        );
         // Auto walks the route past the refusal.
         let (who, _) = ask_chat(&router, Purpose::Chat, None, None).await.unwrap();
         assert_eq!(who, "relay:claude:sonnet");
@@ -2507,13 +2610,29 @@ mod tests {
         let server = two_targets(200).await;
         let store = Store::open_in_memory().unwrap();
         let glm = local(true);
-        let router = chat_router(&store, &glm, &server, &CHAT_STEPS, Keys::default(), Vec::new());
+        let router = chat_router(
+            &store,
+            &glm,
+            &server,
+            &CHAT_STEPS,
+            Keys::default(),
+            Vec::new(),
+        );
         let neon = Some("relay:gemini-web:Neon");
-        ask_chat(&router, Purpose::Chat, neon, Some(Thinking::High)).await.unwrap();
-        ask_chat(&router, Purpose::Chat, neon, Some(Thinking::Off)).await.unwrap();
-        ask_chat(&router, Purpose::Chat, Some("relay:claude:sonnet"), Some(Thinking::High))
+        ask_chat(&router, Purpose::Chat, neon, Some(Thinking::High))
             .await
             .unwrap();
+        ask_chat(&router, Purpose::Chat, neon, Some(Thinking::Off))
+            .await
+            .unwrap();
+        ask_chat(
+            &router,
+            Purpose::Chat,
+            Some("relay:claude:sonnet"),
+            Some(Thinking::High),
+        )
+        .await
+        .unwrap();
         let sent = bodies(&server).await;
         assert_eq!(sent[0]["model"], "gemini-web:Neon");
         assert_eq!(sent[0]["thinking"], "high");
@@ -2535,7 +2654,10 @@ mod tests {
             .resolve_with(open);
         assert!(matches!(
             refused,
-            Err(RoutingError::PrivateOnCloud { task: Purpose::PrivateChat, .. })
+            Err(RoutingError::PrivateOnCloud {
+                task: Purpose::PrivateChat,
+                ..
+            })
         ));
         // With GLM down, a private chat errors and nothing reaches the cloud, pinned or not.
         let server = two_targets(200).await;
@@ -2549,9 +2671,18 @@ mod tests {
         assert_eq!(table[&Purpose::PrivateChat], steps(&["glm"]));
         table.insert(Purpose::PrivateChat, steps(&["glm"]));
         let router = router_with(&store, &glm, &config, Keys::default(), table);
-        assert!(ask_chat(&router, Purpose::PrivateChat, None, None).await.is_err());
-        let pinned =
-            ask_chat(&router, Purpose::PrivateChat, Some("relay:claude:sonnet"), None).await;
+        assert!(
+            ask_chat(&router, Purpose::PrivateChat, None, None)
+                .await
+                .is_err()
+        );
+        let pinned = ask_chat(
+            &router,
+            Purpose::PrivateChat,
+            Some("relay:claude:sonnet"),
+            None,
+        )
+        .await;
         assert!(pinned.is_err());
         assert_eq!(bodies(&server).await.len(), 0, "no cloud call");
         assert_eq!(glm.calls.load(Ordering::SeqCst), 1);
@@ -2562,7 +2693,14 @@ mod tests {
         let server = two_targets(200).await;
         let store = Store::open_in_memory().unwrap();
         let glm = local(true);
-        let router = chat_router(&store, &glm, &server, &CHAT_STEPS, Keys::default(), Vec::new());
+        let router = chat_router(
+            &store,
+            &glm,
+            &server,
+            &CHAT_STEPS,
+            Keys::default(),
+            Vec::new(),
+        );
         // No cap: offered, with no cap line.
         let sonnet = router.chat_model("relay:claude:sonnet").await;
         assert!(sonnet.available && sonnet.cap.is_none());
@@ -3548,5 +3686,271 @@ mod tests {
             .unwrap();
         assert!(matches!(&events[0], ChatEvent::TextDelta(text) if text == "from groq"));
         assert_eq!(calls_to(&server, "/gemini").await, 0);
+    }
+
+    /// The bridge's SSE answer to `/v1/gemini/chat`: progress, two deltas, then `done`.
+    fn bridge_sse(text: &str) -> String {
+        let (head, tail) = text.split_at(text.len() / 2);
+        let event = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
+        [
+            ": ping\n\n".to_owned(),
+            event("progress", json!({ "stage": "typing", "at": "now" })),
+            event("delta", json!({ "seq": 1, "text": head })),
+            event("delta", json!({ "seq": 2, "text": tail })),
+            event("done", json!({ "text": text, "model": "Neon", "model_after": "Neon", "thinking_set": true, "timings": { "total": 900 } })),
+        ]
+        .concat()
+    }
+
+    /// A router whose chat route is `steps`, with the bridge and Relay both on `server`.
+    fn neon_router(
+        store: &Store,
+        glm: &Arc<Local>,
+        server: &MockServer,
+        steps: &[&str],
+        via: NeonVia,
+    ) -> Arc<Router> {
+        let mut config = config(server);
+        config.relay.base_url = format!("{}/v1", server.uri());
+        config.neon.bridge = format!("{}/v1", server.uri());
+        config.neon.via = via;
+        // At high Gemini web answers without tools; these tests read the tool protocol.
+        config.relay.gemini_thinking = "low".into();
+        let routes = RoutingConfig::from_steps(Purpose::Chat, steps)
+            .resolve_with(config.privacy)
+            .unwrap();
+        router_with(store, glm, &config, Keys::default(), routes)
+    }
+
+    #[test]
+    fn both_gemini_web_steps_are_gemini_web() {
+        let direct: HopSpec = "comma:gemini-web:Neon".parse().unwrap();
+        assert_eq!(
+            (direct.provider, direct.model.as_str()),
+            (Provider::Comma, "gemini-web:Neon")
+        );
+        assert_eq!(
+            "comma:gemini-web".parse::<HopSpec>().unwrap().provider,
+            Provider::Comma
+        );
+        assert!(
+            "comma:claude:sonnet".parse::<HopSpec>().is_err(),
+            "Comma reaches Gemini web only"
+        );
+        let store = Store::open_in_memory().unwrap();
+        let factory = HopFactory {
+            http: reqwest::Client::new(),
+            local: local(true),
+            local_name: "glm".into(),
+            config: ProvidersConfig::default(),
+            keys: Keys::default(),
+        };
+        drop(store);
+        for step in ["comma:gemini-web:Neon", "relay:gemini-web:Neon"] {
+            let hop = factory.build(&step.parse().unwrap());
+            assert!(is_gemini_web(&hop), "{step}");
+        }
+        let hop = factory.build(&direct);
+        assert!(hop.comma.is_some() && hop.relay.is_none());
+        assert_eq!(hop.timeout, Some(Duration::from_secs(330)));
+        assert!(!is_gemini_web(
+            &factory.build(&"relay:claude:sonnet".parse().unwrap())
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_pinned_direct_neon_streams_its_text_and_names_the_step() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/gemini/chat"))
+            .and(wiremock::matchers::body_partial_json(json!({ "client": "asterick", "model": "Neon", "priority": "user", "stream": true, "mode": "text", "deadline_ms": 320_000 })))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(bridge_sse("Hello from Neon"), "text/event-stream"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = neon_router(
+            &store,
+            &glm,
+            &server,
+            &["comma:gemini-web:Neon", "glm"],
+            NeonVia::Comma,
+        );
+        let messages = [Message::User {
+            content: "hi".into(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 100,
+            json: false,
+            lane: Lane::Interactive,
+            label: "test",
+            task: Purpose::Chat,
+            pin: Some("comma:gemini-web:Neon".parse().unwrap()),
+            thinking: Some(Thinking::Low),
+        };
+        let events: Vec<_> = router
+            .chat(request)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(
+            matches!(&events[0], ChatEvent::Served { model, .. } if model == "comma:gemini-web:Neon")
+        );
+        assert!(
+            matches!(&events[1], ChatEvent::Progress { stage, .. } if stage == "typing"),
+            "{events:?}"
+        );
+        let deltas: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                ChatEvent::TextDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            deltas.len(),
+            2,
+            "streamed in two pieces, nothing added at the end"
+        );
+        assert_eq!(deltas.concat(), "Hello from Neon");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ChatEvent::Note { code, .. } if code == "timings"))
+        );
+        assert!(matches!(events.last(), Some(ChatEvent::Done { .. })));
+        let sent = bodies(&server).await;
+        assert_eq!(sent[0]["thinking"], "low");
+        assert_eq!(sent[0]["messages"][0]["content"], "hi");
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn via_relay_sends_the_direct_step_through_relay() {
+        let server = two_targets(200).await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = neon_router(
+            &store,
+            &glm,
+            &server,
+            &["comma:gemini-web:Neon", "glm"],
+            NeonVia::Relay,
+        );
+        let (who, text) = ask_chat(&router, Purpose::Chat, Some("comma:gemini-web:Neon"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (who.as_str(), text.as_str()),
+            ("comma:gemini-web:Neon", "from gemini-web:Neon")
+        );
+        let sent = bodies(&server).await;
+        assert_eq!(
+            sent[0]["model"], "gemini-web:Neon",
+            "Relay was asked, the bridge was not"
+        );
+        assert_eq!(calls_to(&server, "/v1/gemini/chat").await, 0);
+    }
+
+    #[tokio::test]
+    async fn after_the_direct_step_fails_the_relay_step_is_passed_over() {
+        let server = two_targets(200).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/gemini/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                "event: progress\ndata: {\"stage\":\"queued\"}\n\nevent: error\ndata: {\"code\":\"hourly_cap\",\"message\":\"Hourly cap of 20 Gemini web requests reached.\"}\n\n",
+                "text/event-stream",
+            ))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = neon_router(
+            &store,
+            &glm,
+            &server,
+            &[
+                "comma:gemini-web:Neon",
+                "relay:gemini-web:Neon",
+                "relay:claude:sonnet",
+                "glm",
+            ],
+            NeonVia::Comma,
+        );
+        // On a route the failure before any text comes back from the call, so the route goes on.
+        let (who, text) = ask_chat(&router, Purpose::Chat, None, None).await.unwrap();
+        assert_eq!(
+            (who.as_str(), text.as_str()),
+            ("relay:claude:sonnet", "from claude:sonnet")
+        );
+        let relay_neon = bodies(&server)
+            .await
+            .iter()
+            .filter(|body| body["model"] == "gemini-web:Neon")
+            .count();
+        assert_eq!(
+            relay_neon, 0,
+            "Relay's Neon reaches the same Comma, so it was not asked"
+        );
+        // Pinned, the failure is the chat's own (or, right after a 429, the step's rest), never
+        // another model's answer.
+        let router = neon_router(
+            &store,
+            &glm,
+            &server,
+            &["comma:gemini-web:Neon", "glm"],
+            NeonVia::Comma,
+        );
+        let pinned = ask_chat(&router, Purpose::Chat, Some("comma:gemini-web:Neon"), None).await;
+        assert!(
+            matches!(&pinned, Err(ModelError::Provider(typed)) if typed.code == "hourly_cap" && typed.status == 429)
+                || matches!(&pinned, Err(ModelError::Cooling { .. })),
+            "{pinned:?}"
+        );
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_tool_prompt_on_direct_neon_shows_no_text_until_the_end() {
+        let server = MockServer::start().await;
+        let fence = "```tool\n{\"name\":\"web_search\",\"arguments\":{\"query\":\"rust\"}}\n```";
+        Mock::given(method("POST"))
+            .and(path("/v1/gemini/chat"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(bridge_sse(fence), "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = neon_router(
+            &store,
+            &glm,
+            &server,
+            &["comma:gemini-web:Neon", "glm"],
+            NeonVia::Comma,
+        );
+        let events = chat_with_a_tool(&router).await;
+        assert!(
+            events.iter().any(
+                |event| matches!(event, ChatEvent::ToolCall(call) if call.name == "web_search")
+            ),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(
+                |event| matches!(event, ChatEvent::TextDelta(text) if text.contains("```tool"))
+            ),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ChatEvent::TextReplace(_)))
+        );
     }
 }

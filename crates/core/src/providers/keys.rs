@@ -56,7 +56,7 @@ impl Keys {
             Provider::Gemini => &self.gemini,
             Provider::Groq => &self.groq,
             Provider::OpenRouter => &self.openrouter,
-            Provider::Glm | Provider::Relay => &[],
+            Provider::Glm | Provider::Relay | Provider::Comma => &[],
         }
     }
 }

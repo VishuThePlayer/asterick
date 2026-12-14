@@ -41,6 +41,19 @@ pub enum AgentEvent {
     TextDelta {
         text: String,
     },
+    /// Gemini web's final answer did not start with what was streamed: the step's text so far
+    /// (`replaced`, which ends the reply's text) becomes `text`.
+    TextReplace {
+        replaced: String,
+        text: String,
+    },
+    /// Where a Gemini web request is before its text comes: queued (with `ahead`), opening,
+    /// typing, sent, answering. A status line only; never stored.
+    Progress {
+        stage: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ahead: Option<u32>,
+    },
     /// One quiet line under the answer: another model answered, the thinking level was not
     /// applied, older output was shortened, it queued.
     Note {
@@ -725,7 +738,7 @@ impl Agent {
         }
         if self.images.is_none() {
             return Err(AgentError::Store(StoreError::Invalid(
-                "no image model is on the image route ([routing] image = [\"relay:gemini-web\"])"
+                "no image model is on the image route ([routing] image = [\"comma:gemini-web\"])"
                     .to_owned(),
             )));
         }
@@ -1103,6 +1116,11 @@ impl Agent {
                     text.push_str(&delta);
                     emit(events, AgentEvent::TextDelta { text: delta }).await?;
                 }
+                ChatEvent::TextReplace(whole) => {
+                    first_delta.get_or_insert_with(Instant::now);
+                    replace_text(events, &mut text, whole).await?;
+                }
+                ChatEvent::Progress { stage, ahead } => progress(events, stage, ahead).await?,
                 ChatEvent::ToolCall(call) => calls.push(call),
                 ChatEvent::Done {
                     finish: reason,
@@ -1203,6 +1221,25 @@ fn refused(text: &str) -> Dispatched {
         ok: false,
         output: text.to_owned().into(),
     }
+}
+
+/// Gemini web's final answer in place of the step's streamed `text`, told to the page.
+async fn replace_text(
+    events: &mpsc::Sender<AgentEvent>,
+    text: &mut String,
+    whole: String,
+) -> Result<(), AgentError> {
+    let replaced = std::mem::replace(text, whole.clone());
+    emit(events, AgentEvent::TextReplace { replaced, text: whole }).await
+}
+
+/// Where a Gemini web request is, for the page's status line.
+async fn progress(
+    events: &mpsc::Sender<AgentEvent>,
+    stage: String,
+    ahead: Option<u32>,
+) -> Result<(), AgentError> {
+    emit(events, AgentEvent::Progress { stage, ahead }).await
 }
 
 async fn emit(events: &mpsc::Sender<AgentEvent>, event: AgentEvent) -> Result<(), AgentError> {

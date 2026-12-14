@@ -29,7 +29,8 @@ pub struct ChatModel {
 
 fn group(spec: &HopSpec) -> &'static str {
     match spec.provider {
-        Provider::Relay if spec.model.starts_with("gemini-web") => "Gemini web",
+        Provider::Relay | Provider::Comma if spec.model.starts_with("gemini-web") => "Gemini web",
+        Provider::Comma => "Gemini web",
         Provider::Relay => "Claude",
         Provider::Gemini => "Gemini API",
         Provider::Groq => "Groq",
@@ -43,7 +44,7 @@ fn label(spec: &HopSpec) -> String {
     let model = spec.model.as_str();
     match spec.provider {
         Provider::Glm => "GLM (this machine)".to_owned(),
-        Provider::Relay => match model.split_once(':') {
+        Provider::Relay | Provider::Comma => match model.split_once(':') {
             Some(("claude", name)) => {
                 let mut letters = name.chars();
                 let first = letters.next().map(|c| c.to_uppercase().collect::<String>());

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use asterick_core::engine::authors::Schedule;
-use asterick_core::providers::{Keys, ProvidersConfig, RoutingConfig};
+use asterick_core::providers::{Keys, NeonConfig, ProvidersConfig, RoutingConfig};
 use chrono::{FixedOffset, NaiveTime, TimeDelta};
 use serde::Deserialize;
 
@@ -29,6 +29,10 @@ pub struct Config {
     #[serde(default)]
     pub routing: RoutingConfig,
     pub comma: CommaConfig,
+    /// Gemini web for Asterick's own work: straight to Comma through the bridge (`via =
+    /// "comma"`, the default) or through Relay (`via = "relay"`, the fallback).
+    #[serde(default)]
+    pub neon: NeonConfig,
     pub x: XConfig,
     pub jobs: JobsConfig,
     #[serde(default)]
@@ -57,7 +61,7 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ChatConfig {
-    /// Route steps, such as `relay:claude:sonnet` or `relay:gemini-web:Neon` (any name in
+    /// Route steps, such as `relay:claude:sonnet` or `comma:gemini-web:Neon` (any name in
     /// Gemini's picker), in the picker's order.
     pub models: Vec<String>,
     /// The bash `run_command` runs each command line with: Git for Windows' by default.
@@ -71,8 +75,8 @@ impl Default for ChatConfig {
                 "relay:claude:sonnet",
                 "relay:claude:opus",
                 "relay:claude:haiku",
-                "relay:gemini-web:Neon",
-                "relay:gemini-web:Hydrogen",
+                "comma:gemini-web:Neon",
+                "comma:gemini-web:Hydrogen",
                 "gemini:gemini-3.5-flash",
                 "gemini:gemini-3.1-flash-lite",
                 "groq:openai/gpt-oss-120b",
@@ -349,7 +353,18 @@ impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading config {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))
+        let mut config: Self =
+            toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))?;
+        config.settle_neon();
+        Ok(config)
+    }
+
+    /// `[neon]` as the router reads it: the bridge from `[comma] endpoint` when not named.
+    pub fn settle_neon(&mut self) {
+        if self.neon.bridge.trim().is_empty() || self.neon.bridge == NeonConfig::default().bridge {
+            self.neon.bridge = NeonConfig::bridge_of(&self.comma.endpoint);
+        }
+        self.providers.neon = self.neon.clone();
     }
 }
 

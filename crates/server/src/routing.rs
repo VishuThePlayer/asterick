@@ -217,6 +217,16 @@ impl RoutingService {
         seeds.extend(file.steps().into_values().flatten());
         seeds.extend(chat_models.iter().cloned());
         seeds.extend(providers.caps.iter().map(|cap| cap.step.clone()));
+        // Each direct Gemini web step offers its Relay twin too, the fallback the routing page
+        // lists under its own heading (in no default).
+        let twins: Vec<String> = seeds
+            .iter()
+            .filter_map(|step| {
+                step.strip_prefix("comma:")
+                    .map(|model| format!("relay:{model}"))
+            })
+            .collect();
+        seeds.extend(twins);
         router.register(&parse_steps(&seeds));
         if record && store.seed_scores().await? {
             tracing::info!("seeded the bake-off scores of 2026-12-13");

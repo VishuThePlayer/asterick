@@ -1,5 +1,6 @@
 //! Neon around the chat: the artifact preview's frame, Gemini's page health, its CAPTCHA pause and
-//! kept chats (through Relay), and the pictures of a chat: drawing, serving, saving, deleting.
+//! kept chats (from the bridge, or through Relay with `[neon] via = "relay"`), and the pictures of
+//! a chat: drawing, serving, saving, deleting.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -121,6 +122,65 @@ async fn relay(state: &AppState, path: &str, body: Option<Value>) -> Result<Valu
     }
 }
 
+/// One read of Neon's state: from the bridge directly, or from Relay when `[neon] via = "relay"`.
+/// `relay_path` is Relay's route, `tool` the bridge's Comma tool (or a `GET` path when it starts
+/// with `/`).
+async fn neon_read(
+    state: &AppState,
+    relay_path: &str,
+    tool: &str,
+    args: Option<Value>,
+) -> Result<Value, String> {
+    if state.neon.via == asterick_core::providers::NeonVia::Relay {
+        return relay(state, relay_path, args).await;
+    }
+    bridge(state, tool, args).await
+}
+
+/// One call to the jobs API's bridge: a Comma tool through `/v1/comma/call`, or a `GET` of
+/// `tool` when it is a path. The tool's `result`, or why it could not be had.
+async fn bridge(state: &AppState, tool: &str, args: Option<Value>) -> Result<Value, String> {
+    let base = state.neon.bridge.trim_end_matches('/');
+    let request = if tool.starts_with('/') {
+        state.http.get(format!("{base}{tool}"))
+    } else {
+        state.http.post(format!("{base}/comma/call")).json(&json!({
+            "tool": tool,
+            "client": state.neon.client,
+            "args": args.unwrap_or_else(|| json!({})),
+        }))
+    };
+    let response = request
+        .timeout(Duration::from_secs(70))
+        .send()
+        .await
+        .map_err(|error| {
+            if error.is_connect() {
+                format!("The jobs API is not running ({base}).")
+            } else {
+                error.to_string()
+            }
+        })?;
+    let status = response.status();
+    let value: Value = response.json().await.unwrap_or(Value::Null);
+    bridge_result(status.as_u16(), value)
+}
+
+/// The bridge's answer as the value Relay would have given: a tool's `result`, a plain body as it
+/// is, or the failure's words.
+fn bridge_result(status: u16, value: Value) -> Result<Value, String> {
+    if value["ok"] == false || !(200..300).contains(&status) {
+        return Err(value["error"]["message"]
+            .as_str()
+            .or_else(|| value["error"].as_str())
+            .map_or_else(|| format!("the jobs API answered {status}"), str::to_owned));
+    }
+    if value["ok"] == true {
+        return Ok(value["result"].clone());
+    }
+    Ok(value)
+}
+
 /// The last health read and when, so polling pages do not each make Comma read Gemini's page.
 static HEALTH: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
 const HEALTH_FRESH: Duration = Duration::from_secs(600);
@@ -161,7 +221,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
             return Json(value.clone());
         }
     }
-    let read = relay(&state, "/gemini/health", None).await;
+    let read = neon_read(&state, "/gemini/health", "gemini_health", None).await;
     let failed = read.is_err();
     let view = health_view(read);
     // A failure is not kept: the next look tries again.
@@ -174,7 +234,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
 
 /// Whether Gemini web is paused for a CAPTCHA he must tick: `{ paused, since?, message? }`.
 async fn status(State(state): State<AppState>) -> Json<Value> {
-    match relay(&state, "/gemini/status", None).await {
+    match neon_read(&state, "/gemini/status", "/comma/gemini-status", None).await {
         Ok(status) => Json(json!({
             "paused": status["paused"].as_bool().unwrap_or(false),
             "since": status["since"].clone(),
@@ -197,10 +257,15 @@ async fn forget(
     {
         return Err(StoreError::Invalid("that is not a Gemini chat id".to_owned()).into());
     }
-    relay(&state, "/gemini/forget", Some(json!({ "chat_id": chat })))
-        .await
-        .map(Json)
-        .map_err(ApiError::TaskFailed)
+    neon_read(
+        &state,
+        "/gemini/forget",
+        "gemini_forget",
+        Some(json!({ "chat_id": chat })),
+    )
+    .await
+    .map(Json)
+    .map_err(ApiError::TaskFailed)
 }
 
 async fn list_images(
@@ -219,7 +284,7 @@ async fn draw(
 ) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>>>, ApiError> {
     if state.agent.images.is_none() {
         return Err(ApiError::Conflict(
-            "no_image_route: no image model is on the image route; add relay:gemini-web to \
+            "no_image_route: no image model is on the image route; add comma:gemini-web to \
              [routing] image"
                 .to_owned(),
         ));
@@ -356,6 +421,24 @@ async fn save_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bridge_answer_reads_as_relay_s() {
+        let probe = json!({ "ok": true, "result": { "missing": [] } });
+        assert_eq!(bridge_result(200, probe).unwrap(), json!({ "missing": [] }));
+        let status = json!({ "paused": true, "lanes": [] });
+        assert_eq!(bridge_result(200, status.clone()).unwrap(), status);
+        let failed = json!({ "ok": false, "error": { "code": "comma_offline", "message": "Comma is not connected." } });
+        assert_eq!(
+            bridge_result(200, failed).unwrap_err(),
+            "Comma is not connected."
+        );
+        assert_eq!(
+            bridge_result(403, json!({ "error": "only Asterick" })).unwrap_err(),
+            "only Asterick"
+        );
+        assert!(bridge_result(502, Value::Null).unwrap_err().contains("502"));
+    }
 
     #[test]
     fn the_frame_has_no_network_until_it_is_allowed() {

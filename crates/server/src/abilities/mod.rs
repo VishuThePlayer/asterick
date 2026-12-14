@@ -21,9 +21,9 @@ use asterick_core::skills::{SkillLibrary, SkillRoot};
 use asterick_core::store::{OwnHandle, Store, StoreError};
 use asterick_core::tasks::Handler;
 use asterick_core::tools::{
-    EditFile, Glob, Grep, ListDir, ProjectActivity, ProjectsList, ProposePlan, ReadFile,
-    ReadSkill, ReadWebPage, RunCommand, Shell, Spawner, Stops, TasksList, Tool, ToolRegistry,
-    WebSearch, WriteFile,
+    EditFile, Glob, Grep, ListDir, ProjectActivity, ProjectsList, ProposePlan, ReadFile, ReadSkill,
+    ReadWebPage, RunCommand, Shell, Spawner, Stops, TasksList, Tool, ToolRegistry, WebSearch,
+    WriteFile,
 };
 use tokio::sync::Notify;
 
@@ -332,7 +332,9 @@ fn chat_only(
     ];
     // Offered only when the image route has a step that can draw.
     if let Some(images) = &harness.images {
-        tools.push(Arc::new(asterick_core::tools::GenerateImage::new(Arc::clone(images))));
+        tools.push(Arc::new(asterick_core::tools::GenerateImage::new(
+            Arc::clone(images),
+        )));
     }
     tools
 }
@@ -373,25 +375,36 @@ fn agent(
     }))
 }
 
-/// Pictures in chat, on the first Gemini web step of the image route through Relay; none when
-/// the route has no such step (the tool is then not offered and the chip says why).
+/// Pictures in chat, on the first Gemini web step of the image route: straight through the bridge
+/// for `comma:gemini-web` (through Relay with `[neon] via = "relay"`), through Relay for
+/// `relay:gemini-web`; none when the route has no such step (the tool is then not offered and the
+/// chip says why).
 pub fn chat_images(
     config: &Config,
     store: &asterick_core::store::Store,
     http: &reqwest::Client,
 ) -> Option<Arc<asterick_core::images::ChatImages>> {
     use asterick_core::model::Purpose;
-    use asterick_core::providers::Provider;
-    use asterick_core::providers::image::RelayImages;
-    let routes = config
-        .routing
-        .resolve_with(config.providers.privacy)
-        .ok()?;
+    use asterick_core::providers::comma::CommaImages;
+    use asterick_core::providers::image::{ImageClient, RelayImages};
+    use asterick_core::providers::{NeonVia, Provider};
+    let routes = config.routing.resolve_with(config.providers.privacy).ok()?;
     let step = routes.get(&Purpose::Image)?.iter().find(|step| {
-        step.provider == Provider::Relay && step.model.starts_with("gemini-web")
+        matches!(step.provider, Provider::Relay | Provider::Comma)
+            && step.model.starts_with("gemini-web")
     })?;
     let relay = &config.providers.relay;
-    let client = RelayImages::new(http.clone(), &relay.base_url, &relay.caller, &step.model);
+    let direct = step.provider == Provider::Comma && config.neon.via == NeonVia::Comma;
+    let client: Arc<dyn ImageClient> = if direct {
+        Arc::new(CommaImages::new(http.clone(), &config.neon, &step.model))
+    } else {
+        Arc::new(RelayImages::new(
+            http.clone(),
+            &relay.base_url,
+            &relay.caller,
+            &step.model,
+        ))
+    };
     let database =
         std::path::absolute(&config.database).unwrap_or_else(|_| config.database.clone());
     let dir = database
@@ -400,9 +413,9 @@ pub fn chat_images(
         .join("chat-images");
     Some(Arc::new(asterick_core::images::ChatImages::new(
         dir,
-        Arc::new(client),
+        client,
         store.clone(),
-        &format!("relay:{}", step.model),
+        &format!("{}:{}", step.provider.as_str(), step.model),
     )))
 }
 
@@ -509,7 +522,9 @@ mod tests {
                     "{kind} has {name}, which is {effect:?}"
                 );
                 assert!(
-                    !name.contains("permission") && !name.contains("grant") && !name.contains("mode"),
+                    !name.contains("permission")
+                        && !name.contains("grant")
+                        && !name.contains("mode"),
                     "{name}"
                 );
             }
