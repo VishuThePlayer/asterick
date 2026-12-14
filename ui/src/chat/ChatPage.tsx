@@ -163,6 +163,12 @@ export function ChatPage() {
   const lastReply = run ? -1 : turns.map((turn) => turn.role).lastIndexOf("assistant");
   const asked = turns.slice(0, Math.max(lastReply, 0)).filter((turn) => turn.role === "user").at(-1);
   const said = turns.filter((turn) => turn.role === "user").length;
+  // A reply that was a drawing from the Image chip is drawn again; any other is asked again.
+  const againFor = (turn: (typeof turns)[number], text: string) => {
+    const picture = turn.role === "assistant" ? turn.parts.find((part): part is ImagePart => part.kind === "image" && part.source === "chip") : undefined;
+    if (picture) chat.draw({ prompt: picture.prompt, aspect: picture.aspect, count: picture.count, ...(picture.fromImage ? { from_image: picture.fromImage } : {}) });
+    else send(text);
+  };
   const shown = run ? shownRun(run) : null;
 
   // What every card can see of the rest of the chat: artifact versions, the pictures, and how to act in it.
@@ -222,7 +228,7 @@ export function ChatPage() {
                       turn={turn}
                       last={newest}
                       stats={stats}
-                      onAgain={newest && asked?.role === "user" ? () => send(asked.text) : undefined}
+                      onAgain={newest && asked?.role === "user" ? () => againFor(turn, asked.text) : undefined}
                       onContinue={cut ? chat.resume : undefined}
                     />
                   </Fragment>
@@ -238,7 +244,7 @@ export function ChatPage() {
                     quietSince={run.quietSince}
                     error={run.error && friendlyIds(run.error)}
                     failure={run.failure}
-                    onAgain={run.error && run.user !== null ? () => send(run.user ?? "") : undefined}
+                    onAgain={run.error && run.user !== null ? () => (run.drawing ? chat.draw(run.drawing) : send(run.user ?? "")) : undefined}
                   />
                   {run.error && choice.private && (
                     <p className="quiet private-offer" role="note">

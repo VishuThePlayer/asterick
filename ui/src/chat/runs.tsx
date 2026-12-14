@@ -19,6 +19,8 @@ export type Live = {
   error: string | null;
   /** The error's code and what it asks him to do, when the server typed it (sign in, start Comma, pick a model). */
   failure: TypedFailure | null;
+  /** A drawing request: Try again draws it again rather than sending its prompt as a message. */
+  drawing: ImageAsk | null;
   stored: boolean;
   before: number | null;
   quietSince: string;
@@ -63,7 +65,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const run = useCallback(
-    async (session: number, user: string | null, events: (signal: AbortSignal) => AsyncGenerator<AgentEvent>, attaching = false) => {
+    async (session: number, user: string | null, events: (signal: AbortSignal) => AsyncGenerator<AgentEvent>, attaching = false, drawing: ImageAsk | null = null) => {
       const controller = new AbortController();
       aborts.current.set(session, controller);
       let started = Date.now();
@@ -71,7 +73,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
       let shown = !attaching;
       // Events replayed on attaching happened earlier, so they do not reset the quiet.
       let replaying = false;
-      const fresh = (): Live => ({ user, parts: [], error: null, failure: null, stored: false, before: null, quietSince: new Date().toISOString() });
+      const fresh = (): Live => ({ user, parts: [], error: null, failure: null, drawing, stored: false, before: null, quietSince: new Date().toISOString() });
       if (shown) {
         setLive((runs) => ({ ...runs, [session]: fresh() }));
         setStats(({ [session]: _previous, ...rest }) => rest);
@@ -131,7 +133,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
       run(session, text, (signal) => sendMessage(session, text, signal, choice, attachments)),
     [run],
   );
-  const draw = useCallback((session: number, ask: ImageAsk) => run(session, ask.prompt, (signal) => generateImage(session, ask, signal)), [run]);
+  const draw = useCallback((session: number, ask: ImageAsk) => run(session, ask.prompt, (signal) => generateImage(session, ask, signal), false, ask), [run]);
   const savePicture = useCallback((session: number, image: string, name?: string) => run(session, null, (signal) => saveImage(session, image, name, signal)), [run]);
   const resume = useCallback((session: number) => run(session, null, (signal) => continueReply(session, signal)), [run]);
   const save = useCallback((session: number, files: { path: string; content: string }[]) => run(session, null, (signal) => saveArtifact(session, files, signal)), [run]);
