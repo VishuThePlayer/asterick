@@ -173,6 +173,29 @@ fn canvas_text(artifacts: &Value) -> String {
     out.join("\n\n")
 }
 
+/// Thinking levels Gemini's picker shows after a model's name.
+const LEVEL_WORDS: [&str; 7] = ["low", "medium", "high", "minimal", "thinking", "standard", "extended"];
+
+/// A Gemini model label as a bare name to compare: no case, no "Gemini" or version in front, no
+/// thinking level after it. "Neon High", "Gemini 4 Neon (Low)" and "neon" are all "neon".
+fn model_base(label: &str) -> String {
+    let lower = label.to_lowercase();
+    let mut words: Vec<&str> = lower
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | '\u{b7}' | '-' | ':'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    while words
+        .first()
+        .is_some_and(|word| *word == "gemini" || word.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    {
+        words.remove(0);
+    }
+    while words.len() > 1 && words.last().is_some_and(|word| LEVEL_WORDS.contains(word)) {
+        words.pop();
+    }
+    words.join(" ")
+}
+
 /// What Comma said about how a Gemini web answer was made, as notes for the chat: another
 /// model answered, the thinking level was not applied, the page looked degraded, it queued.
 /// `asked` is the thinking level the request named.
@@ -189,7 +212,10 @@ fn gemini_notes(gemini: &Value, asked: Option<&str>) -> Vec<ChatEvent> {
         gemini["model"].as_str().unwrap_or_default(),
         gemini["model_after"].as_str().unwrap_or_default(),
     );
-    if !model.is_empty() && !after.is_empty() && !model.eq_ignore_ascii_case(after) {
+    // The picker names the model with its thinking level ("Neon High"): only another model is a
+    // downgrade. The level in the label is not compared: `thinking_set` says whether it was set.
+    let (model_base, after_base) = (model_base(model), model_base(after));
+    if !model_base.is_empty() && !after_base.is_empty() && model_base != after_base {
         notes.push(note(
             "model_downgraded",
             format!("Gemini answered with {after}, not {model}; its limit for {model} may be reached."),
@@ -475,6 +501,17 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, ChatEvent::Note { text, .. } if text == "Thinking: High was not available; Gemini used its default.")));
         assert!(matches!(&events[events.len() - 2], ChatEvent::Images(urls) if urls.len() == 1));
         assert!(matches!(events.last(), Some(ChatEvent::Done { .. })));
+        // The live case (2026-12-14): Neon at Low, the picker showing "Neon High", is no downgrade.
+        for after in ["Neon High", "Neon Low", "neon", "Gemini 4 Neon (High)", "4 Neon"] {
+            let same = json!({ "choices": [{ "message": { "content": "hi" } }], "gemini": { "model": "Neon", "model_after": after, "thinking": "low", "thinking_set": true } });
+            let events: Vec<_> = parse_asked(&same, Some("low")).unwrap().0.try_collect().await.unwrap();
+            assert!(!events.iter().any(|event| matches!(event, ChatEvent::Note { .. })), "{after}: {events:?}");
+        }
+        let other = json!({ "choices": [{ "message": { "content": "hi" } }], "gemini": { "model": "Neon", "model_after": "Hydrogen High", "thinking_set": true } });
+        let events: Vec<_> = parse_asked(&other, Some("low")).unwrap().0.try_collect().await.unwrap();
+        assert!(events.iter().any(|event| matches!(event, ChatEvent::Note { code, text } if code == "model_downgraded" && text.contains("Hydrogen High, not Neon"))));
+        assert_eq!(model_base("Fast"), "fast");
+        assert_eq!(model_base("High"), "high");
         // Nothing to say: just the text and the end.
         let plain = json!({ "choices": [{ "message": { "content": "hi" } }], "gemini": { "model": "Neon", "model_after": "neon", "thinking_set": true } });
         let events: Vec<_> = parse_asked(&plain, Some("low")).unwrap().0.try_collect().await.unwrap();

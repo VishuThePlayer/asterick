@@ -116,24 +116,47 @@ fn judge_local(table: &HashMap<Purpose, Vec<String>>) -> Option<String> {
         .cloned()
 }
 
-/// Each writer step that would leave the second reader with no other model, with the first
-/// writer route that names it. The router skips the writer's own model on `check`, so `check`
-/// minus that step must not be empty.
-fn no_checker(table: &HashMap<Purpose, Vec<String>>) -> Vec<(Purpose, String)> {
+/// Each writer step that would leave the second reader with no other model, with every writer
+/// route that names it (in `WRITERS` order). The router skips the writer's own model on `check`,
+/// so `check` minus that step must not be empty.
+fn no_checker(table: &HashMap<Purpose, Vec<String>>) -> Vec<(Vec<Purpose>, String)> {
     let check = route(table, Purpose::Check);
     if check.is_empty() {
         return Vec::new();
     }
-    let mut found: Vec<(Purpose, String)> = Vec::new();
+    let mut found: Vec<(Vec<Purpose>, String)> = Vec::new();
     for writer in WRITERS {
         for step in route(table, writer) {
-            let left_out = check.iter().all(|reader| reader == step);
-            if left_out && !found.iter().any(|(_, seen)| seen == step) {
-                found.push((writer, step.clone()));
+            if !check.iter().all(|reader| reader == step) {
+                continue;
+            }
+            match found.iter_mut().find(|(_, seen)| seen == step) {
+                Some((writers, _)) => writers.push(writer),
+                None => found.push((vec![writer], step.clone())),
             }
         }
     }
     found
+}
+
+/// The writers of a `no_checker` step in words, the jobs the app changed first: "posts or replies".
+fn writer_words(writers: &[Purpose], overridden: &[Purpose]) -> String {
+    let mut ordered: Vec<Purpose> = writers
+        .iter()
+        .copied()
+        .filter(|job| overridden.contains(job))
+        .collect();
+    ordered.extend(
+        writers
+            .iter()
+            .copied()
+            .filter(|job| !overridden.contains(job)),
+    );
+    ordered
+        .iter()
+        .map(|job| title(*job).to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" or ")
 }
 
 /// The checks `asterick.toml` is held to at start beyond each step on its own: no step twice, no
@@ -145,8 +168,11 @@ pub(super) fn cross_checks(table: &HashMap<Purpose, Vec<String>>) -> Result<(), 
     if let Some(step) = judge_local(table) {
         return Err(RoutingError::JudgeLocal(step));
     }
-    if let Some((writer, step)) = no_checker(table).into_iter().next() {
-        return Err(RoutingError::NoChecker { writer, step });
+    if let Some((writers, step)) = no_checker(table).into_iter().next() {
+        return Err(RoutingError::NoChecker {
+            writer: writers[0],
+            step,
+        });
     }
     Ok(())
 }
@@ -243,14 +269,14 @@ pub fn validate(table: &HashMap<Purpose, Vec<String>>, ctx: &RuleContext<'_>) ->
             "The reviewer never uses the local model: a score from a judge nobody measured is not a score.".to_owned(),
         ));
     }
-    for (writer, step) in no_checker(table) {
+    for (writers, step) in no_checker(table) {
         bad.push(violation(
             Rule::NoChecker,
             Purpose::Check,
             Some(&step),
             format!(
                 "When {step} writes {}, the second reader has no other model to read it. Add a second model to it.",
-                title(writer).to_lowercase()
+                writer_words(&writers, ctx.overridden)
             ),
         ));
     }
@@ -477,6 +503,31 @@ mod tests {
         );
         assert_eq!(rules(&report.violations), [Rule::NoChecker]);
         assert_eq!(report.violations[0].job, Purpose::Check);
+        // The post writer is named, not "replies".
+        let message = &report.violations[0].message;
+        assert!(message.contains("writes project posts,"), "{message}");
+        assert!(!message.contains("replies"), "{message}");
+    }
+
+    #[test]
+    fn no_checker_names_every_writer_of_the_step_the_changed_one_first() {
+        let table: HashMap<Purpose, Vec<String>> = [
+            (Purpose::Check, vec![SONNET.to_owned()]),
+            (Purpose::Reply, vec![SONNET.to_owned()]),
+            (Purpose::Post, vec![SONNET.to_owned()]),
+        ]
+        .into_iter()
+        .collect();
+        let found = no_checker(&table);
+        assert_eq!(
+            found,
+            [(vec![Purpose::Reply, Purpose::Post], SONNET.to_owned())]
+        );
+        assert_eq!(
+            writer_words(&found[0].0, &[Purpose::Post]),
+            "posts or replies"
+        );
+        assert_eq!(writer_words(&[Purpose::Post], &[]), "posts");
     }
 
     #[test]

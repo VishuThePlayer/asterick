@@ -58,7 +58,7 @@ pub enum Saved {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Score {
     pub value: f64,
-    /// The work measured: `reply`, `post`, `judge`.
+    /// The work measured: `reply`, `quote`, `post`, `judge`.
     pub kind: String,
     pub measured_on: NaiveDate,
     pub drafts: Option<i64>,
