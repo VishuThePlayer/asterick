@@ -219,6 +219,7 @@ describe('Canvas', () => {
     sim.monaco = null;
     await drive(ask());
     expect(deletedEverywhere()).not.toContain(result.kept_chat_id);
+    await lanesIdle();
     const forgot = await drive(web.geminiForget(caller, { chat_id: result.kept_chat_id }));
     expect(body(forgot.value)).toMatchObject({ known: true, deleted: true });
     expect(deletedEverywhere()).toContain(result.kept_chat_id);
@@ -484,6 +485,27 @@ describe('the picker, read from its label first', () => {
     const other = body((await drive(ask({ model: 'Neon', thinking: 'low' }))).value);
     expect(other.paths).toEqual(expect.arrayContaining(['model:same', 'thinking:absent']));
     expect(sim.pickerOpens).toBe(2);
+  });
+});
+
+describe('when an answer is done', () => {
+  const html = '<message-content><div class="markdown"><p>Done soon.</p></div></message-content>';
+  const answerMs = async (answer: Record<string, unknown>) => {
+    sim.answers = [{ html, streamMs: 1_000, ...answer }];
+    const result = body((await drive(ask())).value);
+    await lanesIdle();
+    return result.timings.chat_id + result.timings.answer as number;
+  };
+  it('stop seen and gone plus the action row: 500 ms of quiet; no action row: 1.5 s; no indicator at all: 6 s', async () => {
+    const fast = await answerMs({});
+    const plain = await answerMs({ noActions: true });
+    const blind = await answerMs({ noStop: true });
+    // The answer is finished 1.3 s after the send in every case.
+    expect(fast).toBeGreaterThanOrEqual(1_300 + 500);
+    expect(fast).toBeLessThan(1_300 + 1_000);
+    expect(plain).toBeGreaterThanOrEqual(1_300 + 1_500);
+    expect(plain).toBeLessThan(1_300 + 2_200);
+    expect(blind).toBeGreaterThanOrEqual(1_300 + 6_000);
   });
 });
 

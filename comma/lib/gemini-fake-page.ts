@@ -13,6 +13,8 @@ export type Answer = {
   streamMs?: number;
   /** The chat id shows in the address this long after the answer starts (live: 5 to 7 s after the send). */
   idDelayMs?: number;
+  /** No action row (copy, rate) under the finished answer (a page where it drifted). */
+  noActions?: boolean;
   /** No stop button at all while streaming (a page whose indicator drifted). */
   noStop?: boolean;
   /** What the answer shows while it streams, in order, spread over `streamMs` (each the inside of <model-response>). */
@@ -256,7 +258,7 @@ export class FakeGemini {
     setTimeout(() => {
       const responses = doc.querySelectorAll('model-response');
       const last = responses[responses.length - 1];
-      if (last) last.innerHTML = answer.html;
+      if (last) last.innerHTML = answer.html + (answer.noActions ? '' : '<message-actions><button aria-label="Copy response">copy</button></message-actions>');
       doc.querySelector('#stop')?.remove();
     }, 300 + (answer.streamMs ?? 1_000));
   }

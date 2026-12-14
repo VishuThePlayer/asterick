@@ -26,6 +26,8 @@ export type GeminiSample = {
   responseVia: 'primary' | 'fallback' | 'none';
   /** Whether the page has any Gemini control besides the prompt box (the model picker or New chat). */
   appShown: boolean;
+  /** The last answer's action row (copy, rate) is there: Gemini shows it once an answer is finished. */
+  actions: boolean;
 };
 export type WatchReason = 'done' | 'timeout' | 'notice' | 'login' | 'empty' | 'words';
 export type WatchOutcome = { done: boolean; reason: WatchReason; sample: GeminiSample; sawIndicator: boolean; sawText: boolean; firstTextAt?: number };
@@ -37,7 +39,7 @@ export type WatchOutcome = { done: boolean; reason: WatchReason; sample: GeminiS
  * (`empty`), or, when a picture was wanted, words and no picture frame for 15 s (`words`). Watches with a
  * MutationObserver and a slow tick, so it never needs screenshots.
  */
-export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number, wantPicture: boolean, sel: GeminiSelectors, emptyMs = 10_000): GeminiSample & Promise<WatchOutcome> {
+export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number, wantPicture: boolean, sel: GeminiSelectors, emptyMs = 10_000, actionQuietMs = 0, indicatorBefore = false): GeminiSample & Promise<WatchOutcome> {
   const geminiSample = (): GeminiSample => {
     // A page without layout (a test document) shows everything; a real one hides what has no size.
     const laidOut = document.documentElement.getBoundingClientRect().width > 0;
@@ -89,10 +91,12 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
     const plan = !!last && pick('research-plan', last).els.length > 0;
     const dialog = norm(pick('dialog').els.filter(visible).map(el => el.textContent ?? '').filter(words => !/delete chat/i.test(words)).join(' ')).slice(0, 300);
     const appShown = pick('picker').els.length > 0 || pick('new-chat').els.length > 0;
+    const turn = last ? (last.closest('.conversation-container') ?? last) : null;
+    const actions = !!turn && pick('answer-actions', turn).els.length > 0;
     return {
       blocked, pictures, picturePending, url: location.href, chatId: /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname)?.[1] ?? '', composer: !!composer, loginNeeded, streaming, thinking,
       responses: list.length, textLength: text.length, text: text.slice(0, 400), attached, notice, canvasChips: chips.length, canvasBusy, plan, dialog,
-      responseVia: responses.index === 0 ? 'primary' : responses.index > 0 ? 'fallback' : 'none', appShown,
+      responseVia: responses.index === 0 ? 'primary' : responses.index > 0 ? 'fallback' : 'none', appShown, actions,
     };
   };
   if (timeoutMs <= 0) return geminiSample() as never;
@@ -126,7 +130,10 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
       if (sample.textLength !== lastLength || busy) { lastLength = sample.textLength; stableSince = Date.now(); }
       const quiet = Date.now() - stableSince;
       if (answered && !busy) {
-        if ((wantPicture ? sample.pictures > 0 : content) && quiet >= quietMs) return finish('done', sample);
+        const ready = wantPicture ? sample.pictures > 0 : content;
+        // Two positive signals: the stop button (or thinking mark) was seen and is gone, and the action row is there.
+        if (ready && actionQuietMs > 0 && sample.actions && (sawIndicator || indicatorBefore) && quiet >= actionQuietMs) return finish('done', sample);
+        if (ready && quiet >= quietMs) return finish('done', sample);
         if (wantPicture && sample.pictures === 0 && !sample.picturePending && sample.textLength > 0 && quiet >= Math.max(quietMs, 15_000)) return finish('words', sample);
         if (!content && quiet >= emptyMs) return finish('empty', sample);
       }

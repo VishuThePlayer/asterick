@@ -16,7 +16,7 @@ export const CONTROLS = [
   'picture-pending', 'captcha', 'response-error', 'picker', 'model-item', 'thinking-item', 'menu-item', 'new-chat', 'upload',
   'canvas-chip', 'canvas-panel', 'canvas-anchor', 'canvas-title', 'canvas-editor', 'canvas-doc', 'canvas-copy', 'canvas-close', 'canvas-busy',
   'canvas-code-tab', 'tool-chip', 'tools-menu', 'tool-item', 'dialog', 'account-button', 'research-plan',
-  'video', 'audio', 'temp-toggle', 'temp-marker', 'user-turn', 'delete-confirm', 'sidebar-toggle', 'sidebar-close',
+  'video', 'audio', 'temp-toggle', 'temp-marker', 'user-turn', 'delete-confirm', 'sidebar-toggle', 'sidebar-close', 'answer-actions',
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 export type GeminiSelectors = Record<Control, Candidate[]>;
@@ -82,6 +82,9 @@ export const GEMINI_SELECTORS: GeminiSelectors = {
   // open; the button that opens a collapsed one is "Main menu" (design 2.4, not seen live: noted when absent).
   'sidebar-toggle': [{ css: 'button', name: '^(main menu|expand menu|open sidebar|open menu|show sidebar)$' }, { css: '[data-test-id="side-nav-menu-button"]' }],
   'sidebar-close': [{ css: 'button', name: '^(close sidebar|collapse menu|hide sidebar)$' }],
+  // The row under a finished answer (copy, rate, redo): with the stop button gone, an answer is done after 500 ms of
+  // quiet instead of 1.5 s. Not seen live yet: when it is not found the watch keeps the 1.5 s (never shorter).
+  'answer-actions': [{ css: 'message-actions' }, { css: '[data-test-id="message-actions"]' }, { css: 'button', name: '^(copy( response)?|good response|bad response|redo|regenerate)$' }],
   video: css('video', 'generated-video'),
   audio: css('audio', 'generated-audio'),
 };

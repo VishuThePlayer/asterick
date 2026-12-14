@@ -1240,6 +1240,8 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
   }
 }
 
+/** The quiet that ends an answer once its stop button went away and its action row shows (else 1.5 s; 6 s with no indicator). */
+export const ACTION_QUIET_MS = 500;
 /** How often the answer so far is read while a text answer streams. */
 export const PARTIAL_EVERY_MS = 250;
 /**
@@ -1284,7 +1286,7 @@ async function watchAnswer(tabId: number, baseline: number, totalMs: number, wan
     // Short rounds, so a cancel is seen within one (and the holder lets go well inside the queue's FORCE_AFTER_MS).
     const watchMs = Math.min(WATCH_ROUND_MS, Math.max(1_000, stop - Date.now()));
     // The in-page watch runs on page timers, which a hidden tab may delay: the service worker's own timer ends it.
-    const [watched] = await bounded(browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, watchMs, quietMs, wantPicture, SEL, EMPTY_MS] }), watchMs + WATCH_LATE_MS, 'answer watch');
+    const [watched] = await bounded(browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, watchMs, quietMs, wantPicture, SEL, EMPTY_MS, ACTION_QUIET_MS, sawIndicator] }), watchMs + WATCH_LATE_MS, 'answer watch');
     const outcome = watched?.result as WatchOutcome | undefined;
     if (!outcome) throw new GeminiError('failed', `The page stopped answering (${JSON.stringify(watched ?? null).slice(0, 300)}).`);
     sawIndicator ||= outcome.sawIndicator === true;
