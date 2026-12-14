@@ -1415,3 +1415,18 @@ async fn neon_health_and_status_say_when_relay_is_not_running() {
     let status = get(&app, "/api/neon/status").await;
     assert_eq!(status["paused"], false);
 }
+
+#[tokio::test]
+async fn a_working_folder_deleted_after_it_was_picked_reads_as_missing() {
+    let app = test_app().await;
+    let (_, session) = post(&app, "/api/sessions").await;
+    let id: asterick_core::store::SessionId = serde_json::from_value(session.clone()).unwrap();
+    let gone = std::env::temp_dir().join(format!("asterick-gone-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+    std::fs::create_dir_all(&gone).unwrap();
+    app.store.set_chat_workdir(id, Some(gone.clone())).await.unwrap();
+    assert_eq!(get(&app, &format!("/api/sessions/{session}/workdir")).await["exists"], true);
+    std::fs::remove_dir(&gone).unwrap();
+    let view = get(&app, &format!("/api/sessions/{session}/workdir")).await;
+    assert_eq!(view["exists"], false);
+    assert_eq!(view["workdir"], gone.display().to_string());
+}

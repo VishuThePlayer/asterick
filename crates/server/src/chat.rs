@@ -149,6 +149,8 @@ pub struct Folder {
 #[derive(Debug, Serialize)]
 pub struct WorkdirView {
     pub workdir: Option<String>,
+    /// False when the folder was picked and has since been deleted: the chip flags it.
+    pub exists: bool,
     /// `[projects] clone_root`.
     pub root: String,
     pub folders: Vec<Folder>,
@@ -300,7 +302,12 @@ async fn workdir_view(state: &AppState, session: SessionId) -> Result<WorkdirVie
     let folders = tokio::task::spawn_blocking(move || project_folders(&listed, &own))
         .await
         .unwrap_or_default();
+    let exists = match &setup.workdir {
+        Some(dir) => tokio::fs::metadata(dir).await.is_ok_and(|meta| meta.is_dir()),
+        None => true,
+    };
     Ok(WorkdirView {
+        exists,
         workdir: setup.workdir.map(|dir| dir.display().to_string()),
         root: root.display().to_string(),
         folders,

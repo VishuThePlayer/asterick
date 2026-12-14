@@ -20,6 +20,31 @@ pub const NO_FOLDER: &str = "No working folder is set; ask the user to pick one 
      before creating or changing files or running commands. Never say a file was made or a command \
      ran unless a tool result shows it.";
 
+/// What is kept with a reply that showed the Pick a folder card.
+pub const NO_FOLDER_SHORT: &str = "No working folder is set.";
+
+/// What the model is told when he asked to change the project but this reply cannot write files.
+pub const PROJECT_IN_ARTIFACT: &str = "He asked to change the project in his working folder, but \
+     this reply has no file tools, so nothing in the folder can change. Give the complete changed \
+     files as named fences, say plainly that nothing was written, and tell him that switching \
+     Build to Files lets you edit the project directly.";
+
+/// What he is told when the folder he picked no longer exists.
+#[must_use]
+pub fn missing_folder(dir: &str) -> String {
+    format!("The working folder {dir} no longer exists. Pick another.")
+}
+
+/// What the model is told then.
+#[must_use]
+pub fn missing_folder_note(dir: &str) -> String {
+    format!(
+        "The working folder {dir} no longer exists, so no file or command tool can run. Tell the \
+         user it is gone and ask them to pick another folder in the folder chip. Never say a file \
+         was made or a command ran."
+    )
+}
+
 fn re(source: &str) -> Regex {
     Regex::new(source).unwrap_or_else(|_| unreachable!("a fixed pattern"))
 }
@@ -66,7 +91,13 @@ static STANDALONE: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// Words that point at an existing project, which only the tools can change.
 static IN_PROJECT: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b(?:my|our|this|the\s+existing|existing)\s+(?:project|repo(?:sitory)?|codebase|code|app|file|folder|tests?|server)\b|\b(?:fix|debug|refactor|run|test|install|commit|deploy|migrate)\b|\b[\w-]+/[\w./-]+\.\w+\b")
+    re(r"(?i)\b(?:my|our|this|the\s+existing|existing)\s+(?:project|repo(?:sitory)?|codebase|code|app|file|folder|tests?|server)\b|\bthe\s+(?:project|repo(?:sitory)?|codebase)\b|\b(?:fix|debug|refactor|run|test|install|commit|deploy|migrate)\b|\b[\w-]+/[\w./-]+\.\w+\b")
+});
+
+/// He asks to change the project itself: "improve the project", "update my app", "code it",
+/// "edit the files", "put it in the repo".
+static CHANGE_PROJECT: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(?:improve|refactor|update|edit|change|modify|fix|rewrite|extend|polish|upgrade|implement|rework|redo|clean\s+up|add\b[^.!?\n]{0,40}\bto)\b[^.!?\n]{0,60}?\b(?:the|my|our|this|that)\s+(?:project|repo(?:sitory)?|codebase|code|app|site|website|files?|folder)\b|\b(?:code|implement)\s+(?:it|this|that)(?:\s+up)?\b|\bedit\s+(?:it|them|the\s+files?)\b|\b(?:in|into|to)\s+(?:the|my|this|our)\s+(?:project|repo(?:sitory)?|codebase|folder)\b")
 });
 
 /// Doing that needs a machine, not files to look at: running, installing, testing, deploying.
@@ -117,6 +148,13 @@ pub fn claims_action(text: &str) -> bool {
     })
 }
 
+/// True when he asks to change the project in his folder rather than for a thing to look at:
+/// "improve the project", "code it", "edit the files".
+#[must_use]
+pub fn changes_project(text: &str) -> bool {
+    CHANGE_PROJECT.is_match(text)
+}
+
 /// True when he asks for files to be made or changed or a command to be run, or says "do it".
 #[must_use]
 pub fn asks_for_action(text: &str) -> bool {
@@ -141,6 +179,7 @@ mod tests {
             &*SENTENCE,
             &*STANDALONE,
             &*IN_PROJECT,
+            &*CHANGE_PROJECT,
             &*HANDS,
         ] {
             assert_ne!(source.as_str(), "");
@@ -233,5 +272,41 @@ mod tests {
         ] {
             assert!(!self_contained(ask), "{ask}");
         }
+    }
+
+    #[test]
+    fn a_request_to_change_the_project_is_told_apart_from_a_thing_to_look_at() {
+        // Session 26, message 8 (shortened): he wanted the project in his folder changed.
+        let owner = "hey can u improve the project, add a three js glowing globe hero with a \
+                     cinematic intro like stripe";
+        for ask in [
+            owner,
+            "code it",
+            "ok now code it up",
+            "edit the files",
+            "update my app with a dark mode",
+            "fix the bug in this code",
+            "add the globe to the site",
+            "put the changes into the repo",
+        ] {
+            assert!(changes_project(ask), "{ask}");
+        }
+        assert!(!self_contained(owner), "the project is not a self-contained page");
+        for ask in [
+            "make me a landing page for a bakery",
+            "what does this code do?",
+            "explain the project structure",
+        ] {
+            assert!(!changes_project(ask), "{ask}");
+        }
+    }
+
+    #[test]
+    fn a_missing_folder_is_named_to_him_and_to_the_model() {
+        assert_eq!(
+            missing_folder("C:\\coding\\gone"),
+            "The working folder C:\\coding\\gone no longer exists. Pick another."
+        );
+        assert!(missing_folder_note("C:\\coding\\gone").contains("no longer exists"));
     }
 }

@@ -104,8 +104,12 @@ pub enum AgentEvent {
     /// Continue. Sent just before `finished`.
     Truncated,
     /// He asked for files or commands in a chat with no working folder: the UI offers Pick a
-    /// folder. At most once per turn.
-    NoFolder,
+    /// folder. At most once per turn. `missing` names the folder he had picked when it no
+    /// longer exists on disk.
+    NoFolder {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        missing: Option<String>,
+    },
     /// A tool asks him before it reads, edits or runs something. `id` is known only to him and
     /// the server; the model never sees it.
     PermissionAsked {
@@ -247,6 +251,24 @@ impl Route {
                 .is_some_and(|pin| pin.model.starts_with("gemini-web"))
     }
 
+    /// For a request to change the project that this Artifact reply cannot carry out: the note's
+    /// code, what the model is told and what he is told.
+    fn build_switch(&self) -> (&'static str, &'static str, &'static str) {
+        if self.neon_high() {
+            (
+                BUILD_HIGH_CODE,
+                claims::PROJECT_IN_ARTIFACT,
+                "Neon on High has no tools, so nothing in the folder was changed. Switch thinking to Low to let it edit the project.",
+            )
+        } else {
+            (
+                BUILD_SWITCH_CODE,
+                claims::PROJECT_IN_ARTIFACT,
+                "Build is set to Artifact, so nothing in the folder was changed. Switch Build to Files to let it edit the project.",
+            )
+        }
+    }
+
     /// What the Build chip comes to for a request whose last words from him are `asked`. A
     /// picked mode always holds. Auto decides only for a request to build something: Artifact
     /// with no working folder (unless it must run something, which needs the folder), at Neon
@@ -255,9 +277,14 @@ impl Route {
     fn build_for(&self, asked: &str) -> Option<Build> {
         match self.build {
             Build::Auto => {
-                let building = claims::self_contained(asked) || claims::asks_for_action(asked);
+                // "improve the project", "code it": a change to the folder he picked is Files.
+                let project = self.setup.workdir.is_some() && claims::changes_project(asked);
+                let building =
+                    project || claims::self_contained(asked) || claims::asks_for_action(asked);
                 if !building {
                     None
+                } else if project && !self.neon_high() {
+                    Some(Build::Files)
                 } else if (self.setup.workdir.is_none() && !claims::needs_hands(asked))
                     || self.neon_high()
                     || claims::self_contained(asked)
@@ -271,6 +298,15 @@ impl Route {
         }
     }
 }
+
+/// The stored note that brings back the Pick a folder card on a saved reply.
+pub const NO_FOLDER_CODE: &str = "no_folder";
+/// The same, for a folder that was picked and has since been deleted.
+pub const MISSING_FOLDER_CODE: &str = "workdir_missing";
+/// The note with a one-tap switch to Files, when he asked to change the project in Artifact mode.
+pub const BUILD_SWITCH_CODE: &str = "build_switch";
+/// The same at Neon High, which has no tools in any mode: the way out is thinking Low.
+pub const BUILD_HIGH_CODE: &str = "build_switch_high";
 
 /// What a model in Artifact mode is told: whole files as named fences, nothing described that
 /// is not there. Canvas is allowed for Gemini web: Comma reads it back into files.
@@ -342,6 +378,8 @@ struct Generated {
     images: Vec<String>,
     /// What the Build chip came to, when the request was a build ask.
     build: Option<Build>,
+    /// The chat's working folder, when it was set but no longer exists on disk.
+    workdir_missing: Option<String>,
 }
 
 impl Generated {
@@ -360,6 +398,7 @@ impl Generated {
             notes: Vec::new(),
             images: Vec::new(),
             build: None,
+            workdir_missing: None,
         }
     }
 
@@ -768,6 +807,15 @@ impl Agent {
         generated: &mut Generated,
     ) -> Result<Step, AgentError> {
         route.setup = self.store.chat_setup(session).await?;
+        // A folder deleted after it was picked: no tool may use it, and he is asked for another.
+        if let Some(dir) = route.setup.workdir.clone()
+            && !tokio::fs::metadata(&dir)
+                .await
+                .is_ok_and(|meta| meta.is_dir())
+        {
+            generated.workdir_missing = Some(dir.display().to_string());
+            route.setup.workdir = None;
+        }
         let route: &Route = route;
         let mut log = self.store.session_messages(session).await?;
         log.extend(pending.clone());
@@ -1001,13 +1049,8 @@ impl Agent {
         if generated.nudged {
             notes.push(claims::NUDGE);
         }
-        if !artifact && needs_folder(route, &specs, log) {
-            notes.push(claims::NO_FOLDER);
-            if !generated.no_folder {
-                generated.no_folder = true;
-                emit(events, AgentEvent::NoFolder).await?;
-            }
-        }
+        let folder_notes = folder_notes(route, &specs, log, artifact, events, generated).await?;
+        notes.extend(folder_notes.iter().map(String::as_str));
         notes.retain(|note| !note.is_empty());
         let note = notes.join("\n");
         // An older copy of a file a later answer revised is sent as one line.
@@ -1094,6 +1137,50 @@ fn last_user(log: &[Message]) -> Option<&str> {
         Message::User { content } => Some(content.as_str()),
         _ => None,
     })
+}
+
+/// What the model is told about the folder this turn, with the Pick a folder card and the Build
+/// switch sent (and kept with the reply) once: the folder is gone, there is none for a request
+/// that needs one, or he asked to change the project in a reply that cannot write files.
+async fn folder_notes(
+    route: &Route,
+    specs: &[crate::model::ToolSpec],
+    log: &[Message],
+    artifact: bool,
+    events: &mpsc::Sender<AgentEvent>,
+    generated: &mut Generated,
+) -> Result<Vec<String>, AgentError> {
+    let mut notes = Vec::new();
+    let missing = generated.workdir_missing.clone();
+    if let Some(dir) = &missing {
+        notes.push(claims::missing_folder_note(dir));
+    }
+    if missing.is_some() || (!artifact && needs_folder(route, specs, log)) {
+        if missing.is_none() {
+            notes.push(claims::NO_FOLDER.to_owned());
+        }
+        if !generated.no_folder {
+            generated.no_folder = true;
+            // Kept with the reply, so the card is still there once the answer is saved.
+            let (code, text) = missing.as_deref().map_or_else(
+                || (NO_FOLDER_CODE, claims::NO_FOLDER_SHORT.to_owned()),
+                |dir| (MISSING_FOLDER_CODE, claims::missing_folder(dir)),
+            );
+            generated.notes.push((code.to_owned(), text));
+            emit(events, AgentEvent::NoFolder { missing }).await?;
+        }
+    }
+    let asked = last_user(log).unwrap_or_default();
+    if artifact && route.setup.workdir.is_some() && claims::changes_project(asked) {
+        let (code, model_note, said) = route.build_switch();
+        notes.push(model_note.to_owned());
+        if !generated.notes.iter().any(|(known, _)| known == code) {
+            generated.notes.push((code.to_owned(), said.to_owned()));
+            let (code, text) = (code.to_owned(), said.to_owned());
+            emit(events, AgentEvent::Note { code, text }).await?;
+        }
+    }
+    Ok(notes)
 }
 
 /// A chat with tools and no working folder, whose last request asks for files or commands.
@@ -1905,12 +1992,12 @@ mod tests {
         while let Some(event) = receiver.recv().await {
             events.push(event);
         }
-        assert_eq!(events.iter().filter(|event| **event == AgentEvent::NoFolder).count(), 1);
+        assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::NoFolder { .. })).count(), 1);
         assert!(notes(&model.seen.lock().unwrap()[0]).contains(claims::NO_FOLDER));
 
         // A question needs no folder.
         let events = answered(&agent, session).await;
-        assert!(!events.contains(&AgentEvent::NoFolder));
+        assert!(!events.iter().any(|event| matches!(event, AgentEvent::NoFolder { .. })));
         assert!(!notes(&model.seen.lock().unwrap()[1]).contains(claims::NO_FOLDER));
     }
 
@@ -1977,7 +2064,7 @@ mod tests {
         assert!(!offered.contains(&"write_file".to_owned()), "{offered:?}");
         assert!(notes(&model.seen.lock().unwrap()[0]).contains(ARTIFACT_NOTE));
         assert!(events.iter().any(|event| matches!(event, AgentEvent::Served { build: Some(Build::Artifact), .. })));
-        assert!(!events.contains(&AgentEvent::NoFolder));
+        assert!(!events.iter().any(|event| matches!(event, AgentEvent::NoFolder { .. })));
         // The reply's footer remembers the mode after a reload.
         let timed = agent.store.session_messages_timed(session).await.unwrap();
         assert_eq!(timed.last().and_then(|last| last.reply.as_ref()).and_then(|reply| reply.build), Some(Build::Artifact));
@@ -1990,6 +2077,80 @@ mod tests {
         assert_eq!(route.build_for("fix the failing test in my project"), Some(Build::Files));
         assert_eq!(route.build_for("make me a landing page"), Some(Build::Artifact));
         assert_eq!(route.build_for("what time is it?"), None);
+        // Session 26: with a folder, "improve the project" is Files even though it names a page.
+        assert_eq!(route.build_for("hey can u improve the project, a three js landing page hero"), Some(Build::Files));
+        assert_eq!(route.build_for("code it"), Some(Build::Files));
+    }
+
+    fn served_said(text: &str) -> Vec<ChatEvent> {
+        vec![served("relay:claude:sonnet"), ChatEvent::TextDelta(text.into()), done(FinishReason::Stop)]
+    }
+
+    async fn events_of(agent: &Agent, session: SessionId, text: &str) -> Vec<AgentEvent> {
+        let (sender, mut receiver) = mpsc::channel(64);
+        agent.answer(session, Message::User { content: text.into() }, "", &sender).await.unwrap();
+        drop(sender);
+        let mut events = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            events.push(event);
+        }
+        events
+    }
+
+    async fn stored_notes(agent: &Agent, session: SessionId) -> Vec<String> {
+        let timed = agent.store.session_messages_timed(session).await.unwrap();
+        timed.iter().rev().find_map(|message| message.reply.clone()).map(|reply| reply.notes.into_iter().map(|note| note.code).collect()).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn the_pick_a_folder_card_is_kept_with_the_saved_reply() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        agent.model = asked(vec![served_said("Pick a folder first.")]);
+        // As in the live test: Build: Files, no folder.
+        let mut choice = agent.store.chat_choice(session).await.unwrap();
+        choice.build = Build::Files;
+        agent.store.set_chat_choice(session, choice).await.unwrap();
+        let events = events_of(&agent, session, "create notes.txt with a todo list").await;
+        assert!(events.contains(&AgentEvent::NoFolder { missing: None }));
+        assert_eq!(stored_notes(&agent, session).await, [NO_FOLDER_CODE]);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_working_folder_is_said_and_no_tool_uses_it() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        let model = asked(vec![served_said("That folder is gone.")]);
+        agent.model = model.clone();
+        let gone = std::env::temp_dir().join(format!("asterick-gone-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&gone).unwrap();
+        agent.store.set_chat_workdir(session, Some(gone.clone())).await.unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let events = events_of(&agent, session, "what is in the folder?").await;
+        let named = gone.display().to_string();
+        assert!(events.contains(&AgentEvent::NoFolder { missing: Some(named.clone()) }), "{events:?}");
+        let told = notes(&model.seen.lock().unwrap()[0]);
+        assert!(told.contains(&format!("The working folder {named} no longer exists")), "{told}");
+        assert_eq!(stored_notes(&agent, session).await, [MISSING_FOLDER_CODE]);
+        let timed = agent.store.session_messages_timed(session).await.unwrap();
+        let reply = timed.iter().rev().find_map(|message| message.reply.clone()).unwrap();
+        assert_eq!(reply.notes[0].text, claims::missing_folder(&named));
+    }
+
+    #[tokio::test]
+    async fn a_project_change_in_artifact_mode_is_never_ignored_silently() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        let model = Arc::new(Offered { tools: Mutex::new(Vec::new()), seen: Mutex::new(Vec::new()) });
+        agent.model = model.clone();
+        let mut choice = agent.store.chat_choice(session).await.unwrap();
+        choice.build = Build::Artifact;
+        agent.store.set_chat_choice(session, choice).await.unwrap();
+        agent.store.set_chat_workdir(session, Some(std::env::temp_dir())).await.unwrap();
+        let events = events_of(&agent, session, "hey can u improve the project with a three js globe").await;
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::Note { code, .. } if code == BUILD_SWITCH_CODE)), "{events:?}");
+        assert!(notes(&model.seen.lock().unwrap()[0]).contains(claims::PROJECT_IN_ARTIFACT));
+        assert!(stored_notes(&agent, session).await.contains(&BUILD_SWITCH_CODE.to_owned()));
+        // A self-contained page in Artifact mode is what Artifact is for: no switch offered.
+        let events = events_of(&agent, session, "make me a landing page for a bakery").await;
+        assert!(!events.iter().any(|event| matches!(event, AgentEvent::Note { code, .. } if code == BUILD_SWITCH_CODE)));
     }
 
     struct OnePicture;

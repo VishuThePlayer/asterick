@@ -10,7 +10,16 @@ export const FOLDER_PICKED = "asterick:folder-picked";
 /** Adds the "Pick a folder" action once per reply. */
 export function noFolder(parts: Part[], event: AgentEvent): Part[] {
   if (event.type !== "no_folder" || parts.some((part) => part.kind === "no_folder")) return parts;
-  return [...parts, { kind: "no_folder" }];
+  return [...parts, event.missing ? { kind: "no_folder", missing: event.missing } : { kind: "no_folder" }];
+}
+
+/**
+ * What the Pick a folder card says: the folder he picked is gone, there is none, or he has picked one (done). A
+ * folder that is set but deleted is not done.
+ */
+export function folderCardState(part: { missing?: string }, workdir: { workdir: string | null; exists?: boolean } | null | undefined): { text: string; done: boolean } {
+  if (workdir?.workdir && workdir.exists !== false) return { text: `Working folder: ${workdir.workdir}`, done: true };
+  return { text: part.missing ?? "No working folder is set, so nothing can be made or run on your PC yet.", done: false };
 }
 
 /** Route steps that answer without tools at thinking High (Gemini web: a slow tool turn spends its hourly allowance). */

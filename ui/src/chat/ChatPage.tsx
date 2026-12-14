@@ -13,7 +13,7 @@ import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
 import { ChatSharedContext, type ChatShared } from "./chatShared";
 import { ChipRow } from "./chips/ChipRow";
-import { composerExtras, setComposerExtras } from "./composerState";
+import { composerExtras, firstSend, setComposerExtras } from "./composerState";
 import { artifactHistory, artifactsIn, type Artifact } from "./parts/artifact";
 import { DriftBanner } from "./parts/DriftBanner";
 import { imageVersions, shotsIn, type ImagePart } from "./parts/imageReducer";
@@ -40,7 +40,7 @@ function greeting(now = new Date()): string {
 export function NewChat() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { ask } = useRuns();
+  const { ask, draw } = useRuns();
   // Picked before the chat exists; saved on it with the first message.
   const [choice, setChoice] = useState<ChatChoice>(AUTO_CHOICE);
   const [workdir, setWorkdir] = useState<string | null>(null);
@@ -50,7 +50,10 @@ export function NewChat() {
       if (choice.private || (choice.mode ?? "ask") !== "ask" || (choice.build ?? "auto") !== "auto")
         await api.setChatChoice(id, { private: choice.private, mode: choice.mode, ...(choice.build && choice.build !== "auto" ? { build: choice.build } : {}) });
       if (workdir !== null) await api.setChatWorkdir(id, workdir);
-      void ask(id, text, { model: choice.model, thinking: choice.thinking });
+      // The Image chip picked before the chat existed makes the first message a drawing.
+      const first = firstSend(text);
+      if ("draw" in first) void draw(id, first.draw);
+      else void ask(id, first.ask, { model: choice.model, thinking: choice.thinking });
       return id;
     },
     onSuccess: async (id) => {

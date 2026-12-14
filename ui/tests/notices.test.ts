@@ -32,3 +32,42 @@ test("a Gemini API stand-in is said in the footer", async () => {
   assert.equal(servedText("relay:gemini-web:Neon", false, name), "Neon, without tools");
   assert.equal(servedText("relay:gemini-web:Neon", true, name), "Neon");
 });
+
+test("the Pick a folder card is kept on the saved reply, and is done once a folder that exists is set", async () => {
+  const { toTurns } = await import("../src/chat/turns.ts");
+  const { folderCardState } = await import("../src/chat/parts/notices.ts");
+  const reply = { model: "relay:gemini-web:Neon", tools: false, seconds: 3, tokens_per_second: null, truncated: false, notes: [{ code: "no_folder", text: "No working folder is set." }, { code: "claims_warning", text: "Nothing was changed on your PC; this model didn't use tools." }] };
+  const turns = toTurns([
+    { role: "user", content: "create notes.txt with a todo list" },
+    { role: "assistant", content: "Pick a folder first.", reply },
+  ] as never);
+  const last = turns.at(-1);
+  assert.ok(last && last.role === "assistant");
+  assert.deepEqual(last.parts.map((part) => part.kind), ["text", "no_folder", "note"]);
+  const card = last.parts[1] as { kind: "no_folder"; missing?: string };
+  assert.equal(folderCardState(card, { workdir: null }).done, false);
+  assert.deepEqual(folderCardState(card, { workdir: "C:\\coding\\neon-live", exists: true }), { text: "Working folder: C:\\coding\\neon-live", done: true });
+});
+
+test("a deleted working folder is named on the card, and the card is not done while it is still the pick", async () => {
+  const { toTurns } = await import("../src/chat/turns.ts");
+  const { folderCardState } = await import("../src/chat/parts/notices.ts");
+  const gone = "The working folder C:\\coding\\gone no longer exists. Pick another.";
+  const streamed = applyEvent([], { type: "no_folder", missing: gone });
+  assert.deepEqual(streamed, [{ kind: "no_folder", missing: gone }]);
+  const reply = { model: "relay:claude:sonnet", tools: true, seconds: 3, tokens_per_second: null, truncated: false, notes: [{ code: "workdir_missing", text: gone }] };
+  const turns = toTurns([{ role: "user", content: "list the folder" }, { role: "assistant", content: "It is gone.", reply }] as never);
+  const card = (turns.at(-1) as { parts: { kind: string; missing?: string }[] }).parts[1]!;
+  assert.deepEqual(card, { kind: "no_folder", missing: gone });
+  assert.deepEqual(folderCardState(card, { workdir: "C:\\coding\\gone", exists: false }), { text: gone, done: false });
+  assert.equal(folderCardState(card, { workdir: "C:\\coding\\other", exists: true }).done, true);
+});
+
+test("the Image chip picked on a new chat makes the first message a drawing, once", async () => {
+  const { firstSend, setComposerExtras, composerExtras } = await import("../src/chat/composerState.ts");
+  assert.deepEqual(firstSend("hello"), { ask: "hello" });
+  setComposerExtras(null, { image: true, aspect: "16:9" });
+  assert.deepEqual(firstSend("a minimal flat rocket"), { draw: { prompt: "a minimal flat rocket", aspect: "16:9" } });
+  assert.equal(composerExtras(null).image, false);
+  assert.deepEqual(firstSend("next"), { ask: "next" });
+});

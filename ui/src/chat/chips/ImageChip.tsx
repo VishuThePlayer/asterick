@@ -18,7 +18,8 @@ function RatioMark({ aspect }: { aspect: string }) {
 
 /**
  * The Image chip: with it on, the message is a drawing request sent straight to Gemini's image mode (no chat-model
- * step, one request). Its menu is the five ratios, each drawn as its own shape.
+ * step, one request). Its menu is the five ratios, each drawn as its own shape. On a new chat the pick is held (keyed
+ * as chat 0) and the first message is drawn, like the folder chip's pick is saved with it.
  */
 export function ImageChip({ session, choice, disabled }: ChipProps) {
   const chip = useRef<HTMLButtonElement>(null);
@@ -41,7 +42,7 @@ export function ImageChip({ session, choice, disabled }: ChipProps) {
           aria-expanded={open}
           aria-pressed={on}
           title={on ? "The next message draws a picture. Pick the shape here" : "Draw a picture with Gemini instead of answering"}
-          disabled={disabled || session === null}
+          disabled={disabled}
           onClick={() => setOpen((was) => !was)}
         >
           {on ? <RatioMark aspect={extras.aspect} /> : <ImageIcon aria-hidden />}

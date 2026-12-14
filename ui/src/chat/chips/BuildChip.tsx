@@ -36,11 +36,12 @@ export function BuildChip({ choice, onChange, disabled }: ChipProps) {
       <button
         ref={chip}
         type="button"
-        className="choice-chip"
+        className={build === "auto" ? "choice-chip" : "choice-chip choice-chip-set"}
+        data-build={build}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`Build: ${shown?.label ?? "Auto"}`}
-        title="How code is delivered: as an artifact to preview and save, or as files written in the folder"
+        title={`Build is ${shown?.label ?? "Auto"}: ${shown?.line ?? ""}`}
         disabled={disabled}
         onClick={() => setOpen((was) => !was)}
       >

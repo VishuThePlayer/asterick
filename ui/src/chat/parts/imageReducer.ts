@@ -109,9 +109,11 @@ export const imageReducer: PartReducer = (parts, event) => {
   return parts.map((part) => {
     if (part.kind !== "image" || part.eventId !== event.id || part.status !== "running") return part;
     if (event.type === "image_stage") {
-      // Stages only move forward: a late "sending" after "drawing" is not a step back.
+      // Stages only move forward: a late "sending" after "drawing" is not a step back. "queued" after "sending" is
+      // real: the request waits for a free Gemini tab, and the card must not say "Sending the prompt" meanwhile.
       const next = STAGES.indexOf(event.stage);
-      if (next < STAGES.indexOf(part.stage)) return { ...part, ahead: event.ahead ?? part.ahead };
+      const waits = event.stage === "queued" && part.stage === "sending";
+      if (next < STAGES.indexOf(part.stage) && !waits) return { ...part, ahead: event.ahead ?? part.ahead };
       return { ...part, stage: event.stage, stageAt: event.at, ahead: event.ahead ?? null };
     }
     if (event.type === "image_done") {
