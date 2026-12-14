@@ -40,8 +40,11 @@ type Variables = { traceId: string };
 // Asterick's server, which forwards /api/jobs/* here, so no web origin is allowed.
 const ALLOWED_ORIGIN = /^(chrome-)?extension:\/\/[a-p]{32}$/;
 
-/** gemini_health takes only refresh, user and pool: the chat defaults also carry a model, which it refuses. */
-function healthArgs(given: Record<string, unknown> | undefined): Record<string, unknown> {
+/**
+ * gemini_health and gemini_models take only refresh, user and pool: the chat defaults also carry a model, which they
+ * refuse (test/comma-contract.test.ts checks every call against Comma's own lists).
+ */
+function accountArgs(given: Record<string, unknown> | undefined): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...geminiDefaults(), ...(given ?? {}) };
   return Object.fromEntries(Object.entries(merged).filter(([key]) => key === 'refresh' || key === 'user' || key === 'pool'));
 }
@@ -269,7 +272,7 @@ export function createApp(services: Services) {
     // Read-only checks of the Gemini page, and taking a kept chat off the list: not counted against the caps.
     if (body.tool === "gemini_health" || body.tool === "gemini_forget" || body.tool === "gemini_snapshot") {
       if (!GEMINI_CLIENTS.has(client)) return context.json({ error: "gemini_web is only for Asterick and Relay." }, 403);
-      const args = body.tool === "gemini_forget" ? { chat_id: body.args?.chat_id } : body.tool === "gemini_snapshot" ? {} : healthArgs(body.args);
+      const args = body.tool === "gemini_forget" ? { chat_id: body.args?.chat_id } : body.tool === "gemini_snapshot" ? {} : accountArgs(body.args);
       const output = await services.bridge.call(`caller:${client}`, body.tool, args, 60_000);
       return context.json(await shapeReply(client, output));
     }
@@ -282,7 +285,8 @@ export function createApp(services: Services) {
       const counted = body.tool === "gemini_web";
       const stopped = counted ? geminiCaps.take(client) : null;
       if (stopped) return context.json(capReply(stopped, geminiCaps));
-      const output = await services.bridge.call(`caller:${client}`, body.tool, { ...geminiDefaults(), ...given }, geminiTimeout(given.deadline_ms));
+      const args = body.tool === "gemini_models" ? accountArgs(given) : { ...geminiDefaults(), ...given };
+      const output = await services.bridge.call(`caller:${client}`, body.tool, args, geminiTimeout(given.deadline_ms));
       const reply = await shapeReply(client, output);
       if (counted && isNotAttempted(reply)) geminiCaps.refund(client);
       geminiStatus.observe(reply);

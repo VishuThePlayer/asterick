@@ -1,6 +1,6 @@
 import { autocompleteQueries, diffPageRead, isPageRef, loadingNote, REF_SOURCE, pickSuggestion, valueWasRejected, type BridgeRequest, type BridgeResponse } from '@asterick/shared';
 import { browser } from 'wxt/browser';
-import { pageBusy, pageClick, pageFocusRef, pageMessageBox, pageScrollerAt, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
+import { pageBusy, pageClick, pageFocusRef, pageMessageBox, pageScrollerAt, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, webSearchUrl, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
 import { closeOwned, closeWhenDone, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, listTabs, markBusy, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageJob } from './page-job';
@@ -956,10 +956,7 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
       }
       case 'web_search': {
         // Background tab so the user's current page is untouched; closed right after.
-        const freshness = str('freshness');
-        const params = new URLSearchParams({ q: str('query'), kl: 'in-en' });
-        if (freshness === 'day' || freshness === 'week' || freshness === 'month') params.set('df', freshness[0]!);
-        const url = `https://html.duckduckgo.com/html/?${params}`;
+        const url = webSearchUrl(str('query'), str('freshness'), str('region'));
         const tab = { id: await createTab(url, { temp: true }) };
         try {
           await waitForLoad(tab.id, 15_000);

@@ -76,6 +76,19 @@ export function parseGeminiArgs(raw: Record<string, unknown>): GeminiArgs | stri
   return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool, requestId, deadlineMs: Math.floor(deadline), canvas: raw.canvas === true };
 }
 
+/**
+ * What a gemini tool's own check refuses in a call's arguments, or null. The tools run it, and so do the contract
+ * tests of the callers (the jobs bridge, Relay), so a caller that builds a call Comma would refuse fails its tests.
+ */
+export function geminiArgsRefusal(tool: string, raw: Record<string, unknown>): string | null {
+  switch (tool) {
+    case 'gemini_web': { const parsed = parseGeminiArgs(raw); return typeof parsed === 'string' ? parsed : null; }
+    case 'gemini_cancel': return typeof raw.request_id === 'string' && raw.request_id ? null : 'request_id is required.';
+    case 'gemini_forget': return typeof raw.chat_id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(raw.chat_id) ? null : 'chat_id is required: the id of a kept chat.';
+    default: return null;
+  }
+}
+
 /** The id in /u/1/app/<id> (or /app/<id>); '' for the empty new-chat page. */
 export const chatIdOf = (url: string): string => {
   try { return /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(new URL(url).pathname)?.[1] ?? ''; } catch { return ''; }

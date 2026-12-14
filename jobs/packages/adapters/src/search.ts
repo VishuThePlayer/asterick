@@ -11,7 +11,8 @@ const text = (value: string) => decode(value.replace(/<[^>]+>/g, '')).replace(/\
 export async function searchDuckDuckGo(query: string, request: FetchLike = fetch, options: SearchOptions = {}): Promise<SearchHit[]> {
   const params = new URLSearchParams({ q: query });
   if (options.freshness) params.set('df', options.freshness[0] ?? 'w');
-  if (options.country?.toLowerCase() === 'in') params.set('kl', 'in-en');
+  // English results: India's English region for Indian searches, else us-en (no region lets other languages in).
+  params.set('kl', options.country?.toLowerCase() === 'in' ? 'in-en' : 'us-en');
   const response = await request(`https://html.duckduckgo.com/html/?${params}`, { headers: { 'User-Agent': BROWSER_UA } });
   if (response.status === 202) throw new Error('DuckDuckGo challenge blocked direct fetch (HTTP 202)');
   if (!response.ok) throw new Error(`DuckDuckGo HTTP ${response.status ?? '?'}`);
@@ -36,7 +37,7 @@ export async function searchDuckDuckGo(query: string, request: FetchLike = fetch
 
 /** Free if self-hosted: SearXNG JSON API (enable `json` in settings.yml formats). */
 export async function searchSearxng(query: string, baseUrl: string, request: FetchLike = fetch, options: SearchOptions = {}): Promise<SearchHit[]> {
-  const params = new URLSearchParams({ q: query, format: 'json' });
+  const params = new URLSearchParams({ q: query, format: 'json', language: 'en' });
   if (options.freshness) params.set('time_range', options.freshness);
   const response = await request(`${baseUrl.replace(/\/$/, '')}/search?${params}`);
   if (!response.ok) throw new Error(`SearXNG HTTP ${response.status ?? '?'}`);

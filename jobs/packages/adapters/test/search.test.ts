@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { searchDuckDuckGo, webSearch } from '../src/search.js';
+import { searchDuckDuckGo, searchSearxng, webSearch } from '../src/search.js';
 import { enrichWebPosting } from '../src/web-jobs.js';
 
 describe('web search engines and enrichment', () => {
@@ -22,6 +22,17 @@ describe('web search engines and enrichment', () => {
     const hits = await webSearch('backend engineer', request, { braveApiKey: 'test-key', freshness: 'day' });
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({ engine: 'brave', url: 'https://acme.com/jobs/be-123' });
+  });
+
+  it('asks for English results: SearXNG language=en, DuckDuckGo us-en (in-en for India)', async () => {
+    const asked: string[] = [];
+    const request = async (url: string) => { asked.push(url); return { status: 200, ok: true, text: async () => '', json: async () => ({ results: [] }) }; };
+    await searchSearxng('three.js bloom', 'http://127.0.0.1:8888/', request);
+    await searchDuckDuckGo('three.js bloom', request);
+    await searchDuckDuckGo('react developer', request, { country: 'IN' });
+    expect(new URL(asked[0]!).searchParams.get('language')).toBe('en');
+    expect(new URL(asked[1]!).searchParams.get('kl')).toBe('us-en');
+    expect(new URL(asked[2]!).searchParams.get('kl')).toBe('in-en');
   });
 
   it('enriches plain web postings from HTML body text when JSON-LD is absent', async () => {

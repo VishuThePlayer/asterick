@@ -1,3 +1,4 @@
+import { ASPECT_RATIOS, MAX_DEADLINE_MS, MIN_DEADLINE_MS, THINKING_LEVELS } from './gemini-web-rules';
 import { AUTOPILOT_CALLERS, isComposerUrl } from './x-compose-rules';
 
 /**
@@ -8,8 +9,9 @@ import { AUTOPILOT_CALLERS, isComposerUrl } from './x-compose-rules';
 export const messageBoxAllowed = (url: string, owner: string) => AUTOPILOT_CALLERS.has(owner) && isComposerUrl(url);
 
 /** Argument names each tool understands besides the ones every call may carry; a name outside them is an error, not a silent no-op. */
-const COMMON = new Set(['tab', 'client', 'inline', 'passive', 'runId']);
-const KNOWN: Record<string, string[]> = {
+// Exported for the contract tests: the jobs bridge and Relay are checked against these very lists (comma/known-args.json).
+export const COMMON = new Set(['tab', 'client', 'inline', 'passive', 'runId']);
+export const KNOWN: Record<string, string[]> = {
   key: ['keys', 'key', 'ref'],
   type: ['ref', 'text', 'clear', 'secret'],
   scroll: ['direction', 'amount', 'ref', 'x', 'y'],
@@ -23,6 +25,14 @@ const KNOWN: Record<string, string[]> = {
   gemini_forget: ['chat_id'],
   gemini_snapshot: [],
 };
+/** The two lists as the JSON checked in at comma/known-args.json and in Relay (`node scripts/known-args.mjs` writes both). */
+// `values` are what gemini_web's own check (parseGeminiArgs) takes for the arguments with a fixed set.
+export const knownArgsJson = () => `${JSON.stringify({
+  generated_by: 'comma/scripts/known-args.mjs from comma/lib/message-box.ts; do not edit',
+  common: [...COMMON],
+  known: KNOWN,
+  values: { thinking: THINKING_LEVELS, aspect_ratio: ASPECT_RATIOS, mode: ['text', 'image'], deadline_ms: [MIN_DEADLINE_MS, MAX_DEADLINE_MS] },
+}, null, 2)}\n`;
 export function unknownArgs(tool: string, args: Record<string, unknown>): string | null {
   const known = KNOWN[tool];
   if (!known) return null;

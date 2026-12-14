@@ -1,0 +1,54 @@
+// The contract between this bridge and Comma: every gemini tool call the bridge builds (the caller's arguments plus
+// what the bridge merges in, such as geminiDefaults) must pass Comma's own argument checks. The lists and checks are
+// imported from Comma itself, never copied, so a change on either side that breaks the other fails here.
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { KNOWN, unknownArgs } from '../../../../comma/lib/message-box';
+import { geminiArgsRefusal } from '../../../../comma/lib/gemini-web-rules';
+import { createApp } from '../src/app.js';
+import type { ExtensionBridge } from '../src/bridge.js';
+import { RunManager } from '../src/runs.js';
+import { Services } from '../src/services.js';
+import { SettingsStore } from '../src/settings.js';
+import { JsonStore } from '../src/store.js';
+import { CredentialVault } from '../src/vault.js';
+
+type Call = { tool: string; args: Record<string, unknown> };
+
+async function bridgeCalls(): Promise<Call[]> {
+  const dir = await mkdtemp(join(tmpdir(), 'asterick-contract-'));
+  const calls: Call[] = [];
+  const bridge = { connected: true, call: async (_runId: string, tool: string, args: Record<string, unknown>) => { calls.push({ tool, args }); return { text: '{}' }; } } as unknown as ExtensionBridge;
+  const app = createApp(new Services(new JsonStore(join(dir, 'store.json')), new SettingsStore(dir, {}), new CredentialVault(dir), bridge, new RunManager(), () => undefined));
+  const call = (tool: string, args?: Record<string, unknown>) => app.request('/v1/comma/call', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify({ tool, client: 'asterick', ...(args ? { args } : {}) }) });
+  // Each gemini route, with the arguments its callers (Asterick, Relay) send, and with none.
+  await call('gemini_web', { prompt: 'hi', model: 'Neon', thinking: 'low', mode: 'text', canvas: true, keep_chat: true, request_id: 'ast-1', deadline_ms: 300_000 });
+  await call('gemini_web', { prompt: 'a fox', mode: 'image', aspect_ratio: '16:9', request_id: 'ast-2' });
+  await call('gemini_web', { prompt: 'plain' });
+  await call('gemini_models', { refresh: true, pool: 2 });
+  await call('gemini_models');
+  await call('gemini_health', { refresh: true, pool: 2 });
+  await call('gemini_health');
+  // A caller that sends more than health takes: the bridge passes on only what health takes.
+  await call('gemini_health', { pool: 1, model: 'Neon' });
+  await call('gemini_forget', { chat_id: 'abc_123' });
+  await call('gemini_snapshot');
+  await call('gemini_cancel', { request_id: 'ast-1' });
+  await app.request('/v1/comma/gemini-status');
+  return calls;
+}
+
+describe('the bridge sends Comma only arguments it takes', () => {
+  it('every gemini call passes Comma\'s KNOWN list and the tool\'s own check', async () => {
+    const calls = await bridgeCalls();
+    const refused = calls.flatMap(({ tool, args }) => [unknownArgs(tool, args), geminiArgsRefusal(tool, args)].filter(Boolean).map(why => `${tool} ${JSON.stringify(args)}: ${why}`));
+    expect(refused).toEqual([]);
+  });
+
+  it('covers every gemini tool Comma knows, so a new one cannot slip past', async () => {
+    const seen = new Set((await bridgeCalls()).map(call => call.tool));
+    expect(Object.keys(KNOWN).filter(tool => tool.startsWith('gemini_') && !seen.has(tool))).toEqual([]);
+  });
+});
