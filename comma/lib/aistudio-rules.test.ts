@@ -119,3 +119,24 @@ describe('the thinking map (plan 2.2)', () => {
     expect(mapThinking('medium', { toggle: false, min: 0, max: 4_096, dynamic: false }).apply).toEqual({ kind: 'budget', on: true, budget: 4_096 });
   });
 });
+
+describe('phase 2 arguments and the JSON read (2.3, 2.5)', () => {
+  it('aistudio_chat takes system and schema; refuses the wrong kinds; chat_id and pictures are still not built', async () => {
+    const { parseAiChatArgs, aistudioArgsRefusal } = await import('./aistudio-rules');
+    const args = parseAiChatArgs({ prompt: 'hi', system: '  Tools.  ', schema: { type: 'object' } });
+    expect(args).toMatchObject({ system: 'Tools.', schema: { type: 'object' } });
+    expect(parseAiChatArgs({ prompt: 'hi' })).toMatchObject({ system: '', schema: null });
+    expect(aistudioArgsRefusal('aistudio_chat', { prompt: 'hi', schema: [1] })).toMatch(/schema/);
+    expect(aistudioArgsRefusal('aistudio_chat', { prompt: 'hi', system: 3 })).toMatch(/system/);
+    expect(parseAiChatArgs({ prompt: 'hi', chat_id: 'abc' })).toMatchObject({ code: 'not_built' });
+  });
+  it('schemaHash follows the schema text; firstJson finds the JSON in a reply', async () => {
+    const { schemaHash, firstJson } = await import('./aistudio-rules');
+    expect(schemaHash({ a: 1 })).toBe(schemaHash({ a: 1 }));
+    expect(schemaHash({ a: 1 })).not.toBe(schemaHash({ a: 2 }));
+    expect(firstJson('{"a":1}')).toEqual({ a: 1 });
+    expect(firstJson('Sure:\n```json\n{"a":"x}"}\n```')).toEqual({ a: 'x}' });
+    expect(firstJson('so {bad} and {"b":[1]} ok')).toEqual({ b: [1] });
+    expect(firstJson('nothing')).toBeNull();
+  });
+});

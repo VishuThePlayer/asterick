@@ -184,6 +184,8 @@ describe('the bridge passes the aistudio tools to Comma', () => {
 /** The bodies Asterick sends (written by the Rust side, crates/core/src/providers/comma.rs); missing until that side lands. */
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'asterick-aistudio-chat.json');
 const fixture = existsSync(FIXTURE) ? JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, unknown> : null;
+const SCHEMA_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'asterick-aistudio-schema.json');
+const schemaFixture = existsSync(SCHEMA_FIXTURE) ? JSON.parse(readFileSync(SCHEMA_FIXTURE, 'utf8')) as Record<string, unknown> : null;
 
 describe('the bridge sends Comma only aistudio calls it takes (phase 1)', () => {
   /** Every aistudio call the bridge makes, from /v1/comma/call and the AI Studio routes, as Asterick and Relay send them. */
@@ -195,6 +197,7 @@ describe('the bridge sends Comma only aistudio calls it takes (phase 1)', () => 
       await call(client, 'aistudio_chat', { prompt: 'hi', model: 'gemini-4-neon', thinking: 'off', mode: 'text', search: false, keep_chat: false, request_id: `${client}-c1`, deadline_ms: 300_000, priority: 'user' });
       await call(client, 'aistudio_chat', { prompt: 'hi', thinking: 'medium', search: true, request_id: `${client}-c2` });
       await call(client, 'aistudio_chat', { prompt: 'plain' });
+      await call(client, 'aistudio_chat', { prompt: 'judge', system: 'JSON only.', schema: { type: 'object', properties: { ok: { type: 'boolean' } } }, model: 'gemini-3.5-flash-lite', thinking: 'off', request_id: `${client}-c3` });
       await call(client, 'aistudio_cancel', { request_id: `${client}-c1` });
       await call(client, 'aistudio_status');
       await call(client, 'aistudio_forget', { chat_id: 'abcDEF123' });
@@ -207,6 +210,7 @@ describe('the bridge sends Comma only aistudio calls it takes (phase 1)', () => 
     await post('/v1/aistudio/chat', { client: 'asterick-auto', request_id: 'ast-a3', prompt: 'a fox', mode: 'image', priority: 'auto' });
     await post('/v1/aistudio/chat', { client: 'relay', stream: false, keep_chat: false, priority: 'background', request_id: 'rly-a1', prompt: 'hi', mode: 'text', model: 'gemini-4-hydrogen', thinking: 'low', images: [], deadline_ms: 100_000 });
     if (fixture) await (await post('/v1/aistudio/chat', fixture)).text();
+    if (schemaFixture) await (await post('/v1/aistudio/chat', schemaFixture)).text();
     await post('/v1/aistudio/cancel', { client: 'relay', request_id: 'rly-a1' });
     await app.request('/v1/comma/aistudio-status');
     await app.request('/v1/comma/aistudio-reset', { method: 'POST', headers: { 'x-asterick': '1' } });
@@ -218,16 +222,18 @@ describe('the bridge sends Comma only aistudio calls it takes (phase 1)', () => 
     const refused = calls.flatMap(({ tool, args }) => [unknownArgs(tool, args), aistudioArgsRefusal(tool, args)].filter(Boolean).map(why => `${tool} ${JSON.stringify(args)}: ${why}`));
     expect(refused).toEqual([]);
     const chats = calls.filter(item => item.tool === 'aistudio_chat');
-    expect(chats.length).toBeGreaterThanOrEqual(10);
+    expect(chats.length).toBeGreaterThanOrEqual(12);
     for (const chat of chats) expect(chat.args.request_id, JSON.stringify(chat.args)).toMatch(/^[\w.-]{1,80}$/);
-    expect(chats.find(item => item.args.request_id === 'ast-a1')!.args).toMatchObject({ prompt: 'Be brief.\n\nhi', search: true, thinking: 'medium', deadline_ms: 140_000, user: 1 });
+    // The system message is lifted into System instructions (2.3); the prompt is the user's turn as it is.
+    expect(chats.find(item => item.args.request_id === 'ast-a1')!.args).toMatchObject({ prompt: 'hi', system: 'Be brief.', search: true, thinking: 'medium', deadline_ms: 140_000, user: 1 });
+    expect(chats.find(item => item.args.request_id === 'asterick-c3')!.args).toMatchObject({ system: 'JSON only.', schema: { type: 'object' } });
     expect(calls.filter(item => item.tool === 'aistudio_reset').every(item => item.runId === 'system' || item.runId.startsWith('caller:'))).toBe(true);
     expect(calls.find(item => item.tool === 'aistudio_reset' && item.runId === 'system')).toBeTruthy();
   });
 
-  it('system, schema and conversation are refused (not built), never silently dropped, and never reach Comma', async () => {
+  it('conversation and pictures are refused (not built), never silently dropped, and never reach Comma; so is a schema that is not an object', async () => {
     const { calls, app } = await aistudioApp();
-    for (const extra of [{ system: 'Be brief.' }, { schema: { type: 'object' } }, { conversation: 'c1' }, { images: ['https://example.com/a.png'] }]) {
+    for (const extra of [{ conversation: 'c1' }, { images: ['https://example.com/a.png'] }, { aspect_ratio: '1:1' }, { schema: 'object' }, { schema: [1] }, { json: 'yes' }, { system: 5 }]) {
       const reply = await app.request('/v1/aistudio/chat', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify({ client: 'asterick', request_id: 'ast-x', prompt: 'hi', ...extra }) });
       expect(reply.status, JSON.stringify(extra)).toBe(400);
       expect(await reply.json()).toMatchObject({ ok: false, error: { code: 'bad_args' } });
@@ -255,5 +261,23 @@ describe('the bridge sends Comma only aistudio calls it takes (phase 1)', () => 
     expect(aistudioArgsRefusal('aistudio_chat', sent!.args)).toBeNull();
     expect(sent!.args.request_id).toBe(fixture!.request_id);
     for (const key of ['model', 'thinking', 'search', 'mode', 'priority']) if (fixture![key] !== undefined) expect(sent!.args[key], key).toEqual(fixture![key]);
+    expect(sent!.args).toMatchObject({ system: 'Answer in one short sentence.', prompt: 'What is the capital of France?' });
+  });
+
+  it.skipIf(!schemaFixture)('4. Asterick\'s schema fixture (asterick-aistudio-schema.json): the schema reaches Comma whole, `json` does not, the system is lifted', async () => {
+    const answer = { text: JSON.stringify({ text: '{"decision":"skip","angle":"","reason":"No question to answer."}', json: { decision: 'skip', angle: '', reason: 'No question to answer.' } }) };
+    const { calls, app } = await aistudioApp(tool => (tool === 'aistudio_chat' ? answer : { text: '{}' }));
+    const reply = await app.request('/v1/aistudio/chat', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify(schemaFixture) });
+    expect(reply.status).toBe(200);
+    const text = await reply.text();
+    const sent = calls.find(item => item.tool === 'aistudio_chat')!;
+    expect(unknownArgs('aistudio_chat', sent.args)).toBeNull();
+    expect(aistudioArgsRefusal('aistudio_chat', sent.args)).toBeNull();
+    expect(sent.args.schema).toEqual(schemaFixture!.schema);
+    expect(sent.args).not.toHaveProperty('json');
+    expect(sent.args).toMatchObject({ system: 'Decide whether the post is worth a reply. JSON only.', prompt: 'POST\nWe cut our build time from 9 minutes to 40 seconds.', model: schemaFixture!.model, thinking: 'off' });
+    // The done event carries the checked JSON.
+    const done = /event: done\ndata: (.*)\n/.exec(text)?.[1];
+    expect(JSON.parse(done!)).toMatchObject({ json: { decision: 'skip' } });
   });
 });

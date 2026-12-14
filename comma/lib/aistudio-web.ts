@@ -1,12 +1,12 @@
 import { browser } from 'wxt/browser';
 import { canActOn } from './allowed-sites';
 import {
-  aiAct, aiCopyMarkdown, aiHealth, aiRead, aiSnapshot, aiThinking, aiWatch,
-  type AiActResult, type AiClick, type AiHealth, type AiOp, type AiReading, type AiSample, type AiSnapshot, type AiState, type AiThinkingRead, type AiWatchOutcome,
+  aiAct, aiCopyMarkdown, aiHealth, aiJson, aiRead, aiSnapshot, aiThinking, aiWatch,
+  type AiActResult, type AiBox, type AiClick, type AiJsonRead, type AiHealth, type AiOp, type AiReading, type AiSample, type AiSnapshot, type AiState, type AiThinkingRead, type AiWatchOutcome,
 } from './aistudio-page';
 import {
-  AI_DEFAULT_MODEL, AI_DEGRADED_NOTES, AI_KNOWN_MODELS, AI_OFF_TOOLS, AI_SEARCH_SWITCH, AISTUDIO_CALLERS, AISTUDIO_HOST, AISTUDIO_READ_CALLERS, aiOwner, aiUrl, aistudioArgsRefusal,
-  classifyAiNotice, isAiStudioUrl, LEVEL_ORDER, mapThinking, markdownTail, newChatUrl, parseAiChatArgs, promptIdOf, toolSlug, urlKind, type AiChatArgs,
+  AI_DEFAULT_MODEL, AI_DEGRADED_NOTES, AI_KNOWN_MODELS, AI_OFF_TOOLS, AI_SEARCH_SWITCH, AI_STRUCTURED_SWITCH, AI_SYSTEM_NEW_ENTRY, AI_SYSTEM_PLACEHOLDER, AISTUDIO_CALLERS, AISTUDIO_HOST, AISTUDIO_READ_CALLERS, aiOwner, aiUrl, aistudioArgsRefusal,
+  classifyAiNotice, firstJson, isAiStudioUrl, LEVEL_ORDER, mapThinking, markdownTail, newChatUrl, parseAiChatArgs, promptIdOf, schemaHash, schemaText, systemSame, toolSlug, urlKind, type AiChatArgs,
 } from './aistudio-rules';
 import { AI_CONTROL_WORDS, AI_IDLE_CONTROLS, AI_REQUIRED_CONTROLS, AISTUDIO_SELECTORS, SNAPSHOT_OPENERS, type AiControl } from './aistudio-selectors';
 import {
@@ -58,6 +58,10 @@ const requests = new RequestLog<Result>();
 R.onCancel(id => { requests.cancel(id); });
 const cancelledError = () => new SiteError('cancelled', 'The caller cancelled this request.');
 const driftError = (control: AiControl | string) => new SiteError('selector_drift', `AI Studio's page changed: ${AI_CONTROL_WORDS[control as AiControl] ?? control} (${control}) was not found. AI Studio is degraded until Comma is updated.`, { detail: control });
+/** Per tab, the hash of the schema last saved in its dialog (2.4: typed again only when it differs). */
+const schemaOnTab = new Map<number, string>();
+/** Per tab, the saved-instruction picker's value Comma last left in System instructions (an entry Comma's own typing made). */
+const systemEntryOnTab = new Map<number, string>();
 const lostError = () => new SiteError('lost_after_send', 'This request was sent to AI Studio before Comma restarted (or its tab was taken over), and its answer was lost. It was not sent again; retry to ask once more.', { sent: true });
 
 // ---- page access ----
@@ -195,21 +199,124 @@ async function settleThinking(tabId: number, asked: AiChatArgs['thinking'], log:
   return { asked, applied: (LEVEL_ORDER as readonly string[]).includes(after) ? after : after.replace(/\s+/g, '-') };
 }
 
-/** Search on or off as asked, and every other tool that is on switched off (2.6). Says whether Search is on. */
-async function settleTools(tabId: number, search: boolean, log: string[], notes: string[]): Promise<boolean> {
-  const checked = async (name: string) => (await state(tabId)).switches.find(item => item.name.toLowerCase() === name.toLowerCase())?.checked;
+/**
+ * Structured outputs on with a schema and off without one (2.5), then Search on or off as asked, and every other tool
+ * that is on switched off (2.6). Structured outputs goes first: Search may be disabled while it is on (probe U5), so
+ * each switch is read again just before it is set. Says what Search ended as.
+ */
+async function settleTools(tabId: number, search: boolean, structured: boolean, log: string[], notes: string[]): Promise<boolean> {
+  const switchNow = async (name: string) => (await state(tabId)).switches.find(item => item.name.toLowerCase() === name.toLowerCase());
+  const names = (await state(tabId)).switches.map(item => item.name);
+  const order = [...names.filter(name => AI_STRUCTURED_SWITCH.test(name)), ...names.filter(name => !AI_STRUCTURED_SWITCH.test(name))];
   let searchOn: boolean | null = null;
-  for (const item of (await state(tabId)).switches) {
-    const isSearch = AI_SEARCH_SWITCH.test(item.name);
-    const want = isSearch ? search : false;
-    if (!isSearch && !AI_OFF_TOOLS.some(test => test.test(item.name))) continue;
-    if (item.checked === want || item.disabled) { if (isSearch) searchOn = item.checked; continue; }
-    const set = await press(tabId, 'tool-switch', item.name, async () => (await checked(item.name)) === want, log);
+  let structuredSeen = false;
+  for (const name of order) {
+    const item = await switchNow(name);
+    if (!item) continue;
+    const isSearch = AI_SEARCH_SWITCH.test(name);
+    const isStructured = AI_STRUCTURED_SWITCH.test(name);
+    const want = isSearch ? search : isStructured ? structured : false;
+    if (!isSearch && !isStructured && !AI_OFF_TOOLS.some(test => test.test(name))) continue;
+    if (isStructured) structuredSeen = true;
+    if (item.checked === want || item.disabled) {
+      if (isSearch) { searchOn = item.checked; if (item.disabled && item.checked !== want) notes.push(structured ? 'search:disabled-with-structured' : 'search:disabled'); }
+      if (isStructured && item.checked !== want) throw new SiteError('selector_drift', `Structured outputs could not be switched ${want ? 'on' : 'off'} (it is disabled). Nothing was typed.`, { detail: 'tool-switch' });
+      continue;
+    }
+    const set = await press(tabId, 'tool-switch', name, async () => (await switchNow(name))?.checked === want, log);
     if (isSearch) { searchOn = set ? want : item.checked; if (!set) notes.push('search:stuck'); }
-    else notes.push(`tool:${set ? 'off' : 'stuck'}:${toolSlug(item.name)}`);
+    else if (isStructured) {
+      if (!set) throw new SiteError('selector_drift', `Structured outputs could not be switched ${want ? 'on' : 'off'}. Nothing was typed.`, { detail: 'tool-switch' });
+      log.push(`structured:${want ? 'on' : 'off'}`);
+      if (!want) schemaOnTab.delete(tabId);
+    } else notes.push(`tool:${set ? 'off' : 'stuck'}:${toolSlug(name)}`);
   }
+  if (structured && !structuredSeen) throw driftError('tool-switch');
   if (searchOn === null) { if (search) notes.push('search:absent'); return false; }
   return searchOn;
+}
+
+/**
+ * Sets a text box (System instructions, the JSON schema) and reads it back: from the page (the value and an input
+ * event), else over CDP (a click, Ctrl+A, one Input.insertText, or Backspace to empty it). True once it holds `text`.
+ */
+async function fillBox(tabId: number, box: AiBox, text: string, same: (shown: string) => boolean, log: string[]): Promise<boolean> {
+  const tag = box === 'schema-box' ? 'schema' : 'system';
+  const holds = async () => { const read = await act(tabId, { op: 'box-text', box }); return read.ok && same(read.text); };
+  const filled = await act(tabId, { op: 'fill', box, text });
+  if (filled.ok && await until(holds, Boolean, 600, 50)) { log.push(`${tag}:script`); return true; }
+  const point = await act(tabId, { op: 'point', kind: box });
+  if (!point.ok || point.x === undefined || point.y === undefined) { log.push(`${tag}:failed`); return false; }
+  await R.cdp.prepare(tabId);
+  await R.cdp.click(tabId, point.x, point.y);
+  await R.cdp.key(tabId, 'ctrl+a');
+  if (text) await R.cdp.type(tabId, text); else await R.cdp.key(tabId, 'Backspace');
+  const done = await until(holds, Boolean, typeWaitMs(text.length), 50);
+  log.push(`${tag}:${done ? 'cdp' : 'failed'}`);
+  return done;
+}
+
+/**
+ * The schema in the Structured outputs dialog (2.5): Edit JSON schema, the box, Save the current schema. Typed only when
+ * its hash differs from the one last saved on this tab and the switch was already on when the page loaded (a page that
+ * reset its settings shows it off). A schema the dialog will not save is `bad_schema`, before anything is typed.
+ */
+async function settleSchema(tabId: number, schema: Record<string, unknown>, wasOn: boolean, log: string[]): Promise<void> {
+  const hash = schemaHash(schema);
+  if (wasOn && schemaOnTab.get(tabId) === hash) { log.push('schema:same'); return; }
+  const open = async () => (await act(tabId, { op: 'box-text', box: 'schema-box' })).ok;
+  if (!await press(tabId, 'schema-edit', undefined, open, log)) throw driftError('schema-edit');
+  const want = JSON.stringify(schema);
+  const same = (shown: string) => { try { return JSON.stringify(JSON.parse(shown)) === want; } catch { return false; } };
+  if (same((await act(tabId, { op: 'box-text', box: 'schema-box' })).text)) log.push('schema:box-same');
+  else if (!await fillBox(tabId, 'schema-box', schemaText(schema), same, log)) { await escape(tabId); throw driftError('schema-box'); }
+  if (!await press(tabId, 'schema-save', undefined, async () => !(await open()), log)) {
+    await escape(tabId);
+    throw new SiteError('bad_schema', 'AI Studio did not take the schema (Save stayed disabled, or the dialog stayed open). Nothing was typed.', { detail: 'schema-save' });
+  }
+  schemaOnTab.set(tabId, hash);
+}
+
+/** Closes the System instructions panel: Close panel, else Escape. */
+async function closeSystem(tabId: number, log: string[]) {
+  const gone = async () => !(await act(tabId, { op: 'box-text', box: 'system-box' })).ok;
+  if (await gone()) return;
+  if (await press(tabId, 'system-close', undefined, gone, log)) return;
+  await escape(tabId);
+  if (!await until(gone, Boolean, 1_000)) log.push('system:panel-open');
+}
+
+/**
+ * System instructions (2.3, probe U4): before typing, the field holds exactly what was asked, and nothing when nothing
+ * was (it may keep text across new chats). The card's placeholder subtitle says it is empty without opening it. Only a
+ * field whose saved-instruction picker shows "Create new instruction" (or the entry Comma itself left) is typed into:
+ * an instruction of his is never edited. True when the field holds it; false when the text must go in the prompt
+ * (`system:in-prompt`). A field holding text Comma cannot clear fails before typing.
+ */
+async function settleSystem(tabId: number, want: string, now: AiState, log: string[], notes: string[]): Promise<boolean> {
+  if (!want && now.systemCard !== null && AI_SYSTEM_PLACEHOLDER.test(now.systemCard)) { log.push('system:empty'); return true; }
+  const giveUp = async (why: string): Promise<boolean> => {
+    await closeSystem(tabId, log);
+    log.push(`system:${why}`);
+    if (want) { notes.push('system:in-prompt'); return false; }
+    throw new SiteError('selector_drift', `AI Studio's System instructions hold text Comma could not clear (${why}). Nothing was typed.`, { detail: 'system-box' });
+  };
+  const shows = async () => (await act(tabId, { op: 'box-text', box: 'system-box' })).ok;
+  if (!await press(tabId, 'system', undefined, shows, log)) return giveUp('no-panel');
+  const entry = (await act(tabId, { op: 'system-entry' })).text;
+  const current = (await act(tabId, { op: 'box-text', box: 'system-box' })).text;
+  if (systemSame(current, want)) log.push('system:same');
+  else {
+    const ours = !entry || AI_SYSTEM_NEW_ENTRY.test(entry) || systemEntryOnTab.get(tabId) === entry;
+    if (!ours) return giveUp('not-ours');
+    if (!await fillBox(tabId, 'system-box', want, shown => systemSame(shown, want), log)) return giveUp('not-set');
+  }
+  const after = (await act(tabId, { op: 'system-entry' })).text;
+  if (after && after !== entry) log.push('system:entry-changed');
+  if (after) systemEntryOnTab.set(tabId, after);
+  await closeSystem(tabId, log);
+  log.push(want ? 'system:set' : 'system:cleared');
+  return true;
 }
 
 /**
@@ -333,12 +440,12 @@ class TabLeft extends Error { constructor() { super('The AI Studio tab left the 
 const stopIfGone = (lease: Lease | null, requestId: string) => { if ((lease && !R.stillMine(lease)) || requests.cancelled(requestId)) throw cancelledError(); };
 
 /** Reads the answer: "Copy as Markdown" through the wrapped copy when it says what the DOM says, else the DOM walk (2.7). */
-async function readAnswer(tabId: number, log: string[], notes: string[]): Promise<AiReading> {
+async function readAnswer(tabId: number, log: string[], notes: string[], copy = true): Promise<AiReading> {
   await act(tabId, { op: 'show-code' }).catch(() => undefined);
   const reading = await R.inPage<AiReading>(tabId, aiRead, [SEL]);
   if (!reading) throw new SiteError('failed', 'The answer could not be read.', { sent: true });
   if (reading.via === 'fallback') notes.push('response:fallback-selector');
-  if (!reading.text) return reading;
+  if (!reading.text || !copy) return reading;
   const copied = await R.inPage<{ ok: boolean; text: string; reason: string }>(tabId, aiCopyMarkdown, [SEL], 'MAIN', 8_000).catch(() => null);
   if (!copied?.ok) { log.push(`read:dom(${copied?.reason ?? 'copy-failed'})`); return reading; }
   const tail = markdownTail(copied.text, reading.text);
@@ -347,7 +454,27 @@ async function readAnswer(tabId: number, log: string[], notes: string[]): Promis
   return { ...reading, text: tail };
 }
 
-type Steps = 'queued' | 'open' | 'settings' | 'type' | 'send' | 'answer' | 'read';
+type Steps = 'queued' | 'open' | 'settings' | 'schema' | 'system' | 'type' | 'send' | 'answer' | 'read';
+
+/**
+ * A structured answer's JSON (2.5): the code viewer's DOM text, else its copy icon through the wrapped copy (aiJson),
+ * else the first JSON in the answer's text. The bridge checks it against the schema; none is `json:unread`.
+ */
+async function readJson(tabId: number, answer: AiReading, log: string[], notes: string[]): Promise<{ json: unknown; text: string } | null> {
+  const read = await R.inPage<AiJsonRead>(tabId, aiJson, [SEL], 'MAIN', 8_000).catch(() => null);
+  log.push(`json:${read?.via ?? 'failed'}${read?.reason ? `(${read.reason})` : ''}`);
+  for (const text of [read?.text ?? '', answer.text]) {
+    if (!text) continue;
+    const value = firstJson(text);
+    if (value !== null && typeof value === 'object') {
+      let exact = '';
+      try { exact = JSON.stringify(JSON.parse(text.trim())) === JSON.stringify(value) ? text.trim() : ''; } catch { exact = ''; }
+      return { json: value, text: exact || JSON.stringify(value, null, 2) };
+    }
+  }
+  notes.push('json:unread');
+  return null;
+}
 type Made = { id: string; user: number } | null;
 type Run = { tabId: number; owner: string; lane: number; lease: Lease; args: AiChatArgs; log: string[]; notes: string[]; timings: Timings<Steps>; facts: FailFacts; queuedMs: number; deadlineAt: number };
 /** A normal chat whose id had not shown when the answer was returned: the lane's cleanup registers it first. */
@@ -365,25 +492,32 @@ async function attempt(run: Run): Promise<Result> {
   const config = await readConfig();
   const temp = await settleTemporary(run.tabId, !args.keepChat && config.temp !== 'off', now, log, notes);
   const thinking = await settleThinking(run.tabId, args.thinking, log, notes);
-  const searchApplied = await settleTools(run.tabId, args.search, log, notes);
-  now = await state(run.tabId);
+  const structuredWasOn = now.switches.find(item => AI_STRUCTURED_SWITCH.test(item.name))?.checked === true;
+  const searchApplied = await settleTools(run.tabId, args.search, !!args.schema, log, notes);
   timings.lap('settings');
+  if (args.schema) { stopIfGone(lease, args.requestId); await settleSchema(run.tabId, args.schema, structuredWasOn, log); timings.lap('schema'); }
+  stopIfGone(lease, args.requestId);
+  const systemInField = await settleSystem(run.tabId, args.system, await state(run.tabId), log, notes);
+  timings.lap('system');
+  // System instructions that could not be set go in front of the prompt, as the stateless flattening does.
+  const prompt = args.system && !systemInField ? `${args.system}\n\n${args.prompt}` : args.prompt;
+  now = await state(run.tabId);
   stopIfGone(lease, args.requestId);
   if (!await R.onSite(run.tabId)) throw new TabLeft();
   reportProgress(args.requestId, 'typing');
   lease.stage = 'typing';
   facts.stage = 'typing';
-  facts.promptChars = args.prompt.length;
+  facts.promptChars = prompt.length;
   facts.typeVia = 'script';
-  const via = await typePrompt(run.tabId, args.prompt, log, facts);
+  const via = await typePrompt(run.tabId, prompt, log, facts);
   facts.typeVia = via;
   timings.via(via);
   timings.lap('type');
   stopIfGone(lease, args.requestId);
   if (!await R.onSite(run.tabId)) throw new TabLeft();
   facts.stage = 'sending';
-  const probeHash = probeHashOf(args.prompt);
-  await sendPrompt(run.tabId, now.turns, args.prompt, log, facts);
+  const probeHash = probeHashOf(prompt);
+  await sendPrompt(run.tabId, now.turns, prompt, log, facts);
   timings.lap('send');
   const sentAt = Date.now();
   facts.sentAt = sentAt;
@@ -418,10 +552,11 @@ async function attempt(run: Run): Promise<Result> {
       throw new SiteError('empty', 'AI Studio answered with nothing.', { sent: true });
     }
     if (outcome.footerAbsent) notes.push('footer:absent');
-    const answer = await readAnswer(run.tabId, log, notes);
+    const answer = await readAnswer(run.tabId, log, notes, !args.schema);
+    const structured = args.schema ? await readJson(run.tabId, answer, log, notes) : null;
     const refusal = classifyAiNotice(outcome.sample.notice, answer.text);
     if (refusal) throw new SiteError(refusal.code, refusal.message, { sent: true, ...(refusal.retryAt ? { retryAt: refusal.retryAt } : {}) });
-    if (!answer.text) throw new SiteError('empty', 'AI Studio answered with nothing.', { sent: true });
+    if (!answer.text && !structured) throw new SiteError('empty', 'AI Studio answered with nothing.', { sent: true });
     timings.lap('read');
     // A kept chat needs its id now; any other may get it after the answer is returned (the cleanup waits for it).
     if (args.keepChat && !made) await register((await until(() => sample(run.tabId).catch(() => null), read => !!read?.promptId, Math.max(0, sentAt + CHAT_ID_MS - Date.now()), 300).catch(() => null))?.promptId ?? '');
@@ -432,8 +567,9 @@ async function attempt(run: Run): Promise<Result> {
     const late = !temp && !chat;
     if (late) lateIds.set(run.tabId, { user: args.user, owner: run.owner, requestId: args.requestId, probeHash, until: sentAt + CHAT_ID_MS });
     return ok({
-      text: answer.text, sources: answer.sources, model: args.model, model_label: now.model.label,
+      text: structured ? structured.text : answer.text, ...(structured ? { json: structured.json } : {}), sources: answer.sources, model: args.model, model_label: now.model.label,
       thinking_asked: thinking.asked, thinking_applied: thinking.applied, search_applied: searchApplied,
+      system_applied: !args.system ? 'none' : systemInField ? 'field' : 'in-prompt', schema_applied: !!args.schema,
       ui_seconds: answer.seconds, finish: outcome.stalledMs ? 'stalled' : 'stop', chat_id: chatId, chat_url: chatUrl,
       temporary: temp && !chat, chat_cleanup: temp && !chat ? 'temporary' : kept ? 'kept' : chat || late ? 'after' : 'none',
       account: args.user, request_id: args.requestId, queued_ms: run.queuedMs, page_loads: log.filter(item => item.startsWith('load:')).length,

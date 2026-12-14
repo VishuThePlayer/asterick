@@ -61,6 +61,25 @@ export function flattenMessages(messages: unknown): Flattened | string {
   return { text: system.length ? `${system.join("\n\n")}\n\n${conversation}` : conversation, images };
 }
 
+/**
+ * The system and developer messages taken out of `messages` (AI Studio puts them in its System instructions field, 2.3):
+ * their texts, and the rest, flattened as flattenMessages does. Gemini web keeps flattening them into the prompt.
+ */
+export function liftSystem(messages: unknown): { system: string[]; rest: unknown } {
+  if (!Array.isArray(messages)) return { system: [], rest: messages };
+  const system: string[] = [];
+  const rest: unknown[] = [];
+  for (const message of messages as Array<Record<string, unknown> | null>) {
+    const role = message?.role;
+    const content = message?.content;
+    const text = typeof content === "string" ? content : Array.isArray(content) && content.every((part) => (part as { type?: unknown } | null)?.type === "text")
+      ? (content as Array<{ text?: unknown }>).map((part) => (typeof part.text === "string" ? part.text : "")).join("\n") : null;
+    if ((role === "system" || role === "developer") && text !== null) system.push(text);
+    else rest.push(message);
+  }
+  return { system, rest };
+}
+
 /** The ladder for one caller budget: Comma's deadline and the bridge's wait. A string is the refusal. */
 export function ladder(deadlineMs: unknown): { comma: number; bridge: number } | string {
   const deadline = deadlineMs === undefined || deadlineMs === null ? CHAT_DEFAULT_DEADLINE_MS : deadlineMs;
@@ -71,6 +90,8 @@ export function ladder(deadlineMs: unknown): { comma: number; bridge: number } |
 }
 
 export type ChatRequest = { client: string; requestId: string; stream: boolean; images: unknown[]; args: Record<string, unknown>; waitMs: number };
+/** How a site reads a chat body: `lift` takes the system messages (and a `system` field) out of the prompt into `args.system`. */
+export type ChatBodyOptions = { lift?: boolean };
 
 /** Fields of the route passed on to Comma's gemini_web as they are (when given). */
 export const GEMINI_CHAT_PASSED: readonly string[] = ["mode", "model", "thinking", "aspect_ratio", "canvas", "keep_chat", "priority", "pool"];
@@ -79,7 +100,7 @@ export const GEMINI_CHAT_PASSED: readonly string[] = ["mode", "model", "thinking
  * The route's body as a site tool call, or the refusal (`status` 400 or 403). Images are resolved by the caller.
  * `passed` are the body fields handed on to the tool as they are (when given); `tool` names it in the refusal.
  */
-export function parseChatBody(raw: unknown, clients: ReadonlySet<string>, passed: readonly string[] = GEMINI_CHAT_PASSED, tool = "gemini_web"): ChatRequest | { status: 400 | 403; error: { code: string; message: string } } {
+export function parseChatBody(raw: unknown, clients: ReadonlySet<string>, passed: readonly string[] = GEMINI_CHAT_PASSED, tool = "gemini_web", options: ChatBodyOptions = {}): ChatRequest | { status: 400 | 403; error: { code: string; message: string } } {
   const bad = (message: string) => ({ status: 400 as const, error: { code: "bad_args", message } });
   const body = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
   const client = typeof body.client === "string" && /^[a-z0-9-]{1,40}$/.test(body.client) ? body.client : null;
@@ -89,8 +110,15 @@ export function parseChatBody(raw: unknown, clients: ReadonlySet<string>, passed
   if (!requestId) return bad("request_id is required: up to 80 letters, digits, dots, dashes or underscores (a repeat is answered, never typed twice).");
   if (body.stream !== undefined && typeof body.stream !== "boolean") return bad("stream must be true or false.");
   let prompt: Flattened;
+  const system: string[] = [];
+  if (options.lift) {
+    if (body.system !== undefined && body.system !== null && typeof body.system !== "string") return bad("system must be text.");
+    if (typeof body.system === "string" && body.system.trim()) system.push(body.system);
+  }
   if (body.messages !== undefined) {
-    const flat = flattenMessages(body.messages);
+    const lifted = options.lift ? liftSystem(body.messages) : { system: [], rest: body.messages };
+    system.push(...lifted.system);
+    const flat = flattenMessages(lifted.rest);
     if (typeof flat === "string") return bad(flat);
     prompt = flat;
   } else if (typeof body.prompt === "string" && body.prompt.trim()) prompt = { text: body.prompt, images: [] };
@@ -99,6 +127,8 @@ export function parseChatBody(raw: unknown, clients: ReadonlySet<string>, passed
   const steps = ladder(body.deadline_ms);
   if (typeof steps === "string") return bad(steps);
   const args: Record<string, unknown> = { prompt: prompt.text, request_id: requestId, deadline_ms: steps.comma };
+  const systemText = system.map((text) => text.trim()).filter(Boolean).join("\n\n");
+  if (systemText) args.system = systemText;
   for (const key of passed) if (body[key] !== undefined && body[key] !== null) args[key] = body[key];
   return { client, requestId, stream: body.stream === true, images: [...prompt.images, ...((body.images as unknown[] | undefined) ?? [])], args, waitMs: steps.bridge };
 }
@@ -117,6 +147,8 @@ export type ChatSite = {
   counter(client: string, args: Record<string, unknown>): CapCounter;
   /** Whether a reply means the request never reached the site (so it does not count against the caps). */
   notAttempted(reply: GeminiToolReply): boolean;
+  /** The site's own check of a reply (AI Studio: the JSON against the schema, `bad_json`), given the call's arguments. */
+  check?(args: Record<string, unknown>, reply: GeminiToolReply): GeminiToolReply;
 };
 
 /** Gemini web as a chat site: its own caps instance (one count for every client), partials as suffixes. */
@@ -143,7 +175,8 @@ export async function runSiteChat(deps: SiteDeps, site: ChatSite, client: string
   const output = await deps.bridge.call(`caller:${client}`, site.tool, args, waitMs);
   // The bridge gave up waiting: the caller has hung up, so Comma stops the request and frees its lane at once.
   if (isBridgeTimeout(output)) void deps.bridge.call(`caller:${client}`, site.cancel, { request_id: args.request_id }, 10_000).catch(() => undefined);
-  const reply = await shapeReply(client, output);
+  const shaped = await shapeReply(client, output);
+  const reply = site.check ? site.check(args, shaped) : shaped;
   if (counted && site.notAttempted(reply)) counter.refund();
   deps.status.observe(reply);
   return reply;

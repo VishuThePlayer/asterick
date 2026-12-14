@@ -27,8 +27,12 @@ export type AiAnswer = {
   sources?: Array<{ title: string; url: string }>;
   /** A notice instead of an answer (a rate limit). */
   notice?: string;
+  /** A structured answer: this JSON text in a code viewer (ms-code-block) with its copy icon. */
+  json?: string;
+  /** The viewer's DOM text carries line numbers (so it does not parse; the copy icon gives the clean JSON). */
+  jsonGutter?: boolean;
 };
-type Page = { document: Document; window: Window; location: { href: string; pathname: string; hostname: string; search: string }; temp: boolean; model: string; thinking: string; switches: Record<string, boolean>; turns: Array<{ prompt: string; answer: AiAnswer | null }>; navigator: { clipboard: { writeText: (text: string) => Promise<void> } } };
+type Page = { document: Document; window: Window; location: { href: string; pathname: string; hostname: string; search: string }; temp: boolean; model: string; thinking: string; switches: Record<string, boolean>; system: string; schema: string; loaded: boolean; turns: Array<{ prompt: string; answer: AiAnswer | null }>; navigator: { clipboard: { writeText: (text: string) => Promise<void> } } };
 type Saved = { id: string; user: number; first: string; answer: AiAnswer };
 
 const MODELS: Record<string, { label: string; levels: string[]; start: string }> = {
@@ -45,7 +49,19 @@ export class FakeAiStudio {
   pages = new Map<number, Page>();
   /** Every prompt sent, and what the page was set to at that moment. */
   sent: string[] = [];
-  atSend: Array<{ temp: boolean; model: string; thinking: string; switches: Record<string, boolean> }> = [];
+  atSend: Array<{ temp: boolean; model: string; thinking: string; switches: Record<string, boolean>; system: string; schema: string }> = [];
+  /** System instructions keep their text across new chats on a tab (probe U4/U8). */
+  systemPersists = false;
+  /** Run settings (the switches and the saved schema) carry over to the next new chat on a tab (probe U8). */
+  settingsPersist = false;
+  /** The Run settings card has no System instructions button. */
+  noSystemPanel = false;
+  /** The saved-instruction picker's value in the System instructions panel. */
+  systemEntry = '+ Create new instruction';
+  /** The schema dialog's Save stays disabled (a schema it does not take). */
+  schemaSaveDisabled = false;
+  systemOpens = 0;
+  schemaOpens = 0;
   /** The next answers, one per prompt; the last one repeats. */
   answers: AiAnswer[] = [{ html: '<p>Hello there.</p>', seconds: 7.4 }];
   /** The More actions menu has no Temporary chat entry. */
@@ -121,7 +137,7 @@ export class FakeAiStudio {
     const sim = this;
     const page: Page = {
       document: dom.document as unknown as Document, window: dom.window as unknown as Window, location: { href: '', pathname: '', hostname: 'aistudio.google.com', search: '' },
-      temp: false, model: 'gemini-4-neon', thinking: 'High', switches: {}, turns: [],
+      temp: false, model: 'gemini-4-neon', thinking: 'High', switches: {}, turns: [], system: '', schema: '', loaded: false,
       navigator: { clipboard: { writeText: async (text: string) => { sim.clipboardWrites.push(text); } } },
     };
     this.pages.set(tabId, page);
@@ -144,7 +160,9 @@ export class FakeAiStudio {
     const wanted = parsed.searchParams.get('model') ?? 'gemini-4-neon';
     page.model = MODELS[wanted] ? wanted : 'gemini-4-neon';
     page.thinking = MODELS[page.model]!.start;
-    page.switches = Object.fromEntries(SWITCHES.map(name => [name, this.startSwitches[name] === true]));
+    if (!this.settingsPersist || !page.loaded) { page.switches = Object.fromEntries(SWITCHES.map(name => [name, this.startSwitches[name] === true])); page.schema = ''; }
+    if (!this.systemPersists) page.system = '';
+    page.loaded = true;
     page.turns = saved ? [{ prompt: saved.first, answer: saved.answer }] : [];
     this.render(page);
     if (MODELS[wanted] && this.locked.has(wanted)) this.overlay(page, `<mat-dialog-container role="dialog"><h2>Unlock ${MODELS[wanted]!.label}</h2><p>Upgrade to use this model.</p><button>Unlock</button><button>Cancel</button></mat-dialog-container>`);
@@ -163,7 +181,8 @@ export class FakeAiStudio {
 <ms-run-settings><button aria-label="Close run settings panel">close</button>
 <button class="model-selector-card"><span class="title">${model.label}</span><span data-test-id="model-name">${page.model}</span><span data-test-id="model-description">Frontier-level intelligence with fast end-to-end task completion.</span></button>
 <mat-select role="combobox" aria-label="Thinking Level"><div class="mat-mdc-select-trigger"><span class="mat-mdc-select-value-text"><span class="mat-mdc-select-min-line">${page.thinking}</span></span></div><div class="list-host"></div></mat-select>
-<button aria-label="System instructions">System instructions</button>
+${this.noSystemPanel ? '' : `<ms-system-instructions-panel>${this.systemCard(page)}</ms-system-instructions-panel>`}
+<button class="edit-button" aria-label="Edit JSON schema" data-test-id="editJsonSchemaButton" aria-disabled="${page.switches['Structured outputs'] ? 'false' : 'true'}"> Edit </button>
 ${SWITCHES.map(name => `<button role="switch" aria-label="${name}" aria-checked="${page.switches[name] ? 'true' : 'false'}"${name === 'Function calling' ? ' disabled=""' : ''}></button>`).join('')}
 </ms-run-settings></ms-app>
 <div class="cdk-overlay-container"></div>`;
@@ -171,6 +190,10 @@ ${SWITCHES.map(name => `<button role="switch" aria-label="${name}" aria-checked=
     box.addEventListener('input', () => { page.document.querySelector('#run')!.setAttribute('aria-disabled', (box as HTMLTextAreaElement).value ? 'false' : 'true'); });
   }
 
+  /** The System instructions card: its subtitle is the placeholder while the field is empty, else the text (a guess). */
+  private systemCard(page: Page) {
+    return `<button aria-label="System instructions" data-test-system-instructions-card="" class="system-instructions-card"><span class="title">System instructions</span><span class="subtitle">${page.system ? esc(page.system.slice(0, 80)) : 'Optional tone and style instructions for the model'}</span></button>`;
+  }
   /** While on, the toolbar's title is replaced by the Temporary chat indicator (seen live). */
   private title(page: Page) {
     return page.temp
@@ -190,7 +213,10 @@ ${SWITCHES.map(name => `<button role="switch" aria-label="${name}" aria-checked=
     return `<ms-chat-turn class="text-chunk-host agent-turn thought-activity-host"><div class="chat-turn-container model render activity-trace-turn"><div class="virtual-scroll-container model-prompt-container" data-turn-role="Model"><div class="turn-content"><div class="author-label turn-label" role="heading">Model <span class="timestamp">2:56 AM</span></div><ms-prompt-chunk class="text-chunk"><ms-agent-activity-steps><div class="agent-activity-steps-container"><button class="steps-header" aria-expanded="false"><span class="header-title">Weighing the hidden plan</span></button></div></ms-agent-activity-steps></ms-prompt-chunk></div></div>${footer}</div></ms-chat-turn>`;
   }
   private modelTurn(answer: AiAnswer, phase: 'start' | 'thinking' | 'done' | 'footer') {
-    const text = phase === 'done' || phase === 'footer' ? `<ms-text-chunk><div class="markdown-wrapper"><ms-cmark-node class="cmark-node">${answer.html}</ms-cmark-node></div></ms-text-chunk>` : '';
+    const code = answer.json === undefined ? '' : answer.jsonGutter
+      ? `<ms-code-block><pre><code>${answer.json.split('\n').map((line, index) => `<span class="line-number">${index + 1}</span>${esc(line)}`).join('\n')}</code></pre><button aria-label="Copy to clipboard"><span class="material-symbols-outlined">content_copy</span></button></ms-code-block>`
+      : `<ms-code-block><pre><code>${esc(answer.json)}</code></pre><button aria-label="Copy to clipboard"><span class="material-symbols-outlined">content_copy</span></button></ms-code-block>`;
+    const text = phase === 'done' || phase === 'footer' ? `<ms-text-chunk><div class="markdown-wrapper"><ms-cmark-node class="cmark-node">${answer.html}</ms-cmark-node>${code}</div></ms-text-chunk>` : '';
     const final = (phase === 'footer' || (phase === 'done' && !answer.footerDelayMs)) && !answer.noFooter;
     const running = phase !== 'done' && phase !== 'footer' && !answer.footerDelayMs && !answer.noFooter;
     const footer = final ? this.pill(`${answer.seconds ?? 7.4}s`) : running ? this.pill('2s') : '';
@@ -218,6 +244,36 @@ ${SWITCHES.map(name => `<button role="switch" aria-label="${name}" aria-checked=
         if (/won.t be saved/i.test(text) && /^continue$/i.test(name)) { page.temp = true; this.closeOverlay(page); this.setTitle(page); return; }
         if (dialog.id === 'delete-dialog' && /^delete$/i.test(name)) { this.deletePrompt(tabId, page); return; }
         this.dialogClicks.push(name);
+        return;
+      }
+      if (el.matches('button[data-test-system-instructions-card]')) {
+        this.systemOpens += 1;
+        this.overlay(page, `<mat-dialog-container id="system-panel"><span class="title">System instructions</span><button aria-label="Close panel" data-test-close-button="">close</button><ms-system-instructions><mat-select role="combobox" class="entry"><span class="mat-mdc-select-value-text"><span class="mat-mdc-select-min-line">${esc(this.systemEntry)}</span></span></mat-select><input placeholder="Title"><button aria-label="Delete system instruction" aria-disabled="true">delete</button><textarea aria-label="System instructions" placeholder="Optional tone and style instructions for the model"></textarea></ms-system-instructions></mat-dialog-container>`);
+        const box = doc.querySelector('#system-panel textarea') as HTMLTextAreaElement;
+        box.value = page.system;
+        box.addEventListener('input', () => { page.system = box.value; });
+        return;
+      }
+      if (el.closest('#system-panel')) {
+        if (/^close panel$/i.test(name)) { this.closeOverlay(page); this.renderSystemCard(page); return; }
+        this.dialogClicks.push(name);
+        return;
+      }
+      if (/^edit json schema$/i.test(name)) {
+        if (el.getAttribute('aria-disabled') === 'true') return;
+        this.schemaOpens += 1;
+        this.overlay(page, `<mat-dialog-container id="schema-dialog"><h2>Structured output</h2><textarea aria-label="Enter a JSON schema"></textarea><button aria-label="Save the current schema"${this.schemaSaveDisabled ? ' aria-disabled="true"' : ''}>Save</button><button aria-label="Cancel">Cancel</button></mat-dialog-container>`);
+        (doc.querySelector('#schema-dialog textarea') as HTMLTextAreaElement).value = page.schema;
+        return;
+      }
+      if (el.closest('#schema-dialog')) {
+        if (/^save the current schema$/i.test(name) && el.getAttribute('aria-disabled') !== 'true') { page.schema = (doc.querySelector('#schema-dialog textarea') as HTMLTextAreaElement).value; this.closeOverlay(page); return; }
+        if (!/^save the current schema$/i.test(name)) this.dialogClicks.push(name);
+        return;
+      }
+      if (/^copy to clipboard$/i.test(name) && el.closest('ms-code-block')) {
+        const answer = page.turns.at(-1)?.answer;
+        void (globalThis as unknown as { navigator: Page['navigator'] }).navigator.clipboard.writeText(answer?.json ?? '');
         return;
       }
       if (/^view more actions$/i.test(name)) {
@@ -264,6 +320,7 @@ ${SWITCHES.map(name => `<button role="switch" aria-label="${name}" aria-checked=
         const on = el.getAttribute('aria-checked') !== 'true';
         el.setAttribute('aria-checked', String(on));
         page.switches[name] = on;
+        if (name === 'Structured outputs') doc.querySelector('[data-test-id="editJsonSchemaButton"]')?.setAttribute('aria-disabled', on ? 'false' : 'true');
         return;
       }
       // While running, the same button reads Stop: a press stops the run (the answer never comes).
@@ -274,6 +331,7 @@ ${SWITCHES.map(name => `<button role="switch" aria-label="${name}" aria-checked=
 
   private plain(html: string) { return parseHTML(`<html><body>${html}</body></html>`).document.body.textContent?.replace(/\s+/g, ' ').trim() ?? ''; }
   private promptId(page: Page) { const id = /\/prompts\/([A-Za-z0-9_-]{6,})$/.exec(page.location.pathname)?.[1] ?? ''; return id === 'new_chat' ? '' : id; }
+  private renderSystemCard(page: Page) { const host = page.document.querySelector('ms-system-instructions-panel'); if (host) host.innerHTML = this.systemCard(page); }
   private setTitle(page: Page) { const host = page.document.querySelector('.title-host'); if (host) host.innerHTML = this.title(page); }
 
   private deletePrompt(tabId: number, page: Page) {
@@ -300,7 +358,7 @@ ${SWITCHES.map(name => `<button role="switch" aria-label="${name}" aria-checked=
     const box = doc.querySelector('textarea') as HTMLTextAreaElement;
     const prompt = box.value;
     this.sent.push(prompt);
-    this.atSend.push({ temp: page.temp, model: page.model, thinking: page.thinking, switches: { ...page.switches } });
+    this.atSend.push({ temp: page.temp, model: page.model, thinking: page.thinking, switches: { ...page.switches }, system: page.system, schema: page.schema });
     box.value = '';
     const answer = this.answers[Math.min(this.answered, this.answers.length - 1)]!;
     this.answered += 1;

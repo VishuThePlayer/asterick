@@ -5,6 +5,7 @@ import type { BrowserToolName } from "@asterick/shared";
 import { readEnv } from "./env.js";
 import { GEMINI_CLIENTS, isNotAttempted, RequestCaps, type GeminiToolReply } from "./gemini-web.js";
 import type { CapCounter, ChatSite } from "./gemini-chat.js";
+import { jsonIn, schemaMismatch } from "./schema-check.js";
 
 /** The shell probes of phase 0: this client name may call only the read-only tools. */
 export const AISTUDIO_PROBE_CLIENT = "aistudio-probe";
@@ -21,7 +22,7 @@ const TOOL_ARGS: Record<string, readonly string[]> = {
   aistudio_health: ["refresh", "user"],
   aistudio_models: ["refresh", "user"],
   aistudio_snapshot: ["url", "open"],
-  aistudio_chat: ["prompt", "model", "thinking", "mode", "search", "keep_chat", "user", "request_id", "deadline_ms", "priority"],
+  aistudio_chat: ["prompt", "system", "model", "thinking", "mode", "search", "schema", "keep_chat", "user", "request_id", "deadline_ms", "priority"],
   aistudio_cancel: ["request_id"],
   aistudio_status: [],
   aistudio_forget: ["chat_id"],
@@ -50,19 +51,44 @@ export function aistudioArgs(tool: string, given: Record<string, unknown> | unde
 export const aistudioTimeout = (tool: string) => (tool === "aistudio_models" ? 120_000 : tool === "aistudio_cancel" || tool === "aistudio_reset" || tool === "aistudio_status" ? 10_000 : 60_000);
 
 // ---- POST /v1/aistudio/chat ----
-/** Body fields of the chat route handed to aistudio_chat as they are (when given). */
-export const AISTUDIO_CHAT_PASSED: readonly string[] = ["mode", "model", "thinking", "search", "keep_chat", "priority"];
 /**
- * Body fields of 6.2 that phase 1 does not build. They are refused (`bad_args`), not ignored: a system instruction, a
- * schema or a conversation dropped silently would change the answer without anyone knowing.
+ * Body fields of the chat route handed to aistudio_chat as they are (when given). `system` is not among them: the
+ * system messages (and a `system` field) are lifted out of the prompt by parseChatBody (2.3). `json` is not passed (Comma does not
+ * take it): with a schema the schema says it all; with none, the prompt asks for JSON and Asterick reads it, as today.
  */
-export const AISTUDIO_CHAT_LATER: readonly string[] = ["system", "schema", "conversation", "aspect_ratio", "resolution", "background"];
-/** Why a chat body asks for something phase 1 does not build, or null. */
+export const AISTUDIO_CHAT_PASSED: readonly string[] = ["mode", "model", "thinking", "search", "schema", "keep_chat", "priority"];
+/**
+ * Body fields of 6.2 not built yet (phase 2b and 3). They are refused (`bad_args`), not ignored: a conversation or a
+ * picture setting dropped silently would change the answer without anyone knowing.
+ */
+export const AISTUDIO_CHAT_LATER: readonly string[] = ["conversation", "aspect_ratio", "resolution", "background"];
+/** Why a chat body asks for something not built yet, or null; also a `schema` or `json` of the wrong kind. */
 export function aistudioLaterRefusal(body: unknown, images: unknown[]): string | null {
   const given = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+  if (given.schema !== undefined && given.schema !== null && (typeof given.schema !== "object" || Array.isArray(given.schema))) return "schema must be a JSON schema object.";
+  if (given.json !== undefined && given.json !== null && typeof given.json !== "boolean") return "json must be true or false.";
   const later = AISTUDIO_CHAT_LATER.filter((key) => given[key] !== undefined && given[key] !== null);
   if (images.length) later.push("images");
-  return later.length ? `${later.join(", ")} ${later.length === 1 ? "is" : "are"} not built yet for AI Studio (phase 2 and 3).` : null;
+  return later.length ? `${later.join(", ")} ${later.length === 1 ? "is" : "are"} not built yet for AI Studio (phase 2b and 3).` : null;
+}
+
+/**
+ * A structured answer checked against the schema it was asked with (2.5): the `json` Comma read from the code viewer,
+ * else the first JSON in the text. One that does not parse or does not fit is `bad_json` (sent: it ran, so it counts),
+ * and the route moves on. A fitting one rides in the done event as `json`.
+ */
+export function checkStructured(args: Record<string, unknown>, reply: GeminiToolReply): GeminiToolReply {
+  const schema = args.schema;
+  if (!reply.ok || !reply.result || !schema || typeof schema !== "object") return reply;
+  const result = reply.result;
+  const given = result.json;
+  const value = given !== undefined && given !== null && typeof given === "object" ? given : typeof given === "string" ? jsonIn(given) : jsonIn(typeof result.text === "string" ? result.text : "");
+  const timings = result.timings && typeof result.timings === "object" && !Array.isArray(result.timings) ? { timings: result.timings as Record<string, number | string> } : {};
+  const bad = (message: string): GeminiToolReply => ({ ok: false, error: { code: "bad_json", message, sent: true, ...timings } });
+  if (value === undefined) return bad("AI Studio's structured answer was not JSON.");
+  const why = schemaMismatch(value, schema);
+  if (why) return bad(`AI Studio's structured answer did not fit the schema: ${why}.`);
+  return { ok: true, result: { ...result, json: value } };
 }
 
 /** Settings every aistudio_chat carries: the Google account index (AISTUDIO_USER, else GEMINI_WEB_USER, else 1). */
@@ -134,6 +160,7 @@ export const aistudioSite = (caps: AistudioCaps): ChatSite => ({
   args: (given) => ({ ...aistudioDefaults(), ...given }),
   counter: (_client, args) => caps.counter(args),
   notAttempted: aistudioNotAttempted,
+  check: checkStructured,
 });
 
 /** Fields of Comma's aistudio_status passed on by GET /v1/comma/aistudio-status as they are. */

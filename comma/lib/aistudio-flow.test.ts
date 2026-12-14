@@ -308,3 +308,104 @@ describe('tabs and restarts', () => {
     expect(result.retry_at).toBeTruthy();
   });
 });
+
+describe('phase 2: System instructions (2.3)', () => {
+  it('puts the system text in the field, not in the prompt, and closes the panel before typing', async () => {
+    const result = body((await drive(ask({ system: 'You are terse.\nUse tools.' }))).value);
+    expect(sim.sent).toEqual(['Say hello']);
+    expect(sim.atSend[0]!.system).toBe('You are terse.\nUse tools.');
+    expect(result.system_applied).toBe('field');
+    expect(result.paths).toEqual(expect.arrayContaining(['system:script', 'system:set']));
+    expect(result.timings).toMatchObject({ system: expect.any(Number) });
+    expect(sim.pages.get([...sim.pages.keys()][0]!)!.document.querySelector('#system-panel')).toBeNull();
+  });
+
+  it('with no system and an empty field, the panel is not opened; text left from an earlier chat is cleared', async () => {
+    await drive(ask());
+    expect(sim.systemOpens).toBe(0);
+    sim.systemPersists = true;
+    await drive(ask({ system: 'Old protocol.' }));
+    await lanesIdle();
+    const result = body((await drive(ask())).value);
+    expect(sim.atSend.map(item => item.system)).toEqual(['', 'Old protocol.', '']);
+    expect(result.paths).toContain('system:cleared');
+    expect(result.system_applied).toBe('none');
+  });
+
+  it('a field that cannot be driven: the system text goes in front of the prompt (system:in-prompt)', async () => {
+    sim.noSystemPanel = true;
+    const result = body((await drive(ask({ system: 'Be brief.' }))).value);
+    expect(sim.sent).toEqual(['Be brief.\n\nSay hello']);
+    expect(result.notes).toContain('system:in-prompt');
+    expect(result.system_applied).toBe('in-prompt');
+  });
+
+  it('never edits a saved instruction of his: the text goes in the prompt instead', async () => {
+    sim.systemEntry = 'My writing voice';
+    const result = body((await drive(ask({ system: 'Tool protocol.' }))).value);
+    expect(sim.atSend[0]!.system).toBe('');
+    expect(sim.sent[0]).toBe('Tool protocol.\n\nSay hello');
+    expect(result.paths).toContain('system:not-ours');
+  });
+});
+
+const SCHEMA = { type: 'object', required: ['decision'], propertyOrdering: ['decision'], properties: { decision: { type: 'string', enum: ['reply', 'skip'] } } };
+describe('phase 2: Structured outputs and the JSON read (2.5)', () => {
+  it('switches Structured outputs on, saves the schema in its dialog, and returns the viewer\'s JSON as `json` and `text`', async () => {
+    sim.answers = [{ html: '', json: '{\n  "decision": "skip"\n}' }];
+    const { value } = await drive(ask({ schema: SCHEMA, model: 'gemini-3.5-flash-lite', thinking: 'off' }));
+    const result = body(value);
+    expect(value.ok).toBe(true);
+    expect(sim.atSend[0]!.switches).toMatchObject({ 'Structured outputs': true, 'Grounding with Google Search': false });
+    expect(JSON.parse(sim.atSend[0]!.schema)).toEqual(SCHEMA);
+    expect(result).toMatchObject({ json: { decision: 'skip' }, text: '{\n  "decision": "skip"\n}', schema_applied: true });
+    expect(result.paths).toEqual(expect.arrayContaining(['structured:on', 'schema:script', 'json:dom']));
+    expect(result.paths).not.toContain('read:copy');
+    expect(sim.clipboardWrites).toEqual([]);
+  });
+
+  it('does not open the dialog when the schema\'s hash is the one last saved on the tab (settings carried over)', async () => {
+    sim.settingsPersist = true;
+    sim.answers = [{ html: '', json: '{"decision":"reply"}' }];
+    await drive(ask({ schema: SCHEMA }));
+    await lanesIdle();
+    const second = body((await drive(ask({ schema: SCHEMA }))).value);
+    expect(sim.schemaOpens).toBe(1);
+    expect(second.paths).toContain('schema:same');
+    expect(second.json).toEqual({ decision: 'reply' });
+    // Another schema is typed again; a page that reset its settings is typed again too.
+    await lanesIdle();
+    await drive(ask({ schema: { ...SCHEMA, required: [] } }));
+    expect(sim.schemaOpens).toBe(2);
+  });
+
+  it('a request with no schema switches Structured outputs off', async () => {
+    sim.startSwitches = { 'Structured outputs': true };
+    await drive(ask());
+    expect(sim.atSend[0]!.switches['Structured outputs']).toBe(false);
+  });
+
+  it('a viewer whose DOM text does not parse is read through its copy icon (wrapped: his clipboard untouched)', async () => {
+    sim.answers = [{ html: '', json: '{\n  "decision": "reply"\n}', jsonGutter: true }];
+    const result = body((await drive(ask({ schema: SCHEMA }))).value);
+    expect(result.json).toEqual({ decision: 'reply' });
+    expect(result.paths).toContain('json:copy');
+    expect(sim.clipboardWrites).toEqual([]);
+  });
+
+  it('a schema the dialog will not save is bad_schema, before anything is typed', async () => {
+    sim.schemaSaveDisabled = true;
+    const { value } = await drive(ask({ schema: SCHEMA }));
+    expect(value.ok).toBe(false);
+    expect(body(value)).toMatchObject({ error: 'bad_schema', sent: false });
+    expect(sim.sent).toEqual([]);
+  });
+
+  it('an answer with no JSON comes back as text, noted json:unread (the bridge answers bad_json)', async () => {
+    sim.answers = [{ html: '<p>I would skip it.</p>' }];
+    const result = body((await drive(ask({ schema: SCHEMA }))).value);
+    expect(result.text).toBe('I would skip it.');
+    expect(result).not.toHaveProperty('json');
+    expect(result.notes).toContain('json:unread');
+  });
+});

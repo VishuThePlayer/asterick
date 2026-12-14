@@ -246,16 +246,22 @@ export async function aiSnapshot(sel: AiSelectors, open: string, openers: string
 // ---- phase 1: driving a chat (aiAct), watching the answer (aiWatch), reading it (aiRead, aiCopyMarkdown) ----
 
 /** The controls aiAct presses: each found only through the selector table, never by free text. */
-export type AiClick = 'more-actions' | 'temp-toggle' | 'temp-continue' | 'thinking' | 'thinking-option' | 'tool-switch' | 'run' | 'stop' | 'delete' | 'delete-confirm' | 'settings-open';
+export type AiClick = 'more-actions' | 'temp-toggle' | 'temp-continue' | 'thinking' | 'thinking-option' | 'tool-switch' | 'run' | 'stop' | 'delete' | 'delete-confirm' | 'settings-open'
+  | 'system' | 'system-close' | 'schema-edit' | 'schema-save';
+/** The text boxes Comma types into: the prompt, System instructions (2.3) and the JSON schema dialog (2.5). */
+export type AiBox = 'composer' | 'system-box' | 'schema-box';
 export type AiOp =
-  | { op: 'state' } | { op: 'click'; kind: AiClick; name?: string } | { op: 'point'; kind: AiClick | 'composer'; name?: string }
+  | { op: 'state' } | { op: 'click'; kind: AiClick; name?: string } | { op: 'point'; kind: AiClick | AiBox; name?: string }
   | { op: 'type'; text: string } | { op: 'composer-text' } | { op: 'composer-clear' }
+  | { op: 'fill'; box: AiBox; text: string } | { op: 'box-text'; box: AiBox } | { op: 'box-clear'; box: AiBox } | { op: 'system-entry' }
   | { op: 'thinking-options' } | { op: 'menu-items' } | { op: 'dialog' } | { op: 'first-turn' } | { op: 'escape' } | { op: 'show-code' };
 export type AiSwitch = { name: string; checked: boolean; disabled: boolean };
 /** What a new-chat page shows, read in one call before anything is set. */
 export type AiState = {
   url: string; promptId: string; composer: boolean; run: boolean; runEnabled: boolean; stop: boolean;
   model: { label: string; id: string }; thinking: string; temp: boolean; switches: AiSwitch[];
+  /** The System instructions card's subtitle (the placeholder while the field is empty); null when the card shows none. */
+  systemCard: string | null;
   /** The text of a dialog over the page ('' when none); `locked` when it offers to unlock a model. */
   dialog: string; locked: boolean; login: boolean; blocked: boolean;
   turns: number; userTurns: number; account: string; missing: string[];
@@ -288,6 +294,14 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
   const dialogText = () => norm(dialogs().map(el => el.textContent ?? '').join(' ')).slice(0, 300);
   const dialogSaying = (test: RegExp) => dialogs().find(el => test.test(norm(el.textContent))) ?? null;
   const composer = () => (pick('composer')[0] ?? null) as HTMLTextAreaElement | null;
+  const boxOf = (box: AiBox) => (box === 'composer' ? composer() : (pick(box)[0] ?? null)) as HTMLTextAreaElement | null;
+  /** The value through the element's own setter (Angular's form control listens to the input event). */
+  const fill = (box: HTMLTextAreaElement, text: string) => {
+    box.focus?.();
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value')?.set;
+    if (setter) setter.call(box, text); else box.value = text;
+    box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: text ? 'insertText' : 'deleteContentBackward', data: text } as InputEventInit));
+  };
   const optionText = (el: Element) => norm(el.querySelector('.mdc-list-item__primary-text')?.textContent ?? label(el));
   const options = () => pick('thinking-option');
   const switches = (): Array<AiSwitch & { el: Element }> => pick('tool-switch').map(el => ({ el, name: named(el), checked: el.getAttribute('aria-checked') === 'true', disabled: disabled(el) }));
@@ -307,9 +321,14 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
     return norm(select.querySelector('.mat-mdc-select-min-line, .mat-mdc-select-value-text, .mat-select-value-text')?.textContent ?? label(select));
   };
   const promptId = () => { const id = /\/prompts\/([A-Za-z0-9_-]{6,})\/?$/.exec(location.pathname)?.[1] ?? ''; return id === 'new_chat' ? '' : id; };
-  const target = (kind: AiClick | 'composer', name?: string): Element | null => {
+  const target = (kind: AiClick | AiBox, name?: string): Element | null => {
     switch (kind) {
-      case 'composer': return composer();
+      case 'composer': case 'system-box': case 'schema-box': return boxOf(kind);
+      case 'system': return pick('system')[0] ?? null;
+      case 'system-close': return pick('system-close')[0] ?? null;
+      // Disabled until Structured outputs is on: not a target then.
+      case 'schema-edit': return pick('schema-edit').find(el => !disabled(el)) ?? null;
+      case 'schema-save': return pick('schema-save')[0] ?? null;
       case 'more-actions': return pick('more-actions')[0] ?? null;
       case 'temp-toggle': return pick('temp-toggle')[0] ?? null;
       case 'temp-continue': { const box = dialogSaying(/won.t be saved|temporary chat/i); return box ? (pick('temp-continue', box)[0] ?? null) : null; }
@@ -333,6 +352,7 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
         url: location.href, promptId: promptId(), composer: !!composer(), run: !!run, runEnabled: !!run && !disabled(run), stop: pick('stop').length > 0,
         model: modelOf(), thinking: thinkingNow(), temp: pick('temp-marker').length > 0,
         switches: switches().map(({ name, checked, disabled: off }) => ({ name, checked, disabled: off })),
+        systemCard: (() => { const sub = pick('system')[0]?.querySelector('.subtitle'); return sub ? norm(sub.textContent) : null; })(),
         dialog: text, locked: /\bunlock\b/i.test(text),
         login: location.hostname === 'accounts.google.com' || (!composer() && pick('login-link').length > 0),
         blocked: pick('captcha').length > 0 || /\/sorry\//.test(location.href) || (!composer() && /unusual traffic|not a robot/i.test(document.body?.textContent ?? '')),
@@ -341,17 +361,17 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
       };
       return { ok: true, text: state.model.id, state };
     }
-    case 'type': {
-      const box = composer();
-      if (!box) return { ok: false, text: 'no composer' };
-      box.focus?.();
-      // The value through the element's own setter (Angular's form control listens to the input event).
-      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value')?.set;
-      if (setter) setter.call(box, action.text); else box.value = action.text;
-      box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: action.text } as InputEventInit));
+    case 'type': case 'fill': {
+      const box = boxOf(action.op === 'fill' ? action.box : 'composer');
+      if (!box) return { ok: false, text: `no ${action.op === 'fill' ? action.box : 'composer'}` };
+      fill(box, action.text);
       return { ok: true, text: 'value' };
     }
     case 'composer-text': return { ok: true, text: composer()?.value ?? '' };
+    case 'box-text': { const box = boxOf(action.box); return box ? { ok: true, text: box.value ?? '' } : { ok: false, text: '' }; }
+    case 'box-clear': { const box = boxOf(action.box); if (!box) return { ok: false, text: `no ${action.box}` }; fill(box, ''); return { ok: !box.value, text: 'emptied' }; }
+    // The saved-instruction picker's shown value ("+ Create new instruction" while none is chosen).
+    case 'system-entry': { const select = pick('system-entry')[0]; return select ? { ok: true, text: norm(select.querySelector('.mat-mdc-select-min-line, .mat-mdc-select-value-text')?.textContent ?? select.textContent) } : { ok: false, text: '' }; }
     case 'composer-clear': {
       const box = composer();
       if (!box) return { ok: false, text: 'no composer' };
@@ -363,6 +383,7 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
       const el = target(action.kind, action.name) as HTMLElement | null;
       if (!el) return { ok: false, text: `no ${action.kind}` };
       if (action.kind === 'run' && disabled(el)) return { ok: false, text: 'run disabled' };
+      if (action.kind === 'schema-save' && disabled(el)) return { ok: false, text: 'save disabled' };
       el.click();
       return { ok: true, text: 'clicked' };
     }
@@ -682,4 +703,76 @@ export async function aiCopyMarkdown(sel: AiSelectors): Promise<{ ok: boolean; t
     if (exec) (document as { execCommand: unknown }).execCommand = exec;
     if (document.querySelector('.cdk-overlay-container [role="menu"]')) escape();
   }
+}
+
+/** What aiJson read: the structured answer's text, and where it came from. */
+export type AiJsonRead = { text: string; via: 'dom' | 'copy' | 'text' | 'none'; reason: string };
+
+/**
+ * A structured answer's JSON (2.5), from the last model turn: the code viewer's own DOM text when it parses, else its
+ * copy icon read through a wrapped copy (as aiCopyMarkdown: his clipboard is never written), else the turn's text for
+ * the worker to search. Runs in the page's own world. Presses only `code-show` and `code-copy` inside the answer turn.
+ */
+export async function aiJson(sel: AiSelectors): Promise<AiJsonRead> {
+  const norm = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const label = (el: Element) => { const clone = el.cloneNode(true) as Element; clone.querySelectorAll('mat-icon, .mat-icon, .material-symbols-outlined, .material-icons, svg').forEach(icon => icon.remove()); return norm(clone.textContent); };
+  const named = (el: Element) => norm(el.getAttribute('aria-label')) || label(el) || norm(el.textContent);
+  const pick = (name: string, root: ParentNode = document) => {
+    for (const candidate of (sel as Record<string, Array<{ css: string; name?: string }>>)[name] ?? []) {
+      let found: Element[] = [];
+      try { found = [...root.querySelectorAll(candidate.css)]; } catch { continue; }
+      if (candidate.name) { const test = new RegExp(candidate.name, 'i'); found = found.filter(el => test.test(named(el))); }
+      if (found.length) return found;
+    }
+    return [] as Element[];
+  };
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const parses = (text: string) => { try { JSON.parse(text); return true; } catch { return false; } };
+  const turn = pick('turn').at(-1);
+  if (!turn) return { text: '', via: 'none', reason: 'no-turn' };
+  const thoughts = pick('thought', turn);
+  const inThought = (el: Element) => thoughts.some(other => other.contains(el));
+  for (const button of pick('code-show', turn)) (button as HTMLElement).click();
+  if (pick('code-show', turn).length) await sleep(200);
+  // Outer blocks first: a pre holds its code, and a line-number gutter (if any) makes the outer text fail to parse.
+  const blocks = pick('json-code', turn).filter(el => !inThought(el));
+  for (const block of blocks) {
+    const text = (block.textContent ?? '').trim();
+    if (text && parses(text)) return { text, via: 'dom', reason: '' };
+  }
+  const copy = pick('code-copy', turn).filter(el => !inThought(el))[0] as HTMLElement | undefined;
+  if (copy) {
+    type Clip = { writeText?: ((text: string) => Promise<void>) | undefined; write?: ((items: Array<{ types?: string[]; getType?: (type: string) => Promise<Blob> }>) => Promise<void>) | undefined };
+    const clip = (typeof navigator !== 'undefined' ? (navigator as unknown as { clipboard?: Clip }).clipboard : undefined) ?? null;
+    const owned = clip ? { writeText: Object.prototype.hasOwnProperty.call(clip, 'writeText'), write: Object.prototype.hasOwnProperty.call(clip, 'write') } : null;
+    const before = clip ? { writeText: clip.writeText, write: clip.write } : null;
+    const exec = typeof document.execCommand === 'function' ? document.execCommand : null;
+    let take: (text: string) => void = () => undefined;
+    const taken = new Promise<string>(resolve => { take = resolve; });
+    try {
+      if (clip) {
+        clip.writeText = async (text: string) => { take(String(text)); };
+        clip.write = async items => {
+          for (const entry of items ?? []) if (entry.types?.includes('text/plain') && entry.getType) { take(await (await entry.getType('text/plain')).text()); return; }
+          take('');
+        };
+      }
+      if (exec) (document as { execCommand: (command: string, ...rest: unknown[]) => boolean }).execCommand = (command: string, ...rest: unknown[]) => {
+        if (/^copy$/i.test(command)) { take(window.getSelection?.()?.toString() ?? ''); return true; }
+        return exec.call(document, command, ...rest as [boolean?, string?]);
+      };
+      copy.click();
+      const text = await Promise.race([taken, new Promise<null>(resolve => setTimeout(() => resolve(null), 3_000))]);
+      if (text !== null && text.trim()) return { text: text.trim(), via: 'copy', reason: parses(text.trim()) ? '' : 'copy-not-json' };
+    } finally {
+      if (clip && before && owned) {
+        if (owned.writeText) clip.writeText = before.writeText; else delete clip.writeText;
+        if (owned.write) clip.write = before.write; else delete clip.write;
+      }
+      if (exec) (document as { execCommand: unknown }).execCommand = exec;
+    }
+  }
+  const chunks = pick('turn-text', turn).filter(el => !inThought(el));
+  const text = (blocks[0]?.textContent ?? '').trim() || chunks.map(el => (el as HTMLElement).innerText ?? el.textContent ?? '').join('\n').trim();
+  return { text, via: text ? 'text' : 'none', reason: copy ? 'copy-failed' : 'no-copy' };
 }

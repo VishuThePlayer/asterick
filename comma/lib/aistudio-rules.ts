@@ -21,6 +21,9 @@ export const AI_KNOWN_MODELS: readonly string[] = ['gemini-4-neon', 'gemini-4-hy
 export const MODEL_ID = /^[a-z0-9][a-z0-9.-]{1,60}$/;
 /** The prompt limit for one request (2.3: AI Studio takes far more than Gemini web's 28,000; raised once typing is timed). */
 export const AISTUDIO_PROMPT_CHARS = 60_000;
+/** System instructions (2.3: the tool protocol lives there) and a schema (2.5) have their own limits. */
+export const AISTUDIO_SYSTEM_CHARS = 60_000;
+export const AISTUDIO_SCHEMA_CHARS = 20_000;
 
 export type AiThinking = 'off' | 'low' | 'medium' | 'high';
 export const AI_THINKING: readonly AiThinking[] = ['off', 'low', 'medium', 'high'];
@@ -88,7 +91,9 @@ function chatRefusal(raw: Record<string, unknown>): string | null {
   if (prompt.length > AISTUDIO_PROMPT_CHARS) return `prompt is longer than ${AISTUDIO_PROMPT_CHARS} characters.`;
   if (raw.system !== undefined && typeof raw.system !== 'string') return 'system must be text.';
   if (raw.model !== undefined && raw.model !== '' && (typeof raw.model !== 'string' || !MODEL_ID.test(raw.model))) return 'model must be an AI Studio model id such as gemini-4-neon.';
+  if (typeof raw.system === 'string' && raw.system.length > AISTUDIO_SYSTEM_CHARS) return `system is longer than ${AISTUDIO_SYSTEM_CHARS} characters.`;
   if (raw.schema !== undefined && (typeof raw.schema !== 'object' || raw.schema === null || Array.isArray(raw.schema))) return 'schema must be a JSON schema object.';
+  if (raw.schema !== undefined && JSON.stringify(raw.schema).length > AISTUDIO_SCHEMA_CHARS) return `schema is longer than ${AISTUDIO_SCHEMA_CHARS} characters.`;
   if (!isUser(raw.user)) return 'user must be an account number from 0 to 9.';
   return oneOf(raw, 'thinking', AI_THINKING) ?? oneOf(raw, 'mode', AI_MODES) ?? imagesRefusal(raw.images) ?? flagRefusal(raw, 'search') ?? chatIdRefusal(raw.chat_id, false)
     ?? flagRefusal(raw, 'keep_chat') ?? oneOf(raw, 'aspect_ratio', ASPECT_RATIOS) ?? oneOf(raw, 'resolution', AI_RESOLUTIONS) ?? oneOf(raw, 'background', AI_BACKGROUNDS)
@@ -174,37 +179,91 @@ export function mapThinking(asked: AiThinking, control: readonly string[] | Budg
 
 // ---- phase 1: aistudio_chat's own rules ----
 
-/** The parsed arguments of aistudio_chat (text mode only in phase 1). */
+/** The parsed arguments of aistudio_chat (text mode; phase 2 adds `system` and `schema`). */
 export type AiChatArgs = {
   prompt: string; model: string; thinking: AiThinking; search: boolean; keepChat: boolean; user: number;
   requestId: string; deadlineMs: number; priority: string; mode: 'text' | 'image';
+  /** The System instructions field's text ('' empties it: the field may keep text across new chats). */
+  system: string;
+  /** A JSON schema for Structured outputs (2.5); null switches Structured outputs off. */
+  schema: Record<string, unknown> | null;
 };
 /** The level asked when the caller names none: set on every request all the same (2.2 rule 2), never the page's. */
 export const AI_DEFAULT_THINKING: AiThinking = 'medium';
 /** Arguments that phase 1 does not build yet: refused (`not_built`) rather than silently ignored. */
-export const AI_CHAT_LATER: readonly string[] = ['system', 'schema', 'chat_id', 'images', 'aspect_ratio', 'resolution', 'background'];
+export const AI_CHAT_LATER: readonly string[] = ['chat_id', 'images', 'aspect_ratio', 'resolution', 'background'];
 /** The arguments of aistudio_chat, or a refusal (the code and the words). */
 export function parseAiChatArgs(raw: Record<string, unknown>): AiChatArgs | { code: 'bad_args' | 'not_built'; message: string } {
   const refused = aistudioArgsRefusal('aistudio_chat', raw);
   if (refused) return { code: 'bad_args', message: refused };
   if (raw.mode === 'image') return { code: 'not_built', message: 'aistudio_chat mode "image" is not built yet (AI Studio phase 3).' };
   const later = AI_CHAT_LATER.filter(name => raw[name] !== undefined && raw[name] !== '' && !(Array.isArray(raw[name]) && !(raw[name] as unknown[]).length));
-  if (later.length) return { code: 'not_built', message: `aistudio_chat does not take ${later.join(', ')} yet (AI Studio phase 2 and 3).` };
+  if (later.length) return { code: 'not_built', message: `aistudio_chat does not take ${later.join(', ')} yet (AI Studio phase 2b and 3).` };
   return {
     prompt: (raw.prompt as string).trim(), model: typeof raw.model === 'string' && raw.model ? raw.model : AI_DEFAULT_MODEL,
     thinking: (typeof raw.thinking === 'string' && raw.thinking ? raw.thinking : AI_DEFAULT_THINKING) as AiThinking,
     search: raw.search === true, keepChat: raw.keep_chat === true,
     user: typeof raw.user === 'number' ? raw.user : 1, requestId: typeof raw.request_id === 'string' ? raw.request_id : '',
     deadlineMs: typeof raw.deadline_ms === 'number' ? raw.deadline_ms : 0, priority: typeof raw.priority === 'string' ? raw.priority : '', mode: 'text',
+    system: typeof raw.system === 'string' ? raw.system.trim() : '',
+    schema: raw.schema && typeof raw.schema === 'object' && !Array.isArray(raw.schema) ? raw.schema as Record<string, unknown> : null,
   };
 }
 
+// ---- phase 2: System instructions, Structured outputs, the JSON read ----
+
+/** The schema as the dialog gets it: indented JSON, the caller's key order kept (propertyOrdering means it). */
+export const schemaText = (schema: Record<string, unknown>) => JSON.stringify(schema, null, 2);
+/** FNV-1a of the schema's text: the dialog is opened only when this differs from what was last saved on that tab (2.4). */
+export function schemaHash(schema: Record<string, unknown>): string {
+  let hash = 0x811c9dc5;
+  for (const char of JSON.stringify(schema)) { hash ^= char.codePointAt(0) ?? 0; hash = Math.imul(hash, 0x01000193) >>> 0; }
+  return hash.toString(16).padStart(8, '0');
+}
+/** The System instructions card's subtitle while the field is empty (seen live 2026-12-15). */
+export const AI_SYSTEM_PLACEHOLDER = /^optional tone and style instructions\b/i;
+/** The saved-instruction picker of the System instructions panel while no saved instruction is chosen ("+ Create new instruction", fixture aistudio-system-open.html). */
+export const AI_SYSTEM_NEW_ENTRY = /^\W*(create new instruction|new instruction|none)\W*$/i;
+/** System text as it is compared: line ends and trailing spaces aside. */
+export const systemSame = (shown: string, want: string) => shown.replace(/\r\n/g, '\n').trim() === want.replace(/\r\n/g, '\n').trim();
+
+/**
+ * The JSON a structured answer holds, or null: the whole text, else a fenced block, else the first balanced `{…}` or
+ * `[…]` that parses. Strings are walked, so a brace inside one does not end the object.
+ */
+export function firstJson(text: string): unknown {
+  const tryParse = (value: string): { ok: true; value: unknown } | null => { try { return { ok: true, value: JSON.parse(value) }; } catch { return null; } };
+  const whole = tryParse(text.trim());
+  if (whole) return whole.value;
+  const fence = /```(?:json)?[ \t]*\n([\s\S]*?)\n?```/i.exec(text);
+  if (fence) { const inner = tryParse(fence[1]!.trim()); if (inner) return inner.value; }
+  for (let start = 0; start < text.length; start += 1) {
+    const open = text[start];
+    if (open !== '{' && open !== '[') continue;
+    let depth = 0;
+    let inString = false;
+    for (let at = start; at < text.length; at += 1) {
+      const char = text[at];
+      if (inString) { if (char === '\\') at += 1; else if (char === '"') inString = false; continue; }
+      if (char === '"') inString = true;
+      else if (char === '{' || char === '[') depth += 1;
+      else if (char === '}' || char === ']') {
+        depth -= 1;
+        if (depth === 0) { const found = tryParse(text.slice(start, at + 1)); if (found) return found.value; break; }
+      }
+    }
+  }
+  return null;
+}
+
 /** Notes that say the page may have changed: three requests in a row with one shows as drift in aistudio_status. */
-export const AI_DEGRADED_NOTES: ReadonlySet<string> = new Set(['footer:absent', 'response:fallback-selector', 'temp:unavailable', 'temp:leaked', 'copy:mismatch', 'thinking:absent', 'thinking:not-applied', 'search:absent', 'answer:stalled']);
+export const AI_DEGRADED_NOTES: ReadonlySet<string> = new Set(['system:in-prompt', 'json:unread', 'footer:absent', 'response:fallback-selector', 'temp:unavailable', 'temp:leaked', 'copy:mismatch', 'thinking:absent', 'thinking:not-applied', 'search:absent', 'answer:stalled']);
 
 /** The tools a request switches off when they are on (2.6, the settleTools rule): every one but Search, which is set per request. */
-export const AI_OFF_TOOLS: readonly RegExp[] = [/^code execution$/i, /^browse the url context$/i, /^grounding with google maps$/i, /^structured outputs?$/i, /^function calling$/i];
+export const AI_OFF_TOOLS: readonly RegExp[] = [/^code execution$/i, /^browse the url context$/i, /^grounding with google maps$/i, /^function calling$/i];
 export const AI_SEARCH_SWITCH = /^grounding with google search$/i;
+/** Structured outputs: on with a schema, off without one (2.5), set on every request like Search. */
+export const AI_STRUCTURED_SWITCH = /^structured outputs?$/i;
 export const toolSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'tool';
 
 /** What a notice on the page means, or null: a rate limit (`quota`, with `retry_at` when it names a time), a blocked answer (`refused`), or any other error. */

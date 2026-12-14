@@ -17,8 +17,8 @@ export const AI_CONTROLS = [
   'composer', 'run', 'stop', 'turn', 'user-turn', 'turn-text', 'turn-footer', 'thought', 'turn-chrome', 'turn-menu', 'copy-markdown',
   'new-chat', 'more-actions', 'temp-toggle', 'temp-marker', 'temp-continue',
   'settings-open', 'settings-close', 'model-label', 'model-picker', 'thinking', 'thinking-option', 'thinking-budget-toggle', 'thinking-budget',
-  'system', 'system-box', 'system-close', 'tool-switch', 'tools-menu', 'search-chip-remove', 'schema-edit', 'schema-box', 'schema-save',
-  'code-show', 'code-copy', 'sources', 'picture', 'picture-pending', 'upload', 'image-aspect', 'image-resolution', 'image-background', 'image-search',
+  'system', 'system-box', 'system-close', 'system-entry', 'tool-switch', 'tools-menu', 'search-chip-remove', 'schema-edit', 'schema-box', 'schema-save',
+  'code-show', 'code-copy', 'json-code', 'sources', 'picture', 'picture-pending', 'upload', 'image-aspect', 'image-resolution', 'image-background', 'image-search',
   'notice', 'dialog', 'login-link', 'captcha', 'account', 'delete', 'delete-confirm',
   'build-box', 'build-followup', 'build-send', 'build-stop', 'build-edited', 'build-footer', 'build-files', 'view-changes', 'view-code', 'export-menu', 'export-zip',
 ] as const;
@@ -88,25 +88,32 @@ export const AISTUDIO_SELECTORS: AiSelectors = {
   // UNVERIFIED: a thinking budget (a toggle and a number), which older models may show instead of a level list (probe U3).
   'thinking-budget-toggle': [{ css: 'button[role="switch"]', name: '^(thinking mode|set thinking budget|thinking budget)$' }],
   'thinking-budget': css('ms-thinking-budget-setting input[type="number"]', 'ms-thinking-budget-setting input[type="range"]', 'input[aria-label*="thinking budget" i]'),
-  // "System instructions" (subtitle "Optional tone and style instructions for the model"); its box is UNVERIFIED (U4).
-  system: [{ css: 'button', name: '^system instructions' }],
+  // The Run settings card button.system-instructions-card, named "System instructions"; its span.subtitle reads "Optional
+  // tone and style instructions for the model" while the field is empty (fixture aistudio-new-chat.html).
+  system: [{ css: 'button[data-test-system-instructions-card]' }, { css: 'button.system-instructions-card' }, { css: 'button', name: '^system instructions' }],
   // Seen 2026-12-15: the button opens a mat-dialog-container with textarea[aria-label="System instructions"] (placeholder
   // "Optional tone and style instructions for the model") and "Close panel" (phase 2).
   'system-box': [{ css: 'mat-dialog-container textarea', name: '^system instructions$' }, { css: 'textarea', name: 'system instructions|optional tone and style' }, { css: 'ms-system-instructions textarea' }],
-  'system-close': [{ css: 'mat-dialog-container button', name: '^close panel$' }],
+  'system-close': [{ css: 'mat-dialog-container button[data-test-close-button]' }, { css: 'mat-dialog-container button', name: '^close panel$' }],
+  // Read only: the panel's picker of saved instructions ("+ Create new instruction" while none is chosen). Comma types
+  // only into a field whose picker shows that, or the entry Comma itself left there (an instruction of his is never edited).
+  'system-entry': css('mat-dialog-container ms-system-instructions mat-select', 'ms-system-instructions mat-select'),
   // Structured outputs, Code execution, Function calling, Grounding with Google Search (on by default), Browse the url
   // context, and on Flash models Grounding with Google Maps: each a switch with aria-checked, read by its name.
   'tool-switch': css('button[role="switch"]', '[role="switch"]'),
   'tools-menu': [{ css: 'button', name: '^open tools menu$' }],
   // The composer's Search chip.
   'search-chip-remove': [{ css: 'button', name: '^remove grounding with google search$' }],
-  // Disabled until Structured outputs is on (the box and save button are the explorer's, not re-verified).
-  'schema-edit': [{ css: 'button', name: '^edit json schema' }],
-  'schema-box': [{ css: 'textarea', name: '^enter a json schema' }],
-  'schema-save': [{ css: 'button', name: '^save the current schema' }],
+  // button.edit-button[data-test-id="editJsonSchemaButton"] (text "Edit", aria-label "Edit JSON schema"), aria-disabled
+  // until Structured outputs is on (fixture aistudio-new-chat.html). The box and save button are the explorer's.
+  'schema-edit': [{ css: 'button[data-test-id="editJsonSchemaButton"]' }, { css: 'button', name: '^edit json schema' }],
+  'schema-box': [{ css: 'textarea', name: '^enter a json schema' }, { css: 'mat-dialog-container textarea:not([aria-label="System instructions"])' }],
+  'schema-save': [{ css: 'button', name: '^save the current schema' }, { css: 'mat-dialog-container button', name: '^save$' }],
   'code-show': [{ css: 'button', name: '^show code$' }],
   // UNVERIFIED: a code block's copy icon.
-  'code-copy': [{ css: 'ms-code-block button', name: '^copy( code| to clipboard)?$' }, { css: 'button', name: '^copy code$' }],
+  'code-copy': [{ css: 'ms-code-block button', name: '^copy( code| to clipboard)?$' }, { css: 'button', name: '^copy code$' }, { css: 'button', name: '^content_copy$' }],
+  // A structured answer's code viewer (UNVERIFIED: the explorer saw "a code viewer", its JSON missing from page text).
+  'json-code': css('ms-code-block pre code', 'ms-code-block pre', 'ms-code-block code', 'pre code', 'pre', '.code-block code'),
   // UNVERIFIED: the numbered citations, a picture in a turn, a picture still being drawn.
   sources: css('ms-grounding-sources', 'ms-search-entry-point', '.grounding-sources', '[class*="citation-sources"]'),
   picture: css('ms-image-chunk img', 'ms-chat-turn img[src^="blob:"]', 'ms-chat-turn img[src^="data:"]'),
@@ -162,5 +169,6 @@ export const DELETE_CONTROLS: readonly AiControl[] = ['delete', 'delete-confirm'
 export const AI_CONTROL_WORDS: Partial<Record<AiControl, string>> = {
   composer: 'the prompt box', run: 'the Run button', stop: 'the Stop button', turn: 'the answer', 'new-chat': 'the New chat button',
   'more-actions': 'the More actions button', 'model-label': 'the model in Run settings', thinking: 'the Thinking level',
-  system: 'System instructions', 'tool-switch': 'the tool switches', sources: 'the sources list', picture: 'the picture',
+  system: 'System instructions', 'system-box': 'the System instructions field', 'tool-switch': 'the tool switches',
+  'schema-edit': 'the Edit JSON schema button', 'schema-box': 'the JSON schema box', 'schema-save': 'the schema\'s Save button', sources: 'the sources list', picture: 'the picture',
 };

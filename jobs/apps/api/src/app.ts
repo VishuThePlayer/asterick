@@ -428,12 +428,13 @@ export function createApp(services: Services) {
     return chatReply(context, parsed, () => runGeminiWeb(geminiDeps, client, args, parsed.waitMs, counted).then((reply) => withBridgeTime(reply, startedAt)), "gemini_cancel", "Gemini");
   });
   // AI Studio's chat for Asterick and Relay (docs/design/aistudio-swap-plan.md 6.2): the contract of /v1/gemini/chat.
-  // Phase 1 is text only: system, schema, conversation and pictures are refused as not built (never silently dropped).
+  // Phase 2: the system messages go to System instructions, a schema to Structured outputs (checked here, bad_json);
+  // conversations and pictures are refused as not built (never silently dropped).
   app.post("/v1/aistudio/chat", async (context) => {
     const startedAt = Date.now();
     const decoded = decodeUtf8Json(await context.req.arrayBuffer());
     if ("error" in decoded) return context.json({ ok: false, error: { code: "bad_args", message: decoded.error } }, 400);
-    const parsed = parseChatBody(decoded.value, GEMINI_CLIENTS, AISTUDIO_CHAT_PASSED, "aistudio_chat");
+    const parsed = parseChatBody(decoded.value, GEMINI_CLIENTS, AISTUDIO_CHAT_PASSED, "aistudio_chat", { lift: true });
     if ("status" in parsed) return context.json({ ok: false, error: parsed.error }, parsed.status);
     const later = aistudioLaterRefusal(decoded.value, parsed.images);
     if (later) return context.json({ ok: false, error: { code: "bad_args", message: later } }, 400);

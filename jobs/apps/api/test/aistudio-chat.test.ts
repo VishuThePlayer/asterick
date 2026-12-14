@@ -46,12 +46,28 @@ describe('POST /v1/aistudio/chat', () => {
     expect(sent.args).toMatchObject({ prompt: 'Say hello', request_id: request.request_id, model: 'gemini-4-hydrogen', thinking: 'medium', search: false, user: 1, deadline_ms: 140_000 });
     expect(sent.timeoutMs).toBe(150_000);
   });
-  it('refuses a stranger (403), a missing id (400), and what phase 1 does not build (400), before anything is sent', async () => {
+  it('refuses a stranger (403), a missing id (400), and what is not built yet (400), before anything is sent', async () => {
     const { calls, chat } = await setup();
     expect((await chat(base({ client: 'stranger' }))).status).toBe(403);
     expect((await chat(base({ request_id: undefined }))).status).toBe(400);
-    expect((await chat(base({ schema: { type: 'object' } }))).status).toBe(400);
+    expect((await chat(base({ conversation: 'c1' }))).status).toBe(400);
     expect(calls).toEqual([]);
+  });
+  it('lifts the system messages (and a system field) into `system`; the prompt is the rest, flattened', async () => {
+    const { calls, chat } = await setup();
+    await chat(base({ system: 'Be kind.', messages: [{ role: 'system', content: 'Tool protocol.' }, { role: 'developer', content: [{ type: 'text', text: 'Dev.' }] }, { role: 'user', content: 'Say hello' }, { role: 'assistant', content: 'Hi' }, { role: 'user', content: 'Again' }] }));
+    await chat(base());
+    const [first, second] = calls.filter(call => call.tool === 'aistudio_chat');
+    expect(first!.args).toMatchObject({ system: 'Be kind.\n\nTool protocol.\n\nDev.', prompt: 'User: Say hello\n\nAssistant: Hi\n\nUser: Again' });
+    expect(second!.args).not.toHaveProperty('system');
+    expect(second!.args.prompt).toBe('Say hello');
+  });
+  it('Gemini web keeps flattening the system message into the prompt', async () => {
+    const { app, calls } = await setup();
+    await app.request('/v1/gemini/chat', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify({ client: 'asterick', request_id: 'gem-1', messages: [{ role: 'system', content: 'Be brief.' }, { role: 'user', content: 'hi' }] }) });
+    const sent = calls.find(call => call.tool === 'gemini_web')!;
+    expect(sent.args).toMatchObject({ prompt: 'Be brief.\n\nhi' });
+    expect(sent.args).not.toHaveProperty('system');
   });
   it('an id given by nobody gets one from the bridge on /v1/comma/call', async () => {
     const { app, calls } = await setup();
@@ -59,6 +75,38 @@ describe('POST /v1/aistudio/chat', () => {
     const sent = calls.find(call => call.tool === 'aistudio_chat')!;
     expect(sent.args.request_id).toMatch(/^brg-/);
     expect(sent.args).not.toHaveProperty('pool');
+  });
+});
+
+const SCHEMA = { type: 'object', required: ['decision', 'reason'], properties: { decision: { type: 'string', enum: ['reply', 'skip'] }, reason: { type: 'string' } } };
+describe('structured answers (2.5)', () => {
+  it('a reply that fits the schema: done carries `json` (Comma\'s, or read from the text)', async () => {
+    let reply = answer('{"decision":"reply","reason":"A question."}', { json: { decision: 'reply', reason: 'A question.' } });
+    const { chat, calls } = await setup(async () => reply);
+    const one = await (await chat(base({ schema: SCHEMA, json: true }))).json() as { ok: boolean; result: Record<string, unknown> };
+    expect(one).toMatchObject({ ok: true, result: { json: { decision: 'reply' } } });
+    expect(calls[0]!.args.schema).toEqual(SCHEMA);
+    expect(calls[0]!.args).not.toHaveProperty('json');
+    reply = answer('```json\n{"decision":"skip","reason":"Nothing to add."}\n```');
+    const two = await (await chat(base({ schema: SCHEMA }))).json() as { ok: boolean; result: Record<string, unknown> };
+    expect(two).toMatchObject({ ok: true, result: { json: { decision: 'skip', reason: 'Nothing to add.' } } });
+  });
+  it('a reply that does not parse or does not fit is bad_json (it ran, so it counts), as an SSE error too', async () => {
+    let reply = answer('I think you should reply.');
+    const { chat, caps } = await setup(async () => reply);
+    expect(await (await chat(base({ schema: SCHEMA }))).json()).toMatchObject({ ok: false, error: { code: 'bad_json', sent: true } });
+    reply = answer('{"decision":"maybe","reason":"?"}', { json: { decision: 'maybe', reason: '?' } });
+    const misfit = await (await chat(base({ schema: SCHEMA }))).json() as { error: { code: string; message: string } };
+    expect(misfit.error).toMatchObject({ code: 'bad_json' });
+    expect(misfit.error.message).toMatch(/\$\.decision is not one of/);
+    reply = answer('{"decision":"skip"}', { json: { decision: 'skip' } });
+    const text = await (await chat(base({ schema: SCHEMA, stream: true }))).text();
+    expect(text).toMatch(/event: error\ndata: .*"code":"bad_json".*\$\.reason is required/);
+    expect((await caps()).all!.hour).toBe(3);
+  });
+  it('without a schema nothing is checked, even with json: true (the prompt asks, Asterick reads it as today)', async () => {
+    const { chat } = await setup(async () => answer('not json'));
+    expect(await (await chat(base({ json: true }))).json()).toMatchObject({ ok: true, result: { text: 'not json' } });
   });
 });
 
