@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BridgeProgressSchema, BridgeResponseSchema, type BrowserToolName } from '@asterick/shared';
+import { BridgePartialSchema, BridgeProgressSchema, BridgeResponseSchema, type BrowserToolName } from '@asterick/shared';
 import { ProgressBoard } from './gemini-web.js';
 import type { ToolOutput } from '@asterick/ai';
 
@@ -48,6 +48,8 @@ export class ExtensionBridge {
     try { json = JSON.parse(raw); } catch { return; }
     const progress = BridgeProgressSchema.safeParse(json);
     if (progress.success) { const { kind: _kind, ...value } = progress.data; this.progress.set(value); return; }
+    const partial = BridgePartialSchema.safeParse(json);
+    if (partial.success) { this.progress.partial(partial.data.request_id, partial.data.seq, partial.data.text); return; }
     const parsed = BridgeResponseSchema.safeParse(json);
     if (!parsed.success) return;
     const item = this.pending.get(parsed.data.id);

@@ -36,6 +36,12 @@ async function bridgeCalls(): Promise<Call[]> {
   await call('gemini_forget', { chat_id: 'abc_123' });
   await call('gemini_snapshot');
   await call('gemini_cancel', { request_id: 'ast-1' });
+  // POST /v1/gemini/chat with what Asterick (messages, stream) and Relay (its legacy prompt shape) send.
+  const chat = (body: Record<string, unknown>) => app.request('/v1/gemini/chat', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify(body) });
+  await (await chat({ client: 'asterick', request_id: 'ast-3', messages: [{ role: 'system', content: 'Be brief.' }, { role: 'user', content: [{ type: 'text', text: 'hi' }] }], model: 'Neon', thinking: 'high', canvas: true, keep_chat: false, priority: 'user', deadline_ms: 150_000, stream: true })).text();
+  await chat({ client: 'asterick-auto', request_id: 'ast-4', prompt: 'a fox', mode: 'image', aspect_ratio: '16:9', priority: 'auto' });
+  await chat({ client: 'relay', stream: false, canvas: false, keep_chat: false, priority: 'background', request_id: 'rly-1', prompt: 'hi', mode: 'text', model: 'Neon', thinking: 'low', aspect_ratio: '16:9', images: [], pool: 2, deadline_ms: 100_000 });
+  await app.request('/v1/gemini/cancel', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify({ client: 'relay', request_id: 'rly-1' }) });
   await app.request('/v1/comma/gemini-status');
   await app.request('/v1/comma/gemini-reset', { method: 'POST', headers: { 'x-asterick': '1' } });
   return calls;
@@ -83,6 +89,12 @@ describe('the bridge sends Comma only arguments it takes', () => {
     const calls = await bridgeCalls();
     const refused = calls.flatMap(({ tool, args }) => [unknownArgs(tool, args), geminiArgsRefusal(tool, args)].filter(Boolean).map(why => `${tool} ${JSON.stringify(args)}: ${why}`));
     expect(refused).toEqual([]);
+  });
+
+  it('the chat route sends Comma gemini_web calls (all of them pass the checks above)', async () => {
+    const calls = (await bridgeCalls()).filter(call => call.tool === 'gemini_web' && /^(ast-[34]|rly-1)$/.test(String(call.args.request_id)));
+    expect(calls.map(call => call.args.request_id)).toEqual(['ast-3', 'ast-4', 'rly-1']);
+    expect(calls[0]!.args).toMatchObject({ prompt: 'Be brief.\n\nhi', deadline_ms: 140_000, canvas: true });
   });
 
   it('covers every gemini tool Comma knows, so a new one cannot slip past', async () => {

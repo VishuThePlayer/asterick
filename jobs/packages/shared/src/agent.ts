@@ -89,6 +89,18 @@ export const BridgeProgressSchema = z.object({
 });
 export type BridgeProgress = z.infer<typeof BridgeProgressSchema>;
 
+/**
+ * Extension -> server, while a gemini_web text answer streams: the answer so far, cut to its last finished block (the
+ * stable prefix), cumulative. `seq` rises per request. The bridge sends only the newly appended part on (`delta`).
+ */
+export const BridgePartialSchema = z.object({
+  kind: z.literal('partial'),
+  request_id: z.string().min(1).max(80),
+  seq: z.number().int().min(0),
+  text: z.string().max(2_000_000),
+});
+export type BridgePartial = z.infer<typeof BridgePartialSchema>;
+
 export const BridgeHelloSchema = z.object({ kind: z.literal('hello'), client: z.string(), version: z.string() });
 
 export const AgentRunStatusSchema = z.enum(['running', 'awaiting_approval', 'done', 'failed', 'stopped']);
