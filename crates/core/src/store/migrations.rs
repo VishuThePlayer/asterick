@@ -52,6 +52,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0047_neon_direct.sql"),
     include_str!("../../migrations/0048_chat_trash.sql"),
     include_str!("../../migrations/0049_session_ids_never_reused.sql"),
+    include_str!("../../migrations/0050_superseded_answers.sql"),
 ];
 
 /// The first line of a migration that rebuilds a table: it runs with foreign keys off, because

@@ -197,6 +197,25 @@ describe('tabs close when their work is done', () => {
   });
 });
 
+describe('outside callers in a long test', () => {
+  const entry = (key: string, tabId: number, runId: string, openedAt?: string) => ({ key, tabId, runId, purpose: 'work', made: true, lastUsed: '2026-01-02T00:00:00Z', ...(openedAt ? { openedAt } : {}) });
+  const now = Date.parse('2026-01-02T00:05:00Z');
+  const rules = { now, open: new Set([1, 2, 3]), focused: new Set<number>(), busy: new Set<string>(), lastCall: new Map<string, number>(), kept: new Set<string>() };
+  it('a caller that asked to keep its tabs keeps them past 2 minutes; one that did not, does not', () => {
+    const entries = [entry('a', 1, 'caller:tester'), entry('b', 2, 'caller:other')];
+    expect(tabs.planIdleClose(entries, { ...rules, keep: new Set(['caller:tester']) })).toEqual([2]);
+    // Past the run limit even a kept caller's tabs go.
+    expect(tabs.planIdleClose(entries, { ...rules, now: now + 10 * 60_000, keep: new Set(['caller:tester']) }).sort()).toEqual([1, 2]);
+  });
+  it('a tab still blank 20 s after it was made, with no call running, is closed', () => {
+    const fresh = entry('c', 3, 'run-1', new Date(now - 25_000).toISOString());
+    const recent = { ...fresh, lastUsed: new Date(now - 1_000).toISOString() };
+    expect(tabs.planIdleClose([recent], { ...rules, urls: new Map([[3, 'about:blank']]) })).toEqual([3]);
+    expect(tabs.planIdleClose([recent], { ...rules, urls: new Map([[3, 'https://example.com/']]) })).toEqual([]);
+    expect(tabs.planIdleClose([recent], { ...rules, busy: new Set(['run-1']), urls: new Map([[3, 'about:blank']]) })).toEqual([]);
+  });
+});
+
 describe('the X timeline reader', () => {
   it('closes its tab once the read is done', async () => {
     const { executeTool } = await import('./tools');

@@ -21,9 +21,9 @@ use asterick_core::skills::{SkillLibrary, SkillRoot};
 use asterick_core::store::{OwnHandle, Store, StoreError};
 use asterick_core::tasks::Handler;
 use asterick_core::tools::{
-    EditFile, Glob, Grep, ListDir, ProjectActivity, ProjectsList, ProposePlan, ReadFile, ReadSkill,
-    ReadWebPage, RunCommand, Shell, Spawner, Stops, TasksList, Tool, ToolRegistry, WebSearch,
-    WriteFile,
+    CheckUrl, Detached, EditFile, Glob, Grep, ListDir, ProcessStatus, Processes, ProjectActivity,
+    ProjectsList, ProposePlan, ReadFile, ReadSkill, ReadWebPage, RunCommand, Shell, Spawner,
+    StartProcess, StopProcess, Stops, TasksList, Tool, ToolRegistry, WebSearch, WriteFile,
 };
 use tokio::sync::Notify;
 
@@ -122,6 +122,10 @@ pub fn mount(
         gate: permissions.clone(),
         images,
         undo: undo.clone(),
+        processes: Some(Arc::new(Processes::open(
+            undo.parent().map_or_else(|| PathBuf::from("data"), Path::to_path_buf).join("processes"),
+            Arc::new(Detached::new(spawner.bash().to_path_buf(), spawner.child_env())),
+        ))),
     };
     let mut abilities = Abilities::build(
         harness,
@@ -257,6 +261,12 @@ impl Abilities {
         })
     }
 
+    /// The chat's background processes, when they are offered.
+    #[must_use]
+    pub fn processes(&self) -> Option<&Arc<Processes>> {
+        self.harness.processes.as_ref()
+    }
+
     pub fn chat(&self) -> &Arc<Agent> {
         &self.chat
     }
@@ -335,6 +345,13 @@ fn chat_only(
         tools.push(Arc::new(asterick_core::tools::GenerateImage::new(
             Arc::clone(images),
         )));
+    }
+    // Servers, watchers and tunnels that outlive the call, and a check that a URL answers.
+    if let Some(processes) = &harness.processes {
+        tools.push(Arc::new(StartProcess(Arc::clone(processes))));
+        tools.push(Arc::new(ProcessStatus(Arc::clone(processes))));
+        tools.push(Arc::new(StopProcess(Arc::clone(processes))));
+        tools.push(Arc::new(CheckUrl(Arc::clone(processes))));
     }
     tools
 }
@@ -481,6 +498,7 @@ mod tests {
             gate: Arc::new(asterick_core::chat::Closed::default()),
             images: None,
             undo: PathBuf::from("data/chat-undo"),
+            processes: None,
         };
         // Never run here: no test reaches a command.
         let spawner = Arc::new(Shell::new(PathBuf::from("bash"), Vec::new(), Vec::new()));
@@ -630,6 +648,7 @@ mod tests {
             gate: Arc::new(asterick_core::chat::Closed::default()),
             images: None,
             undo: PathBuf::from("data/chat-undo"),
+            processes: None,
         };
         let twice = [Arc::new(ProjectsList::new(store)) as Arc<dyn Tool>];
         assert!(agent(&harness, String::new(), None, twice.into_iter()).is_err());

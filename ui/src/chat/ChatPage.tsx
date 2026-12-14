@@ -27,6 +27,7 @@ import { openPlan } from "./parts/plan";
 import { PlanContext } from "./parts/PlanCard";
 import { nameSession, useRuns } from "./runs";
 import { SidePane } from "./SidePane";
+import { BackgroundProcesses, useBackgroundProcesses } from "./BackgroundProcesses";
 import { hasCommands, newestCommandId, TerminalPane } from "./TerminalPane";
 import { AssistantReply, TurnView, UserBubble, type LiveProps } from "./TurnView";
 import { shownRun, statsOf, type Part, type Turn } from "./turns";
@@ -235,7 +236,8 @@ export function ChatPage() {
   const againFor = (turn: (typeof turns)[number], text: string) => {
     const picture = turn.role === "assistant" ? turn.parts.find((part): part is ImagePart => part.kind === "image" && part.source === "chip") : undefined;
     if (picture) chat.draw({ prompt: picture.prompt, aspect: picture.aspect, count: picture.count, ...(picture.fromImage ? { from_image: picture.fromImage } : {}) });
-    else send(text);
+    // Asked again in place: the answer it had is kept as version 1, behind the pager.
+    else if (text) chat.again({ model: choice.model, thinking: choice.thinking });
   };
   const shown = run ? shownRun(run) : null;
   // What the turns' buttons do, read at the click: a stored turn is not drawn again for a new closure.
@@ -277,7 +279,9 @@ export function ChatPage() {
   };
   // The terminal opens on the first output, never on a question; under 1400 px it is a sheet he can close.
   const [paneShut, setPaneShut] = useState<string | null>(null);
-  const terminal = !pane && hasCommands(turns, run ?? null);
+  const background = useBackgroundProcesses(session);
+  const runningBackground = (background.data ?? []).filter((process) => !process.ended).length;
+  const terminal = !pane && (hasCommands(turns, run ?? null) || runningBackground > 0);
   const newestCommand = terminal ? newestCommandId(turns, run ?? null) : null;
   // Ctrl+Z with no toast offering Undo: the newest edit whose slip shows Undo is undone.
   useEffect(() => {
@@ -298,6 +302,12 @@ export function ChatPage() {
   return (
     <div className="chat-page">
       <div className="chat-main">
+        {/* The count of what this chat left running: a server or a tunnel that outlives its call. */}
+        {runningBackground > 0 && paneShut !== null && (
+          <button type="button" className="bg-count" onClick={() => setPaneShut(null)} title="Show what runs in the background">
+            <span className="bg-process-dot" aria-hidden="true" /> {runningBackground} running
+          </button>
+        )}
         <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (shown?.user != null ? 1 : 0)} following={running} attention={asking?.id ?? null}>
           <ChatSharedContext.Provider value={shared}>
           <PlanContext.Provider value={plans}>
@@ -391,7 +401,12 @@ export function ChatPage() {
             <PanePreview key={pane.title} artifact={pane} onClose={() => setPane(null)} />
           </ChatSharedContext.Provider>
         )}
-        {terminal && paneShut !== newestCommand && <TerminalPane session={session} turns={turns} run={run ?? null} />}
+        {terminal && paneShut !== newestCommand && (
+          <>
+            <BackgroundProcesses session={session} />
+            {hasCommands(turns, run ?? null) && <TerminalPane session={session} turns={turns} run={run ?? null} />}
+          </>
+        )}
       </SidePane>
     </div>
   );

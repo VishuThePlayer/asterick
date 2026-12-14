@@ -82,6 +82,19 @@ impl Shell {
         }
     }
 
+    /// The bash the commands run in.
+    #[must_use]
+    pub fn bash(&self) -> &std::path::Path {
+        &self.bash
+    }
+
+    /// The environment a command gets: the server's own, with every key taken out.
+    #[must_use]
+    pub fn child_env(&self) -> Vec<(String, String)> {
+        let vars = self.vars.clone().unwrap_or_else(|| std::env::vars().collect());
+        clean_env(vars.into_iter(), &self.key_envs, &self.key_values, false)
+    }
+
     #[cfg(test)]
     fn with_vars(mut self, vars: Vec<(String, String)>) -> Self {
         self.vars = Some(vars);

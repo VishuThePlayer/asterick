@@ -2,7 +2,7 @@ import { autocompleteQueries, diffPageRead, isPageRef, loadingNote, REF_SOURCE, 
 import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFocusRef, pageMessageBox, pageScrollerAt, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, engineSearchUrl, searchResultRelevant, SEARCH_ENGINES, type SearchEngine, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
-import { closeOwned, closeWhenDone, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, listTabs, markBusy, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
+import { closeOwned, closeWhenDone, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, keepTabs, listTabs, markBusy, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageJob } from './page-job';
 import { looksLikeJobPage } from './job-page';
 import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageXArticle, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions, pageVideo, pageHasArticle } from './page-scripts-extra';
@@ -617,7 +617,9 @@ async function gateAndRun(request: BridgeRequest): Promise<Gated> {
     denied = !allowed;
     return allowed;
   };
-  const response = await runTool(request, approveSubmit);
+  // An outside caller's call in flight keeps its tabs: the idle sweep never closes them mid-call.
+  const release = request.runId.startsWith('caller:') ? markBusy(request.runId) : () => undefined;
+  const response = await runTool(request, approveSubmit).finally(release);
   return { response, ...(denied ? { refused: 'submit' as const } : {}) };
 }
 
@@ -637,6 +639,10 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
   let result: { ok: boolean; text: string; image?: string; images?: string[] };
   const calledAt = Date.now();
   try {
+    // An outside caller between steps of a long test keeps its tabs: `keep: true` on any call. Read and taken out
+    // before the tool's own arguments are checked, so every tool takes it.
+    if (a.keep === true) keepTabs(context.runId);
+    delete a.keep;
     const wrong = unknownArgs(request.tool, a);
     if (wrong) return { kind: 'result', id: request.id, ok: false, text: wrong };
     // `tab` on any call: work in that one of your own tabs (switch_tab and close_tab read it themselves).

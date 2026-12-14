@@ -8,7 +8,7 @@ import { expectedBefore, settledMessages, toTurns, type Turn } from "./turns";
 
 /** The stored messages and the in-flight run for one session. */
 export function useSessionChat(session: number | null) {
-  const { stats, queued, ask, draw, resume, stop, attach } = useRuns();
+  const { stats, queued, ask, draw, resume, again, stop, attach } = useRuns();
   const messages = useQuery({
     queryKey: ["messages", session],
     queryFn: () => api.messages(session as number),
@@ -41,6 +41,8 @@ export function useSessionChat(session: number | null) {
       session !== null && void ask(session, text, choice, attachments, messages.data ? expectedBefore(messages.data, text, Boolean(attachments?.length)) : null),
     draw: (request: ImageAsk) => session !== null && void draw(session, request),
     resume: () => session !== null && void resume(session),
+    // The new answer comes after every stored message, the earlier versions included.
+    again: (choice?: Pick<ChatChoice, "model" | "thinking">) => session !== null && void again(session, choice, messages.data?.length ?? null),
     stop: () => session !== null && stop(session),
   };
 }

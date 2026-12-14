@@ -154,7 +154,7 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 /* chat */
 .chat-page { flex: 1; min-height: 0; display: flex; }
 /* The thread and its composer; the side pane, when there is one, sits to its right. */
-.chat-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.chat-main { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .side-pane { flex: 0 0 min(40%, 560px); min-height: 0; overflow: auto; border-left: 1px solid var(--line); }
 /* The terminal as a sheet: under 1400 px it lies over the thread's right edge, so the thread never re-wraps. */
 .chat-page { position: relative; }
@@ -325,3 +325,23 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .artifact-action svg { width: 14px; height: 14px; }
 .artifact-action:disabled { opacity: 0.5; cursor: default; }
 .artifact-note { margin: 0; padding: var(--s-2) var(--s-3); color: var(--text-2); font: var(--t-caption); }
+
+/* Background processes: what a chat left running, in the side pane, with Stop and its last lines. */
+.bg-processes { display: grid; gap: var(--s-1); padding: var(--s-2) var(--s-3); border-bottom: 1px solid var(--line); }
+.bg-processes-head { margin: 0 0 var(--s-1); color: var(--text-3); font: var(--t-meta); }
+.bg-process summary { display: flex; align-items: center; gap: var(--s-2); min-height: 28px; cursor: pointer; list-style: none; font: var(--t-caption); }
+.bg-process summary::-webkit-details-marker { display: none; }
+.bg-process-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
+.bg-process-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.bg-process-url { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); font: var(--t-code); }
+.bg-process-stop { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; height: 24px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-meta); }
+.bg-process-stop:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.bg-process-command { margin: var(--s-1) 0; color: var(--text-2); overflow-wrap: anywhere; }
+.bg-process-tail { max-height: 180px; overflow: auto; margin: 0; padding: var(--s-2); border-radius: var(--r-sm); background: var(--surface-2); font: var(--t-code); white-space: pre-wrap; }
+.bg-count { position: absolute; top: var(--s-2); right: var(--s-3); z-index: 5; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text-2); font: var(--t-meta); }
+
+/* ‹ 1 / 2 ›: the answers to a question asked again, in the reply's footer. */
+.reply-versions { display: inline-flex; align-items: center; gap: 2px; margin-right: var(--s-2); color: var(--text-2); font: var(--t-meta); font-variant-numeric: tabular-nums; }
+.reply-versions button { width: 22px; height: 22px; border: 0; border-radius: var(--r-xs); background: none; color: var(--text-2); font: 400 15px/1 var(--sans); cursor: pointer; }
+.reply-versions button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.reply-versions button:disabled { opacity: 0.35; cursor: default; }

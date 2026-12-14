@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { useParams } from "react-router";
 
 import { api, type ChatChoice } from "../api";
@@ -21,7 +21,7 @@ import { actionCard, type TypedFailure } from "./parts/notes";
 import { stageLine, textBlocks } from "./parts/streaming";
 import { ToolCalls } from "./ToolRow";
 import { blocksOf } from "./blocks";
-import { waitFor, type Part, type Turn } from "./turns";
+import { statsOf, waitFor, type Part, type Turn } from "./turns";
 import { modelName } from "../modelNames";
 
 const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -72,10 +72,12 @@ type ReplyProps = {
   quietSince?: string;
   /** A drawing from the Image chip: once its picture is settled, nothing more is written. */
   drawing?: boolean;
+  /** ‹ 1 / 2 › when the question was asked again: the answers kept as versions. */
+  pager?: ReactNode;
 };
 
 /** An assistant reply: tool calls and serif markdown in the order they happened, then what can be done with it. */
-export function AssistantReply({ parts, at, pending = false, error, failure = null, live = false, last = false, stats, onAgain, onContinue, quietSince, drawing = false }: ReplyProps) {
+export function AssistantReply({ parts, at, pending = false, error, failure = null, live = false, last = false, stats, onAgain, onContinue, quietSince, drawing = false, pager = null }: ReplyProps) {
   const blocks = blocksOf(parts);
   const text = parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
   const actions: MessageActionKey[] = [...(text ? (["copy"] as const) : []), ...(onAgain ? (["regenerate"] as const) : [])];
@@ -113,6 +115,7 @@ export function AssistantReply({ parts, at, pending = false, error, failure = nu
       )}
       {!pending && (
         <MessageActions className="reply-actions" text={text || undefined} actions={actions} regenerateLabel="Ask again" onRegenerate={onAgain} quiet={!last} label="Reply">
+          {pager}
           {at || stats ? (
             <>
               {at && <Said at={at} />}
@@ -303,6 +306,8 @@ export const TurnView = memo(TurnViewOf, (a, b) =>
 );
 
 function TurnViewOf({ turn, last, stats, onAgain, onContinue, live, onAskAgain }: TurnProps) {
+  // Which answer the pager shows: the newest unless he paged back.
+  const [picked, setPicked] = useState<number | null>(null);
   if (turn.role === "user")
     return (
       <>
@@ -310,7 +315,37 @@ function TurnViewOf({ turn, last, stats, onAgain, onContinue, live, onAskAgain }
         {turn.unanswered && onAskAgain !== undefined && <NoReply onAskAgain={onAskAgain} />}
       </>
     );
-  return <AssistantReply parts={turn.parts} at={turn.at} last={last} stats={stats} onAgain={onAgain} onContinue={onContinue} live={live !== undefined} {...live} />;
+  const all = [...(turn.versions ?? []), turn];
+  const index = Math.min(picked ?? all.length - 1, all.length - 1);
+  const shown = all[index] ?? turn;
+  const newest = index === all.length - 1;
+  const pager =
+    all.length > 1 ? (
+      <span className="reply-versions" role="group" aria-label="Answers">
+        <button type="button" aria-label="Earlier answer" disabled={index === 0} onClick={() => setPicked(index - 1)}>
+          ‹
+        </button>
+        <span aria-live="polite">
+          {index + 1} / {all.length}
+        </span>
+        <button type="button" aria-label="Later answer" disabled={newest} onClick={() => setPicked(index + 1)}>
+          ›
+        </button>
+      </span>
+    ) : null;
+  return (
+    <AssistantReply
+      parts={shown.parts}
+      at={shown.at}
+      last={last}
+      stats={newest ? stats : (statsOf(shown.reply) ?? undefined)}
+      onAgain={onAgain}
+      onContinue={newest ? onContinue : undefined}
+      live={live !== undefined}
+      pager={pager}
+      {...live}
+    />
+  );
 }
 
 /** The stored-looking line under a question that got no answer: it was stopped or failed. */

@@ -413,6 +413,8 @@ struct Generated {
     timed_steps: u32,
     /// The pages the answer was grounded on, kept with the reply for its Search slip.
     sources: Vec<Source>,
+    /// Addresses a tool fetched in this turn that answered 2xx or 3xx (`checked: <url> <status>`).
+    checked: Vec<String>,
 }
 
 impl Generated {
@@ -435,6 +437,7 @@ impl Generated {
             workdir_missing: None,
             timed_steps: 0,
             sources: Vec::new(),
+            checked: Vec::new(),
         }
     }
 
@@ -604,7 +607,8 @@ impl Agent {
             };
             emit(events, served).await?;
         }
-        let log: Vec<Message> = timed.into_iter().map(|timed| timed.message).collect();
+        // Earlier versions of an answer are not part of what the model is told.
+        let log: Vec<Message> = timed.into_iter().filter(|timed| !timed.superseded).map(|timed| timed.message).collect();
         let mut text = content;
         let mut finish = FinishReason::Length;
         for _ in 0..CONTINUES {
@@ -969,6 +973,12 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
         generated: &mut Generated,
     ) -> Result<(String, bool), AgentError> {
+        // A URL said to be up that no tool fetched gets a quiet note, not the bold warning.
+        let unchecked = claims::unchecked_urls(&text, &generated.checked);
+        if !unchecked.is_empty() {
+            let words = format!("Not checked: {} {} not fetched.", unchecked.join(", "), if unchecked.len() == 1 { "was" } else { "were" });
+            keep_note(events, generated, "url_unchecked".to_owned(), words).await?;
+        }
         let wanted_action = generated.build.is_some()
             || claims::asks_to_do(asked)
             || (claims::needs_hands(asked) && !claims::is_question(asked));
@@ -1046,6 +1056,7 @@ impl Agent {
             if output.denied {
                 generated.denied += 1;
             }
+            generated.checked.extend(answered_urls(&output.text));
             ended |= output.ends_turn || generated.denied >= DENIALS;
             let finished = AgentEvent::ToolFinished {
                 id: call.id.clone(),
@@ -1266,6 +1277,18 @@ async fn step_note(
     notes.extend(folder_notes.iter().map(String::as_str));
     notes.retain(|note| !note.is_empty());
     Ok(notes.join("\n"))
+}
+
+/// The addresses a tool result says answered 2xx or 3xx (its `checked: <url> <status>` lines).
+fn answered_urls(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (url, status) = line.strip_prefix("checked: ")?.rsplit_once(' ')?;
+            let status: u16 = status.parse().ok()?;
+            (200..400).contains(&status).then(|| url.to_owned())
+        })
+        .collect()
 }
 
 /// A call's own time in ms: from dispatch to its result, less what it spent waiting on the gate.

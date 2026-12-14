@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
-import { ApiError, api, continueReply, generateImage, saveArtifact, saveImage, sendMessage, watchRun, type AgentEvent, type ChatChoice, type ImageAsk, type Message, type SessionSummary } from "../api";
+import { ApiError, api, askAgain, continueReply, generateImage, saveArtifact, saveImage, sendMessage, watchRun, type AgentEvent, type ChatChoice, type ImageAsk, type Message, type SessionSummary } from "../api";
 import { busyText } from "./chatGone";
 import { cardsNotInTranscript, requestId, type QueuedDraw } from "./drawQueue";
 import { endRunning } from "./parts/imageReducer";
@@ -32,6 +32,8 @@ type RunsValue = {
   saveImage: (session: number, image: string, name?: string) => Promise<void>;
   /** Carries on the last reply where the output limit cut it off. */
   resume: (session: number) => Promise<void>;
+  /** Asks the newest question again; the answer it had stays as an earlier version. `before` as for `ask`. */
+  again: (session: number, choice?: Pick<ChatChoice, "model" | "thinking">, before?: number | null) => Promise<void>;
   /** Writes an artifact's files into the chat's working folder, through write_file and its permissions. */
   save: (session: number, files: { path: string; content: string }[], incomplete?: boolean) => Promise<void>;
   stop: (session: number) => void;
@@ -256,6 +258,10 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   );
   const savePicture = useCallback(async (session: number, image: string, name?: string) => void (await run(session, null, (signal) => saveImage(session, image, name, signal))), [run]);
   const resume = useCallback(async (session: number) => void (await run(session, null, (signal) => continueReply(session, signal))), [run]);
+  const again = useCallback(
+    async (session: number, choice?: Pick<ChatChoice, "model" | "thinking">, before: number | null = null) => void (await run(session, null, (signal) => askAgain(session, signal, choice), false, null, before)),
+    [run],
+  );
   const save = useCallback(
     async (session: number, files: { path: string; content: string }[], incomplete = false) => void (await run(session, null, (signal) => saveArtifact(session, files, signal, incomplete))),
     [run],
@@ -290,8 +296,8 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ store, stats, queued, ask, draw, unqueue, saveImage: savePicture, resume, save, stop, attach }),
-    [store, stats, queued, ask, draw, unqueue, savePicture, resume, save, stop, attach],
+    () => ({ store, stats, queued, ask, draw, unqueue, saveImage: savePicture, resume, again, save, stop, attach }),
+    [store, stats, queued, ask, draw, unqueue, savePicture, resume, again, save, stop, attach],
   );
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>;
 }

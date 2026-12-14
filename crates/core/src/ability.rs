@@ -34,6 +34,8 @@ pub struct Harness {
     pub images: Option<Arc<crate::images::ChatImages>>,
     /// Where the content before each chat edit is kept for his Undo button.
     pub undo: PathBuf,
+    /// The chat's background processes (servers, watchers, tunnels); none where they are not offered.
+    pub processes: Option<Arc<crate::tools::Processes>>,
 }
 
 pub struct Manifest {

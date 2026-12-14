@@ -161,3 +161,15 @@ test("a four-file turn groups its calls live exactly as it does once stored", as
   const [group] = blocksOf(live);
   assert.ok(group?.kind === "tools" && group.tools.every((tool) => tool.permit?.label === "Edited automatically"));
 });
+
+test("an answer asked again is kept as version 1 behind the newer one, and the question is answered", () => {
+  const first: Message = { role: "assistant", content: "Version one.", tool_calls: [], created_at: at, superseded: true };
+  const second: Message = { role: "assistant", content: "Version two.", tool_calls: [], created_at: at };
+  const turns = toTurns([question, first, second]);
+  assert.equal(turns.length, 2);
+  const [asked, reply] = turns;
+  assert.ok(asked?.role === "user" && !asked.unanswered);
+  assert.ok(reply?.role === "assistant");
+  assert.deepEqual(reply.parts, [{ kind: "text", text: "Version two." }]);
+  assert.deepEqual(reply.versions?.map((version) => version.parts), [[{ kind: "text", text: "Version one." }]]);
+});

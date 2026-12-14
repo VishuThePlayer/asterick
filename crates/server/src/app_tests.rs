@@ -1153,6 +1153,38 @@ async fn the_log_answers_304_to_its_etag_and_pages_are_compressed_but_events_are
 }
 
 #[tokio::test]
+async fn ask_again_keeps_the_answer_as_an_earlier_version() {
+    let app = test_app().await;
+    let (_, session) = post(&app, "/api/sessions").await;
+    let id: asterick_core::store::SessionId = serde_json::from_value(session.clone()).unwrap();
+    for message in [
+        asterick_core::model::Message::User { content: "hello".into() },
+        asterick_core::model::Message::Assistant { content: "first".into(), tool_calls: Vec::new() },
+    ] {
+        app.store.append(id, message).await.unwrap();
+    }
+    app.model.release.add_permits(1);
+    let body = reqwest::Client::new()
+        .post(format!("{}/api/sessions/{session}/again", app.base))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains(r#""type":"finished""#), "{body}");
+    let log = get(&app, &format!("/api/sessions/{session}/messages")).await;
+    let log = log.as_array().unwrap();
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[1]["superseded"], true);
+    assert!(log[2].get("superseded").is_none());
+    // The model is told the conversation without the earlier version.
+    let context = app.store.session_messages(id).await.unwrap();
+    assert_eq!(context.len(), 2);
+}
+
+#[tokio::test]
 async fn the_local_model_probe_is_shared_for_ten_seconds() {
     let cache = routes::UpCache::default();
     let probes = AtomicUsize::new(0);

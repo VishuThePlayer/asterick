@@ -86,6 +86,14 @@ struct Arguments {
     timeout_s: Option<u64>,
 }
 
+/// What the model is told about `run_command`, including how it behaves on Windows.
+pub const COMMAND_NOTE: &str = "Run one command line in the chat's working directory with bash, no input and no \
+    keys in its environment. The user is asked first. Output comes back as the exit code, the time, and the start \
+    and end of what it printed. On Windows this is Git Bash: POSIX syntax, paths like /c/coding/app, no cmd \
+    built-ins (use `cmd //c` for those). The command and everything it starts are stopped when it ends, times out \
+    or is stopped, so `&`, `nohup` and `start` leave nothing running: use start_process for a server, a watcher or \
+    a tunnel. Never say a URL is up unless a tool result shows it answered (check_url).";
+
 fn error(text: impl std::fmt::Display) -> ToolOutput {
     format!("error: {text}").into()
 }
@@ -95,10 +103,7 @@ impl Tool for RunCommand {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "run_command",
-            description: "Run one command line in the chat's working directory with bash, no \
-                          input and no keys in its environment. The user is asked first. Output \
-                          comes back as the exit code, the time, and the start and end of what \
-                          it printed.",
+            description: COMMAND_NOTE,
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -185,6 +190,12 @@ impl Tool for RunCommand {
 mod tests {
     use std::io;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_spec_says_how_windows_behaves_and_where_servers_go() {
+        assert!(COMMAND_NOTE.contains("Git Bash"));
+        assert!(COMMAND_NOTE.contains("start_process"));
+    }
 
     use super::*;
     use crate::chat::{Closed, Gate, Permit};

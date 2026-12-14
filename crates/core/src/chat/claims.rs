@@ -98,6 +98,10 @@ static REQUEST_FORM: LazyLock<Regex> = LazyLock::new(|| {
 static ONLY_SHOW: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\bshow\s+me\b|\bjust\s+(?:a\s+)?(?:preview|show)\b|\bpreview\s+(?:it|of|only)\b|\bmock-?ups?\b|\bas\s+an?\s+artifact\b|\b(?:don't|do\s+not|dont)\s+(?:write|save|touch)\b|\bwithout\s+(?:saving|writing)\b")
 });
+/// "is live at <url>", "running at <url>", "available at <url>": a reply saying an address is up.
+static LIVE_AT: LazyLock<Regex> = LazyLock::new(|| {
+    re(r#"(?i)\b(?:is\s+(?:now\s+)?live\s+(?:at|on)|(?:is\s+)?(?:now\s+)?running\s+(?:at|on)|(?:is\s+)?(?:now\s+)?available\s+at|is\s+up\s+at)\s+<?(https?://[^\s)>\]`'"]+)"#)
+});
 /// A thing to look at that stands alone: a page, a component, a chart, a small game.
 static STANDALONE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\b(?:landing\s+page|web\s*page|webpage|page|website|site|component|widget|chart|graph|dashboard|mock-?up|prototype|ui|game|animation|svg|logo|form|calculator|todo\s+app|single[-\s]file|html|react|jsx|tsx)\b")
@@ -204,6 +208,22 @@ pub fn changes_project(text: &str) -> bool {
     CHANGE_PROJECT.is_match(text)
 }
 
+/// The addresses the reply says are up that no tool fetched in this turn (`checked`: those a
+/// result showed answering 2xx or 3xx). Compared without a trailing slash or full stop.
+#[must_use]
+pub fn unchecked_urls(reply: &str, checked: &[String]) -> Vec<String> {
+    let bare = |url: &str| url.trim_end_matches(['.', ',', ';', ':', '!']).trim_end_matches('/').to_owned();
+    let known: Vec<String> = checked.iter().map(|url| bare(url)).collect();
+    let mut out: Vec<String> = Vec::new();
+    for found in LIVE_AT.captures_iter(&prose(reply)) {
+        let url = bare(found.get(1).map_or("", |m| m.as_str()));
+        if !url.is_empty() && !known.contains(&url) && !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
+}
+
 /// True when he asks a question rather than for something to be done: "how do I create a file
 /// in Python?", "explain the vite config". A request phrased as a question ("can you make me a
 /// page?") and "do it" are not questions.
@@ -266,6 +286,7 @@ mod tests {
             &*QUESTION,
             &*REQUEST_FORM,
             &*ONLY_SHOW,
+            &*LIVE_AT,
         ] {
             assert_ne!(source.as_str(), "");
         }
@@ -286,6 +307,25 @@ mod tests {
         }
         // A sentence that says it was done is still a claim, fence or not.
         assert!(claims_action("I created app.py for you:\n```python\nprint(1)\n```"));
+    }
+
+    #[test]
+    fn a_live_url_needs_a_fetch_that_answered() {
+        let said = [
+            "The app is live at https://quiet-river.trycloudflare.com.",
+            "Vite is running at http://localhost:5173/ now.",
+            "It is available at http://127.0.0.1:8080",
+        ];
+        for reply in said {
+            assert_eq!(unchecked_urls(reply, &[]).len(), 1, "{reply}");
+        }
+        let checked = ["https://quiet-river.trycloudflare.com/".to_owned(), "http://localhost:5173".to_owned(), "http://127.0.0.1:8080".to_owned()];
+        for reply in said {
+            assert!(unchecked_urls(reply, &checked).is_empty(), "{reply}");
+        }
+        // A URL in a code block, or one only mentioned, is not a claim.
+        let quiet = unchecked_urls("Open http://localhost:3000 once it starts.\n```\nrunning at http://x.y\n```", &[]);
+        assert_eq!(quiet, Vec::<String>::new());
     }
 
     #[test]

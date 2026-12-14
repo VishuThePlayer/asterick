@@ -24,6 +24,64 @@ pub fn routes() -> Router<AppState> {
         .route("/api/sessions/{id}/choice", get(choice).put(set_choice))
         .route("/api/sessions/{id}/workdir", get(workdir).put(set_workdir))
         .route("/api/sessions/{id}/commands/{call}/stop", post(stop_command))
+        .route("/api/sessions/{id}/processes", get(processes))
+        .route("/api/sessions/{id}/processes/{process}/stop", post(stop_process))
+}
+
+/// A background process as the side pane shows it: what it is, where it serves, and its last lines.
+#[derive(Debug, Serialize)]
+struct ProcessView {
+    id: String,
+    name: String,
+    command: String,
+    url: Option<String>,
+    ended: bool,
+    started_at: u64,
+    tail: String,
+}
+
+/// What this chat left running in the background (`start_process`), newest first.
+async fn processes(
+    State(state): State<AppState>,
+    Path(session): Path<SessionId>,
+) -> Json<Vec<ProcessView>> {
+    let Some(processes) = state.abilities.processes().cloned() else {
+        return Json(Vec::new());
+    };
+    let list = tokio::task::spawn_blocking(move || {
+        processes
+            .of(session)
+            .into_iter()
+            .map(|entry| ProcessView {
+                tail: asterick_core::tools::Processes::tail(&entry, 12),
+                id: entry.id,
+                name: entry.name,
+                command: entry.command,
+                url: entry.url,
+                ended: entry.ended,
+                started_at: entry.started_at,
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+    Json(list)
+}
+
+/// The side pane's Stop for a background process: it and everything it started. 404 when this
+/// chat has no such process.
+async fn stop_process(
+    State(state): State<AppState>,
+    Path((session, process)): Path<(SessionId, String)>,
+) -> StatusCode {
+    let Some(processes) = state.abilities.processes().cloned() else {
+        return StatusCode::NOT_FOUND;
+    };
+    match tokio::task::spawn_blocking(move || processes.stop(session, &process)).await {
+        Ok(Ok(_)) => StatusCode::NO_CONTENT,
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 /// The terminal pane's Stop: ends the command that call is running and lets the turn go on.

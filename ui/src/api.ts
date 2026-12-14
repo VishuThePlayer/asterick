@@ -70,9 +70,10 @@ export type NeonHealth = { ok: boolean; missing: string[]; drift: { note: string
 export type Message =
   | { role: "system"; content: string }
   | { role: "user"; content: string; created_at?: string }
-  | { role: "assistant"; content: string; tool_calls: ToolCall[]; created_at?: string; reply?: ReplyMeta; pictures?: AnswerPictures }
+  // `superseded`: an earlier answer to the same question, kept as a version after Ask again.
+  | { role: "assistant"; content: string; tool_calls: ToolCall[]; created_at?: string; reply?: ReplyMeta; pictures?: AnswerPictures; superseded?: boolean }
   // `reply` is on a tool result when the turn ended on that call.
-  | { role: "tool"; tool_call_id: string; content: string; sources?: ToolSource[]; reply?: ReplyMeta };
+  | { role: "tool"; tool_call_id: string; content: string; sources?: ToolSource[]; reply?: ReplyMeta; superseded?: boolean };
 
 /** What he can answer a permission question with; the server lists the ones each question offers. */
 export type PermissionChoice = "once" | "hour" | "two_hours" | "always" | "deny";
@@ -1473,6 +1474,11 @@ export async function* sendMessage(
   attachments?: string[],
 ): AsyncGenerator<AgentEvent> {
   yield* agentEvents(`/api/sessions/${session}/messages`, { text, ...choice, ...(attachments?.length ? { attachments } : {}) }, signal);
+}
+
+/** Asks the newest question again: the answer it had is kept as an earlier version. Streams like a message. */
+export async function* askAgain(session: number, signal: AbortSignal, choice?: Pick<ChatChoice, "model" | "thinking">): AsyncGenerator<AgentEvent> {
+  yield* agentEvents(`/api/sessions/${session}/again`, { ...choice }, signal);
 }
 
 /** The Image chip and the picture card's actions: a picture made with no chat-model step, streamed like a reply. */

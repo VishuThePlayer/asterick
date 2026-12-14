@@ -100,7 +100,8 @@ impl Store {
         self.call(move |conn| {
             ensure_exists(conn, session, days)?;
             let mut statement = conn
-                .prepare_cached("SELECT body FROM messages WHERE session_id = ?1 ORDER BY seq")?;
+                // An answer replaced by Ask again is not part of the conversation the model sees.
+                .prepare_cached("SELECT body FROM messages WHERE session_id = ?1 AND superseded_by IS NULL ORDER BY seq")?;
             let bodies = statement
                 .query_map([session.0], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -121,15 +122,15 @@ impl Store {
         self.call(move |conn| {
             ensure_exists(conn, session, days)?;
             let mut statement = conn.prepare_cached(
-                "SELECT body, created_at FROM messages WHERE session_id = ?1 ORDER BY seq",
+                "SELECT body, created_at, superseded_by IS NOT NULL FROM messages WHERE session_id = ?1 ORDER BY seq",
             )?;
             let rows = statement
                 .query_map([session.0], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, DateTime<Utc>>(1)?))
+                    Ok((row.get::<_, String>(0)?, row.get::<_, DateTime<Utc>>(1)?, row.get::<_, bool>(2)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows.into_iter()
-                .map(|(body, created_at)| {
+                .map(|(body, created_at, superseded)| {
                     let value: serde_json::Value = serde_json::from_str(&body)?;
                     let reply = value
                         .get("reply")
@@ -142,6 +143,7 @@ impl Store {
                         created_at,
                         reply,
                         pictures,
+                        superseded,
                     })
                 })
                 .collect()
@@ -151,6 +153,22 @@ impl Store {
 }
 
 impl Store {
+    /// Ask again: the answer after his last question becomes an earlier version (kept, shown
+    /// behind the pager, never sent to the model). How many messages it held; 0 when the
+    /// question had no answer yet.
+    pub async fn supersede_answer(&self, session: SessionId) -> Result<usize, StoreError> {
+        self.call(move |conn| {
+            let changed = conn.execute(
+                "UPDATE messages SET superseded_by = (SELECT COALESCE(MAX(superseded_by), 0) + 1 FROM messages WHERE session_id = ?1) \
+                 WHERE session_id = ?1 AND superseded_by IS NULL AND seq > \
+                 (SELECT COALESCE(MAX(seq), -1) FROM messages WHERE session_id = ?1 AND superseded_by IS NULL AND json_extract(body, '$.role') = 'user')",
+                [session.0],
+            )?;
+            Ok(changed)
+        })
+        .await
+    }
+
     /// The kind of an open chat: [`StoreError::Gone`] for one in the trash or purged. Every route
     /// that opens a chat, and every run, starts here.
     pub async fn session_kind(&self, session: SessionId) -> Result<String, StoreError> {
@@ -228,6 +246,9 @@ pub struct TimedMessage {
     /// On a step whose answer held pictures: their card, in its place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pictures: Option<AnswerPictures>,
+    /// An earlier answer, replaced by Ask again: drawn as a version, never sent to the model.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub superseded: bool,
 }
 
 /// How one reply went, stored on its last message.

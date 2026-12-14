@@ -156,6 +156,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
             post(send_message).get(list_messages),
         )
         .route("/api/sessions/{id}/continue", post(continue_reply))
+        .route("/api/sessions/{id}/again", post(ask_again))
         .route("/api/sessions/{id}/artifacts/save", post(save_artifact))
         .route("/api/sessions/{id}/live", get(live_run))
         .route("/api/sessions/{id}/stop", post(stop_run))
@@ -340,6 +341,33 @@ async fn send_message(
     stream_run(&state, session, Run::Answer(user)).await
 }
 
+#[derive(Deserialize, Default)]
+struct AgainBody {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    thinking: Option<String>,
+}
+
+/// Ask again (and Retry on another model): the newest answer is kept as an earlier version,
+/// and the question is answered anew, streamed like a message.
+async fn ask_again(
+    State(state): State<AppState>,
+    Path(session): Path<SessionId>,
+    body: Option<Json<AgainBody>>,
+) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>>>, ApiError> {
+    let body = body.map(|Json(body)| body).unwrap_or_default();
+    if body.model.is_some() || body.thinking.is_some() {
+        let change = crate::chat::ChoiceChange {
+            model: body.model,
+            thinking: body.thinking,
+            ..crate::chat::ChoiceChange::default()
+        };
+        crate::chat::apply(&state, session, change).await?;
+    }
+    stream_run(&state, session, Run::Again).await
+}
+
 /// Carries on the session's last reply where the output limit cut it off (the Continue button),
 /// streamed like an answer.
 async fn continue_reply(
@@ -405,6 +433,8 @@ fn bad_request(why: String) -> ApiError {
 /// What a streamed agent run does.
 pub(crate) enum Run {
     Answer(Message),
+    /// Ask again: the newest answer is kept as an earlier version and the question answered anew.
+    Again,
     Continue,
     /// Save to folder: (path, content) of each file, and whether it may be incomplete.
     Save(Vec<(String, String)>, bool),
@@ -422,15 +452,17 @@ pub(crate) async fn stream_run(
     let kind = state.agent.store.session_kind(session).await?;
     let agent = Arc::clone(state.abilities.for_kind(&kind));
     let note = state.abilities.note(&kind).await?;
-    let log = state.agent.store.session_messages(session).await?;
+    // The page draws every stored message, earlier versions of answers too: `before` counts them all.
+    let shown = state.agent.store.session_messages_timed(session).await?;
+    let last = shown.iter().rev().find(|timed| !timed.superseded).map(|timed| &timed.message);
     // A question in the chat once: the same words sent again after a run that stored them and
     // failed or was stopped are answered where they stand, not appended a second time.
     let reused = matches!(
-        (&run, log.last()),
-        (Run::Answer(Message::User { content }), Some(Message::User { content: last }))
-            if content == last
+        (&run, last, shown.last()),
+        (Run::Answer(Message::User { content }), Some(Message::User { content: was }), Some(end))
+            if content == was && !end.superseded
     );
-    let before = log.len() - usize::from(reused);
+    let before = shown.len() - usize::from(reused);
     let key = match &run {
         Run::Draw(args) => args.request_id.clone(),
         _ => None,
@@ -438,7 +470,7 @@ pub(crate) async fn stream_run(
     let user = match &run {
         Run::Answer(Message::User { content }) => Some(content.clone()),
         // A drawing stores his message itself, at once.
-        Run::Answer(_) | Run::Continue | Run::Save(..) | Run::Draw(_) | Run::SaveImage { .. } => {
+        Run::Answer(_) | Run::Again | Run::Continue | Run::Save(..) | Run::Draw(_) | Run::SaveImage { .. } => {
             None
         }
     };
@@ -452,10 +484,18 @@ pub(crate) async fn stream_run(
     if let Some(key) = key {
         state.live.set_key(session, key);
     }
+    // Only once the run is this chat's: a busy chat refuses before anything is changed.
+    if matches!(run, Run::Again)
+        && let Err(error) = state.agent.store.supersede_answer(session).await
+    {
+        state.live.stop(session);
+        return Err(error.into());
+    }
     tokio::spawn(async move {
         let result = match run {
             // The log already ends with his message.
             Run::Answer(_) if reused => agent.run(session, &note, &events).await,
+            Run::Again => agent.run(session, &note, &events).await,
             Run::Answer(user) => agent.answer(session, user, &note, &events).await,
             Run::Continue => agent.continue_reply(session, &note, &events).await,
             Run::Save(files, incomplete) => {

@@ -31,6 +31,8 @@ export const TAB_WAIT_MS = 90_000;
 export const CALLER_IDLE_MS = 2 * 60_000;
 /** A run sends no "done": it counts as ended, and its tabs close, after this long with no call. */
 export const RUN_IDLE_MS = 10 * 60_000;
+/** A tab Comma made that is still blank this long after, with no call running for its owner, was abandoned: it closes. */
+export const BLANK_TAB_MS = 20_000;
 /** Tabs that are the user's to finish or keep: never closed by the cleanup (they still count toward the limit). */
 const HANDED_TO_USER = new Set([USER_CHOSEN_PURPOSE, 'your chosen tab', 'active tab', 'X composer']);
 
@@ -80,6 +82,15 @@ const busy = new Map<string, number>();
 const busyOwners = () => new Set(busy.keys());
 /** When each owner's last call began or ended (memory only: after a restart the registry's lastUsed stands in). */
 const lastCall = new Map<string, number>();
+/**
+ * Outside callers that asked to keep their tabs (`keep: true` on a call), with when they last did: a test harness that
+ * waits minutes between calls (on an approval, on a slow answer) keeps its tabs for RUN_IDLE_MS, not CALLER_IDLE_MS.
+ */
+const keepers = new Map<string, number>();
+export function keepTabs(runId: string, now = Date.now()) {
+  keepers.set(ownerOf(runId), now);
+}
+
 /** Marks the owner busy until the returned function is called: its tabs are never pruned, closed or adopted meanwhile. */
 export function markBusy(runId: string): () => void {
   const owner = ownerOf(runId);
@@ -518,21 +529,27 @@ export function planOrphans(orphans: Array<{ id: number; url: string; active?: b
 
 /** An entry the cleanup may close: a tab Comma opened (or a page opened from a run's click), not one handed to the user. */
 const closable = (entry: Pick<AgentTab, 'made' | 'purpose'>) => (entry.made === true || entry.purpose === 'opened by click') && !HANDED_TO_USER.has(entry.purpose);
-/** An outside caller, or the shared owner: its tabs close after CALLER_IDLE_MS; a run's after RUN_IDLE_MS. */
-const idleLimitOf = (owner: string) => (owner === DEFAULT_OWNER || owner.startsWith('caller:') ? CALLER_IDLE_MS : RUN_IDLE_MS);
+/** An outside caller, or the shared owner: its tabs close after CALLER_IDLE_MS; a run's, or a caller that asked to keep them, after RUN_IDLE_MS. */
+const idleLimitOf = (owner: string, keep: ReadonlySet<string>) => (!keep.has(owner) && (owner === DEFAULT_OWNER || owner.startsWith('caller:')) ? CALLER_IDLE_MS : RUN_IDLE_MS);
 
 /**
  * Which open tabs to close because their owner is done with them, from plain data so it can be tested. Never: a tab
  * Comma did not open (the user's own, or one the user chose in the side panel), one handed to the user (a composer),
  * the focused tab, a tab of an owner with a call running, or a tab of a `kept` owner (the Gemini slots reuse theirs).
  */
-export function planIdleClose(entries: Array<Pick<AgentTab, 'key' | 'tabId' | 'runId' | 'purpose' | 'made' | 'lastUsed'>>, rules: { now: number; open: ReadonlySet<number>; focused: ReadonlySet<number>; busy: ReadonlySet<string>; lastCall: ReadonlyMap<string, number>; kept: ReadonlySet<string> }): number[] {
+export function planIdleClose(
+  entries: Array<Pick<AgentTab, 'key' | 'tabId' | 'runId' | 'purpose' | 'made' | 'lastUsed' | 'openedAt'>>,
+  rules: { now: number; open: ReadonlySet<number>; focused: ReadonlySet<number>; busy: ReadonlySet<string>; lastCall: ReadonlyMap<string, number>; kept: ReadonlySet<string>; keep?: ReadonlySet<string>; urls?: ReadonlyMap<number, string> },
+): number[] {
   const close = new Set<number>();
+  const keep = rules.keep ?? new Set<string>();
   for (const entry of entries) {
     if (entry.tabId === null || !rules.open.has(entry.tabId) || rules.focused.has(entry.tabId)) continue;
     if (!closable(entry) || rules.busy.has(entry.runId) || rules.kept.has(entry.runId)) continue;
+    // Made, then never steered: still blank long after it was opened.
+    const blank = rules.urls?.get(entry.tabId) === 'about:blank' && rules.now - (Date.parse(entry.openedAt ?? '') || rules.now) >= BLANK_TAB_MS;
     const last = Math.max(rules.lastCall.get(entry.runId) ?? 0, Date.parse(entry.lastUsed) || 0);
-    if (rules.now - last >= idleLimitOf(entry.runId)) close.add(entry.tabId);
+    if (blank || rules.now - last >= idleLimitOf(entry.runId, keep)) close.add(entry.tabId);
   }
   // A tab also listed under a busy or focused owner's entry is never closed through another entry.
   for (const entry of entries) if (entry.tabId !== null && (rules.busy.has(entry.runId) || rules.kept.has(entry.runId) || !closable(entry))) close.delete(entry.tabId);
@@ -592,8 +609,16 @@ export const sweepOrphans = (slots: { owners: string[]; isSlotTab: (url: string)
 /** Closes the registry's tabs whose owners are done with them; the entries stay, closed, to be reopened on the next call. */
 async function closeIdle(registry: Registry, kept: ReadonlySet<string>, now: number): Promise<number> {
   const open = new Set<number>();
-  for (const entry of registry.tabs) if (entry.tabId !== null && await tabExists(entry.tabId)) open.add(entry.tabId);
-  const close = planIdleClose(registry.tabs, { now, open, focused: await focusedIds(), busy: busyOwners(), lastCall, kept });
+  const urls = new Map<number, string>();
+  for (const entry of registry.tabs) {
+    const tab = entry.tabId !== null ? await tabExists(entry.tabId) : null;
+    if (!tab || entry.tabId === null) continue;
+    open.add(entry.tabId);
+    urls.set(entry.tabId, liveUrl(tab));
+  }
+  // A caller's keep lasts RUN_IDLE_MS from the call that asked for it.
+  const keep = new Set([...keepers].filter(([, at]) => now - at < RUN_IDLE_MS).map(([owner]) => owner));
+  const close = planIdleClose(registry.tabs, { now, open, focused: await focusedIds(), busy: busyOwners(), lastCall, kept, keep, urls });
   for (const id of close) await browser.tabs.remove(id).catch(() => undefined);
   return close.length;
 }

@@ -69,7 +69,13 @@ export type Turn =
       at: string | null;
       /** How the reply went, from the message that ended it; null for replies stored before that was kept. */
       reply: ReplyMeta | null;
+      /** An earlier answer, replaced by Ask again (only while toTurns builds the versions). */
+      superseded?: boolean;
+      /** The earlier answers to the same question, oldest first: the pager shows them as versions 1 to n-1. */
+      versions?: AssistantTurn[];
     };
+
+export type AssistantTurn = Extract<Turn, { role: "assistant" }>;
 
 /** A stored reply's footer, in the shape the live one has. */
 export function statsOf(reply: ReplyMeta | null): ReplyStats | undefined {
@@ -181,18 +187,28 @@ export function toTurns(messages: Message[]): Turn[] {
         // A plan he has not decided on is drawn from the stored call, so it survives a reload.
         if (call.name === PLAN_TOOL && result && !result.output.startsWith("error:")) parts.push({ kind: "plan", id: call.id, arguments: call.arguments });
       }
-      // One reply can span several model steps; show them as a single turn.
+      // One reply can span several model steps; show them as a single turn. An earlier version is a turn of its own.
       const last = turns.at(-1);
       const reply = message.reply ?? null;
-      if (last?.role === "assistant") {
+      const superseded = message.superseded === true;
+      if (last?.role === "assistant" && Boolean(last.superseded) === superseded) {
         last.parts.push(...parts);
         if (reply) last.reply = reply;
         if (message.pictures) {
           placed.delete(turns.length);
           placed.add(turns.length - 1);
         }
-      } else turns.push({ role: "assistant", parts, at: message.created_at ?? null, reply });
+      } else turns.push({ role: "assistant", parts, at: message.created_at ?? null, reply, ...(superseded ? { superseded } : {}) });
     }
+  }
+  // Earlier answers to one question fold into the answer that replaced them, as its versions.
+  for (let index = turns.length - 1; index > 0; index -= 1) {
+    const earlier = turns[index - 1];
+    const turn = turns[index];
+    if (earlier?.role !== "assistant" || !earlier.superseded || turn?.role !== "assistant") continue;
+    const { superseded: _old, versions: older = [], ...kept } = earlier;
+    turn.versions = [...older, kept, ...(turn.versions ?? [])];
+    turns.splice(index - 1, 1);
   }
   // A question with no reply after it: the next turn is his too, or it is the last.
   turns.forEach((turn, index) => {
