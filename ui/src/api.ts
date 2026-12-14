@@ -132,6 +132,8 @@ export type AgentEvent =
       chat_url?: string | null;
       detail?: string | null;
       sent?: boolean | null;
+      /** The step asked to draw ("comma:aistudio:gemini-nano-banana-3"), so the card opens the right site. */
+      model?: string | null;
     }
   /** First on a page that attaches to a run in flight; its events so far follow, then `caught_up`. */
   /** The pages Gemini grounded its own answer on (no web_search call was made). */

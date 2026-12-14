@@ -46,6 +46,16 @@ export const failureOfEvent = (event: Extract<AgentEvent, { type: "error" }>): T
 });
 
 export const GEMINI_APP = "https://gemini.google.com/u/1/app";
+export const AISTUDIO_APP = "https://aistudio.google.com/";
+
+/**
+ * A picture's Open link, by the site that drew it: AI Studio for an AI Studio step (`comma:aistudio:...`, or a kept
+ * chat there), to its chat or else AI Studio's home; Gemini web otherwise, as before.
+ */
+export function pictureLink(model: string | null | undefined, chatUrl: string | null | undefined): { label: string; href: string } {
+  const studio = Boolean(model?.startsWith("comma:aistudio:")) || Boolean(chatUrl?.startsWith("https://aistudio.google.com/"));
+  return studio ? { label: "Open in AI Studio", href: chatUrl || AISTUDIO_APP } : { label: "Open Gemini", href: chatUrl || GEMINI_APP };
+}
 
 export type CardButton =
   | { kind: "link"; label: string; href: string; external: boolean }

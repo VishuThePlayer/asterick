@@ -16,6 +16,8 @@ export type ImageFailure = {
   action: FailureAction | null;
   retryAt: string | null;
   chatUrl: string | null;
+  /** The step asked to draw, when the failure said ("comma:aistudio:gemini-nano-banana-3"). */
+  model: string | null;
   /** Gemini's own words: the refusal's first sentence, or what it answered instead of drawing. */
   detail: string | null;
   /** Whether the prompt had reached Gemini (a cancel after it has used one request). */
@@ -56,13 +58,14 @@ const text = (value: unknown): string | null => (typeof value === "string" && va
 const count = (value: unknown) => (typeof value === "number" && value >= 1 ? Math.min(Math.floor(value), 4) : 1);
 const sourceOf = (value: unknown): ImagePart["source"] => (value === "tool" || value === "answer" ? value : "chip");
 
-function failureOf(event: { code?: unknown; message?: unknown; action?: unknown; retry_at?: unknown; chat_url?: unknown; detail?: unknown; sent?: unknown }, at: number | null): ImageFailure {
+function failureOf(event: { code?: unknown; message?: unknown; action?: unknown; retry_at?: unknown; chat_url?: unknown; detail?: unknown; sent?: unknown; model?: unknown }, at: number | null): ImageFailure {
   return {
     code: text(event.code) ?? "failed",
     message: text(event.message) ?? "The picture could not be made.",
     action: (text(event.action) as FailureAction | null) ?? null,
     retryAt: text(event.retry_at),
     chatUrl: text(event.chat_url),
+    model: text(event.model),
     detail: text(event.detail),
     sent: typeof event.sent === "boolean" ? event.sent : null,
     at,

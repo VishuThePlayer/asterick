@@ -107,6 +107,9 @@ pub enum AgentEvent {
         detail: Option<String>,
         /// The prompt reached Gemini, so the request was used up.
         sent: bool,
+        /// The step asked to draw (`comma:aistudio:gemini-nano-banana-3`), so the card opens the
+        /// right site; none for a picture inside an answer.
+        model: Option<String>,
     },
     ToolStarted {
         id: String,

@@ -99,14 +99,16 @@ fn label(spec: &HopSpec) -> String {
 }
 
 /// The steps the picker offers: those in `[chat] models`, then every other model on a route,
-/// then AI Studio's (beta), once each.
+/// then AI Studio's (beta), once each. An AI Studio picture model (on the image route) is no
+/// chat model, so it is never offered.
 #[must_use]
 pub fn offered(configured: &[String], router: &Router) -> Vec<String> {
     let mut steps: Vec<String> = Vec::new();
     let on_routes = router.hops().into_iter().map(|hop| spec_text(&hop_spec(&hop)));
     let aistudio = AISTUDIO_MODELS.iter().map(|&step| step.to_owned());
+    let draws_only = |step: &str| step.parse::<HopSpec>().is_ok_and(|spec| spec.is_aistudio_picture());
     for step in configured.iter().cloned().chain(on_routes).chain(aistudio) {
-        if !steps.contains(&step) {
+        if !steps.contains(&step) && !draws_only(&step) {
             steps.push(step);
         }
     }

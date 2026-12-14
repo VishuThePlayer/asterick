@@ -392,10 +392,11 @@ fn agent(
     }))
 }
 
-/// Pictures in chat, on the first Gemini web step of the image route: straight through the bridge
-/// for `comma:gemini-web` (through Relay with `[neon] via = "relay"`), through Relay for
-/// `relay:gemini-web`; none when the route has no such step (the tool is then not offered and the
-/// chip says why).
+/// Pictures in chat, on the first step of the image route that draws: straight through the bridge
+/// for `comma:gemini-web` (through Relay with `[neon] via = "relay"`) and for AI Studio's
+/// `comma:aistudio:gemini-nano-banana-3` or `comma:aistudio:gemini-3.1-flash-image` (Relay has
+/// no AI Studio), through Relay for `relay:gemini-web`; none when the route has no such step (the
+/// tool is then not offered and the chip says why).
 pub fn chat_images(
     config: &Config,
     store: &asterick_core::store::Store,
@@ -404,16 +405,15 @@ pub fn chat_images(
     use asterick_core::model::Purpose;
     use asterick_core::providers::comma::CommaImages;
     use asterick_core::providers::image::{ImageClient, RelayImages};
-    use asterick_core::providers::{NeonVia, Provider};
+    use asterick_core::providers::{NeonVia, Provider, Site};
     let routes = config.routing.resolve_with(config.providers.privacy).ok()?;
-    let step = routes.get(&Purpose::Image)?.iter().find(|step| {
-        matches!(step.provider, Provider::Relay | Provider::Comma)
-            && step.model.starts_with("gemini-web")
-    })?;
+    let step = routes.get(&Purpose::Image)?.iter().find(|step| step.draws())?;
+    let site = step.site()?;
     let relay = &config.providers.relay;
-    let direct = step.provider == Provider::Comma && config.neon.via == NeonVia::Comma;
+    let direct = step.provider == Provider::Comma
+        && (site == Site::AiStudio || config.neon.via == NeonVia::Comma);
     let client: Arc<dyn ImageClient> = if direct {
-        Arc::new(CommaImages::new(http.clone(), &config.neon, &step.model))
+        Arc::new(CommaImages::new(http.clone(), &config.neon, site, &step.model))
     } else {
         Arc::new(RelayImages::new(
             http.clone(),
@@ -520,6 +520,30 @@ mod tests {
             .iter()
             .map(|spec| spec.name)
             .collect()
+    }
+
+    /// The image route set by hand to an AI Studio picture step draws there, and its rows name
+    /// the whole step; an AI Studio chat model there draws nothing (the route is refused).
+    #[test]
+    fn an_aistudio_picture_step_on_the_image_route_draws() {
+        use asterick_core::model::Purpose;
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/asterick.toml");
+        let mut config = Config::load(&file).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let http = reqwest::Client::new();
+        let base = config.routing.clone();
+        let image_route = |step: &str| {
+            base.overlaid(&std::collections::HashMap::from([(Purpose::Image, vec![step.to_owned()])]))
+        };
+        for step in ["comma:aistudio:gemini-nano-banana-3", "comma:aistudio:gemini-3.1-flash-image"] {
+            config.routing = image_route(step);
+            let images = chat_images(&config, &store, &http).unwrap();
+            assert_eq!(images.model(), step);
+        }
+        config.routing = image_route("comma:gemini-web");
+        assert_eq!(chat_images(&config, &store, &http).unwrap().model(), "comma:gemini-web");
+        config.routing = image_route("comma:aistudio:gemini-4-neon");
+        assert!(chat_images(&config, &store, &http).is_none());
     }
 
     /// Only the chat edits files and runs commands, through the gate; no agent has a tool that

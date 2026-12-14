@@ -30,7 +30,17 @@ pub struct ImageAsk {
     pub request_id: String,
     /// The time the whole request has, in ms.
     pub deadline_ms: u64,
+    /// `auto`, `opaque` or `transparent`; `None` leaves the model's own. Only AI Studio's Nano
+    /// Banana 3 has the setting; elsewhere it is not sent.
+    pub background: Option<String>,
+    /// `1K` or `2K`; `None` is 1K. 2K is only on AI Studio's Nano Banana 3.
+    pub resolution: Option<String>,
 }
+
+/// The backgrounds a picture may ask for.
+pub const BACKGROUNDS: [&str; 3] = ["auto", "opaque", "transparent"];
+/// The resolutions a picture may ask for.
+pub const RESOLUTIONS: [&str; 2] = ["1K", "2K"];
 
 /// A picture sent with a request.
 #[derive(Debug, Clone, PartialEq, Eq)]

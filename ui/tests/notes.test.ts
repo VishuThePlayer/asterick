@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { actionCard, driftText, noteReducer, watchesNeon } from "../src/chat/parts/notes.ts";
+import { actionCard, AISTUDIO_APP, driftText, GEMINI_APP, noteReducer, pictureLink, watchesNeon } from "../src/chat/parts/notes.ts";
+import { imageReducer } from "../src/chat/parts/imageReducer.ts";
 import { applyEvent, toTurns } from "../src/chat/turns.ts";
 
 test("a note is one line per code under the answer, and stored notes come back after a reload", () => {
@@ -77,4 +78,20 @@ test("a stall offers Try again and the next model on the route", () => {
   const card = actionCard(stalled);
   assert.equal(card?.body, "Nothing was lost; your message is kept.");
   assert.deepEqual(card?.buttons.map((button) => button.label), ["Try again", "Try on Sonnet"]);
+});
+
+test("a picture's Open link follows the site that drew it", () => {
+  const studio = "https://aistudio.google.com/prompts/abc";
+  assert.deepEqual(pictureLink("comma:aistudio:gemini-nano-banana-3", studio), { label: "Open in AI Studio", href: studio });
+  assert.deepEqual(pictureLink("comma:aistudio:gemini-3.1-flash-image", null), { label: "Open in AI Studio", href: AISTUDIO_APP });
+  // A kept AI Studio chat says so even when the model is not known (a failure read back from the log).
+  assert.equal(pictureLink(null, studio).label, "Open in AI Studio");
+  // Gemini web pictures are as they were.
+  assert.deepEqual(pictureLink("comma:gemini-web", null), { label: "Open Gemini", href: GEMINI_APP });
+  assert.deepEqual(pictureLink(null, "https://gemini.google.com/u/1/app/x"), { label: "Open Gemini", href: "https://gemini.google.com/u/1/app/x" });
+  // The failure event's model reaches the card.
+  const started = { type: "image_started", id: "ev1", call_id: "c1", prompt: "a fox", aspect: "1:1", count: 1, started_at: "2026-12-15T10:00:00Z", typical_ms: null, source: "chip" } as const;
+  const parts = imageReducer(imageReducer([], started), { type: "image_failed", id: "ev1", code: "not_logged_in", message: "Signed out.", model: "comma:aistudio:gemini-nano-banana-3" });
+  const card = parts[0];
+  assert.ok(card?.kind === "image" && card.failure?.model === "comma:aistudio:gemini-nano-banana-3");
 });

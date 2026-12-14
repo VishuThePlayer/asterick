@@ -728,13 +728,29 @@ impl ModelClient for CommaClient {
     }
 }
 
-/// Pictures on Gemini web through the bridge (`comma:gemini-web` on the image route): one
-/// request per picture, each `mode: "image"`; the files are read from the bridge, where Comma's
-/// pictures were saved, with no copy in between.
+/// The site's name in a sentence about a picture.
+fn site_name(site: Site) -> &'static str {
+    match site {
+        Site::GeminiWeb => "Gemini",
+        Site::AiStudio => "AI Studio",
+    }
+}
+
+/// AI Studio's picture model that has the background setting and 2K; the other draws at 1K
+/// with the page's own background.
+const NANO_BANANA_3: &str = "gemini-nano-banana-3";
+
+/// Pictures through the bridge on the image route: Gemini web (`comma:gemini-web`) or AI Studio
+/// (`comma:aistudio:gemini-nano-banana-3`, `comma:aistudio:gemini-3.1-flash-image`). One request
+/// per picture, each `mode: "image"`; the files are read from the bridge, where Comma's pictures
+/// were saved, with no copy in between. The [`Site`] decides the path, the model text, the
+/// picture settings sent and the files address.
 pub struct CommaImages {
     http: reqwest::Client,
+    site: Site,
     base: String,
     client: String,
+    /// Gemini's picker name (empty leaves the bridge's default), or AI Studio's API id.
     model: String,
     /// The last stage of each running request, by its id, from its event stream.
     stages: Arc<Mutex<HashMap<String, Progress>>>,
@@ -742,12 +758,13 @@ pub struct CommaImages {
 
 impl CommaImages {
     #[must_use]
-    pub fn new(http: reqwest::Client, neon: &NeonConfig, target: &str) -> Self {
+    pub fn new(http: reqwest::Client, neon: &NeonConfig, site: Site, target: &str) -> Self {
         Self {
             http,
+            site,
             base: neon.bridge.trim_end_matches('/').to_owned(),
             client: neon.client.clone(),
-            model: picker_name(target),
+            model: model_text(site, target),
             stages: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -757,8 +774,12 @@ impl CommaImages {
         format!("data:{};base64,{data}", image.mime)
     }
 
-    /// One picture: its address, or why it was not made.
-    async fn draw_one(&self, ask: &ImageAsk, id: String) -> Result<String, ModelError> {
+    /// The request body for one picture. On AI Studio the aspect ratio is a real setting (the
+    /// page takes the nearest it offers), the resolution is always sent (2K only when asked, on
+    /// Nano Banana 3), and the background only when asked, on Nano Banana 3.
+    /// `jobs/apps/api/test/fixtures/asterick-aistudio-image.json` holds one, posted by the
+    /// bridge's contract test.
+    fn body(&self, ask: &ImageAsk, id: &str) -> Value {
         let images: Vec<String> = ask
             .from
             .iter()
@@ -781,9 +802,35 @@ impl CommaImages {
         if let Some(aspect) = &ask.aspect {
             body["aspect_ratio"] = json!(aspect);
         }
+        if self.site == Site::AiStudio {
+            let full = self.model == NANO_BANANA_3;
+            let resolution = match ask.resolution.as_deref() {
+                Some("2K") if full => "2K",
+                _ => "1K",
+            };
+            body["resolution"] = json!(resolution);
+            if let Some(background) = ask.background.as_deref().filter(|_| full) {
+                body["background"] = json!(background);
+            }
+        }
+        body
+    }
+
+    /// The step that drew, as the `chat_images` row names it.
+    fn step(&self) -> String {
+        match (self.site, self.model.is_empty()) {
+            (Site::GeminiWeb, true) => "comma:gemini-web".to_owned(),
+            (Site::GeminiWeb, false) => format!("comma:gemini-web:{}", self.model),
+            (Site::AiStudio, _) => format!("comma:aistudio:{}", self.model),
+        }
+    }
+
+    /// One picture: its address, or why it was not made.
+    async fn draw_one(&self, ask: &ImageAsk, id: String) -> Result<String, ModelError> {
+        let body = self.body(ask, &id);
         let client = CommaClient {
             http: self.http.clone(),
-            site: Site::GeminiWeb,
+            site: self.site,
             base: self.base.clone(),
             client: self.client.clone(),
             model: self.model.clone(),
@@ -828,7 +875,7 @@ impl CommaImages {
             ModelError::Provider(Box::new(ProviderError {
                 status: 422,
                 code: "no_image".to_owned(),
-                message: "Gemini made no picture.".to_owned(),
+                message: format!("{} made no picture.", site_name(self.site)),
                 detail: Some(said.trim().to_owned()).filter(|said| !said.is_empty()),
                 ..ProviderError::default()
             }))
@@ -841,7 +888,17 @@ impl ImageClient for CommaImages {
     async fn generate(&self, ask: &ImageAsk) -> Result<Drawn, ModelError> {
         let count = ask.count.clamp(1, MAX_COUNT);
         let draws = (0..count).map(|n| self.draw_one(ask, format!("{}-{n}", ask.request_id)));
-        let results = futures_util::future::join_all(draws).await;
+        // AI Studio draws one picture a run, so n pictures are n runs, one after the other.
+        let results = match self.site {
+            Site::GeminiWeb => futures_util::future::join_all(draws).await,
+            Site::AiStudio => {
+                let mut results = Vec::new();
+                for draw in draws {
+                    results.push(draw.await);
+                }
+                results
+            }
+        };
         let mut urls = Vec::new();
         let mut missing = Vec::new();
         let mut first_error = None;
@@ -862,11 +919,7 @@ impl ImageClient for CommaImages {
         Ok(Drawn {
             urls,
             missing,
-            model: if self.model.is_empty() {
-                "comma:gemini-web".to_owned()
-            } else {
-                format!("comma:gemini-web:{}", self.model)
-            },
+            model: self.step(),
         })
     }
 
@@ -880,8 +933,10 @@ impl ImageClient for CommaImages {
             return Err(ModelError::Provider(Box::new(ProviderError {
                 status: 502,
                 code: "image_unreadable".to_owned(),
-                message: "Gemini drew it but the picture could not be read from the jobs API."
-                    .to_owned(),
+                message: format!(
+                    "{} drew it but the picture could not be read from the jobs API.",
+                    site_name(self.site)
+                ),
                 ..ProviderError::default()
             })));
         }
@@ -892,7 +947,10 @@ impl ImageClient for CommaImages {
             return Err(ModelError::Provider(Box::new(ProviderError {
                 status: 502,
                 code: "bad_file".to_owned(),
-                message: "Gemini sent a picture over 20 MB; it was not kept.".to_owned(),
+                message: format!(
+                    "{} sent a picture over 20 MB; it was not kept.",
+                    site_name(self.site)
+                ),
                 ..ProviderError::default()
             })));
         }
@@ -1371,7 +1429,7 @@ mod tests {
         let client = CommaClient::new(reqwest::Client::new(), &neon, Site::GeminiWeb, "gemini-web:Neon");
         let events: Vec<ChatEvent> = client.chat(request).await.unwrap().try_collect().await.unwrap();
         assert!(matches!(events.last(), Some(ChatEvent::Done { .. })), "{events:?}");
-        let images = CommaImages::new(reqwest::Client::new(), &neon, "gemini-web:Neon");
+        let images = CommaImages::new(reqwest::Client::new(), &neon, Site::GeminiWeb, "gemini-web:Neon");
         let ask = ImageAsk {
             prompt: "a fox".into(),
             aspect: None,
@@ -1380,6 +1438,8 @@ mod tests {
             references: Vec::new(),
             request_id: "ast-img".into(),
             deadline_ms: 60_000,
+            background: None,
+            resolution: None,
         };
         let drawn = images.generate(&ask).await.unwrap();
         let picture = images.fetch(&drawn.urls[0]).await.unwrap();
@@ -1547,5 +1607,100 @@ mod tests {
         assert!(events.contains(&ChatEvent::Images(vec![format!("{}/v1/comma/aistudio-files/asterick/p-1.png", server.uri())])));
         let sent: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert_eq!((&sent["model"], &sent["thinking"], &sent["search"]), (&json!("gemini-4-neon"), &json!("off"), &json!(false)));
+    }
+
+    fn picture_ask(background: Option<&str>, resolution: Option<&str>) -> ImageAsk {
+        ImageAsk {
+            prompt: "A paper fox sticker, flat colours, no background".into(),
+            aspect: Some("16:9".into()),
+            count: 1,
+            from: None,
+            references: Vec::new(),
+            request_id: "ast-img-fixture".into(),
+            deadline_ms: crate::images::DEADLINE_MS,
+            background: background.map(str::to_owned),
+            resolution: resolution.map(str::to_owned),
+        }
+    }
+
+    /// The picture body the bridge's contract test posts (plan 6.4 item 4): 16:9, transparent,
+    /// at the default 1K on Nano Banana 3.
+    #[test]
+    fn the_aistudio_picture_body_is_the_contract_fixture() {
+        let neon = NeonConfig::default();
+        let images = CommaImages::new(reqwest::Client::new(), &neon, Site::AiStudio, "aistudio:gemini-nano-banana-3");
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../jobs/apps/api/test/fixtures/asterick-aistudio-image.json"
+        ))
+        .unwrap();
+        assert_eq!(images.body(&picture_ask(Some("transparent"), None), "ast-img-fixture-0"), fixture);
+        assert_eq!(images.step(), "comma:aistudio:gemini-nano-banana-3");
+        // 2K goes only when asked, and only on Nano Banana 3.
+        assert_eq!(images.body(&picture_ask(None, Some("2K")), "x")["resolution"], "2K");
+        assert!(images.body(&picture_ask(None, None), "x").get("background").is_none(), "no background asked, none sent");
+        let flash = CommaImages::new(reqwest::Client::new(), &neon, Site::AiStudio, "aistudio:gemini-3.1-flash-image");
+        let body = flash.body(&picture_ask(Some("transparent"), Some("2K")), "x");
+        assert_eq!((&body["model"], &body["resolution"]), (&json!("gemini-3.1-flash-image"), &json!("1K")));
+        assert!(body.get("background").is_none(), "{body}");
+        // Gemini web's picture body is as it was: no resolution, no background.
+        let web = CommaImages::new(reqwest::Client::new(), &neon, Site::GeminiWeb, "gemini-web");
+        let body = web.body(&picture_ask(Some("transparent"), Some("2K")), "x");
+        assert!(body.get("resolution").is_none() && body.get("background").is_none() && body.get("model").is_none(), "{body}");
+        assert_eq!((body["aspect_ratio"].as_str(), web.step().as_str()), (Some("16:9"), "comma:gemini-web"));
+    }
+
+    /// A 2K transparent PNG: the bridge allows 20 MB, and so does Asterick, all the way.
+    fn big_transparent_png(total: usize) -> Vec<u8> {
+        let picture = image::RgbaImage::from_fn(2048, 2048, |x, y| {
+            image::Rgba([u8::try_from(x % 256).unwrap(), u8::try_from(y % 256).unwrap(), 120, if (x / 64 + y / 64) % 2 == 0 { 0 } else { 255 }])
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(picture).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let mut bytes = bytes.into_inner();
+        // Bytes after IEND are read past by every decoder: the file is as big as one can be.
+        assert!(bytes.len() <= total);
+        bytes.resize(total, 0);
+        bytes
+    }
+
+    #[tokio::test]
+    async fn an_aistudio_picture_posts_to_its_route_and_a_20_mb_png_is_kept() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let done = json!({ "text": "", "images": ["C:\\data\\aistudio\\asterick\\fox-1.png"] });
+        Mock::given(method("POST"))
+            .and(path("/v1/aistudio/chat"))
+            .and(header("x-asterick", "1"))
+            .and(wiremock::matchers::body_partial_json(json!({ "mode": "image", "model": "gemini-nano-banana-3" })))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(format!("event: done\ndata: {done}\n\n"), "text/event-stream"))
+            .mount(&server)
+            .await;
+        let png = big_transparent_png(MAX_IMAGE_BYTES);
+        Mock::given(method("GET"))
+            .and(path("/v1/comma/aistudio-files/asterick/fox-1.png"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(png.clone(), "image/png"))
+            .mount(&server)
+            .await;
+        let mut over = png;
+        over.push(0);
+        Mock::given(method("GET"))
+            .and(path("/v1/comma/aistudio-files/asterick/too-big.png"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(over, "image/png"))
+            .mount(&server)
+            .await;
+        let neon = NeonConfig { bridge: format!("{}/v1", server.uri()), ..NeonConfig::default() };
+        let images = CommaImages::new(reqwest::Client::new(), &neon, Site::AiStudio, "aistudio:gemini-nano-banana-3");
+        let drawn = images.generate(&picture_ask(Some("transparent"), Some("2K"))).await.unwrap();
+        assert_eq!(drawn.urls, [format!("{}/v1/comma/aistudio-files/asterick/fox-1.png", server.uri())]);
+        assert_eq!(drawn.model, "comma:aistudio:gemini-nano-banana-3");
+        let picture = images.fetch(&drawn.urls[0]).await.unwrap();
+        assert_eq!((picture.mime, picture.bytes.len()), ("image/png", MAX_IMAGE_BYTES));
+        let decoded = image::load_from_memory(&picture.bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height(), decoded.color().has_alpha()), (2048, 2048, true));
+        let refused = images.fetch(&format!("{}/v1/comma/aistudio-files/asterick/too-big.png", server.uri())).await.unwrap_err();
+        assert!(matches!(&refused, ModelError::Provider(error) if error.code == "bad_file" && error.message.starts_with("AI Studio")), "{refused:?}");
+        let sent: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+        assert_eq!((&sent["resolution"], &sent["background"], &sent["request_id"]), (&json!("2K"), &json!("transparent"), &json!("ast-img-fixture-0")));
     }
 }

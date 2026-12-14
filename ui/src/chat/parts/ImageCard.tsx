@@ -15,7 +15,7 @@ import { ACTION_LABELS, failureView, localTime, type ImageAction } from "./image
 import { ImageDeveloping, ImageFrame } from "./ImageDeveloping";
 import { ImageLightbox } from "./ImageLightbox";
 import { downloadName, variationPrompt, type ImagePart, type ImageShot } from "./imageReducer";
-import { GEMINI_APP } from "./notes";
+import { pictureLink } from "./notes";
 import { withFolder } from "./saveFlow";
 import { useCaptchaCleared } from "./useCaptchaCleared";
 import "./image-card.css";
@@ -161,10 +161,10 @@ function Action({ icon, label, onClick, href, download, disabled, labelled = fal
 }
 
 /** What a failure shows, inside the frame at the frame's size, with its own buttons. */
-function FailureOverlay({ part, onAction, queuedFor, cleared }: { part: ImagePart; onAction: (action: ImageAction) => void; queuedFor: string | null; cleared: boolean }) {
+function FailureOverlay({ part, onAction, queuedFor, cleared, openLabel }: { part: ImagePart; onAction: (action: ImageAction) => void; queuedFor: string | null; cleared: boolean; openLabel: string }) {
   if (!part.failure) return null;
   const view = failureView(part.failure, part.startedAt, cleared);
-  const label = (action: ImageAction) => (action === "try_at" ? `Try at ${localTime(part.failure?.retryAt ?? null) ?? "then"}` : ACTION_LABELS[action]);
+  const label = (action: ImageAction) => (action === "try_at" ? `Try at ${localTime(part.failure?.retryAt ?? null) ?? "then"}` : action === "open_gemini" ? openLabel : ACTION_LABELS[action]);
   return (
     <motion.div className="img-overlay" role="alert" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3, delay: 0.15 }}>
       <p className="img-overlay-title">{view.title}</p>
@@ -264,6 +264,8 @@ export function ImageCard({ part: given }: { part: Part }) {
   const removed = part.images.length - shots.length;
   const current = shots[Math.min(active, shots.length - 1)];
   const models = new Map((listed.data ?? []).map((row) => [row.id, row.model]));
+  // "Open Gemini" follows the site that drew it: AI Studio's pictures open AI Studio.
+  const siteLink = pictureLink(part.failure?.model ?? models.get(part.images[0]?.imageId ?? "") ?? null, part.failure?.chatUrl ?? null);
   // Drawing while the chat runs is fine: the request waits its turn, shown at once as "Queued, 1 ahead".
   // Saving needs the run, so it waits for the chat.
   const busy = session === null;
@@ -289,7 +291,7 @@ export function ImageCard({ part: given }: { part: Part }) {
         return;
       case "open_tab":
       case "open_gemini":
-        window.open(part.failure?.chatUrl ?? GEMINI_APP, "_blank", "noopener,noreferrer");
+        window.open(siteLink.href, "_blank", "noopener,noreferrer");
         return;
       case "settings":
         return;
@@ -361,7 +363,7 @@ export function ImageCard({ part: given }: { part: Part }) {
       {/* A picture that was not made is a one-line slip: no empty box the size of the picture. */}
       {part.status === "failed" && (
         <div className="img-failed-slip" data-state={failedState} role="group" aria-label={`Picture not made: ${part.prompt}`}>
-          <FailureOverlay part={part} onAction={onAction} queuedFor={queuedFor} cleared={cleared} />
+          <FailureOverlay part={part} onAction={onAction} queuedFor={queuedFor} cleared={cleared} openLabel={siteLink.label} />
         </div>
       )}
       {part.status === "done" && session !== null && (

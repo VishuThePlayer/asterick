@@ -99,7 +99,8 @@ pub enum ToolUse {
 
 /// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>`, `openrouter:<model>` or
 /// `relay:claude:<sonnet|opus>`, `relay:gemini-web:<name>`, `comma:gemini-web:<name>`
-/// (`comma:gemini-web` alone on the image route) or `comma:aistudio:<api id>`. Claude Haiku is never a step: it is refused by
+/// (`comma:gemini-web` alone on the image route) or `comma:aistudio:<api id>` (the picture ids of
+/// [`AISTUDIO_PICTURE_MODELS`] on the image route only). Claude Haiku is never a step: it is refused by
 /// name wherever a step is read (the file, the app, the chat picker).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HopSpec {
@@ -132,6 +133,14 @@ pub enum RoutingError {
     NoChecker { writer: Purpose, step: String },
     #[error("{step:?} is on the {task:?} route twice")]
     Duplicate { task: Purpose, step: String },
+    #[error(
+        "{step:?} draws pictures and answers nothing else: it belongs on the image route only, not {task:?}"
+    )]
+    PictureOnText { task: Purpose, step: String },
+    #[error(
+        "{step:?} is an AI Studio chat model and draws nothing: the image route takes comma:gemini-web, comma:aistudio:gemini-nano-banana-3 or comma:aistudio:gemini-3.1-flash-image"
+    )]
+    TextOnImage { step: String },
 }
 
 /// The web chat a browser step drives through Comma.
@@ -143,6 +152,10 @@ pub enum Site {
     /// Google AI Studio's chat (`aistudio.google.com`): `comma:aistudio:<api id>`.
     AiStudio,
 }
+
+/// AI Studio's models that draw, by their API id: steps of the image route only (first is
+/// Nano Banana 3, which alone has a background setting and 2K).
+pub const AISTUDIO_PICTURE_MODELS: [&str; 2] = ["gemini-nano-banana-3", "gemini-3.1-flash-image"];
 
 /// Whether `id` is an AI Studio model id as its API names it: `gemini-4-neon`,
 /// `gemini-3.5-flash-lite` (`^[a-z0-9][a-z0-9.-]{1,60}$`).
@@ -164,6 +177,47 @@ impl HopSpec {
                 Some(Site::GeminiWeb)
             }
             Provider::Comma if self.model.starts_with("aistudio:") => Some(Site::AiStudio),
+            _ => None,
+        }
+    }
+
+    /// An AI Studio step that draws pictures (`comma:aistudio:gemini-nano-banana-3`), which
+    /// belongs on the image route and nowhere else.
+    #[must_use]
+    pub fn is_aistudio_picture(&self) -> bool {
+        self.site() == Some(Site::AiStudio)
+            && self
+                .model
+                .strip_prefix("aistudio:")
+                .is_some_and(|id| AISTUDIO_PICTURE_MODELS.contains(&id))
+    }
+
+    /// Whether this step draws, so may be the image route's: Gemini web (which draws in its
+    /// chat) or an AI Studio picture model.
+    #[must_use]
+    pub fn draws(&self) -> bool {
+        match self.site() {
+            Some(Site::GeminiWeb) => true,
+            Some(Site::AiStudio) => self.is_aistudio_picture(),
+            None => false,
+        }
+    }
+
+    /// Why this step may not be on `task`'s route, by where pictures come from: an AI Studio
+    /// picture model on a text route, or an AI Studio chat model on the image route.
+    #[must_use]
+    pub fn misplaced(&self, task: Purpose, step: &str) -> Option<RoutingError> {
+        if self.site() != Some(Site::AiStudio) {
+            return None;
+        }
+        match (task == Purpose::Image, self.is_aistudio_picture()) {
+            (false, true) => Some(RoutingError::PictureOnText {
+                task,
+                step: step.to_owned(),
+            }),
+            (true, false) => Some(RoutingError::TextOnImage {
+                step: step.to_owned(),
+            }),
             _ => None,
         }
     }
@@ -721,8 +775,9 @@ impl RoutingConfig {
         route.iter().map(|&step| step.to_owned()).collect()
     }
 
-    /// Every task's route, checked with no privacy exception: private work stays on `glm`, and a
-    /// picture or a vector can only come from Gemini.
+    /// Every task's route, checked with no privacy exception: private work stays on `glm`, a
+    /// picture or a vector can only come from Gemini, and an AI Studio picture model is on the
+    /// image route alone.
     pub fn resolve(&self) -> Result<HashMap<Purpose, Vec<HopSpec>>, RoutingError> {
         self.resolve_with(PrivacyConfig::NONE)
     }
@@ -757,6 +812,9 @@ impl RoutingConfig {
                                 task,
                                 step: step.clone(),
                             });
+                        }
+                        if let Some(misplaced) = hop.misplaced(task, step) {
+                            return Err(misplaced);
                         }
                         Ok(hop)
                     })
@@ -1229,5 +1287,26 @@ mod tests {
             routing(&[(Purpose::Reply, &[])]).resolve(),
             Err(RoutingError::Empty(Purpose::Reply))
         ));
+    }
+
+    #[test]
+    fn ai_studio_picture_models_draw_on_the_image_route_alone() {
+        for step in ["comma:aistudio:gemini-nano-banana-3", "comma:aistudio:gemini-3.1-flash-image"] {
+            let spec: HopSpec = step.parse().unwrap();
+            assert!(spec.draws() && spec.is_aistudio_picture(), "{step}");
+            assert!(routing(&[(Purpose::Image, &[step])]).resolve().is_ok(), "{step}");
+            let error = routing(&[(Purpose::Study, &[step])]).resolve().unwrap_err();
+            assert!(matches!(&error, RoutingError::PictureOnText { task: Purpose::Study, .. }), "{error:?}");
+            assert!(error.to_string().contains("image route only"), "{error}");
+        }
+        let error = routing(&[(Purpose::Image, &["comma:aistudio:gemini-4-neon"])]).resolve().unwrap_err();
+        assert!(matches!(&error, RoutingError::TextOnImage { .. }), "{error:?}");
+        assert!(error.to_string().contains("comma:aistudio:gemini-nano-banana-3"), "{error}");
+        let neon: HopSpec = "comma:aistudio:gemini-4-neon".parse().unwrap();
+        assert!(!neon.draws() && !neon.is_aistudio_picture());
+        assert!("comma:gemini-web".parse::<HopSpec>().unwrap().draws());
+        assert!(!"gemini:gemini-3.5-flash".parse::<HopSpec>().unwrap().draws());
+        // The default image route is still Gemini web; AI Studio is set by hand.
+        assert_eq!(RoutingConfig::default().route(Purpose::Image), ["comma:gemini-web"]);
     }
 }

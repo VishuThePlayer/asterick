@@ -14,7 +14,9 @@ use tokio::sync::mpsc;
 
 use crate::agent::{AgentEvent, DrawnImage, ImageMissing};
 use crate::model::{ModelError, ProviderError};
-use crate::providers::image::{ASPECTS, ImageAsk, ImageBytes, ImageClient, InputImage, MAX_COUNT};
+use crate::providers::image::{
+    ASPECTS, BACKGROUNDS, ImageAsk, ImageBytes, ImageClient, InputImage, MAX_COUNT, RESOLUTIONS,
+};
 use crate::store::{
     AnswerPictures, ChatImage, ImageSource, PictureGap, SessionId, Store, StoreError, typical,
 };
@@ -37,6 +39,13 @@ pub struct DrawArgs {
     pub aspect_ratio: Option<String>,
     #[serde(default)]
     pub count: Option<u32>,
+    /// `auto`, `opaque` or `transparent`: sent only where the model has the setting (AI
+    /// Studio's Nano Banana 3).
+    #[serde(default)]
+    pub background: Option<String>,
+    /// `1K` or `2K`: 2K only where the model has it (AI Studio's Nano Banana 3).
+    #[serde(default)]
+    pub resolution: Option<String>,
     /// An image id of this chat to edit or vary.
     #[serde(default)]
     pub from_image: Option<String>,
@@ -60,7 +69,8 @@ impl DrawArgs {
     ///
     /// # Errors
     ///
-    /// An empty or overlong prompt, an aspect ratio not offered, or a count outside 1 to 2.
+    /// An empty or overlong prompt, an aspect ratio, background or resolution not offered, or a
+    /// count outside 1 to 2.
     pub fn checked(mut self) -> Result<Self, String> {
         self.prompt = self.prompt.trim().to_owned();
         if self.prompt.is_empty() {
@@ -80,6 +90,24 @@ impl DrawArgs {
                 "aspect_ratio must be one of {}",
                 ASPECTS.join(", ")
             ));
+        }
+        self.background = self
+            .background
+            .map(|background| background.trim().to_ascii_lowercase())
+            .filter(|background| !background.is_empty());
+        if let Some(background) = &self.background
+            && !BACKGROUNDS.contains(&background.as_str())
+        {
+            return Err(format!("background must be one of {}", BACKGROUNDS.join(", ")));
+        }
+        self.resolution = self
+            .resolution
+            .map(|resolution| resolution.trim().to_ascii_uppercase())
+            .filter(|resolution| !resolution.is_empty());
+        if let Some(resolution) = &self.resolution
+            && !RESOLUTIONS.contains(&resolution.as_str())
+        {
+            return Err(format!("resolution must be one of {}", RESOLUTIONS.join(", ")));
         }
         let count = self.count.unwrap_or(1);
         if !(1..=MAX_COUNT).contains(&count) {
@@ -288,6 +316,12 @@ impl ChatImages {
             poll: Duration::from_secs(1),
             lanes: Arc::default(),
         }
+    }
+
+    /// Who draws: the image route's step (`comma:aistudio:gemini-nano-banana-3`).
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     /// The time each request has, and how often its stage is asked for (tests make them short).
@@ -502,6 +536,8 @@ impl ChatImages {
             references,
             request_id: format!("ast-img-{}", uuid::Uuid::new_v4().simple()),
             deadline_ms: self.deadline_ms,
+            background: args.background.clone(),
+            resolution: args.resolution.clone(),
         };
         tracing::info!(%session, call_id, ?source, "picture asked for");
         let mut stage = "queued";
@@ -716,6 +752,7 @@ impl ChatImages {
                 chat_url: None,
                 detail: None,
                 sent: true,
+                model: None,
             }
         } else {
             AgentEvent::ImageDone {
@@ -773,6 +810,7 @@ impl ChatImages {
                 chat_url: error.chat_url.clone(),
                 detail: error.detail.clone(),
                 sent,
+                model: Some(self.model.clone()),
             })
             .await;
         let mut result = failed_result(&error.code, &error.message);
@@ -1176,5 +1214,16 @@ mod tests {
         let mut auto = args("x");
         auto.aspect_ratio = Some("auto".to_owned());
         assert_eq!(auto.checked().unwrap().aspect_ratio, None);
+        let mut cutout = args("x");
+        cutout.background = Some(" Transparent ".to_owned());
+        cutout.resolution = Some("2k".to_owned());
+        let cutout = cutout.checked().unwrap();
+        assert_eq!((cutout.background.as_deref(), cutout.resolution.as_deref()), (Some("transparent"), Some("2K")));
+        let mut glass = args("x");
+        glass.background = Some("glass".to_owned());
+        assert!(glass.checked().unwrap_err().contains("transparent"));
+        let mut huge = args("x");
+        huge.resolution = Some("4K".to_owned());
+        assert!(huge.checked().unwrap_err().contains("2K"));
     }
 }

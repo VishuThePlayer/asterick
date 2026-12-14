@@ -1,0 +1,14 @@
+{
+  "client": "asterick",
+  "request_id": "ast-img-fixture-0",
+  "prompt": "A paper fox sticker, flat colours, no background",
+  "mode": "image",
+  "images": [],
+  "priority": "user",
+  "deadline_ms": 240000,
+  "stream": true,
+  "model": "gemini-nano-banana-3",
+  "aspect_ratio": "16:9",
+  "resolution": "1K",
+  "background": "transparent"
+}

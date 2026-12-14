@@ -47,6 +47,8 @@ pub enum Rule {
     SameComma,
     /// The second reader has no model as strong as the one that writes replies first.
     WeakJudge,
+    /// An AI Studio picture model off the image route, or an AI Studio chat model on it.
+    Pictures,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -317,6 +319,18 @@ pub fn validate(table: &HashMap<Purpose, Vec<String>>, ctx: &RuleContext<'_>) ->
                     Some(step),
                     format!("{step} cannot read pictures."),
                 ));
+            }
+            if let Some(misplaced) = spec.misplaced(job, step) {
+                let message = match misplaced {
+                    RoutingError::PictureOnText { .. } => format!(
+                        "{step} only draws pictures, so it belongs on {} alone, not {name}.",
+                        title(Purpose::Image)
+                    ),
+                    _ => format!(
+                        "{step} is an AI Studio chat model and draws nothing; {name} takes Gemini web or an AI Studio picture model."
+                    ),
+                };
+                bad.push(violation(Rule::Pictures, job, Some(step), message));
             }
             if let Some(known) = ctx.known
                 && !known.contains(step.as_str())
@@ -761,5 +775,25 @@ mod tests {
             &caps,
         );
         assert!(!rules(&reply.warnings).contains(&Rule::AllCapped));
+    }
+
+    /// Where a picture may come from, in the app as at start: an AI Studio picture model on the
+    /// image route only, and no AI Studio chat model there.
+    #[test]
+    fn ai_studio_picture_models_are_on_the_image_route_only() {
+        for step in ["comma:aistudio:gemini-nano-banana-3", "comma:aistudio:gemini-3.1-flash-image"] {
+            assert!(!rules(&check(&[(Purpose::Image, &[step])]).violations).contains(&Rule::Pictures), "{step}");
+            for job in [Purpose::Chat, Purpose::Reply, Purpose::Judge] {
+                let report = check(&[(job, &[step, SONNET])]);
+                let refused = report.violations.iter().find(|violation| violation.rule == Rule::Pictures);
+                assert!(refused.is_some_and(|violation| violation.message.contains("only draws pictures")), "{job:?} {step}: {report:?}");
+            }
+        }
+        let report = check(&[(Purpose::Image, &["comma:aistudio:gemini-4-neon"])]);
+        let refused = report.violations.iter().find(|violation| violation.rule == Rule::Pictures);
+        assert!(refused.is_some_and(|violation| violation.message.contains("draws nothing")), "{report:?}");
+        // Gemini web on the image route, and AI Studio chat models elsewhere, are as they were.
+        assert!(!rules(&check(&[(Purpose::Image, &["comma:gemini-web:Neon"])]).violations).contains(&Rule::Pictures));
+        assert!(!rules(&check(&[(Purpose::Chat, &["comma:aistudio:gemini-4-neon"])]).violations).contains(&Rule::Pictures));
     }
 }
