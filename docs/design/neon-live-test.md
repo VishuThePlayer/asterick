@@ -1,38 +1,36 @@
-# Neon round 2: live test (2026-12-14, main e2af5b2)
+# Neon round 2: live test (2026-12-14, main e2af5b2 plus fixes 5069c84 and fcb2fa0)
 
-Result: the live run is BLOCKED. Only item 2 could be tested. Nothing was written to disk by Neon, no Gemini call, no image.
+Second run, after the owner reloaded Comma and fixed the bridge. Setup: Asterick 127.0.0.1:8790, Comma via 8787, Neon at thinking Low unless noted. About 17 Gemini calls, 1 image made plus 1 cancelled.
 
-## The blocker: gemini_* tools time out, and the running Comma is not the new build
+## Earlier blocker (first run), now explained
+- The running Comma was a stale build (the Edge restart did not reload the extension). Reloading fixed it.
+- `gemini_health` timed out because the bridge passed `model`, which health refuses. Fixed in 5069c84. `gemini_health` now returns ok with the selector table.
 
-Evidence:
-- `gemini_health` and `gemini_snapshot` (client asterick) both time out at 60 s. `tabs_list` and `open_tab` (same registry lock) answer in under 1 s, so the registry lock is not stuck.
-- The running extension rejects args that the new build accepts. Sending a chat turn from Asterick failed at once with: `gemini_web does not take "deadline_ms", "request_id". It takes: prompt, model, images, mode, keep_chat, user, pool, thinking, aspect_ratio.` In the source (`comma/lib/message-box.ts`) and in the built `C:\coding\asterick\comma\.output\chrome-mv3\background.js` (built 14:28) the list also has `request_id`, `deadline_ms`, `canvas`.
-- Edge started at 14:35, after the 14:28 build, and its only Comma entry loads `C:\Coding\asterick\comma\.output\chrome-mv3` (Secure Preferences). So the code in memory is older than the file on disk. Most likely a stale service-worker script cache (version is still 0.7.0, so Edge did not invalidate it). Fix that needs the owner: `reload_extension`, or the Reload button on edge://extensions, or bump the version in the manifest.
-- Second suspect (not proven): after a restart Edge restores tabs unloaded. A discarded Gemini slot tab never answers `executeScript`, so every gemini_* tool waits for the 60 s tool timeout. Nothing in Comma woke or reloaded such a tab. The Gemini tab is in the Comma group and not visible to `tabs_list` (it lists only the caller's own tabs), so I could not check it.
-
-Code change (not merged, branch `fix/neon-live`, worktree `C:\coding\asterick-neonfix`, commit fcb2fa0): `revive()` in `comma/lib/gemini-web.ts`. A reused slot tab that is `discarded` or `unloaded` is reloaded and awaited before the first page script (used by `slotTab` and `gemini_snapshot`). vitest 295/295 pass, `npm run build` ok. This is defensive and unverified live; it does not fix the stale-build problem.
-
-Next step for the owner: reload the extension, open and sign in the Gemini tab at /u/1 once, then re-run this test. If gemini_health still times out after the reload, the `revive` branch is the candidate.
-
-## Items
+## Results
 
 | # | Item | Result | Evidence |
 |---|------|--------|----------|
-| 1 | Neon tool turn | NOT RUN (blocked) | Chat 22 (Neon, Low, folder neon-live, Auto-accept) sent; failed at once with the arg error above and a "Try again" action. The folder stayed empty. No false claim, no file. |
-| 2 | High hint | PASS | At High the composer shows "Neon on High answers without tools. Switch to Low for tools"; the button "Switch to Low for tools" set Low (radio checked). |
-| 3 | No folder | NOT RUN | Needs a model turn. |
-| 4 | Claims warning | NOT RUN | Needs a model turn. |
-| 5 | Artifact | NOT RUN | |
-| 6 | Canvas | NOT RUN | No Canvas DOM facts could be captured. |
-| 7 | Image | NOT RUN | 0 images made. |
-| 8 | Failure messages | PARTIAL | The failure shows as a plain error with "Try again". No "answered by Gemini API: Neon was ..." footer appeared, so either no API fallback is set for this chat or it does not trigger on an argument error. Not confirmed either way. |
-| 9 | Reload mid-turn | NOT RUN | No turn ever started. |
+| 1 | Tool turn | PASS | Chat (Neon, Low, folder neon-live, Auto-accept): "create hello.txt ... then list the folder". Messages API shows 2 real tool results (`created hello.txt: +1 -0`, `.: 1 entries hello.txt (2 bytes)`); the file exists with `hi` (2 bytes). The closing text matches the disk. 31 s. |
+| 2 | High hint | PASS (first run) | "Neon on High answers without tools. Switch to Low for tools" and the link switched to Low. |
+| 3 | No folder | PASS with a UX bug | Build: Files, no folder, "create notes.txt ...": the note "Nothing was changed on your PC; this model didn't use tools" was saved, nothing written. The "No working folder is set ... Pick a folder" card showed only DURING the turn (seen for about 12 s) and was gone once the answer finished (see bug 2). With Build: Auto and no folder the turn goes to artifact mode instead (a plain `plaintext` code block, no card, nothing written), by design. |
+| 4 | Claims warning | PASS | At High, Build: Files, folder set, "create x.txt ...": Gemini said "I've generated x.txt" with no tool call. The persisted reply carries "Nothing was changed on your PC; this model didn't use tools." and `tools:false`. Nothing written. |
+| 5 | Artifact | PASS (Download not verifiable) | Build: Artifact, "a single-page animated hello world in React": card "App.jsx / React" with Code and Preview tabs. Preview asks "Allow network for this preview" (esm.sh, cdn.tailwindcss.com); after allowing, the animation rendered. Copy clicked (the "Copied" state is 1.5 s; clipboard not read). Download: Edge has `prompt_for_download: true`, no file landed in Downloads, so it is unverified; the artifact had one file, so no .zip was offered (`Download .zip` only appears for several files). Save to folder: ONE permission card ("Save 1 new file (+473 -0), app.jsx", Save the file / Reject / More); approved, `neon-live\App.jsx` exists (13664 bytes). |
+| 6 | Canvas | PARTIAL: fails loudly, extraction fails | At High, "create x.txt" opened Gemini Canvas. The reply shows a Canvas card ("Gemini made this in Canvas, but its code could not be read from the page", Open in Gemini, Forget this chat, Ask for the code) and the `canvas_unread` note: loud, not silent. But the code was not extracted although it was plainly on the page (see DOM notes). "Forget this chat" worked. |
+| 7 | Image | PASS | Image chip (needs an existing session, disabled on a new chat; pick a shape from the popover first). "a minimal flat illustration of a rocket", Square: a 1024x1024 webp, `took_ms` 16973, source chip, model relay:gemini-web. File on disk at `data\chat-images\26\img_e66c97694c28.webp` (593344 bytes, equal to the API download), plus `.preview.webp` and `.tiny.png`. Lightbox opens with prompt, size, model. The card shows Download, Save to folder, regenerate and other actions, and the elapsed time. Cancel (second image): the card showed "Sending the prompt 0:18 ... 0:23 Cancel" and, on Cancel, "Cancelled after 0:25. Draw again". I never saw the stage move past "Sending the prompt" in 25 s (Gemini may have been busy with another turn). Download file in the browser not verifiable (Edge save prompt). |
+| 8 | Failure messages | PARTIAL | Relay-down not tested (by instruction). No "answered by Gemini API" fallback happened. Seen instead: "Gemini answered with Neon High, not Neon; its limit for Neon may be reached." (see bug 3). |
+| 9 | Reload mid-turn | PASS | Reloaded the chat page during a running turn: it re-attached to the run ("Waiting for the model" line and the Stop button) and Stop worked. |
 
 ## Bugs
-- (high, environment) Running Comma is older than the build on disk after the Edge restart. Every Neon turn fails with the unknown-arg error. Same cause probably behind the gemini_health timeout.
-- (medium, UX) A Neon turn that dies on a Comma arg error shows the raw Comma message to the user ("gemini_web does not take ..."). A version mismatch between Asterick and Comma would be better named ("Comma is out of date: reload it").
-- (low) The `unknownArgs` check also fired on `gemini_models` with `{}` once (it named "model"), so Asterick or the bridge may add a `model` arg that `gemini_models` does not list. Not reproduced twice; check.
-- (low, unverified) A sleeping Gemini slot tab hangs the tools until the 60 s timeout (see `revive` above).
+1. (medium) Canvas text not extracted. Real DOM on the kept chat (Gemini, /u/1): the Canvas panel has buttons Expand, Copy prompt, Edit, "Changes saved", Previous version, Next version, Export, Share, Fullscreen, Close, then `div` labelled "Canvas editor". The document text ("hi") sits in a `div` whose accessible name is the content and which carries a tooltip ("Edit directly or with Gemini ... Click anywhere to type and edit directly"). It is a rich-text document (title "x.txt"), not Monaco. Our `canvas-editor` selector is `.monaco-editor`, `[class*="code-editor"]`, `xap-code-editor` and `canvas-doc` is `.ProseMirror`, `[contenteditable="true"]`, `immersive-editor`, `.markdown`; neither matched or the read happened too early. The aria-label route (`[aria-label="Canvas editor"]`) and the "Copy prompt"-less panel buttons are better anchors. I could not read class names or tags with Comma alone: capture with `gemini_snapshot` while a Canvas is open in the slot tab and fix the table (fix/neon-live2 not made; no code bug found, only a selector fact).
+2. (medium) The "Pick a folder" action card disappears when the reply finishes, so it is gone exactly when the user wants it (it exists only in the streamed events, not in the saved message). The "Nothing was changed" note stays.
+3. (low) "Gemini answered with Neon High, not Neon" appears on turns at thinking Low (artifact turn and the Canvas turn) and Gemini's mode picker showed "Neon High" in the kept Canvas chat. Either the Low level is not being applied in the picker or the downgrade check compares the wrong name. Check.
+4. (low) Canvas card title is "x.txtExport": the title read includes the neighbouring Export button text.
+5. (low) The save card lists the file as `app.jsx` while the file written is `App.jsx` (case folded in the label only).
+6. (low) A new chat disables the Image chip until a first message exists, with no hint why.
+
+## Other notes
+- The shared session 26 received a user message ("hey can u improve the project ... three js") that I did not send, at 09:37, while I was testing in it (probably the owner). I did not touch that run, and I did not delete session 26 (it also holds the artifact and rocket image of this test).
+- Sleeping-tab fix fcb2fa0 was not exercised separately; `gemini_health` works.
 
 ## Cleanup
-Comma tab closed; C:\coding\_scratch\neon-live deleted. Test chat 22 ("create hello.txt ...") was left in Asterick (delete it in the sidebar).
+Comma tabs closed, `C:\coding\_scratch\neon-live` deleted, chats 22 to 25 and the empty 27 deleted via the API, the kept Canvas chat forgotten. Chat 26 left (see above).
