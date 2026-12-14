@@ -24,7 +24,7 @@ pub mod suggest;
 pub mod text_tools;
 
 pub use config::{
-    AiStudioConfig, AiStudioVia, Cap, CloudConfig, HopSpec, is_haiku, Limit, NeonConfig, NeonVia,
+    AISTUDIO_PICTURE_MODELS, AiStudioConfig, AiStudioVia, Cap, CloudConfig, HopSpec, is_haiku, Limit, NeonConfig, NeonVia,
     PrivacyConfig, Provider, ProvidersConfig, RelayConfig, RoutingConfig, RoutingError, Site,
     ToolChannel,
 };

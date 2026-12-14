@@ -467,7 +467,14 @@ mod tests {
     /// The real configuration, prompts and skill folders, with a model that never answers.
     fn built() -> (Abilities, Store) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let config = Config::load(&root.join("asterick.toml")).unwrap();
+        let mut config = Config::load(&root.join("asterick.toml")).unwrap();
+        // `XAbility::new` publishes the autopilot settings once per process (a `OnceLock` the app
+        // tests' routes read), so they come from the fixed test copy, as `test_app`'s do: the
+        // live file's (`auto_reply_any = true`) failed `the_safety_routes...` whenever this ran
+        // first.
+        config.autopilot = Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/asterick.toml"))
+            .unwrap()
+            .autopilot;
         let store = Store::open_in_memory().unwrap();
         let handle = OwnHandle::from(config.x.handle.as_str());
         let schedule = Schedule {

@@ -1342,6 +1342,16 @@ async fn put_with_a_stale_revision_is_409_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn the_image_route_takes_an_aistudio_picture_model_from_the_routing_page() {
+    let app = test_app().await;
+    let pictures = ["comma:aistudio:gemini-nano-banana-3", "comma:aistudio:gemini-3.1-flash-image"];
+    let body = json!({ "base_revision": 0, "changes": { "image": pictures } });
+    let (status, state) = put_json(&app, "/api/routing", body).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(steps_of(&state, "image"), pictures);
+}
+
+#[tokio::test]
 async fn put_that_breaks_a_rule_is_422_and_changes_nothing() {
     let app = test_app().await;
     for changes in [

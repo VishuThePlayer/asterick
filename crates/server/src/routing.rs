@@ -227,6 +227,13 @@ impl RoutingService {
             })
             .collect();
         seeds.extend(twins);
+        // AI Studio's picture models are always known, so the image route can be set to one from
+        // the routing page (no route names them by default before the cutover). No Relay twin.
+        seeds.extend(
+            asterick_core::providers::AISTUDIO_PICTURE_MODELS
+                .iter()
+                .map(|id| format!("comma:aistudio:{id}")),
+        );
         router.register(&parse_steps(&seeds));
         if record && store.seed_scores().await? {
             tracing::info!("seeded the bake-off scores of 2026-12-13");
