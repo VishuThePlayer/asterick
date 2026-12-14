@@ -24,8 +24,9 @@ pub mod suggest;
 pub mod text_tools;
 
 pub use config::{
-    Cap, CloudConfig, HopSpec, is_haiku, Limit, NeonConfig, NeonVia, PrivacyConfig, Provider,
-    ProvidersConfig, RelayConfig, RoutingConfig, RoutingError,
+    AiStudioConfig, AiStudioVia, Cap, CloudConfig, HopSpec, is_haiku, Limit, NeonConfig, NeonVia,
+    PrivacyConfig, Provider, ProvidersConfig, RelayConfig, RoutingConfig, RoutingError, Site,
+    ToolChannel,
 };
 pub use day::{day_start, next_reset};
 pub use gemini::{GeminiClient, GeminiModel};

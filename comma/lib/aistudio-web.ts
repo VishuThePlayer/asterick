@@ -1,103 +1,801 @@
 import { browser } from 'wxt/browser';
-import { markBusy, openTab, reuseTab } from './agent-tabs';
 import { canActOn } from './allowed-sites';
-import { aiHealth, aiSnapshot, aiThinking, type AiHealth, type AiSnapshot, type AiThinkingRead } from './aistudio-page';
 import {
-  AI_DEFAULT_MODEL, AI_KNOWN_MODELS, AISTUDIO_HOST, AISTUDIO_READ_CALLERS, aiOwner, aistudioArgsRefusal, isAiStudioUrl, newChatUrl, urlKind,
+  aiAct, aiCopyMarkdown, aiHealth, aiRead, aiSnapshot, aiThinking, aiWatch,
+  type AiActResult, type AiClick, type AiHealth, type AiOp, type AiReading, type AiSample, type AiSnapshot, type AiState, type AiThinkingRead, type AiWatchOutcome,
+} from './aistudio-page';
+import {
+  AI_DEFAULT_MODEL, AI_DEGRADED_NOTES, AI_KNOWN_MODELS, AI_OFF_TOOLS, AI_SEARCH_SWITCH, AISTUDIO_CALLERS, AISTUDIO_HOST, AISTUDIO_READ_CALLERS, aiOwner, aiUrl, aistudioArgsRefusal,
+  classifyAiNotice, isAiStudioUrl, LEVEL_ORDER, mapThinking, markdownTail, newChatUrl, parseAiChatArgs, promptIdOf, toolSlug, urlKind, type AiChatArgs,
 } from './aistudio-rules';
-import { AI_IDLE_CONTROLS, AI_REQUIRED_CONTROLS, AISTUDIO_SELECTORS, SNAPSHOT_OPENERS } from './aistudio-selectors';
+import { AI_CONTROL_WORDS, AI_IDLE_CONTROLS, AI_REQUIRED_CONTROLS, AISTUDIO_SELECTORS, SNAPSHOT_OPENERS, type AiControl } from './aistudio-selectors';
+import {
+  afterDeleted, afterDeleteFailed, cleanupSummary, deletable, deleteDrift, dueFor, keepChat as keepRecord, markDone, noteLive, probeHashOf, probeMatches, requeue,
+  type ChatRecord, type DeleteStep, type Registry,
+} from './chat-registry';
+import { reportProgress } from './gemini-progress';
+import { classOf, type Lease } from './lane-queue';
 import { raise } from './requests';
-import { serial } from './serial';
-import { failurePayload, healthDue, HEALTH_EVERY_MS, SiteError } from './site-rules';
+import { createSiteRunner, fail, ok, sleep, until, type Result, type StoredRequest } from './site-runner';
+import {
+  CDP_TYPE_FROM, composerHolds, DEADLINE_MARGIN_MS, DriftTracker, healthDue, HEALTH_EVERY_MS, interruptedVerdict, newFacts, onAccount, RequestLog, SiteError, squeeze, stallOf, Timings, typeWaitMs,
+  type FailFacts, type TypeVia,
+} from './site-rules';
 
 /**
- * The read-only aistudio tools of phase 0 (docs/design/aistudio-swap-plan.md 7): aistudio_health, aistudio_snapshot
- * and aistudio_models. They open (or reuse) ONE background tab owned `aistudio:shared:0`, which shares Gemini's place
- * in the tab budget (TabKind 'gemini'), and run one at a time. No prompt is typed, run or saved; the only presses are
- * the openers of the selector table (a menu, the Thinking list), each closed again with Escape.
+ * The aistudio_* tools (docs/design/aistudio-swap-plan.md 1.1 to 1.3, 2.1 to 2.9, 6.1). Phase 0: aistudio_health,
+ * aistudio_snapshot and aistudio_models (they read). Phase 1: aistudio_chat in text mode, aistudio_cancel, _status,
+ * _forget and _reset. Two lanes (A resident, B on demand), each one tab owned `aistudio:shared:<lane>`, sharing
+ * Gemini's place in the tab budget (TabKind 'gemini'); the lane machinery is site-runner.ts. A one-shot request runs in
+ * Temporary chat (nothing saved); with Temporary chat not confirmed, or `keep_chat`, the saved prompt enters the chat
+ * registry and is deleted after the answer was returned (a kept one after 7 days). Every page step is in
+ * aistudio-page.ts, every selector in aistudio-selectors.ts.
  */
 type Context = { runId: string; runTitle: string };
-type Result = { ok: boolean; text: string };
 
 const SEL = AISTUDIO_SELECTORS;
-const OWNER = aiOwner(0);
 const PURPOSE = 'ai studio';
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-/** One tool at a time on the one tab. */
-const oneTab = serial();
+export const REGISTRY_KEY = 'commaAiStudioRegistry';
+export const IN_FLIGHT_KEY = 'commaAiStudioInFlight';
+export const PAUSE_KEY = 'commaAiStudioPause';
+export const CONFIG_KEY = 'commaAiStudioConfig';
+export const CAPTCHA_ALARM = 'comma-aistudio-captcha';
+const NEEDS_YOU = 'AI Studio needs you: tick the check in the AI Studio tab';
 
-/** Every page call has an end: a frozen tab fails in seconds instead of holding the tool for ever. */
-const PAGE_OP_MS = 20_000;
-function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new SiteError('tab_unresponsive', `The AI Studio tab did not answer (${what}) within ${Math.round(ms / 1000)} s: the browser may have put it to sleep.`)), ms); });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+const R = createSiteRunner({
+  name: 'aistudio', label: 'AI Studio', host: AISTUDIO_HOST, owner: aiOwner, purpose: PURPOSE, isSiteUrl: isAiStudioUrl,
+  homeUrl: user => newChatUrl(user, AI_DEFAULT_MODEL),
+  keys: { registry: REGISTRY_KEY, inFlight: IN_FLIGHT_KEY, pause: PAUSE_KEY },
+  captchaAlarm: CAPTCHA_ALARM, needsYou: NEEDS_YOU, laneBIdleMs: 2 * 60_000, residentIdleMs: 30 * 60_000,
+});
+const chatUrlOf = (user: number, id: string) => aiUrl(user, `prompts/${id}`);
+const drift = new DriftTracker(AI_DEGRADED_NOTES);
+/** Models that showed the Unlock dialog: out until the next aistudio_models refresh. */
+const lockedModels = new Set<string>();
+
+// ---- the request log: a repeat is never typed again, Cancel finds a running one ----
+const requests = new RequestLog<Result>();
+R.onCancel(id => { requests.cancel(id); });
+const cancelledError = () => new SiteError('cancelled', 'The caller cancelled this request.');
+const driftError = (control: AiControl | string) => new SiteError('selector_drift', `AI Studio's page changed: ${AI_CONTROL_WORDS[control as AiControl] ?? control} (${control}) was not found. AI Studio is degraded until Comma is updated.`, { detail: control });
+const lostError = () => new SiteError('lost_after_send', 'This request was sent to AI Studio before Comma restarted (or its tab was taken over), and its answer was lost. It was not sent again; retry to ask once more.', { sent: true });
+
+// ---- page access ----
+async function act(tabId: number, action: AiOp): Promise<AiActResult> {
+  return (await R.inPage<AiActResult>(tabId, aiAct, [action, SEL, ['composer', 'run']])) ?? { ok: false, text: 'page script returned nothing' };
 }
-async function inPage<T>(tabId: number, func: (...args: never[]) => T | Promise<T>, args: unknown[], ms = PAGE_OP_MS): Promise<T | undefined> {
-  const [result] = await bounded(browser.scripting.executeScript({ target: { tabId }, func: func as (...args: unknown[]) => T, args }), ms, func.name || 'page script');
-  return result?.result as T | undefined;
+const state = async (tabId: number): Promise<AiState> => (await act(tabId, { op: 'state' })).state!;
+const sample = async (tabId: number): Promise<AiSample> => (await R.inPage<AiSample>(tabId, aiWatch, [0, 0, SEL]))!;
+const escape = (tabId: number) => act(tabId, { op: 'escape' }).catch(() => undefined);
+
+/** Press a control from script; if `worked` does not turn true, press it with a real click. Says which path ran. */
+async function press(tabId: number, kind: AiClick, name: string | undefined, worked: () => Promise<boolean>, log: string[]): Promise<boolean> {
+  const spec = { kind, ...(name ? { name } : {}) };
+  const clicked = await act(tabId, { op: 'click', ...spec });
+  if (clicked.ok && await until(worked, Boolean, 2_500)) { log.push(`${kind}:script`); return true; }
+  const point = await act(tabId, { op: 'point', ...spec });
+  if (!point.ok || point.x === undefined || point.y === undefined) { if (clicked.ok) log.push(`${kind}:failed`); return false; }
+  await R.cdp.prepare(tabId).catch(() => undefined);
+  await R.cdp.click(tabId, point.x, point.y);
+  const done = await until(worked, Boolean, 3_000);
+  log.push(`${kind}:${done ? 'cdp' : 'failed'}`);
+  return done;
 }
 
-const fail = (error: unknown): Result => {
-  const known = error instanceof SiteError ? error : new SiteError('failed', error instanceof Error ? error.message : String(error));
-  return { ok: false, text: JSON.stringify(failurePayload(known)) };
-};
-const ok = (value: Record<string, unknown>): Result => ({ ok: true, text: JSON.stringify(value) });
+/** Steers the tab to `url` and waits for the page to load. */
+async function go(tabId: number, url: string, log: string[]) {
+  await browser.tabs.update(tabId, { url });
+  log.push(`load:${urlKind(url)}`);
+  await sleep(300);
+  await R.loaded(tabId);
+}
 
-const userOf = (raw: Record<string, unknown>) => (typeof raw.user === 'number' && Number.isInteger(raw.user) && raw.user >= 0 && raw.user < 10 ? raw.user : 1);
-
-async function gate(context: Context, tool: string, user: number): Promise<void> {
-  if (!AISTUDIO_READ_CALLERS.has(context.runId)) throw new SiteError('forbidden_caller', `${tool} is only for Asterick, Relay and the aistudio-probe shell client.`);
+// ---- the gate: who may call, and whether the site is allowed ----
+async function gate(context: Context, owner: string, user: number, callers: ReadonlySet<string> = AISTUDIO_CALLERS, tool = 'aistudio_chat'): Promise<void> {
+  if (!callers.has(context.runId)) throw new SiteError('forbidden_caller', `${tool} is only for Asterick${callers === AISTUDIO_READ_CALLERS ? ', Relay and the aistudio-probe shell client' : ' and Relay'}.`);
   if (!await canActOn(newChatUrl(user, AI_DEFAULT_MODEL))) {
-    await raise('site', OWNER, AISTUDIO_HOST).catch(() => undefined);
+    await raise('site', owner, AISTUDIO_HOST).catch(() => undefined);
     throw new SiteError('site_not_allowed', `Allow ${AISTUDIO_HOST} in the Comma side panel first ("This site"), then try again.`);
   }
 }
 
-async function loaded(tabId: number, ms = 25_000) {
-  const stop = Date.now() + ms;
-  while (Date.now() < stop) {
-    const tab = await browser.tabs.get(tabId).catch(() => null);
-    if (!tab) throw new SiteError('failed', 'The AI Studio tab was closed.');
-    if (tab.status === 'complete') break;
-    await sleep(250);
+// ---- config: Temporary chat for one-shot requests (on unless turned off) ----
+export type AiStudioConfig = { temp: 'off' | 'auto' };
+const readConfig = async (): Promise<AiStudioConfig> => ({ temp: 'auto', ...((await browser.storage.local.get(CONFIG_KEY))[CONFIG_KEY] as Partial<AiStudioConfig> | undefined) });
+
+// ---- the steps of one request ----
+/** Lane A's tab parked on a new chat (prewarm): the address it was left on, and when. */
+const prewarmed = new Map<number, { url: string; at: number }>();
+const PREWARM_FRESH_MS = 10 * 60_000;
+
+/** The tab on a fresh new chat of the model (by URL, 2.1), loaded, with the model read back. */
+async function openChat(tabId: number, args: AiChatArgs, log: string[], notes: string[]): Promise<AiState> {
+  const url = newChatUrl(args.user, args.model);
+  const warm = prewarmed.get(tabId);
+  prewarmed.delete(tabId);
+  const here = (await browser.tabs.get(tabId)).url ?? '';
+  const fresh = !!warm && warm.url === url && here === url && Date.now() - warm.at < PREWARM_FRESH_MS;
+  if (fresh) log.push('new-chat:warm'); else await go(tabId, url, log);
+  await R.cdp.wake(tabId).catch(() => undefined);
+  const began = Date.now();
+  let seen = await until(() => state(tabId).catch(() => null), read => !!read && (read.login || read.blocked || read.locked || (read.composer && !!read.model.id && read.turns === 0) || (read.composer && Date.now() - began >= 8_000)), 15_000);
+  // A warm tab that shows an old answer is loaded once after all.
+  if (fresh && seen && seen.turns > 0) { await go(tabId, url, log); seen = await until(() => state(tabId).catch(() => null), read => !!read && (read.login || read.blocked || read.locked || (read.composer && !!read.model.id && read.turns === 0)), 15_000); }
+  if (!seen) throw new SiteError('no_composer', 'The AI Studio page did not load.');
+  if (seen.blocked) throw R.captchaError();
+  if (seen.login) throw new SiteError('not_logged_in', `Not signed in to AI Studio (account /u/${args.user}). Sign in in the browser, then try again.`);
+  const at = (await browser.tabs.get(tabId)).url ?? seen.url;
+  if (!onAccount(at, args.user)) throw new SiteError('wrong_account', `Edge is on a different Google account (${seen.account.replace(/^google account:?\s*/i, '') || at}), not account /u/${args.user}. Switch accounts in the AI Studio tab, or change the account in Settings.`);
+  if (seen.locked) {
+    lockedModels.add(args.model);
+    await escape(tabId);
+    throw new SiteError('model_locked', `AI Studio offers ${args.model} only after an upgrade ("Unlock"). Not retried; it is out until the models are read again.`, { sent: false, detail: seen.dialog });
   }
-  await sleep(500);
-}
-
-/** A tab answers a tiny page script within this long, or it is replaced. */
-const PROBE_MS = 4_000;
-const alive = (tabId: number) => bounded(inPage<number>(tabId, () => 1, [], PROBE_MS), PROBE_MS, 'liveness probe').then(value => value === 1, () => false);
-
-/** The one AI Studio tab: the owner's open one (reloaded when discarded, replaced when stuck), else a new one on `url`. */
-async function aiTab(url: string, log: string[]): Promise<number> {
-  const mine = await bounded(reuseTab(OWNER, isAiStudioUrl, PURPOSE, 'AI Studio'), PAGE_OP_MS, 'tab registry');
-  if (mine !== null) {
-    const tab = await browser.tabs.get(mine).catch(() => null);
-    if (tab?.discarded || tab?.status === 'unloaded') { await browser.tabs.reload(mine).catch(() => undefined); await sleep(500); await loaded(mine); log.push('tab:revived'); return mine; }
-    if (tab && await alive(mine)) { log.push('tab:reuse'); return mine; }
-    log.push('tab:replaced-stuck');
-    await browser.tabs.remove(mine).catch(() => undefined);
+  for (const control of seen.missing) throw driftError(control);
+  // An unknown id silently opens another model (seen live): the id read back must be the one asked for.
+  if (seen.model.id !== args.model) {
+    const later = await until(() => state(tabId).catch(() => null), read => read?.model.id === args.model, 2_000);
+    if (later?.model.id !== args.model) throw new SiteError('model_not_found', `AI Studio has no model "${args.model}" on this account (the page opened ${seen.model.id || 'no model'}). Nothing was typed.`, { sent: false });
+    seen = later;
   }
-  const entry = await bounded(openTab(OWNER, url, PURPOSE, 'AI Studio'), 100_000, 'opening a tab');
-  if (entry.tabId === null) throw new SiteError('failed', 'Could not open a tab.');
-  await browser.tabs.update(entry.tabId, { autoDiscardable: false } as never).catch(() => undefined);
-  log.push('load:open');
-  await loaded(entry.tabId);
-  return entry.tabId;
+  if (seen.dialog) await closeDialogs(tabId, notes);
+  return seen;
 }
 
-/** Steers the tab to `url` (a reload of the same address is skipped) and waits for the page to load. */
-async function go(tabId: number, url: string, log: string[]) {
-  const tab = await browser.tabs.get(tabId).catch(() => null);
-  if (tab?.url === url) return;
-  await browser.tabs.update(tabId, { url });
-  log.push(`load:${urlKind(url)}`);
-  await sleep(300);
-  await loaded(tabId);
+/** A notice over the page is closed with Escape, and only with Escape: no button in it is ever pressed. */
+async function closeDialogs(tabId: number, notes: string[]) {
+  for (let round = 0; round < 2; round += 1) {
+    await escape(tabId);
+    await sleep(300);
+    if (!(await act(tabId, { op: 'dialog' })).ok) { notes.push('dialog:closed'); return; }
+    await R.cdp.prepare(tabId).catch(() => undefined);
+    await R.cdp.key(tabId, 'Escape').catch(() => undefined);
+    await sleep(400);
+  }
+  const left = await act(tabId, { op: 'dialog' });
+  if (left.ok) throw new SiteError('dialog', 'AI Studio is showing a notice. Open the tab and close it.', { detail: left.text });
 }
 
-const health = (tabId: number) => inPage<AiHealth>(tabId, aiHealth, [SEL, [...AI_IDLE_CONTROLS], [...AI_REQUIRED_CONTROLS]]);
+/**
+ * Temporary chat (1.3): turned on for a one-shot request and confirmed by the toolbar title before anything is typed;
+ * turned off for a kept chat. The notice it shows is answered only with its own Continue. Never guessed: a mode that
+ * cannot be confirmed is a normal chat for this request (`temp:unavailable`), deleted through the registry.
+ */
+async function settleTemporary(tabId: number, want: boolean, now: AiState, log: string[], notes: string[]): Promise<boolean> {
+  const on = async () => (await state(tabId)).temp;
+  if (now.temp === want) { if (want) { log.push('temp:sticky'); notes.push('temp:on'); } return want; }
+  const menu = await press(tabId, 'more-actions', undefined, async () => (await act(tabId, { op: 'menu-items' })).ok, log);
+  if (!menu || !(await act(tabId, { op: 'point', kind: 'temp-toggle' })).ok) { await escape(tabId); log.push('temp:no-toggle'); notes.push(want ? 'temp:unavailable' : 'temp:stuck'); return !want; }
+  const changed = await press(tabId, 'temp-toggle', undefined, async () => (await on()) === want || (await act(tabId, { op: 'point', kind: 'temp-continue' })).ok, log);
+  if (changed && want && !(await on())) await press(tabId, 'temp-continue', undefined, on, log);
+  const after = await until(on, value => value === want, 1_500);
+  if (after === want) { if (want) notes.push('temp:on'); else log.push('temp:off'); return want; }
+  await escape(tabId);
+  notes.push(want ? 'temp:unavailable' : 'temp:stuck');
+  return !want;
+}
+
+type Applied = { asked: string; applied: string };
+/** The thinking level, set on every request and read back (2.2); a level not offered is mapped, and a difference noted. */
+async function settleThinking(tabId: number, asked: AiChatArgs['thinking'], log: string[], notes: string[]): Promise<Applied> {
+  const listed = async () => (await act(tabId, { op: 'thinking-options' })).ok;
+  const opened = await press(tabId, 'thinking', undefined, listed, log);
+  if (!opened) { notes.push('thinking:absent'); return { asked, applied: '' }; }
+  const read = await act(tabId, { op: 'thinking-options' });
+  const map = mapThinking(asked, read.names ?? []);
+  if (map.noted) notes.push(map.noted);
+  if (map.apply.kind !== 'level') { await escape(tabId); return { asked, applied: '' }; }
+  const level = map.apply.level;
+  const shows = async () => (await state(tabId)).thinking.toLowerCase() === level.toLowerCase();
+  if ((read.text || '').toLowerCase() === level.toLowerCase()) { log.push('thinking:same'); await escape(tabId); }
+  else await press(tabId, 'thinking-option', level, shows, log);
+  if ((await act(tabId, { op: 'thinking-options' })).ok) await escape(tabId);
+  const after = (await state(tabId)).thinking.toLowerCase();
+  if (after !== level.toLowerCase()) notes.push('thinking:not-applied');
+  return { asked, applied: (LEVEL_ORDER as readonly string[]).includes(after) ? after : after.replace(/\s+/g, '-') };
+}
+
+/** Search on or off as asked, and every other tool that is on switched off (2.6). Says whether Search is on. */
+async function settleTools(tabId: number, search: boolean, log: string[], notes: string[]): Promise<boolean> {
+  const checked = async (name: string) => (await state(tabId)).switches.find(item => item.name.toLowerCase() === name.toLowerCase())?.checked;
+  let searchOn: boolean | null = null;
+  for (const item of (await state(tabId)).switches) {
+    const isSearch = AI_SEARCH_SWITCH.test(item.name);
+    const want = isSearch ? search : false;
+    if (!isSearch && !AI_OFF_TOOLS.some(test => test.test(item.name))) continue;
+    if (item.checked === want || item.disabled) { if (isSearch) searchOn = item.checked; continue; }
+    const set = await press(tabId, 'tool-switch', item.name, async () => (await checked(item.name)) === want, log);
+    if (isSearch) { searchOn = set ? want : item.checked; if (!set) notes.push('search:stuck'); }
+    else notes.push(`tool:${set ? 'off' : 'stuck'}:${toolSlug(item.name)}`);
+  }
+  if (searchOn === null) { if (search) notes.push('search:absent'); return false; }
+  return searchOn;
+}
+
+/**
+ * Types the prompt and reads it back: from the page (the value and an input event), or over CDP (a click, Ctrl+A, one
+ * Input.insertText; never key by key, never the clipboard) on a miss or a long prompt. A miss empties the box and types
+ * once more before it fails. Nothing is typed after a send.
+ */
+async function typePrompt(tabId: number, prompt: string, log: string[], facts: FailFacts): Promise<TypeVia> {
+  const shows = async () => { const text = (await act(tabId, { op: 'composer-text' })).text; facts.composerChars = text.length; return composerHolds(text, prompt); };
+  if (prompt.length <= CDP_TYPE_FROM) {
+    const typed = await act(tabId, { op: 'type', text: prompt });
+    if (typed.ok && await until(shows, Boolean, 600, 50)) { log.push('type:script'); return 'script'; }
+  }
+  const wait = typeWaitMs(prompt.length);
+  facts.typeVia = 'cdp';
+  for (let round = 1; round <= 2; round += 1) {
+    if (round === 2) { log.push('type:retype'); await act(tabId, { op: 'composer-clear' }).catch(() => undefined); }
+    const point = await act(tabId, { op: 'point', kind: 'composer' });
+    if (!point.ok || point.x === undefined || point.y === undefined) throw driftError('composer');
+    await R.cdp.prepare(tabId);
+    await R.cdp.click(tabId, point.x, point.y);
+    await R.cdp.key(tabId, 'ctrl+a');
+    await R.cdp.type(tabId, prompt);
+    if (await until(shows, Boolean, wait, 50)) { log.push('type:cdp'); return 'cdp'; }
+  }
+  throw new SiteError('failed', 'The prompt could not be typed into AI Studio.');
+}
+
+/**
+ * Sends the typed prompt: Run from the page, then a real click, then Ctrl+Enter (2.7). Before each further way the
+ * prompt box is read again: a prompt that left it was sent, and is never sent a second time.
+ */
+async function sendPrompt(tabId: number, baseline: number, prompt: string, log: string[], facts: FailFacts) {
+  const probe = squeeze(prompt).slice(0, 24);
+  // A notice (a rate limit) may come instead of a turn: the watch reads it.
+  const started = async () => { const now = await sample(tabId); return now.stop || now.turns > baseline || !!now.notice; };
+  const stillTyped = async () => squeeze((await act(tabId, { op: 'composer-text' })).text).includes(probe);
+  const pressing = () => { facts.sent = true; };
+  const leftBox = async (how: string) => {
+    log.push(`send:${how}`);
+    if (await until(started, Boolean, 8_000)) return;
+    throw new SiteError('failed', 'AI Studio took the prompt but showed no answer. It was not sent again.', { sent: true });
+  };
+  const clicked = await act(tabId, { op: 'click', kind: 'run' });
+  if (clicked.ok) pressing();
+  if (clicked.ok && await until(started, Boolean, 3_000)) { log.push('send:script'); return; }
+  if (!await stillTyped()) return leftBox('script-late');
+  const point = await act(tabId, { op: 'point', kind: 'run' });
+  await R.cdp.prepare(tabId);
+  if (point.ok && point.x !== undefined && point.y !== undefined) {
+    pressing();
+    await R.cdp.click(tabId, point.x, point.y);
+    if (await until(started, Boolean, 3_000)) { log.push('send:cdp-click'); return; }
+    if (!await stillTyped()) return leftBox('cdp-click-late');
+  }
+  // The button is named "Run Ctrl…": the shortcut (UNVERIFIED) in the focused prompt box.
+  const box = await act(tabId, { op: 'point', kind: 'composer' });
+  if (box.ok && box.x !== undefined && box.y !== undefined) await R.cdp.click(tabId, box.x, box.y);
+  pressing();
+  await R.cdp.key(tabId, 'ctrl+Enter');
+  if (await until(started, Boolean, 4_000)) { log.push('send:cdp-ctrl-enter'); return; }
+  if (!await stillTyped()) return leftBox('ctrl-enter-late');
+  if (!point.ok) throw driftError('run');
+  throw new SiteError('failed', 'AI Studio did not start answering after the prompt was sent.', { sent: true });
+}
+
+/** One in-page watch round, and how late it may come back (a hidden tab's timers run late) before it is given up. */
+export const WATCH_ROUND_MS = 15_000;
+const WATCH_LATE_MS = 15_000;
+type Watched = AiWatchOutcome & { stalledMs?: number };
+type WatchCtx = { tabId: number; baseline: number; totalMs: number; requestId: string; lease: Lease | null; sentAt: number; high: boolean; log: string[]; facts: FailFacts | null; seenId: (id: string) => Promise<void> };
+/**
+ * Waits for the answer in short in-page watches (aiWatch: a MutationObserver raced against this worker's own timer),
+ * reporting `thinking` and `answering` as they show. Before every round the tab must still be on the site (1.2).
+ */
+async function watchAnswer(ctx: WatchCtx): Promise<Watched> {
+  const stop = Date.now() + ctx.totalMs;
+  let sawIndicator = false;
+  let sawText = false;
+  let firstTextAt = 0;
+  let stage = '';
+  let length = 0;
+  let grewAt = Date.now();
+  for (;;) {
+    if (await R.pause.isPaused() && (await sample(ctx.tabId).catch(() => null))?.blocked !== false) throw R.pausedError();
+    stopIfGone(ctx.lease, ctx.requestId);
+    if (!await R.onSite(ctx.tabId)) throw new TabLeft();
+    await R.cdp.wake(ctx.tabId).catch(() => undefined);
+    const watchMs = Math.min(WATCH_ROUND_MS, Math.max(1_000, stop - Date.now()));
+    const [watched] = await R.bounded(browser.scripting.executeScript({ target: { tabId: ctx.tabId }, func: aiWatch as (...args: unknown[]) => unknown, args: [ctx.baseline, watchMs, SEL, { stage, indicatorBefore: sawIndicator }] }), watchMs + WATCH_LATE_MS, 'answer watch');
+    const outcome = watched?.result as AiWatchOutcome | undefined;
+    if (!outcome) throw new SiteError('failed', 'The page stopped answering.', { sent: true });
+    sawIndicator ||= outcome.sawIndicator;
+    sawText ||= outcome.sawText;
+    firstTextAt ||= outcome.firstTextAt;
+    if (ctx.facts) { ctx.facts.streaming = outcome.sample.stop; ctx.facts.thinking = outcome.sample.thinking; }
+    if (outcome.sample.promptId) await ctx.seenId(outcome.sample.promptId);
+    if (outcome.sample.textLength > length) { length = outcome.sample.textLength; grewAt = Date.now(); }
+    if (outcome.reason === 'stage') {
+      stage = outcome.stage;
+      reportProgress(ctx.requestId, stage === 'thinking' ? 'thinking' : 'answering');
+      if (Date.now() < stop) continue;
+    }
+    const still = outcome.reason === 'timeout' || outcome.reason === 'stage' ? stallOf({ sentAt: ctx.sentAt, now: Date.now(), high: ctx.high, sawText, lastGrowthAt: grewAt, streaming: outcome.sample.stop, thinking: outcome.sample.thinking, sawIndicator }) : null;
+    if (still === 'no_start') { ctx.log.push('answer:stalled'); throw new SiteError('stalled', 'AI Studio did not start answering.', { sent: true }); }
+    if (still === 'no_growth') { ctx.log.push('answer:stalled'); return { ...outcome, reason: 'done', sawIndicator, sawText, firstTextAt, stalledMs: Date.now() - grewAt }; }
+    if ((outcome.reason !== 'timeout' && outcome.reason !== 'stage') || Date.now() >= stop) return { ...outcome, sawIndicator, sawText, firstTextAt };
+  }
+}
+/** The tab left the site mid-request (1.2): it is his now. */
+class TabLeft extends Error { constructor() { super('The AI Studio tab left the site.'); } }
+
+const stopIfGone = (lease: Lease | null, requestId: string) => { if ((lease && !R.stillMine(lease)) || requests.cancelled(requestId)) throw cancelledError(); };
+
+/** Reads the answer: "Copy as Markdown" through the wrapped copy when it says what the DOM says, else the DOM walk (2.7). */
+async function readAnswer(tabId: number, log: string[], notes: string[]): Promise<AiReading> {
+  await act(tabId, { op: 'show-code' }).catch(() => undefined);
+  const reading = await R.inPage<AiReading>(tabId, aiRead, [SEL]);
+  if (!reading) throw new SiteError('failed', 'The answer could not be read.', { sent: true });
+  if (reading.via === 'fallback') notes.push('response:fallback-selector');
+  if (!reading.text) return reading;
+  const copied = await R.inPage<{ ok: boolean; text: string; reason: string }>(tabId, aiCopyMarkdown, [SEL], 'MAIN', 8_000).catch(() => null);
+  if (!copied?.ok) { log.push(`read:dom(${copied?.reason ?? 'copy-failed'})`); return reading; }
+  const tail = markdownTail(copied.text, reading.text);
+  if (!tail) { notes.push('copy:mismatch'); log.push('read:dom'); return reading; }
+  log.push('read:copy');
+  return { ...reading, text: tail };
+}
+
+type Steps = 'queued' | 'open' | 'settings' | 'type' | 'send' | 'answer' | 'read';
+type Made = { id: string; user: number } | null;
+type Run = { tabId: number; owner: string; lane: number; lease: Lease; args: AiChatArgs; log: string[]; notes: string[]; timings: Timings<Steps>; facts: FailFacts; queuedMs: number; deadlineAt: number };
+/** A normal chat whose id had not shown when the answer was returned: the lane's cleanup registers it first. */
+const lateIds = new Map<number, { user: number; owner: string; requestId: string; probeHash: string; until: number }>();
+export const CHAT_ID_MS = 10_000;
+
+/** One request on its tab, from the new chat to the stored result. */
+async function attempt(run: Run): Promise<Result> {
+  const { args, log, notes, timings, facts, lease } = run;
+  facts.stage = 'opening';
+  let now = await openChat(run.tabId, args, log, notes);
+  timings.lap('open');
+  facts.stage = 'setup';
+  stopIfGone(lease, args.requestId);
+  const config = await readConfig();
+  const temp = await settleTemporary(run.tabId, !args.keepChat && config.temp !== 'off', now, log, notes);
+  const thinking = await settleThinking(run.tabId, args.thinking, log, notes);
+  const searchApplied = await settleTools(run.tabId, args.search, log, notes);
+  now = await state(run.tabId);
+  timings.lap('settings');
+  stopIfGone(lease, args.requestId);
+  if (!await R.onSite(run.tabId)) throw new TabLeft();
+  reportProgress(args.requestId, 'typing');
+  lease.stage = 'typing';
+  facts.stage = 'typing';
+  facts.promptChars = args.prompt.length;
+  facts.typeVia = 'script';
+  const via = await typePrompt(run.tabId, args.prompt, log, facts);
+  facts.typeVia = via;
+  timings.via(via);
+  timings.lap('type');
+  stopIfGone(lease, args.requestId);
+  if (!await R.onSite(run.tabId)) throw new TabLeft();
+  facts.stage = 'sending';
+  const probeHash = probeHashOf(args.prompt);
+  await sendPrompt(run.tabId, now.turns, args.prompt, log, facts);
+  timings.lap('send');
+  const sentAt = Date.now();
+  facts.sentAt = sentAt;
+  facts.stage = 'answering';
+  lease.stage = 'answering';
+  await R.markInFlight(args.requestId, 'sent', { owner: run.owner, user: args.user, probe: probeHash, tabId: run.tabId, temp });
+  reportProgress(args.requestId, 'sent');
+  let made: Made = null;
+  /** A prompt id in the tab: registered at once, so a failure (or a restart) still deletes it. After a "temporary" send it is a leak. */
+  const register = async (id: string) => {
+    if (!id || made) return;
+    made = { id, user: args.user };
+    await R.changeRegistry(registry => noteLive(registry, { id, user: args.user, owner: run.owner, requestId: args.requestId, probeHash }, Date.now()));
+    await R.markInFlight(args.requestId, 'sent', { chatId: id });
+    if (temp) { notes.push('temp:leaked'); console.warn(`[aistudio] a Temporary chat got a prompt id (${id}): registered, and deleted like any other`); }
+  };
+  let kept = false;
+  try {
+    const budget = Math.max(30_000, (run.deadlineAt || Date.now() + 240_000) - Date.now() - DEADLINE_MARGIN_MS);
+    const outcome = await watchAnswer({ tabId: run.tabId, baseline: now.turns, totalMs: budget, requestId: args.requestId, lease, sentAt, high: args.thinking === 'high', log, facts, seenId: register });
+    facts.stage = 'reading';
+    if (outcome.stalledMs) timings.stalled(outcome.stalledMs);
+    timings.lap('answer');
+    timings.firstText(outcome.firstTextAt, sentAt);
+    await register((await sample(run.tabId).catch(() => null))?.promptId ?? '');
+    if (outcome.reason === 'login') throw new SiteError('not_logged_in', 'AI Studio asked to sign in.', { sent: true });
+    if (outcome.reason === 'blocked') throw R.captchaError();
+    if (outcome.reason === 'timeout') throw new SiteError('timeout', `AI Studio did not finish answering in time${outcome.sample.notice ? `: ${outcome.sample.notice}` : ''}.`, { sent: true });
+    if (outcome.reason === 'notice' || outcome.reason === 'empty') {
+      const found = classifyAiNotice(outcome.sample.notice);
+      if (found) throw new SiteError(found.code, found.message, { sent: true, ...(found.retryAt ? { retryAt: found.retryAt } : {}) });
+      throw new SiteError('empty', 'AI Studio answered with nothing.', { sent: true });
+    }
+    if (outcome.footerAbsent) notes.push('footer:absent');
+    const answer = await readAnswer(run.tabId, log, notes);
+    const refusal = classifyAiNotice(outcome.sample.notice, answer.text);
+    if (refusal) throw new SiteError(refusal.code, refusal.message, { sent: true, ...(refusal.retryAt ? { retryAt: refusal.retryAt } : {}) });
+    if (!answer.text) throw new SiteError('empty', 'AI Studio answered with nothing.', { sent: true });
+    timings.lap('read');
+    // A kept chat needs its id now; any other may get it after the answer is returned (the cleanup waits for it).
+    if (args.keepChat && !made) await register((await until(() => sample(run.tabId).catch(() => null), read => !!read?.promptId, Math.max(0, sentAt + CHAT_ID_MS - Date.now()), 300).catch(() => null))?.promptId ?? '');
+    const chat = made as Made;
+    let chatId = '';
+    let chatUrl = '';
+    if (chat && args.keepChat) { await R.changeRegistry(registry => keepRecord(registry, chat.id, 'caller', Date.now())); kept = true; chatId = chat.id; chatUrl = chatUrlOf(chat.user, chat.id); }
+    const late = !temp && !chat;
+    if (late) lateIds.set(run.tabId, { user: args.user, owner: run.owner, requestId: args.requestId, probeHash, until: sentAt + CHAT_ID_MS });
+    return ok({
+      text: answer.text, sources: answer.sources, model: args.model, model_label: now.model.label,
+      thinking_asked: thinking.asked, thinking_applied: thinking.applied, search_applied: searchApplied,
+      ui_seconds: answer.seconds, finish: outcome.stalledMs ? 'stalled' : 'stop', chat_id: chatId, chat_url: chatUrl,
+      temporary: temp && !chat, chat_cleanup: temp && !chat ? 'temporary' : kept ? 'kept' : chat || late ? 'after' : 'none',
+      account: args.user, request_id: args.requestId, queued_ms: run.queuedMs, page_loads: log.filter(item => item.startsWith('load:')).length,
+      notes: notesOf(log, notes), paths: log, timings: timings.report(),
+    });
+  } catch (error) {
+    const chat = made as Made;
+    if (chat && !kept && args.keepChat && error instanceof SiteError) {
+      await R.changeRegistry(registry => keepRecord(registry, chat.id, 'caller', Date.now()));
+      kept = true;
+      throw new SiteError(error.code, `${error.message} (chat kept)`, { ...error.extra, chatUrl: chatUrlOf(chat.user, chat.id) });
+    }
+    // The tab left the site after the send: the answer is read again by the prompt's address when it has one.
+    if (error instanceof TabLeft) {
+      await R.handBack(run.tabId, run.owner, run.lane, log);
+      if (!chat) throw lostError();
+      const tabId = await R.slotTab(run.owner, args.user, 'AI Studio', log, run.lane, chatUrlOf(chat.user, chat.id));
+      run.tabId = tabId;
+      return await recoverInTab(tabId, { id: args.requestId, phase: 'sent', at: Date.now(), chatId: chat.id, owner: run.owner, user: args.user, probe: probeHash }, log, notes, args);
+    }
+    throw error;
+  } finally {
+    const chat = made as Made;
+    if (chat && !kept) await R.changeRegistry(registry => markDone(registry, chat.id, Date.now())).catch(() => undefined);
+  }
+}
+
+/**
+ * A request sent before this worker restarted (or before its tab was taken over): its answer is read where it is, the
+ * lane's own tab still on that chat (the same prompt id, or a Temporary chat whose first turn is the prompt), else the
+ * prompt opened by its address. Nothing is typed. With neither, it is lost.
+ */
+async function recoverInTab(tabId: number, entry: StoredRequest, log: string[], notes: string[], args: Partial<AiChatArgs> = {}): Promise<Result> {
+  const user = entry.user ?? args.user ?? 1;
+  const url = (await browser.tabs.get(tabId)).url ?? '';
+  const inPlace = entry.chatId ? promptIdOf(url) === entry.chatId : urlKind(url) === 'new-chat' && entry.tabId === tabId;
+  if (!inPlace) {
+    if (!entry.chatId) throw lostError();
+    await go(tabId, chatUrlOf(user, entry.chatId), log);
+  }
+  const look = await until(() => state(tabId).catch(() => null), read => !!read && read.userTurns > 0, 10_000);
+  if (!look || look.userTurns === 0) throw lostError();
+  const first = (await act(tabId, { op: 'first-turn' })).text;
+  if (entry.probe && first && !probeMatches(first, entry.probe)) throw lostError();
+  if (entry.chatId && promptIdOf((await browser.tabs.get(tabId)).url ?? '') !== entry.chatId) throw lostError();
+  // The last model turn: waited for when it is still being written (baseline one below what shows, or none yet).
+  const baseline = Math.max(0, look.turns > 0 && look.turns >= look.userTurns ? look.turns - 1 : look.turns);
+  const outcome = await watchAnswer({ tabId, baseline, totalMs: 120_000, requestId: entry.id, lease: null, sentAt: entry.at, high: false, log, facts: null, seenId: async () => undefined });
+  if (outcome.reason !== 'done') throw lostError();
+  if (outcome.footerAbsent) notes.push('footer:absent');
+  const answer = await readAnswer(tabId, log, notes);
+  if (!answer.text) throw lostError();
+  notes.push('recovered');
+  if (entry.chatId) {
+    const id = entry.chatId;
+    await R.changeRegistry(registry => markDone(noteLive(registry, { id, user, owner: entry.owner ?? '', requestId: entry.id, probeHash: entry.probe ?? '' }, Date.now()), id, Date.now()));
+  }
+  return ok({
+    text: answer.text, sources: answer.sources, model: args.model ?? '', model_label: '', thinking_asked: args.thinking ?? '', thinking_applied: '', search_applied: false,
+    ui_seconds: answer.seconds, finish: 'stop', chat_id: '', chat_url: '', temporary: !entry.chatId, chat_cleanup: entry.chatId ? 'after' : 'temporary',
+    account: user, request_id: entry.id, notes: notesOf(log, notes), paths: log,
+  });
+}
+
+/** The request's notes: the ones said on purpose, and the degraded-page marks of its path log. */
+const notesOf = (log: string[], notes: string[]) => [...new Set([...notes, ...log.filter(item => AI_DEGRADED_NOTES.has(item))])];
+
+/** A request's hard end: its deadline, else the bridge's wait, plus a little; after it the lane is taken back. */
+const requestHoldMs = (deadlineAt: number, arrived: number) => Math.max(30_000, (deadlineAt || arrived + 240_000) - Date.now()) + 20_000;
+
+/**
+ * `aistudio_chat` (6.1), text mode: one AI Studio run on a lane, the result stored before cleanup starts and returned
+ * before the first delete click. A repeat of a request id is answered from its first run; one sent before a restart is
+ * read again where it is (never typed twice).
+ */
+export async function aistudioChat(context: Context, raw: Record<string, unknown>): Promise<Result> {
+  const args = parseAiChatArgs(raw);
+  if ('code' in args) return fail(new SiteError(args.code, args.message));
+  const arrived = Date.now();
+  const deadlineAt = args.deadlineMs ? arrived + args.deadlineMs : 0;
+  if (args.requestId && !requests.has(args.requestId)) {
+    const earlier = (await R.readInFlight().catch(() => [] as StoredRequest[])).find(item => item.id === args.requestId);
+    const verdict = interruptedVerdict(earlier);
+    if (verdict === 'replay' && earlier?.result) return earlier.result;
+    if (verdict === 'lost' && earlier) {
+      if (earlier.phase !== 'sent') { await R.markInFlight(args.requestId, 'lost'); return fail(lostError()); }
+      const { result } = requests.run(args.requestId, () => recoverSent(context, args, earlier));
+      return result;
+    }
+  }
+  const { result, repeat } = requests.run(args.requestId, () => chatOnce(context, args, deadlineAt, arrived));
+  if (repeat) console.info(`[aistudio] request ${args.requestId} asked again: answered from the first run, not typed again`);
+  return result;
+}
+
+/** A request this worker found `sent` after a restart: read again on a lane, or `lost_after_send`. */
+async function recoverSent(context: Context, args: AiChatArgs, entry: StoredRequest): Promise<Result> {
+  const log: string[] = [];
+  const notes: string[] = [];
+  let lease: Lease;
+  try { lease = await R.takeLane({ id: args.requestId, kind: 'request', cls: classOf(context.runId, args.priority), label: context.runId, deadlineAt: 0, holdMs: 180_000 }); }
+  catch (error) { return fail(error); }
+  const owner = R.site.owner(lease.lane);
+  const idle = R.markBusy(owner);
+  try {
+    await gate(context, owner, entry.user ?? args.user);
+    // Only this lane's own tab is read in place; another lane's may be busy with someone else's request.
+    if (entry.owner && entry.owner !== owner && !entry.chatId) throw lostError();
+    const tabId = await R.slotTab(owner, entry.user ?? args.user, 'AI Studio', log, lease.lane, entry.chatId ? chatUrlOf(entry.user ?? args.user, entry.chatId) : R.site.homeUrl(args.user));
+    const result = await recoverInTab(tabId, entry, log, notes, args);
+    await R.markInFlight(args.requestId, 'done', { result });
+    return result;
+  } catch (error) {
+    const known = error instanceof SiteError ? error : lostError();
+    const result = fail(known);
+    await R.markInFlight(args.requestId, known.code === 'lost_after_send' ? 'lost' : 'done', known.code === 'lost_after_send' ? {} : { result });
+    return result;
+  } finally { idle(); R.freeLane(lease); }
+}
+
+async function chatOnce(context: Context, args: AiChatArgs, deadlineAt: number, arrived: number): Promise<Result> {
+  const path = `chat:${args.model}`;
+  if (requests.cancelled(args.requestId)) return fail(cancelledError());
+  if (lockedModels.has(args.model)) return fail(new SiteError('model_locked', `${args.model} showed AI Studio's Unlock dialog: it is out until the models are read again (aistudio_models refresh).`, { sent: false }));
+  const refused = await R.refuseWhileWaiting(path);
+  if (refused) return fail(refused);
+  const id = args.requestId || R.jobId('req');
+  if (R.queue.running >= 2 || R.queue.queued > 0) reportProgress(args.requestId, 'queued', { ahead: R.queue.queued, running: R.queue.running });
+  const timings = new Timings<Steps>(arrived);
+  const log: string[] = [];
+  const facts = newFacts(log, timings);
+  let lease: Lease;
+  try { lease = await R.takeLane({ id, kind: 'request', cls: classOf(context.runId, args.priority), label: context.runId, deadlineAt, holdMs: requestHoldMs(deadlineAt, arrived) }); }
+  catch (error) { return fail(error, facts); }
+  const owner = R.site.owner(lease.lane);
+  const idle = R.markBusy(owner);
+  log.push(`lane:${lease.lane === 0 ? 'A' : 'B'}`);
+  const notes: string[] = [];
+  const run: Run = { tabId: -1, owner, lane: lease.lane, lease, args, log, notes, timings, facts, queuedMs: 0, deadlineAt };
+  let debt = false;
+  await R.markInFlight(args.requestId, 'started');
+  try {
+    reportProgress(args.requestId, 'opening');
+    lease.stage = 'opening';
+    const waited = await R.pacer.waitTurn();
+    if (waited > 0) log.push(`paced:${waited}ms`);
+    run.queuedMs = Date.now() - arrived;
+    timings.lap('queued');
+    const stopped = await R.refuseWhileWaiting(path);
+    if (stopped) throw stopped;
+    stopIfGone(lease, args.requestId);
+    await gate(context, owner, args.user);
+    run.tabId = await R.slotTab(owner, args.user, `AI Studio (${context.runId.replace(/^caller:/, '')})`, log, lease.lane, newChatUrl(args.user, args.model));
+    stopIfGone(lease, args.requestId);
+    let result: Result;
+    try { result = await attempt(run); } catch (error) {
+      // The tab left the site before the send: his now; the request starts over in a new tab (nothing was typed there).
+      if (!(error instanceof TabLeft) || facts.sent) throw error;
+      await R.handBack(run.tabId, owner, lease.lane, log);
+      run.tabId = await R.slotTab(owner, args.user, 'AI Studio', log, lease.lane, newChatUrl(args.user, args.model));
+      result = await attempt(run);
+    }
+    R.backoff.succeeded(path);
+    // The result is stored before any cleanup starts, and returned before the first delete click.
+    await R.markInFlight(args.requestId, 'done', { result });
+    debt = true;
+    return result;
+  } catch (error) {
+    const raw = error instanceof TabLeft ? lostError() : error;
+    const known = lease.state === 'revoked' ? new SiteError('cancelled', `AI Studio took this request's tab back (${lease.why}).`) : await R.settle(raw, run.tabId >= 0 ? run.tabId : null, owner, path, async tabId => (await sample(tabId)).blocked);
+    await R.onStuck(known, run.tabId >= 0 ? run.tabId : null, lease.lane, log);
+    const result = fail(known, facts);
+    await R.markInFlight(args.requestId, 'done', { result });
+    debt = known.code !== 'captcha' && known.code !== 'captcha_paused' && known.code !== 'tab_unresponsive';
+    return result;
+  } finally {
+    if (run.tabId >= 0) drift.observe(notesOf(log, notes));
+    lease.stage = debt ? 'cleanup' : 'done';
+    if (debt && run.tabId >= 0 && R.notTaken(lease)) void afterAnswer(run.tabId, owner, lease, log, idle, args.user);
+    else { idle(); R.freeLane(lease); }
+  }
+}
+
+// ---- cleanup: deleting the prompts this tool made (1.3) ----
+type DeleteOutcome = { ok: true } | { ok: false; step: DeleteStep; suspect?: boolean };
+/**
+ * Deletes one prompt of the registry, only when every check holds; else nothing is clicked. The checks: the id is in
+ * the registry and due; after loading it the tab really is on `/u/N/prompts/<id>`; the first prompt on the page
+ * matches the one Comma typed (when it can be read); the confirm dialog says it deletes a prompt, and only its Delete
+ * button is pressed (the dialog's text is UNVERIFIED, so any other dialog is left with Escape).
+ */
+async function deleteChat(tabId: number, chat: ChatRecord, log: string[], alive: () => boolean = () => true): Promise<DeleteOutcome> {
+  const going = () => { if (!alive()) throw new SiteError('cancelled', 'The lane was taken back.'); };
+  prewarmed.delete(tabId);
+  try {
+    if (!deletable((await R.readRegistry())[chat.id], Date.now()) || R.isRegistryCorrupt()) return { ok: false, step: 'entry', suspect: false };
+    if (!await R.onSite(tabId)) return { ok: false, step: 'load' };
+    if (promptIdOf((await browser.tabs.get(tabId)).url ?? '') !== chat.id) {
+      await go(tabId, chatUrlOf(chat.user, chat.id), log);
+      log.push('load:delete-chat');
+    }
+    await until(() => state(tabId).catch(() => null), read => !!read && read.userTurns > 0, 6_000, 200);
+    const url = (await browser.tabs.get(tabId)).url ?? '';
+    if (promptIdOf(url) !== chat.id || !onAccount(url, chat.user)) { log.push('delete:url-mismatch'); return { ok: false, step: 'url', suspect: true }; }
+    if (chat.probeHash) {
+      const first = (await act(tabId, { op: 'first-turn' })).text;
+      if (first && !probeMatches(first, chat.probeHash)) { log.push('delete:probe-mismatch'); return { ok: false, step: 'probe', suspect: true }; }
+      if (!first) log.push('delete:probe-unread');
+    }
+    going();
+    const gone = async () => promptIdOf((await browser.tabs.get(tabId)).url ?? '') !== chat.id;
+    if (!await press(tabId, 'more-actions', undefined, async () => (await act(tabId, { op: 'point', kind: 'delete' })).ok, log)) { await escape(tabId); return { ok: false, step: 'more' }; }
+    going();
+    if (!await press(tabId, 'delete', undefined, async () => (await act(tabId, { op: 'point', kind: 'delete-confirm' })).ok, log)) {
+      await escape(tabId);
+      console.warn(`[aistudio] delete of ${chat.id}: no dialog that says it deletes a prompt appeared; nothing confirmed`);
+      return { ok: false, step: 'dialog' };
+    }
+    going();
+    await press(tabId, 'delete-confirm', undefined, gone, log);
+    return await until(gone, Boolean, 8_000, 400) ? { ok: true } : { ok: false, step: 'gone' };
+  } catch (error) {
+    if (error instanceof SiteError && error.code === 'cancelled') { await escape(tabId); return { ok: false, step: 'entry', suspect: false }; }
+    if (error instanceof SiteError && error.code === 'tab_unresponsive') return { ok: false, step: 'load' };
+    return { ok: false, step: 'error' };
+  }
+}
+
+/** Records how a delete ended: a success is a tombstone; a failure is tried again later, never forgotten. */
+async function recordDelete(chat: ChatRecord, outcome: DeleteOutcome, log: string[]) {
+  const now = Date.now();
+  if (outcome.ok) { await R.changeRegistry(registry => afterDeleted(registry, chat.id, now)); log.push('chat:deleted'); return; }
+  if (outcome.step === 'entry' && outcome.suspect === false) return;
+  const next = await R.changeRegistry(registry => afterDeleteFailed(registry, chat.id, outcome.step, now, outcome.suspect === true));
+  log.push(`delete:failed:${outcome.step}`);
+  if (next[chat.id]?.state === 'delete_failed') console.warn(`[aistudio] prompt ${chat.id} could not be deleted (${next[chat.id]!.reason || outcome.step}); it is on the list for the owner (aistudio_status.cleanup.failed)`);
+}
+
+export const CLEANUP_PER_PASS = 3;
+const CLEANUP_HOLD_MS = 90_000;
+/** Pays a lane's cleanup debt; stops as soon as the lane is wanted (a waiting job comes first). */
+async function cleanup(tabId: number, owner: string, lease: Lease | null, log: string[]): Promise<number> {
+  if (await R.pause.isPaused() || R.isRegistryCorrupt()) return 0;
+  const drifted = deleteDrift(await R.readRegistry()) !== '';
+  const mine = () => (!lease || R.notTaken(lease)) && R.queue.queued === 0;
+  let deleted = 0;
+  for (const chat of dueFor(await R.readRegistry(), owner, Date.now()).slice(0, drifted ? 1 : CLEANUP_PER_PASS)) {
+    if (!mine()) { log.push('cleanup:yielded'); break; }
+    const outcome = await deleteChat(tabId, chat, log, mine);
+    await recordDelete(chat, outcome, log);
+    if (outcome.ok) deleted += 1;
+    if (!outcome.ok && outcome.step === 'load') break;
+  }
+  return deleted;
+}
+
+/** The lane's cleanup after an answer was returned (a late id first), lane A parked on a new chat, then the lane is given back. */
+async function afterAnswer(tabId: number, owner: string, lease: Lease, log: string[], idle: () => void, user: number) {
+  try {
+    await sleep(0);
+    const late = lateIds.get(tabId);
+    lateIds.delete(tabId);
+    if (late && R.notTaken(lease)) {
+      const seen = await until(() => sample(tabId).catch(() => null), read => !!read?.promptId, Math.max(0, late.until - Date.now()), 300).catch(() => null);
+      const id = seen?.promptId ?? '';
+      if (id) { await R.changeRegistry(registry => markDone(noteLive(registry, { id, user: late.user, owner: late.owner, requestId: late.requestId, probeHash: late.probeHash }, Date.now()), id, Date.now())); log.push('chat-id:late'); }
+    }
+    if (lease.state === 'held') lease.expiresAt = Math.max(lease.expiresAt, Date.now() + CLEANUP_HOLD_MS);
+    await cleanup(tabId, owner, lease, log);
+    await prewarm(tabId, lease, user, log);
+  } catch { /* the chats stay due; the next cleanup tries them again */ } finally { idle(); R.freeLane(lease); }
+}
+
+/** Lane A parks on a new chat of the default model (1.2), so the next request starts on a loaded page. Yields to a waiting job. */
+async function prewarm(tabId: number, lease: Lease, user: number, log: string[]) {
+  if (lease.lane !== 0 || lease.state !== 'held' || R.queue.queued > 0 || await R.pause.isPaused() || !await R.onSite(tabId)) return;
+  lease.stage = 'prewarm';
+  try {
+    const url = newChatUrl(user, AI_DEFAULT_MODEL);
+    await go(tabId, url, log);
+    prewarmed.set(tabId, { url, at: Date.now() });
+    log.push('prewarm:new-chat');
+  } catch { /* not warm: the next request loads the page itself */ }
+}
+
+/** Every 15 s while lane A is free: due prompts are deleted (registry ids only, the same checks as any delete). */
+R.onIdle(async () => {
+  if (R.isRegistryCorrupt() || await R.pause.isPaused()) return;
+  const due = dueFor(await R.changeRegistry(current => current), '', Date.now());
+  if (!due.length) return;
+  const lease = R.background('cleanup', 'cleanup');
+  if (!lease) return;
+  const owner = R.site.owner(lease.lane);
+  const idle = R.markBusy(owner);
+  try {
+    if (!await canActOn(newChatUrl(due[0]!.user, AI_DEFAULT_MODEL))) return;
+    const tabId = await R.slotTab(owner, due[0]!.user, 'AI Studio (cleanup)', [], lease.lane);
+    await cleanup(tabId, owner, lease, []);
+  } catch (error) { await R.onStuck(error, R.laneTab[lease.lane] ?? null, lease.lane, []); } finally { idle(); R.freeLane(lease); }
+});
+
+// ---- cancel, status, forget, reset ----
+/** `aistudio_cancel`: a queued request leaves the queue at once (nothing typed); a running one stops at its next step. */
+export async function aistudioCancel(raw: Record<string, unknown>): Promise<Result> {
+  const refused = aistudioArgsRefusal('aistudio_cancel', raw);
+  if (refused) return fail(new SiteError('bad_args', refused));
+  const id = raw.request_id as string;
+  const known = requests.cancel(id);
+  const inQueue = R.queue.cancel(id);
+  return ok({ request_id: id, known: known || inQueue });
+}
+
+/** `aistudio_status`: lanes, pause, drift, the last health read, cleanup (reads no page). */
+export async function aistudioStatus(): Promise<Result> {
+  const pause = await R.pause.state();
+  R.queue.expire();
+  const registry = await R.readRegistry().catch(() => ({} as Registry));
+  const cleanupState = cleanupSummary(registry, chatUrlOf);
+  const selectorDrift = [...drift.drift(), ...(cleanupState.drift ? [{ note: `cleanup:${cleanupState.drift}`, count: 3 }] : [])];
+  return ok({
+    paused: pause.paused, reason: pause.reason, since: pause.since ? new Date(pause.since).toISOString() : '', message: pause.paused ? NEEDS_YOU : '',
+    selector_drift: selectorDrift, health: lastHealth.result, lanes: R.queue.snapshot(), lane_b_place: R.laneBReady(),
+    lane_a_warm: R.laneTab[0] !== null && prewarmed.has(R.laneTab[0]!), cleanup: { ...cleanupState, ...(R.isRegistryCorrupt() ? { registry_reset: true } : {}) },
+    locked_models: [...lockedModels],
+  });
+}
+
+/** `aistudio_forget`: takes a kept prompt (or one whose delete failed) off its list and deletes it, now or in the next cleanup. Only registry ids. */
+export async function aistudioForget(context: Context, raw: Record<string, unknown>): Promise<Result> {
+  const refused = aistudioArgsRefusal('aistudio_forget', raw);
+  if (refused) return fail(new SiteError('bad_args', refused));
+  if (!AISTUDIO_CALLERS.has(context.runId)) return fail(new SiteError('forbidden_caller', 'aistudio_forget is only for Asterick and Relay.'));
+  const id = raw.chat_id as string;
+  const entry = (await R.readRegistry())[id];
+  if (!entry || (entry.state !== 'kept' && entry.state !== 'delete_failed' && entry.state !== 'done')) return ok({ chat_id: id, known: false, deleted: false });
+  const record = (await R.changeRegistry(registry => requeue(registry, id, Date.now())))[id] ?? entry;
+  if (await R.pause.isPaused()) return ok({ chat_id: id, known: true, deleted: false, later: true });
+  const lease = R.background('forget', context.runId);
+  if (!lease) return ok({ chat_id: id, known: true, deleted: false, later: true });
+  const owner = R.site.owner(lease.lane);
+  const idle = R.markBusy(owner);
+  try {
+    await gate(context, owner, record.user, AISTUDIO_CALLERS, 'aistudio_forget');
+    const log: string[] = [];
+    const tabId = await R.slotTab(owner, record.user, 'AI Studio', log, lease.lane, chatUrlOf(record.user, id));
+    const outcome = await deleteChat(tabId, record, log, () => R.notTaken(lease));
+    await recordDelete(record, outcome, log);
+    return ok({ chat_id: id, known: true, deleted: outcome.ok, later: !outcome.ok, ...(outcome.ok ? {} : { step: outcome.step }) });
+  } catch (error) {
+    await R.onStuck(error, R.laneTab[lease.lane] ?? null, lease.lane, []);
+    return ok({ chat_id: id, known: true, deleted: false, later: true, error: error instanceof Error ? error.message : String(error) });
+  } finally { idle(); R.freeLane(lease); }
+}
+
+/** `aistudio_reset` (the bridge's laptop-only POST /v1/comma/aistudio-reset): frees every lane and lease at once. */
+export async function aistudioReset(context: Context): Promise<Result> {
+  if (context.runId !== 'system') return fail(new SiteError('forbidden_caller', 'aistudio_reset is only for the laptop (POST /v1/comma/aistudio-reset).'));
+  prewarmed.clear();
+  const done = await R.reset(`reset by ${context.runId}`);
+  return ok({ reset: true, ...done });
+}
+
+/** Every minute while paused: the paused tab is looked at (never reloaded); once the prompt box is back, the pause ends. */
+export const aistudioCaptchaTick = () => R.captchaTick(async tabId => { const read = await sample(tabId); return { composer: read.composer, blocked: read.blocked }; });
+/** On a service-worker start: the watchdog runs, and a pause still set is watched until it ends. */
+export const aistudioResumeWatch = () => R.resumeWatch();
+
+// ---- the read-only tools of phase 0 (they now take lane A like any background job) ----
+const userOf = (raw: Record<string, unknown>) => (typeof raw.user === 'number' && Number.isInteger(raw.user) && raw.user >= 0 && raw.user < 10 ? raw.user : 1);
+const health = (tabId: number) => R.inPage<AiHealth>(tabId, aiHealth, [SEL, [...AI_IDLE_CONTROLS], [...AI_REQUIRED_CONTROLS]]);
 /** AI Studio draws its page after the load: read until `good` holds (or the sign-in page shows), at most `ms`. */
 async function settled(tabId: number, good: (read: AiHealth) => boolean, ms = 12_000): Promise<AiHealth> {
   const stop = Date.now() + ms;
@@ -108,65 +806,73 @@ async function settled(tabId: number, good: (read: AiHealth) => boolean, ms = 12
     await sleep(250);
   }
 }
-
 const lastHealth: { at: number; result: (AiHealth & { checked_at: string }) | null } = { at: 0, result: null };
 
+/** Runs a read-only tool on lane A, waiting behind requests (it gives up before the bridge's wait does). */
+async function onLaneA<T>(context: Context, kind: 'health' | 'snapshot' | 'models', tool: string, user: number, waitMs: number, work: (tabId: number, log: string[]) => Promise<T>): Promise<T | Result> {
+  if (!AISTUDIO_READ_CALLERS.has(context.runId)) return fail(new SiteError('forbidden_caller', `${tool} is only for Asterick, Relay and the aistudio-probe shell client.`));
+  if (await R.pause.isPaused()) return fail(R.pausedError());
+  let lease: Lease;
+  try { lease = await R.takeLane({ id: R.jobId(kind), kind, cls: 2, label: context.runId, deadlineAt: Date.now() + waitMs, holdMs: 150_000, laneAOnly: true }); }
+  catch (error) { return fail(error); }
+  const owner = R.site.owner(lease.lane);
+  const idle = R.markBusy(owner);
+  const log: string[] = [];
+  let tabId: number | null = null;
+  try {
+    await gate(context, owner, user, AISTUDIO_READ_CALLERS, tool);
+    tabId = await R.slotTab(owner, user, 'AI Studio', log, lease.lane, newChatUrl(user, AI_DEFAULT_MODEL));
+    prewarmed.delete(tabId);
+    return await work(tabId, log);
+  } catch (error) {
+    const known = error instanceof SiteError ? error : new SiteError('failed', error instanceof Error ? error.message : String(error));
+    if (known.code === 'captcha') await R.onCaptcha(tabId, owner);
+    await R.onStuck(known, tabId, lease.lane, log);
+    return fail(known);
+  } finally { idle(); R.freeLane(lease); }
+}
+
 /**
- * `aistudio_health`: on the AI Studio tab, a new chat on the default model is read (nothing typed or run): per
- * control which candidate matched or `missing`, the sign-in and CAPTCHA signs, the Temporary chat marker, the model
- * read back and the Thinking level. Cached for 6 hours unless `refresh`.
+ * `aistudio_health`: on lane A's tab, a new chat on the default model is read (nothing typed or run): per control which
+ * candidate matched or `missing`, the sign-in and CAPTCHA signs, the Temporary chat marker, the model read back and the
+ * Thinking level. Cached for 6 hours unless `refresh`.
  */
 export async function aistudioHealthTool(context: Context, raw: Record<string, unknown>): Promise<Result> {
   const refused = aistudioArgsRefusal('aistudio_health', raw);
   if (refused) return fail(new SiteError('bad_args', refused));
   if (raw.refresh !== true && lastHealth.result && !healthDue(lastHealth.at, Date.now()) && AISTUDIO_READ_CALLERS.has(context.runId)) {
-    return ok({ ...lastHealth.result, cached: true, stale: Date.now() - lastHealth.at >= HEALTH_EVERY_MS });
+    return ok({ ...lastHealth.result, drift: drift.drift(), cached: true, stale: Date.now() - lastHealth.at >= HEALTH_EVERY_MS });
   }
   const user = userOf(raw);
-  return oneTab(async () => {
-    const idle = markBusy(OWNER);
-    const log: string[] = [];
-    try {
-      await gate(context, 'aistudio_health', user);
-      const url = newChatUrl(user, AI_DEFAULT_MODEL);
-      const tabId = await aiTab(url, log);
-      if (urlKind((await browser.tabs.get(tabId)).url ?? '') !== 'new-chat') await go(tabId, url, log);
-      const read = await settled(tabId, look => look.controls.composer !== 'missing' && look.controls['model-label'] !== 'missing');
-      lastHealth.at = Date.now();
-      lastHealth.result = { ...read, checked_at: new Date(lastHealth.at).toISOString() };
-      if (read.missing.length) console.warn(`[aistudio] health: missing ${read.missing.join(', ')}`);
-      return ok({ ...lastHealth.result, cached: false, paths: log });
-    } catch (error) { return fail(error); } finally { idle(); }
+  return onLaneA(context, 'health', 'aistudio_health', user, 50_000, async (tabId, log) => {
+    const url = newChatUrl(user, AI_DEFAULT_MODEL);
+    if (urlKind((await browser.tabs.get(tabId)).url ?? '') !== 'new-chat') await go(tabId, url, log);
+    const read = await settled(tabId, look => look.controls.composer !== 'missing' && look.controls['model-label'] !== 'missing');
+    lastHealth.at = Date.now();
+    lastHealth.result = { ...read, checked_at: new Date(lastHealth.at).toISOString() };
+    if (read.missing.length) console.warn(`[aistudio] health: missing ${read.missing.join(', ')}`);
+    return ok({ ...lastHealth.result, drift: drift.drift(), cached: false, paths: log });
   });
 }
 
 /**
- * `aistudio_snapshot`: the AI Studio tab's page as a fixture, personal parts blanked (aistudio-page.ts aiSnapshot).
- * `url` (an aistudio.google.com address) is opened first; with none, the tab's current page (a new chat when no tab
- * is open). `open` presses one opener of the selector table to show its menu, then Escape. A dev tool for the phase-0
- * probes and drift fixes.
+ * `aistudio_snapshot`: lane A's page as a fixture, personal parts blanked (aiSnapshot). `url` (an aistudio.google.com
+ * address) is opened first; with none, the tab's current page. `open` presses one opener of the table first, then Escape.
  */
 export async function aistudioSnapshotTool(context: Context, raw: Record<string, unknown>): Promise<Result> {
   const refused = aistudioArgsRefusal('aistudio_snapshot', raw);
   if (refused) return fail(new SiteError('bad_args', refused));
   const user = userOf(raw);
-  return oneTab(async () => {
-    const idle = markBusy(OWNER);
-    const log: string[] = [];
-    try {
-      await gate(context, 'aistudio_snapshot', user);
-      const url = typeof raw.url === 'string' && raw.url ? raw.url : '';
-      const tabId = await aiTab(url || newChatUrl(user, AI_DEFAULT_MODEL), log);
-      if (url) await go(tabId, url, log);
-      // A page that is still drawing is waited for: its idle controls, or 12 s.
-      const look = await settled(tabId, read => read.url_kind !== 'new-chat' || read.controls.composer !== 'missing');
-      const open = typeof raw.open === 'string' ? raw.open : '';
-      const shot = await inPage<AiSnapshot>(tabId, aiSnapshot, [SEL, open, [...SNAPSHOT_OPENERS]], 30_000);
-      if (!shot) throw new SiteError('failed', 'The page could not be read.');
-      if (open && !shot.pressed) log.push(`open:${open}:absent`);
-      if (shot.pressed && !shot.closed) log.push(`open:${open}:still-open`);
-      return ok({ html: shot.html, url: look.url, url_kind: look.url_kind, opened: shot.opened, pressed: shot.pressed, closed: shot.closed, paths: log });
-    } catch (error) { return fail(error); } finally { idle(); }
+  return onLaneA(context, 'snapshot', 'aistudio_snapshot', user, 50_000, async (tabId, log) => {
+    const url = typeof raw.url === 'string' && raw.url ? raw.url : '';
+    if (url && (await browser.tabs.get(tabId)).url !== url) await go(tabId, url, log);
+    const look = await settled(tabId, read => read.url_kind !== 'new-chat' || read.controls.composer !== 'missing');
+    const open = typeof raw.open === 'string' ? raw.open : '';
+    const shot = await R.inPage<AiSnapshot>(tabId, aiSnapshot, [SEL, open, [...SNAPSHOT_OPENERS]], undefined, 30_000);
+    if (!shot) throw new SiteError('failed', 'The page could not be read.');
+    if (open && !shot.pressed) log.push(`open:${open}:absent`);
+    if (shot.pressed && !shot.closed) log.push(`open:${open}:still-open`);
+    return ok({ html: shot.html, url: look.url, url_kind: look.url_kind, opened: shot.opened, pressed: shot.pressed, closed: shot.closed, paths: log });
   });
 }
 
@@ -183,9 +889,9 @@ export type AiModelRow = {
 type ModelCache = { at: number; user: number; models: AiModelRow[] };
 
 /**
- * `aistudio_models`: for each known id, opens a new chat on it by URL and reads the model's label, the id read back
- * and its Thinking control (the levels offered, or a budget). No prompt is spent. Cached 6 hours in storage
- * (`commaAiStudioModels`); `refresh` reads again.
+ * `aistudio_models`: for each known id, opens a new chat on it by URL and reads the model's label, the id read back and
+ * its Thinking control. No prompt is spent. Cached 6 hours in storage (`commaAiStudioModels`); `refresh` reads again
+ * (and puts models marked locked back in).
  */
 export async function aistudioModels(context: Context, raw: Record<string, unknown>): Promise<Result> {
   const refused = aistudioArgsRefusal('aistudio_models', raw);
@@ -194,33 +900,29 @@ export async function aistudioModels(context: Context, raw: Record<string, unkno
   if (!AISTUDIO_READ_CALLERS.has(context.runId)) return fail(new SiteError('forbidden_caller', 'aistudio_models is only for Asterick, Relay and the aistudio-probe shell client.'));
   const cached = (await browser.storage.local.get(MODELS_KEY))[MODELS_KEY] as ModelCache | undefined;
   if (raw.refresh !== true && cached?.models.length && cached.user === user && Date.now() - cached.at < MODELS_TTL_MS) return ok({ models: cached.models, cached: true, read_at: new Date(cached.at).toISOString() });
-  return oneTab(async () => {
-    const idle = markBusy(OWNER);
-    const log: string[] = [];
-    const started = Date.now();
-    try {
-      await gate(context, 'aistudio_models', user);
-      const tabId = await aiTab(newChatUrl(user, AI_DEFAULT_MODEL), log);
-      const models: AiModelRow[] = [];
-      const skipped: string[] = [];
-      for (const id of AI_KNOWN_MODELS) {
-        if (Date.now() - started > MODELS_BUDGET_MS) { skipped.push(id); continue; }
-        await go(tabId, newChatUrl(user, id), log);
-        const read = await settled(tabId, look => !!look.model.id);
-        if (read.login) throw new SiteError('not_logged_in', 'Not signed in to AI Studio.');
-        if (read.captcha) throw new SiteError('captcha', 'Google is asking for a CAPTCHA (unusual traffic): tick the check in the AI Studio tab.');
-        const thinking = await inPage<AiThinkingRead>(tabId, aiThinking, [SEL]).catch(() => null) ?? null;
-        models.push({ id, label: read.model.label, id_read: read.model.id, available: read.model.id === id, thinking });
-      }
-      // Left on a new chat on the default model.
-      await go(tabId, newChatUrl(user, AI_DEFAULT_MODEL), log).catch(() => undefined);
-      if (!models.some(model => model.id_read)) throw new SiteError('selector_drift', 'No model could be read back from Run settings.');
-      if (!skipped.length) await browser.storage.local.set({ [MODELS_KEY]: { at: Date.now(), user, models } satisfies ModelCache });
-      return ok({ models, cached: false, ...(skipped.length ? { skipped } : {}), paths: log });
-    } catch (error) { return fail(error); } finally { idle(); }
+  const started = Date.now();
+  return onLaneA(context, 'models', 'aistudio_models', user, 15_000, async (tabId, log) => {
+    const models: AiModelRow[] = [];
+    const skipped: string[] = [];
+    for (const id of AI_KNOWN_MODELS) {
+      if (Date.now() - started > MODELS_BUDGET_MS) { skipped.push(id); continue; }
+      await go(tabId, newChatUrl(user, id), log);
+      const read = await settled(tabId, look => !!look.model.id);
+      if (read.login) throw new SiteError('not_logged_in', 'Not signed in to AI Studio.');
+      if (read.captcha) throw new SiteError('captcha', 'Google is asking for a CAPTCHA (unusual traffic): tick the check in the AI Studio tab.');
+      const thinking = await R.inPage<AiThinkingRead>(tabId, aiThinking, [SEL]).catch(() => null) ?? null;
+      models.push({ id, label: read.model.label, id_read: read.model.id, available: read.model.id === id, thinking });
+    }
+    await go(tabId, newChatUrl(user, AI_DEFAULT_MODEL), log).catch(() => undefined);
+    if (!models.some(model => model.id_read)) throw new SiteError('selector_drift', 'No model could be read back from Run settings.');
+    lockedModels.clear();
+    if (!skipped.length) await browser.storage.local.set({ [MODELS_KEY]: { at: Date.now(), user, models } satisfies ModelCache });
+    return ok({ models, cached: false, ...(skipped.length ? { skipped } : {}), paths: log });
   });
 }
 
 /** The aistudio tools that are in `KNOWN` but not built yet: they answer at once and touch nothing. */
-export const AISTUDIO_NOT_BUILT: ReadonlySet<string> = new Set(['aistudio_chat', 'aistudio_cancel', 'aistudio_status', 'aistudio_forget', 'aistudio_reset', 'aistudio_build', 'aistudio_build_status', 'aistudio_export']);
-export const notBuilt = (tool: string): Result => ({ ok: false, text: `not_built: ${tool} is not built yet (AI Studio phase 0 has only aistudio_health, aistudio_snapshot and aistudio_models).` });
+export const AISTUDIO_NOT_BUILT: ReadonlySet<string> = new Set(['aistudio_build', 'aistudio_build_status', 'aistudio_export']);
+/** Built and wired in tools.ts (none of them queues behind the owner's tab). */
+export const AISTUDIO_BUILT: readonly string[] = ['aistudio_health', 'aistudio_snapshot', 'aistudio_models', 'aistudio_chat', 'aistudio_cancel', 'aistudio_status', 'aistudio_forget', 'aistudio_reset'];
+export const notBuilt = (tool: string): Result => ({ ok: false, text: `not_built: ${tool} is not built yet (AI Studio phase 1 has health, snapshot, models, chat, cancel, status, forget and reset).` });

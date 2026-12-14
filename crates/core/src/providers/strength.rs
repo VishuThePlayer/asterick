@@ -70,6 +70,27 @@ mod tests {
     }
 
     #[test]
+    fn ai_studio_ids_rank_as_the_api_s_do() {
+        for full in [
+            "comma:aistudio:gemini-4-neon",
+            "comma:aistudio:gemini-4-hydrogen",
+            "comma:aistudio:gemini-pro-latest",
+            "comma:aistudio:gemini-3.8-flash",
+        ] {
+            assert_eq!(strength(full), FULL, "{full}");
+        }
+        assert_eq!(strength("comma:aistudio:gemini-3.5-flash-lite"), LIGHT);
+        assert_eq!(
+            strength("comma:aistudio:gemini-3.5-flash-lite"),
+            strength("gemini:gemini-3.5-flash-lite"),
+            "one model on two lanes"
+        );
+        assert!(may_judge(Some("comma:aistudio:gemini-4-neon"), "comma:aistudio:gemini-pro-latest"));
+        assert!(!may_judge(None, "comma:aistudio:gemini-3.5-flash-lite"));
+        assert!(!may_judge(Some(SONNET_STEP), "comma:aistudio:gemini-4-neon"));
+    }
+
+    #[test]
     fn with_sonnet_writing_only_opus_may_judge() {
         assert!(may_judge(Some(SONNET_STEP), OPUS_STEP));
         for weaker in [

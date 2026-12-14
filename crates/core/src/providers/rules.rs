@@ -8,7 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::config::{Cap, HopSpec, PrivacyConfig, Provider, RoutingError};
+use super::config::{
+    AiStudioConfig, AiStudioVia, Cap, HopSpec, PrivacyConfig, Provider, RoutingError, Site,
+    ToolChannel,
+};
 use super::strength;
 use crate::model::Purpose;
 
@@ -194,7 +197,48 @@ fn violation(rule: Rule, job: Purpose, step: Option<&str>, message: String) -> V
 }
 
 fn is_paced(step: &str) -> bool {
-    step.starts_with("relay:gemini-web:") || step.starts_with("comma:gemini-web:")
+    step.starts_with("relay:gemini-web:")
+        || step.starts_with("comma:gemini-web:")
+        || step
+            .parse::<HopSpec>()
+            .is_ok_and(|spec| spec.site() == Some(Site::AiStudio))
+}
+
+/// What `[aistudio]` holds that will not do what it says, one line each. A word that is no value
+/// at all (`via = "relay"`) already stops the file loading, as for `[neon]`.
+#[must_use]
+pub fn aistudio_warnings(config: &AiStudioConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    if config.via == AiStudioVia::GeminiWeb {
+        out.push("[aistudio] via = \"gemini-web\" is not read yet: AI Studio steps still go to AI Studio.".to_owned());
+    }
+    if config.tool_channel == ToolChannel::Schema {
+        out.push("[aistudio] tool_channel = \"schema\" is not built yet: tools are described in the prompt (text).".to_owned());
+    }
+    if config.timeout_seconds < 50 {
+        out.push(format!(
+            "[aistudio] timeout_seconds = {} is under 50: the bridge is given at least 40 s, so Asterick stops waiting first.",
+            config.timeout_seconds
+        ));
+    } else if config.timeout_seconds > 910 {
+        out.push(format!(
+            "[aistudio] timeout_seconds = {} is over 910: the bridge allows a request 15 minutes at most.",
+            config.timeout_seconds
+        ));
+    }
+    if config.user > 9 {
+        out.push(format!(
+            "[aistudio] user = {} is past the tenth signed-in Google account (0 to 9).",
+            config.user
+        ));
+    }
+    if !config.root.is_absolute() {
+        out.push(format!(
+            "[aistudio] root = {:?} is not a full path; write the folder the projects live in, such as C:\\coding\\aistudio.",
+            config.root.display().to_string()
+        ));
+    }
+    out
 }
 
 /// Whether a step is Gemini web through Relay (`relay:gemini-web...`) or direct (`comma:...`).
@@ -663,6 +707,32 @@ mod tests {
         ]);
         assert!(report.passes());
         assert!(rules(&report.warnings).contains(&Rule::CheckerLeads));
+    }
+
+    #[test]
+    fn ai_studio_on_check_is_paced_too() {
+        assert!(is_paced("comma:aistudio:gemini-4-neon"));
+        assert!(!is_paced("gemini:gemini-3.5-flash-lite"));
+        assert!(!is_paced("relay:claude:opus"));
+    }
+
+    #[test]
+    fn a_bad_aistudio_section_is_warned_about_and_the_default_is_not() {
+        assert_eq!(aistudio_warnings(&AiStudioConfig::default()), Vec::<String>::new());
+        let bad = AiStudioConfig {
+            via: AiStudioVia::GeminiWeb,
+            root: "aistudio".into(),
+            user: 12,
+            tool_channel: ToolChannel::Schema,
+            timeout_seconds: 20,
+        };
+        let lines = aistudio_warnings(&bad);
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        for word in ["via", "tool_channel", "timeout_seconds", "user", "root"] {
+            assert!(lines.iter().any(|line| line.contains(word)), "{word}: {lines:?}");
+        }
+        let long = AiStudioConfig { timeout_seconds: 2_000, ..AiStudioConfig::default() };
+        assert!(aistudio_warnings(&long)[0].contains("15 minutes"));
     }
 
     #[test]

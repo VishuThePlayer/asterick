@@ -73,15 +73,18 @@ export function ladder(deadlineMs: unknown): { comma: number; bridge: number } |
 export type ChatRequest = { client: string; requestId: string; stream: boolean; images: unknown[]; args: Record<string, unknown>; waitMs: number };
 
 /** Fields of the route passed on to Comma's gemini_web as they are (when given). */
-const PASSED = ["mode", "model", "thinking", "aspect_ratio", "canvas", "keep_chat", "priority", "pool"] as const;
+export const GEMINI_CHAT_PASSED: readonly string[] = ["mode", "model", "thinking", "aspect_ratio", "canvas", "keep_chat", "priority", "pool"];
 
-/** The route's body as a gemini_web call, or the refusal (`status` 400 or 403). Images are resolved by the caller. */
-export function parseChatBody(raw: unknown, clients: ReadonlySet<string>): ChatRequest | { status: 400 | 403; error: { code: string; message: string } } {
+/**
+ * The route's body as a site tool call, or the refusal (`status` 400 or 403). Images are resolved by the caller.
+ * `passed` are the body fields handed on to the tool as they are (when given); `tool` names it in the refusal.
+ */
+export function parseChatBody(raw: unknown, clients: ReadonlySet<string>, passed: readonly string[] = GEMINI_CHAT_PASSED, tool = "gemini_web"): ChatRequest | { status: 400 | 403; error: { code: string; message: string } } {
   const bad = (message: string) => ({ status: 400 as const, error: { code: "bad_args", message } });
   const body = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
   const client = typeof body.client === "string" && /^[a-z0-9-]{1,40}$/.test(body.client) ? body.client : null;
   if (!client) return bad("client is required: a short name of 1-40 lowercase letters, digits or dashes.");
-  if (!clients.has(client)) return { status: 403, error: { code: "forbidden_caller", message: "gemini_web is only for Asterick and Relay." } };
+  if (!clients.has(client)) return { status: 403, error: { code: "forbidden_caller", message: `${tool} is only for Asterick and Relay.` } };
   const requestId = typeof body.request_id === "string" && /^[\w.-]{1,80}$/.test(body.request_id) ? body.request_id : null;
   if (!requestId) return bad("request_id is required: up to 80 letters, digits, dots, dashes or underscores (a repeat is answered, never typed twice).");
   if (body.stream !== undefined && typeof body.stream !== "boolean") return bad("stream must be true or false.");
@@ -96,32 +99,59 @@ export function parseChatBody(raw: unknown, clients: ReadonlySet<string>): ChatR
   const steps = ladder(body.deadline_ms);
   if (typeof steps === "string") return bad(steps);
   const args: Record<string, unknown> = { prompt: prompt.text, request_id: requestId, deadline_ms: steps.comma };
-  for (const key of PASSED) if (body[key] !== undefined && body[key] !== null) args[key] = body[key];
+  for (const key of passed) if (body[key] !== undefined && body[key] !== null) args[key] = body[key];
   return { client, requestId, stream: body.stream === true, images: [...prompt.images, ...((body.images as unknown[] | undefined) ?? [])], args, waitMs: steps.bridge };
 }
 
 type Bridge = { call(runId: string, tool: BrowserToolName, args: Record<string, unknown>, timeoutMs?: number): Promise<ToolOutput> };
 export type GeminiDeps = { bridge: Bridge; caps: RequestCaps; status: GeminiStatus };
+/** What a chat site's run needs from the app: the bridge, and the CAPTCHA banner it observes. */
+export type SiteDeps = { bridge: Bridge; status: Pick<GeminiStatus, "observe"> };
+/** One request's place in a site's caps: taken when it starts, given back when it never reached the page. */
+export type CapCounter = { take(): "hourly_cap" | "daily_cap" | null; refund(): void; reply(code: "hourly_cap" | "daily_cap"): GeminiToolReply };
+/** A chat site the bridge drives through Comma (Gemini web, AI Studio): its tools, defaults, caps and refund rule. */
+export type ChatSite = {
+  tool: BrowserToolName; cancel: BrowserToolName;
+  /** The call's arguments from what the caller gave (defaults merged in). */
+  args(given: Record<string, unknown>): Record<string, unknown>;
+  counter(client: string, args: Record<string, unknown>): CapCounter;
+  /** Whether a reply means the request never reached the site (so it does not count against the caps). */
+  notAttempted(reply: GeminiToolReply): boolean;
+};
 
-/**
- * One gemini_web call through the bridge, shared by /v1/comma/call and /v1/gemini/chat: counted against the caps
- * (given back when it never reached Gemini), with an id, cancelled in Comma when the bridge stops waiting, and
- * observed for the CAPTCHA banner. `given` already has its images resolved.
- */
-export async function runGeminiWeb(deps: GeminiDeps, client: string, given: Record<string, unknown>, waitMs: number, counted = true): Promise<GeminiToolReply> {
-  const stopped = counted ? deps.caps.take(client) : null;
-  if (stopped) return capReply(stopped, deps.caps);
+/** Gemini web as a chat site: its own caps instance (one count for every client), partials as suffixes. */
+export const geminiSite = (caps: RequestCaps): ChatSite => ({
+  tool: "gemini_web", cancel: "gemini_cancel",
   // Partials as suffixes (and a reset after a rewrite): DeltaFeed reads both shapes, so this is safe with any Comma
   // that knows the argument (a Comma older than it refuses `partials`; reload Comma first).
-  const args: Record<string, unknown> = { ...geminiDefaults(), ...given, partials: "suffix" };
+  args: (given) => ({ ...geminiDefaults(), ...given, partials: "suffix" }),
+  counter: (client) => ({ take: () => caps.take(client), refund: () => caps.refund(client), reply: (code) => capReply(code, caps) }),
+  notAttempted: isNotAttempted,
+});
+
+/**
+ * One site chat call through the bridge, shared by /v1/comma/call and the chat routes: counted against the site's caps
+ * (given back when it never reached the page), with an id, cancelled in Comma when the bridge stops waiting, and
+ * observed for the CAPTCHA banner. `given` already has its images resolved.
+ */
+export async function runSiteChat(deps: SiteDeps, site: ChatSite, client: string, given: Record<string, unknown>, waitMs: number, counted = true): Promise<GeminiToolReply> {
+  const args = site.args(given);
+  const counter = site.counter(client, args);
+  const stopped = counted ? counter.take() : null;
+  if (stopped) return counter.reply(stopped);
   if (!args.request_id) args.request_id = bridgeRequestId();
-  const output = await deps.bridge.call(`caller:${client}`, "gemini_web", args, waitMs);
+  const output = await deps.bridge.call(`caller:${client}`, site.tool, args, waitMs);
   // The bridge gave up waiting: the caller has hung up, so Comma stops the request and frees its lane at once.
-  if (isBridgeTimeout(output)) void deps.bridge.call(`caller:${client}`, "gemini_cancel", { request_id: args.request_id }, 10_000).catch(() => undefined);
+  if (isBridgeTimeout(output)) void deps.bridge.call(`caller:${client}`, site.cancel, { request_id: args.request_id }, 10_000).catch(() => undefined);
   const reply = await shapeReply(client, output);
-  if (counted && isNotAttempted(reply)) deps.caps.refund(client);
+  if (counted && site.notAttempted(reply)) counter.refund();
   deps.status.observe(reply);
   return reply;
+}
+
+/** One gemini_web call (see runSiteChat), with Gemini web's caps. */
+export function runGeminiWeb(deps: GeminiDeps, client: string, given: Record<string, unknown>, waitMs: number, counted = true): Promise<GeminiToolReply> {
+  return runSiteChat(deps, geminiSite(deps.caps), client, given, waitMs, counted);
 }
 
 /** The reply's result with the bridge's own time added to its `timings`. */

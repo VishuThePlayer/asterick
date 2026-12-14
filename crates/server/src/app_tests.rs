@@ -1696,6 +1696,20 @@ async fn neon_health_and_status_say_when_the_bridge_is_not_running() {
 }
 
 #[tokio::test]
+async fn aistudio_health_and_status_say_when_the_bridge_is_not_running() {
+    let app = test_app().await;
+    let health = get(&app, "/api/aistudio/health").await;
+    assert_eq!(health["ok"], false);
+    assert!(
+        health["error"].as_str().unwrap().contains("The jobs API is not running"),
+        "{health}"
+    );
+    let status = get(&app, "/api/aistudio/status").await;
+    assert_eq!(status["paused"], false);
+    assert!(status["error"].is_string(), "{status}");
+}
+
+#[tokio::test]
 async fn a_working_folder_deleted_after_it_was_picked_reads_as_missing() {
     let app = test_app().await;
     let (_, session) = post(&app, "/api/sessions").await;

@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use super::{CapLine, HopSpec, Provider, Purpose, Router, hop_spec, spec_text};
+use super::{CapLine, HopSpec, Provider, Purpose, Router, Site, hop_spec, spec_text};
 use crate::model::Thinking;
 
 pub use super::super::config::ToolUse;
@@ -14,7 +14,7 @@ pub struct ChatModel {
     /// The route step, such as `relay:gemini-web:Neon`.
     pub id: String,
     pub label: String,
-    /// Claude, Gemini web, Gemini API, Groq, `OpenRouter` or Local.
+    /// Claude, Gemini web, AI Studio (beta), Gemini API, Groq, `OpenRouter` or Local.
     pub group: &'static str,
     /// The levels it takes; empty shows no thinking control.
     pub thinking: Vec<Thinking>,
@@ -27,9 +27,22 @@ pub struct ChatModel {
     pub hint: Option<&'static str>,
 }
 
+/// AI Studio's chat models, by API id, offered in the picker while it is in beta (pinned by
+/// hand; no route names them yet).
+pub const AISTUDIO_MODELS: [&str; 5] = [
+    "comma:aistudio:gemini-4-neon",
+    "comma:aistudio:gemini-4-hydrogen",
+    "comma:aistudio:gemini-pro-latest",
+    "comma:aistudio:gemini-3.8-flash",
+    "comma:aistudio:gemini-3.5-flash-lite",
+];
+
+const AISTUDIO_GROUP: &str = "AI Studio (beta)";
+
 fn group(spec: &HopSpec) -> &'static str {
     match spec.provider {
         Provider::Relay | Provider::Comma if spec.model.starts_with("gemini-web") => "Gemini web",
+        Provider::Comma if spec.site() == Some(Site::AiStudio) => AISTUDIO_GROUP,
         Provider::Comma => "Gemini web",
         Provider::Relay => "Claude",
         Provider::Gemini => "Gemini API",
@@ -39,11 +52,36 @@ fn group(spec: &HopSpec) -> &'static str {
     }
 }
 
-/// "Claude Sonnet", "Neon", "gemini-3.5-flash", "nemotron-3-ultra-550b-a55b", "GLM".
+/// An AI Studio API id as people read it: `gemini-4-neon` is "Gemini 4 Neon",
+/// `gemini-3.5-flash-lite` "Gemini 3.5 Flash-Lite", `gemini-pro-latest` "Gemini Pro (latest)".
+fn aistudio_label(id: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let mut parts = id.split('-').peekable();
+    while let Some(part) = parts.next() {
+        if part == "lite"
+            && let Some(last) = words.last_mut()
+        {
+            last.push_str("-Lite");
+        } else if part == "latest" && parts.peek().is_none() {
+            words.push("(latest)".to_owned());
+        } else {
+            let mut letters = part.chars();
+            let first = letters.next().map(|c| c.to_uppercase().collect::<String>());
+            words.push(format!("{}{}", first.unwrap_or_default(), letters.as_str()));
+        }
+    }
+    words.join(" ")
+}
+
+/// "Claude Sonnet", "Neon", "Gemini 4 Neon", "gemini-3.5-flash", "nemotron-3-ultra-550b-a55b",
+/// "GLM".
 fn label(spec: &HopSpec) -> String {
     let model = spec.model.as_str();
     match spec.provider {
         Provider::Glm => "GLM (this machine)".to_owned(),
+        Provider::Comma if spec.site() == Some(Site::AiStudio) => {
+            aistudio_label(model.strip_prefix("aistudio:").unwrap_or(model))
+        }
         Provider::Relay | Provider::Comma => match model.split_once(':') {
             Some(("claude", name)) => {
                 let mut letters = name.chars();
@@ -61,12 +99,13 @@ fn label(spec: &HopSpec) -> String {
 }
 
 /// The steps the picker offers: those in `[chat] models`, then every other model on a route,
-/// once each.
+/// then AI Studio's (beta), once each.
 #[must_use]
 pub fn offered(configured: &[String], router: &Router) -> Vec<String> {
     let mut steps: Vec<String> = Vec::new();
     let on_routes = router.hops().into_iter().map(|hop| spec_text(&hop_spec(&hop)));
-    for step in configured.iter().cloned().chain(on_routes) {
+    let aistudio = AISTUDIO_MODELS.iter().map(|&step| step.to_owned());
+    for step in configured.iter().cloned().chain(on_routes).chain(aistudio) {
         if !steps.contains(&step) {
             steps.push(step);
         }
@@ -108,8 +147,11 @@ impl Router {
             cap: None,
             available: true,
             why_not: None,
-            hint: (group(&spec) == "Gemini web")
-                .then_some("Paced by Comma's own limit on Gemini's web chat; no cap here"),
+            hint: match group(&spec) {
+                "Gemini web" => Some("Paced by Comma's own limit on Gemini's web chat; no cap here"),
+                AISTUDIO_GROUP => Some("Paced by Comma's own limit on AI Studio; no cap here"),
+                _ => None,
+            },
         };
         let Some(hop) = self.step_hop(&spec) else {
             row.available = false;
@@ -160,5 +202,19 @@ mod tests {
             ("nemotron-3-ultra-550b-a55b".into(), "OpenRouter", 0)
         );
         assert_eq!(named("glm"), ("GLM (this machine)".into(), "Local", 2));
+        let labels: Vec<(String, &str, usize)> =
+            AISTUDIO_MODELS.iter().map(|step| named(step)).collect();
+        assert_eq!(
+            labels,
+            [
+                ("Gemini 4 Neon".into(), "AI Studio (beta)", 4),
+                ("Gemini 4 Hydrogen".into(), "AI Studio (beta)", 4),
+                ("Gemini Pro (latest)".into(), "AI Studio (beta)", 4),
+                ("Gemini 3.8 Flash".into(), "AI Studio (beta)", 4),
+                ("Gemini 3.5 Flash-Lite".into(), "AI Studio (beta)", 4),
+            ]
+        );
+        // The Gemini web group stays as it was.
+        assert_eq!(named("comma:gemini-web:Neon"), ("Neon".into(), "Gemini web", 3));
     }
 }

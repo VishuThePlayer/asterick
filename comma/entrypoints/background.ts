@@ -6,6 +6,7 @@ import { ensureBridge } from '../lib/bridge-client';
 import { listAllowedSites } from '../lib/allowed-sites';
 import { syncAutoDownloads } from '../lib/downloads';
 import { CAPTCHA_ALARM, geminiCaptchaTick, geminiResumeWatch, sweepCommaGroup } from '../lib/gemini-web';
+import { CAPTCHA_ALARM as AISTUDIO_CAPTCHA_ALARM, aistudioCaptchaTick, aistudioResumeWatch } from '../lib/aistudio-web';
 import { enableTabCleanup, forgetMadeIds, restoreActivity } from '../lib/agent-tabs';
 import { peek } from '../lib/tools';
 
@@ -31,8 +32,10 @@ export default defineBackground(() => {
   void browser.alarms.create('comma-bridge', { periodInMinutes: 1 });
   // A CAPTCHA pause survives a restart of this worker: keep watching for it to end, only reading the page.
   void geminiResumeWatch().catch(() => undefined);
+  void aistudioResumeWatch().catch(() => undefined);
   browser.alarms.onAlarm.addListener(alarm => {
     if (alarm.name === CAPTCHA_ALARM) void geminiCaptchaTick().catch(() => undefined);
+    if (alarm.name === AISTUDIO_CAPTCHA_ALARM) void aistudioCaptchaTick().catch(() => undefined);
     if (alarm.name !== 'comma-bridge') return;
     ensureBridge();
     void refreshAttention().catch(() => undefined);

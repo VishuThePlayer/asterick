@@ -101,15 +101,16 @@ export class GeminiStatus {
   paused = false;
   since = "";
   message = "";
-  constructor(private readonly log: (line: string) => void = (line) => console.warn(line), private readonly clock: () => string = () => new Date().toISOString()) {}
+  /** `tag` and `needsYou` name the site in the log and the banner (AI Studio has its own instance). */
+  constructor(private readonly log: (line: string) => void = (line) => console.warn(line), private readonly clock: () => string = () => new Date().toISOString(), private readonly tag = "gemini", private readonly needsYou = "Gemini needs you: tick the check in the Gemini tab") {}
   /** Learns from one tool reply. */
   observe(reply: GeminiToolReply) {
     if (!reply.ok && PAUSE_CODES.has(reply.error?.code ?? "")) {
       if (!this.paused) {
         this.paused = true;
         this.since = this.clock();
-        this.message = "Gemini needs you: tick the check in the Gemini tab";
-        this.log(`[gemini] PAUSED for a CAPTCHA. ${this.message}.`);
+        this.message = this.needsYou;
+        this.log(`[${this.tag}] PAUSED for a CAPTCHA. ${this.message}.`);
       }
     } else if (this.paused && reply.ok) {
       this.set(false);
@@ -117,14 +118,14 @@ export class GeminiStatus {
   }
   /** Takes the extension's own word (from the gemini_status tool). */
   adopt(live: { paused?: boolean; since?: string; message?: string }) {
-    if (live.paused && !this.paused) { this.paused = true; this.since = live.since ?? this.clock(); this.message = live.message ?? ""; this.log(`[gemini] PAUSED for a CAPTCHA. ${this.message}.`); }
+    if (live.paused && !this.paused) { this.paused = true; this.since = live.since ?? this.clock(); this.message = live.message ?? ""; this.log(`[${this.tag}] PAUSED for a CAPTCHA. ${this.message}.`); }
     if (!live.paused && this.paused) this.set(false);
   }
   private set(paused: boolean) {
     this.paused = paused;
     this.since = "";
     this.message = "";
-    this.log("[gemini] resumed: the CAPTCHA is done.");
+    this.log(`[${this.tag}] resumed: the CAPTCHA is done.`);
   }
   snapshot() { return { paused: this.paused, since: this.since, message: this.message }; }
 }

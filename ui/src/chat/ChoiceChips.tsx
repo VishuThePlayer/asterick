@@ -40,10 +40,13 @@ export function modelStatus(row: ChatModel): string {
   return why ? why.charAt(0).toUpperCase() + why.slice(1) : "Not available";
 }
 
+const LEVEL_LABEL: Record<Thinking, string> = { off: "Off", low: "Low", medium: "Medium", high: "High" };
+
+/** A level's word on the control. The levels drawn are whatever the model row lists (AI Studio's four, Gemini web's three). */
 function thinkingLabel(level: Thinking, levels: Thinking[]): string {
   // A model that only turns thinking off and on (the local one) shows On for its one level.
   if (level === "high" && !levels.includes("low")) return "On";
-  return level === "off" ? "Off" : level === "low" ? "Low" : "High";
+  return LEVEL_LABEL[level];
 }
 
 /** The picked model's row, the thinking levels it takes and the level in force: shared by the chip and the hint. */

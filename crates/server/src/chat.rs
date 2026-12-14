@@ -179,7 +179,7 @@ pub async fn apply(
     if let Some(thinking) = change.thinking {
         if Thinking::named(&thinking).is_none() {
             return Err(invalid(format!(
-                "thinking is off, low or high, not {thinking:?}"
+                "thinking is off, low, medium or high, not {thinking:?}"
             )));
         }
         choice.thinking = thinking;

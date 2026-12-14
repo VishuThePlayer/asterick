@@ -139,7 +139,11 @@ async fn neon_read(
 
 /// One call to the jobs API's bridge: a Comma tool through `/v1/comma/call`, or a `GET` of
 /// `tool` when it is a path. The tool's `result`, or why it could not be had.
-async fn bridge(state: &AppState, tool: &str, args: Option<Value>) -> Result<Value, String> {
+pub(crate) async fn bridge(
+    state: &AppState,
+    tool: &str,
+    args: Option<Value>,
+) -> Result<Value, String> {
     let base = state.neon.bridge.trim_end_matches('/');
     let request = if tool.starts_with('/') {
         state.http.get(format!("{base}{tool}"))
@@ -188,7 +192,7 @@ const HEALTH_FRESH: Duration = Duration::from_secs(600);
 
 /// What broke on Gemini's page, for the drift banner: the controls Comma could not find and the
 /// degraded notes it saw three times in a row. `ok` when neither.
-fn health_view(read: Result<Value, String>) -> Value {
+pub(crate) fn health_view(read: Result<Value, String>) -> Value {
     match read {
         Ok(probe) => {
             let mut missing: Vec<String> = Vec::new();

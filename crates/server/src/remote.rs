@@ -42,8 +42,9 @@ const JOBS_LOCAL_ONLY: &[&str] = &[
     "vault",
     "comma",
     // Gemini web straight to Comma (`/v1/gemini/chat`, `/v1/gemini/cancel`): the owner's Google
-    // account, the same as a raw Comma call.
+    // account, the same as a raw Comma call. AI Studio's routes (`/v1/aistudio/...`) likewise.
     "gemini",
+    "aistudio",
     "local",
     "extension",
     "bridge",
@@ -634,6 +635,9 @@ mod tests {
             (&post, "/api/jobs/comma/call"),
             (&post, "/api/jobs/gemini/chat"),
             (&post, "/api/jobs/gemini/cancel"),
+            (&post, "/api/jobs/aistudio/chat"),
+            (&get, "/api/aistudio/health"),
+            (&get, "/api/aistudio/status"),
             (&post, "/api/jobs/GEMINI/chat"),
             (&post, "/api/jobs/local/start"),
             (&post, "/api/jobs/local/stop"),
@@ -798,6 +802,18 @@ mod tests {
             "/assets/../api/jobs/remote/status",
         ] {
             assert_eq!(show(&Method::GET, path), Err(Refusal::BadPath), "{path}");
+        }
+    }
+
+    #[test]
+    fn ai_studio_stays_on_the_laptop() {
+        for path in ["/api/aistudio/health", "/api/aistudio/status", "/api/jobs/aistudio/chat"] {
+            assert_eq!(show(&Method::GET, path), Err(Refusal::LocalOnly), "{path}");
+            assert_eq!(
+                decide(Kind::Phone, None, NOW, &Method::GET, path),
+                Err(Refusal::LocalOnly),
+                "{path}"
+            );
         }
     }
 

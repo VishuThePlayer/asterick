@@ -4,12 +4,16 @@
 
 const cap = (word: string) => (word ? word.charAt(0).toUpperCase() + word.slice(1) : word);
 
-/** A model's own id, without the provider: "gemini-3.5-flash", "openai/gpt-oss-120b", "claude:sonnet", "gemini-web:Neon". */
+/** AI Studio's API ids as the picker names them; any other id is read like the Gemini API's. */
+const AISTUDIO_NAMES: Record<string, string> = { "gemini-4-neon": "Gemini 4 Neon", "gemini-4-hydrogen": "Gemini 4 Hydrogen" };
+
+/** A model's own id, without the provider: "gemini-3.5-flash", "openai/gpt-oss-120b", "claude:sonnet", "gemini-web:Neon", "aistudio:gemini-4-neon". */
 export function prettyModel(id: string): string {
   const trimmed = id.trim();
   const [family = "", name = ""] = trimmed.split(":");
   if (family === "claude" && name) return `Claude ${cap(name)}`;
   if (family === "gemini-web" && name) return name;
+  if (family === "aistudio" && name) return AISTUDIO_NAMES[name] ?? prettyModel(name);
   const bare = (trimmed.split("/").at(-1) ?? trimmed).replace(/:free$/, "");
   let match = /^gemini-(\d[\d.]*)-(flash|pro)(-lite)?(-preview)?$/i.exec(bare);
   if (match) return `Gemini ${match[1]} ${cap(match[2] ?? "")}${match[3] ? "-Lite" : ""}${match[4] ? " (preview)" : ""}`;
@@ -66,10 +70,11 @@ export function friendlyIds(text: string): string {
 }
 
 /**
- * The picker's rows, one per name: Gemini web reached directly (`comma:`) is the row, and every Relay route to it moves
- * to a folded "Via Relay" group. A second row with a name already listed is dropped.
+ * The picker's rows, one per name in each group: Gemini web reached directly (`comma:`) is the row, and every Relay route
+ * to it moves to a folded "Via Relay" group. A second row with a name already listed in its group is dropped, so AI
+ * Studio's "Gemini 3.5 Flash-Lite" stays beside the Gemini API's.
  */
-export function dedupeModels<T extends { id: string }>(rows: T[]): { main: T[]; relay: T[] } {
+export function dedupeModels<T extends { id: string; group?: string }>(rows: T[]): { main: T[]; relay: T[] } {
   const main: T[] = [];
   const relay: T[] = [];
   const named = new Set<string>();
@@ -78,7 +83,7 @@ export function dedupeModels<T extends { id: string }>(rows: T[]): { main: T[]; 
       relay.push(row);
       continue;
     }
-    const name = modelName(row.id);
+    const name = `${row.group ?? ""}\u0000${modelName(row.id)}`;
     if (named.has(name)) continue;
     named.add(name);
     main.push(row);

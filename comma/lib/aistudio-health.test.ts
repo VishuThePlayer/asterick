@@ -9,7 +9,10 @@ import drift from './fixtures/aistudio-health-drift.html?raw';
 
 const globals = globalThis as Record<string, unknown>;
 function load(html: string, path = '/u/1/prompts/new_chat') {
-  const dom = parseHTML(html);
+  // A snapshot starts with a comment and <body> (no <html>), which linkedom would leave out of the document.
+  const dom = parseHTML(/<html[\s>]/i.test(html) ? html : `<html>${html.replace(/^<!--[\s\S]*?-->\s*/, '')}</html>`);
+  // Angular adds the cdk overlay on first use: the real new-chat page has none yet.
+  if (!dom.document.querySelector('.cdk-overlay-container')) dom.document.body.insertAdjacentHTML('beforeend', '<div class="cdk-overlay-container"></div>');
   // linkedom has no KeyboardEvent: a plain Event with a key is enough for the Escape the page scripts send.
   class KeyboardEvent extends (dom.window.Event as unknown as typeof Event) { key: string; constructor(type: string, init: KeyboardEventInit = {}) { super(type, init); this.key = init.key ?? ''; } }
   Object.assign(globals, { document: dom.document, window: dom.window, KeyboardEvent, location: { href: `https://aistudio.google.com${path}`, pathname: path, hostname: 'aistudio.google.com' } });
@@ -38,6 +41,7 @@ describe('aistudio health on a new chat', () => {
     expect(read.controls.composer).toBe('textarea ~ /^enter a prompt/');
     expect(read.controls.run).toBe('button ~ /^run\\b/');
     expect(read.controls.thinking).toBe('mat-select ~ /^thinking level/');
+    expect(read.controls['model-label']).toBe('button.model-selector-card');
     // Only answering shows a turn: not missing on a new chat.
     expect(read.controls.turn).toBe('not-shown');
     expect(read.model).toEqual({ label: 'Gemini 4 Neon', id: 'gemini-4-neon' });
@@ -52,7 +56,8 @@ describe('aistudio health on a new chat', () => {
   });
   it('sees Temporary chat by the toolbar title', () => {
     const doc = load(newChat);
-    doc.querySelector('button.mode-title')!.textContent = 'Temporary chat Your conversation won’t be saved automatically';
+    expect(health().temp).toBe(false);
+    doc.querySelector('.mode-title')!.textContent = 'Temporary chat Your conversation won’t be saved automatically';
     expect(health().temp).toBe(true);
   });
   it('tells a sign-in page and the library apart', () => {
@@ -82,11 +87,13 @@ describe('aistudio snapshot', () => {
     const doc = load(newChat);
     doc.querySelector('ms-app')!.insertAdjacentHTML('beforeend', '<ms-chat-turn><div class="chat-turn-container user">my secret plan</div></ms-chat-turn><ms-chat-turn><div class="chat-turn-container model">an answer for alice@example.org</div></ms-chat-turn>');
     (doc.querySelector('textarea') as HTMLTextAreaElement).textContent = 'typed draft';
+    // Live 2026-12-15: the avatar's alt named its owner.
+    doc.querySelector('ms-app')!.insertAdjacentHTML('beforeend', '<img class="avatar" alt="Jane Roe" title="Jane Roe" src="https://lh3.googleusercontent.com/a/x">');
     const shot = await aiSnapshot(S, '', [...SNAPSHOT_OPENERS]);
     expect(shot.html).toContain('aria-label="Enter a prompt"');
     expect(shot.html).toContain('aria-label="View more actions"');
     expect(shot.html).toContain('class="cdk-overlay-container"');
-    for (const secret of ['my secret plan', 'an answer', 'alice@example.org', 'typed draft', 'test@example.com', 'Test User (test']) expect(shot.html).not.toContain(secret);
+    for (const secret of ['my secret plan', 'an answer', 'alice@example.org', 'typed draft', 'test@example.com', 'Test User (test', 'Jane Roe']) expect(shot.html).not.toContain(secret);
     expect(shot.html).toContain('Google Account: Test User (someone@example.com)');
     expect(shot.pressed).toBe(false);
   });

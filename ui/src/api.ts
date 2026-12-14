@@ -722,7 +722,8 @@ export type TrashInfo = { deleted_at: string; purge_at: string };
 /** A chat in the trash, for the Trash page. `deleted_by` is local, show or phone. */
 export type TrashedChat = { id: number; title: string | null; created_at: string; deleted_at: string; deleted_by: string; purge_at: string };
 
-export type Thinking = "off" | "low" | "high";
+/** "medium" is AI Studio's alone; each model row lists the levels it takes. */
+export type Thinking = "off" | "low" | "medium" | "high";
 /** What a chat was set to in the picker. `model` is "auto" or a route step such as "relay:gemini-web:Neon". */
 /** How much a chat does on its own; only his click on the mode switch sets it. */
 export type ChatMode = "ask" | "plan" | "auto_edits";

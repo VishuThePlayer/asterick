@@ -14,6 +14,8 @@ test("Neon on High says it answers without tools and offers Low", () => {
   assert.equal(toolsHint("relay:gemini-web:Neon", "Neon", "low", ["low", "high"]), null);
   assert.equal(toolsHint("relay:claude:sonnet", "Sonnet", "high", ["low", "high"]), null);
   assert.equal(toolsHint("auto", "Auto", "high", []), null);
+  // AI Studio has its tools at every level.
+  assert.equal(toolsHint("comma:aistudio:gemini-4-neon", "Gemini 4 Neon", "high", ["off", "low", "medium", "high"]), null);
 });
 
 test("Pick a folder is offered once per reply", () => {
