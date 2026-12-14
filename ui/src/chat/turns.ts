@@ -3,6 +3,7 @@ import { IMAGE_TOOL, imageFromStored, imagesFromAnswer, type ImagePart } from ".
 import { noteParts, type NotePart } from "./parts/notes.ts";
 import { PLAN_TOOL, type PlanPart } from "./parts/plan.ts";
 import { PART_REDUCERS } from "./parts/reducers.ts";
+import { dropProgress, replaceText, withProgress, type ProgressPart } from "./parts/streaming.ts";
 
 type ToolState = "running" | "done" | "failed";
 
@@ -46,7 +47,7 @@ export type CommandPart = { kind: "command"; id: string; output: string };
  */
 export type NoFolderPart = { kind: "no_folder"; missing?: string };
 
-export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart | NoFolderPart | ImagePart | NotePart;
+export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart | NoFolderPart | ImagePart | NotePart | ProgressPart;
 
 /** The model that answered, as the server's `served` event names it, and the build mode it used. */
 export type Served = { model: string; tools: boolean; build?: BuildMode };
@@ -98,6 +99,8 @@ export const QUIET_MS = 3000;
  * model works on its next step, nothing while a tool runs, he is asked something, or words stream.
  */
 export function waitFor(parts: Part[], quietMs: number): "start" | "writing" | null {
+  // A Gemini web status line stands for the wait itself; it is not an answer part.
+  parts = dropProgress(parts);
   if (parts.some((part) => (part.kind === "tool" && part.state === "running") || (part.kind === "permission" && part.settled === null))) return null;
   const last = parts.at(-1);
   if (last === undefined) return "start";
@@ -177,11 +180,16 @@ export function toTurns(messages: Message[]): Turn[] {
 export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
   switch (event.type) {
     case "text_delta": {
+      parts = dropProgress(parts);
       const last = parts.at(-1);
       return last?.kind === "text"
         ? [...parts.slice(0, -1), { kind: "text", text: last.text + event.text }]
         : [...parts, { kind: "text", text: event.text }];
     }
+    case "text_replace":
+      return replaceText(dropProgress(parts), event.replaced, event.text);
+    case "progress":
+      return withProgress(parts, event.stage, event.ahead ?? null);
     case "tool_started":
       // A picture's call is drawn by its image events as a card, not as a tool row.
       if (event.name === IMAGE_TOOL) return parts;

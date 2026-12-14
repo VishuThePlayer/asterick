@@ -14,7 +14,7 @@ export const JOB_WORDS: Record<Job, { title: string; line: string }> = {
   check: { title: "Second reader", line: "Decides if a post is worth a reply, then fact-checks the draft. Never the model that wrote it." },
   judge: { title: "Reviewer", line: "Scores a draft against posts whose outcome is known. Never the local model." },
   vision: { title: "Pictures", line: "Describes an image in a public post." },
-  image: { title: "Drawing", line: "Draws the pictures you ask for in a chat (the Image chip, or a model's generate_image). Only Gemini web through Relay can draw." },
+  image: { title: "Drawing", line: "Draws the pictures you ask for in a chat (the Image chip, or a model's generate_image). Only Gemini web (direct, or through Relay) can draw." },
   private_chat: { title: "Private chat", line: "Chats you locked to this machine. Local model only." },
   other: { title: "Anything else", line: "Work that did not say what it is for. Treated as private." },
 };
@@ -135,6 +135,7 @@ export function revisionWords(source: string): string {
   if (source === "local-off") return "Local model turned off";
   if (source === "local-on") return "Local model turned on";
   if (source === "boot-drop") return "Set aside at start";
+  if (source === "migration:neon-direct") return "Neon moved to direct Gemini web";
   if (source.startsWith("undo:")) return `Undid change ${source.slice(5)}`;
   if (source.startsWith("preset:")) return `Preset: ${source.slice(7).replace(/_/g, " ")}`;
   if (source.startsWith("suggestion:")) return `Suggestion: ${source.slice(11).replace(/_/g, " ")}`;

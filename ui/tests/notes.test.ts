@@ -25,7 +25,7 @@ test("typed failures become action cards; a plain error stays a line", () => {
   assert.ok(signIn?.buttons.some((button) => button.kind === "link" && button.href.startsWith("https://gemini.google.com/")));
   assert.equal(actionCard({ ...plain, action: "captcha" })?.banner, true);
   const pick = actionCard({ ...plain, action: "pick_model", message: "Gemini has no model 'Neon' today.", choices: ["Fast", "Thinking"] });
-  assert.deepEqual(pick?.buttons.map((button) => (button.kind === "model" ? button.model : "")), ["relay:gemini-web:Fast", "relay:gemini-web:Thinking"]);
+  assert.deepEqual(pick?.buttons.map((button) => (button.kind === "model" ? button.model : "")), ["comma:gemini-web:Fast", "comma:gemini-web:Thinking"]);
   assert.match(actionCard({ ...plain, action: "start_comma" })?.title ?? "", /Open Edge/);
   assert.match(actionCard({ ...plain, action: "wait", retryAt: "2026-12-14T18:40:00Z" })?.body ?? "", /try again at/);
 });
@@ -34,7 +34,7 @@ test("the drift banner names what broke, and only when something did", () => {
   assert.equal(driftText({ ok: true, missing: [], drift: [], checked_at: null }), null);
   assert.equal(driftText(null), null);
   assert.equal(driftText({ ok: false, missing: ["send"], drift: [{ note: "stream-indicator:absent", count: 3 }], checked_at: null }), "Gemini's page changed: the send button, the answer's progress indicator. Neon is degraded.");
-  assert.ok(watchesNeon("auto") && watchesNeon("relay:gemini-web:Neon") && !watchesNeon("relay:claude:sonnet"));
+  assert.ok(watchesNeon("auto") && watchesNeon("relay:gemini-web:Neon") && watchesNeon("comma:gemini-web:Neon") && !watchesNeon("relay:claude:sonnet"));
 });
 
 test("a batch question keeps every file for the one card", () => {

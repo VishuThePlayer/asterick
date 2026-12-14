@@ -4,7 +4,7 @@ import type { KeyboardEvent } from "react";
 
 import type { Job, RouteStep, RouteStepState } from "../api";
 import { motionTokens } from "../kit/arc/motion-tokens";
-import { modelName } from "../modelNames";
+import { routeStepName } from "../modelNames";
 import { markOf, scoreText, scoreTitle, skippedLine, whyLine, type Mark } from "./words";
 
 /** Red for what will not come back by itself, amber for what rests and returns. */
@@ -50,7 +50,7 @@ function StepRow({ job, step, at, count, status, serving, above, locked, onMove,
   const mark = status ? markOf(status, serving) : "new";
   const why = status ? whyLine(status, serving) : "added, not applied yet";
   const skipped = status ? skippedLine(status) : null;
-  const name = modelName(step);
+  const name = routeStepName(step);
   const keys = (event: KeyboardEvent<HTMLLIElement>) => {
     if (!event.altKey || locked) return;
     if (event.key === "ArrowUp" && at > 0) {

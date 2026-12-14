@@ -73,6 +73,10 @@ export type AgentEvent =
   /** Which route step is answering ("provider:model"), and whether it was given the tools; once per reply. */
   | { type: "served"; model: string; tools: boolean; build?: BuildMode }
   | { type: "text_delta"; text: string }
+  /** Gemini web's final answer did not start with what was streamed: `replaced` (the end of the reply's text) becomes `text`. */
+  | { type: "text_replace"; replaced: string; text: string }
+  /** Where a Gemini web request is before its text: queued (with `ahead`), opening, typing, sent, answering. */
+  | { type: "progress"; stage: string; ahead?: number | null }
   // Older servers send only the name; newer ones add the call id, arguments, output and sources.
   | { type: "tool_started"; name: string; id?: string; arguments?: string }
   | { type: "tool_finished"; name?: string; id?: string; ok?: boolean; output?: string; sources?: ToolSource[] }

@@ -18,6 +18,7 @@ import { splitArtifacts } from "./parts/artifact";
 import { ArtifactCard } from "./parts/ArtifactCard";
 import { ActionCard } from "./parts/ActionCard";
 import { actionCard, type TypedFailure } from "./parts/notes";
+import { progressLine } from "./parts/streaming";
 import { ToolCalls } from "./ToolRow";
 import { waitFor, type Part, type ToolPart, type Turn } from "./turns";
 import { modelName } from "../modelNames";
@@ -231,6 +232,8 @@ function blocksOf(parts: Part[]): Block[] {
   const blocks: Block[] = [];
   for (const part of parts) {
     const last = blocks.at(-1);
+    // The Gemini web status line is drawn by the wait line, not as a block.
+    if (part.kind === "progress") continue;
     if (part.kind === "text") blocks.push(part);
     else if (part.kind !== "tool") blocks.push({ kind: "part", part });
     else if (last?.kind === "tools") last.tools.push(part);
@@ -247,7 +250,7 @@ function Working({ parts, since }: { parts: Part[]; since?: string }) {
   const now = useNow();
   const wait = waitFor(parts, since ? now - new Date(since).getTime() : 0);
   if (wait === null) return null;
-  return <ChatWait since={wait === "writing" ? since : undefined} />;
+  return <ChatWait since={wait === "writing" ? since : undefined} stage={progressLine(parts)} />;
 }
 
 type TurnProps = { turn: Turn; last?: boolean; stats?: ReplyStats; onAgain?: () => void; onContinue?: () => void };
