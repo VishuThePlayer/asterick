@@ -479,9 +479,11 @@ export function recordInFlight<R>(list: Array<InFlight<R>>, entry: InFlight<R>):
 }
 
 /**
- * The part of a streaming answer that will not change: up to its last finished block (the last blank line outside an
- * open code fence). Rendered markdown is rewritten while it streams, so the block still being written is held back;
- * the final answer's text is authoritative.
+ * The part of a streaming answer that is sent on as it grows: every finished line outside an open code fence, and in
+ * the line being written, up to its last finished sentence. A fence still open is held back from its first line (a
+ * tool block or code arrives whole). Live 2026-12-14: cutting only at blank lines sent nothing for a numbered list,
+ * which has none. If the page later rewrites what was sent, the bridge stops sending until the final answer, whose
+ * text is authoritative.
  */
 export function stablePrefix(text: string): string {
   let inFence = false;
@@ -490,11 +492,22 @@ export function stablePrefix(text: string): string {
   const lines = text.split('\n');
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
-    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
-    else if (!inFence && index > 0 && line.trim() === '') cut = at - 1;
+    const last = index === lines.length - 1;
+    if (/^\s*(```|~~~)/.test(line)) {
+      if (last) break;
+      inFence = !inFence;
+    } else if (last && !inFence && !/^\s*[|`~]/.test(line)) {
+      // The line being written: up to its last sentence end followed by more text (not a list number such as "3.").
+      const ends = [...line.matchAll(/(?<![\d\s])[.!?。！？](?=\s+\S)/g)];
+      const end = ends.at(-1);
+      if (end?.index !== undefined) cut = at + end.index + 1;
+      break;
+    }
+    if (last) break;
     at += line.length + 1;
+    if (!inFence) cut = at;
   }
-  return text.slice(0, Math.max(0, cut)).replace(/\s+$/, '');
+  return text.slice(0, cut).replace(/\s+$/, '');
 }
 
 /** What a lane last set its picker to: a hint only (the label on the page decides; the page can reset the model). */

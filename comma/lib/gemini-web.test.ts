@@ -457,13 +457,34 @@ describe('answer integrity', () => {
 });
 
 describe('the stable prefix of a streaming answer', () => {
-  it('ends at the last blank line outside a code fence; the block being written is held back', () => {
+  it('sends finished lines and finished sentences; an open code fence is held back', () => {
     expect(stablePrefix('One')).toBe('');
     expect(stablePrefix('One\n\nTw')).toBe('One');
     expect(stablePrefix('One\n\nTwo\n\nThr')).toBe('One\n\nTwo');
     expect(stablePrefix('One\n\n```js\nlet a\n\nlet b')).toBe('One');
     expect(stablePrefix('One\n\n```js\nlet a\n\nlet b\n```\n\nNext')).toBe('One\n\n```js\nlet a\n\nlet b\n```');
     expect(stablePrefix('- a\n- b\n\n')).toBe('- a\n- b');
+    // A numbered list has no blank lines (live: no delta at all for one): each finished item goes out.
+    expect(stablePrefix('1. The sea\n2. The tide\n3. The fo')).toBe('1. The sea\n2. The tide');
+    // A long paragraph streams by sentence; the sentence being written waits.
+    expect(stablePrefix('The sea is deep. It is wide. It cov')).toBe('The sea is deep. It is wide.');
+    expect(stablePrefix('The sea is deep.')).toBe('');
+    // A fence being opened, a table row and an open fence line are not cut inside.
+    expect(stablePrefix('Intro\n``')).toBe('Intro');
+    expect(stablePrefix('Intro\n| a. b | c')).toBe('Intro');
+    expect(stablePrefix('Intro\n```tool\n{"name": "x. y"')).toBe('Intro');
+  });
+  it('only grows while an answer streams in, so the bridge sends every part once', () => {
+    const answer = 'Here are six lines.\n\n1. Waves roll in. They fall back.\n2. Salt on the wind.\n3. Deep blue.\n\n```js\nsea()\n```\n\nThe end. Bye.';
+    let sent = '';
+    let pieces = 0;
+    for (let length = 1; length <= answer.length; length += 1) {
+      const stable = stablePrefix(answer.slice(0, length));
+      expect(answer.startsWith(stable)).toBe(true);
+      if (stable.length > sent.length) { expect(stable.startsWith(sent)).toBe(true); sent = stable; pieces += 1; }
+    }
+    expect(pieces).toBeGreaterThanOrEqual(6);
+    expect(sent).toBe('Here are six lines.\n\n1. Waves roll in. They fall back.\n2. Salt on the wind.\n3. Deep blue.\n\n```js\nsea()\n```\n\nThe end.');
   });
 });
 
