@@ -578,11 +578,11 @@ mod tests {
         assert_eq!(relay.gemini_thinking, "high");
         // No step is capped unless the file says so.
         assert!(ProvidersConfig::default().caps.is_empty());
-        // The shipped file says the same and parses.
-        let file = include_str!("../../../../asterick.toml");
-        assert!(file.contains(
-            "reply = [\"relay:claude:sonnet\", \"relay:gemini-web:Neon\", \"openrouter:nvidia/nemotron-3-ultra-550b-a55b:free\""
-        ));
+        // A routing table naming the step parses to it, whatever the owner's own file picks today.
+        let table: RoutingConfig =
+            serde_json::from_str(r#"{ "reply": ["relay:gemini-web:Neon", "glm"] }"#).unwrap();
+        let reply = &table.0[&Purpose::Reply];
+        assert_eq!(reply[0].parse::<HopSpec>().unwrap(), step);
     }
 
     #[test]
