@@ -11,9 +11,11 @@ mod gemini;
 pub mod guard;
 mod keys;
 mod openrouter;
+pub mod presets;
 mod relay;
 mod router;
 pub mod rules;
+pub mod suggest;
 pub mod text_tools;
 
 pub use config::{
