@@ -1,0 +1,16 @@
+[
+  { "name": "one user message is sent as it is", "messages": [{ "role": "user", "content": "hi there" }], "prompt": "hi there", "images": [] },
+  { "name": "system first, then the one user message", "messages": [{ "role": "system", "content": "Be brief." }, { "role": "user", "content": "hi" }], "prompt": "Be brief.\n\nhi", "images": [] },
+  { "name": "developer counts as system; two are joined", "messages": [{ "role": "system", "content": "A" }, { "role": "developer", "content": "B" }, { "role": "user", "content": "q" }], "prompt": "A\n\nB\n\nq", "images": [] },
+  { "name": "turns are labelled", "messages": [{ "role": "user", "content": "a" }, { "role": "assistant", "content": "b" }, { "role": "user", "content": "c" }], "prompt": "User: a\n\nAssistant: b\n\nUser: c", "images": [] },
+  { "name": "system before labelled turns", "messages": [{ "role": "user", "content": "a" }, { "role": "system", "content": "S" }, { "role": "assistant", "content": "b" }], "prompt": "S\n\nUser: a\n\nAssistant: b", "images": [] },
+  { "name": "an unknown role is a user turn", "messages": [{ "role": "tool", "content": "x" }, { "role": "user", "content": "y" }], "prompt": "User: x\n\nUser: y", "images": [] },
+  { "name": "a lone assistant message keeps its label", "messages": [{ "role": "assistant", "content": "x" }], "prompt": "Assistant: x", "images": [] },
+  { "name": "text parts are joined by a line; image_url parts become images", "messages": [{ "role": "user", "content": [{ "type": "text", "text": "look" }, { "type": "image_url", "image_url": { "url": "https://example.com/a.png" } }, { "type": "text", "text": "here" }] }], "prompt": "look\nhere", "images": ["https://example.com/a.png"] },
+  { "name": "image_url may be a plain string", "messages": [{ "role": "user", "content": [{ "type": "text", "text": "x" }, { "type": "image_url", "image_url": "data:image/png;base64,AAAA" }] }], "prompt": "x", "images": ["data:image/png;base64,AAAA"] },
+  { "name": "no user message is refused", "messages": [{ "role": "system", "content": "only system" }], "error": true },
+  { "name": "an empty list is refused", "messages": [], "error": true },
+  { "name": "other part types are refused", "messages": [{ "role": "user", "content": [{ "type": "input_audio", "input_audio": {} }] }], "error": true },
+  { "name": "content that is not text or parts is refused", "messages": [{ "role": "user", "content": 5 }], "error": true },
+  { "name": "an image_url part with no url is refused", "messages": [{ "role": "user", "content": [{ "type": "image_url", "image_url": {} }] }], "error": true }
+]
