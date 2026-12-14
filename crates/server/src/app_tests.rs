@@ -172,6 +172,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             }),
             clone_root: Arc::new(root.join("clones")),
             chat_models: Arc::new(crate::config::ChatConfig::default().models),
+            live: Arc::default(),
         },
         &root.join("web/dist"),
     );
@@ -866,4 +867,69 @@ async fn a_chat_keeps_its_model_thinking_and_lock_and_the_picker_lists_every_mod
     .await;
     assert_eq!(status, 200);
     assert_eq!(caps[0]["per_day"], 3);
+}
+
+#[tokio::test]
+async fn a_chat_run_goes_on_without_its_client_and_a_page_opened_later_watches_and_stops_it() {
+    let app = test_app().await;
+    let client = reqwest::Client::new();
+    let (_, session) = post(&app, "/api/sessions").await;
+    let session = session.as_i64().unwrap();
+    let messages = format!("{}/api/sessions/{session}/messages", app.base);
+    let live = format!("{}/api/sessions/{session}/live", app.base);
+    assert_eq!(client.get(&live).send().await.unwrap().status(), 204);
+
+    // The page that sent the message is closed before the model answers.
+    let sent = client
+        .post(&messages)
+        .json(&json!({"text": "hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent.status(), 200);
+    drop(sent);
+    until(async || app.model.calls.load(Ordering::SeqCst) == 1).await;
+
+    // A page opened now learns what the run answers, and a second message is refused.
+    let watching = client.get(&live).send().await.unwrap();
+    assert_eq!(watching.status(), 200);
+    let (status, _) = post_json(
+        &app,
+        &format!("/api/sessions/{session}/messages"),
+        json!({"text": "again"}),
+    )
+    .await;
+    assert_eq!(status, 409);
+    app.model.release.add_permits(1);
+    let body = watching.text().await.unwrap();
+    assert!(body.contains(r#""type":"attached""#), "{body}");
+    assert!(
+        body.contains(r#""user":"hello""#) && body.contains(r#""before":0"#),
+        "{body}"
+    );
+    assert!(body.contains(r#""type":"caught_up""#), "{body}");
+    assert!(body.contains(r#""type":"finished""#), "{body}");
+    until(async || {
+        get(&app, &format!("/api/sessions/{session}/messages"))
+            .await
+            .as_array()
+            .is_some_and(|log| log.len() == 2)
+    })
+    .await;
+    assert_eq!(client.get(&live).send().await.unwrap().status(), 204);
+
+    // Stop from any page ends the run, and the chat takes a message again.
+    let sent = client
+        .post(&messages)
+        .json(&json!({"text": "more"}))
+        .send()
+        .await
+        .unwrap();
+    until(async || app.model.calls.load(Ordering::SeqCst) == 2).await;
+    let (_, stopped) = post(&app, &format!("/api/sessions/{session}/stop")).await;
+    assert_eq!(stopped["stopped"], true);
+    sent.text().await.unwrap();
+    assert_eq!(client.get(&live).send().await.unwrap().status(), 204);
+    let (_, again) = post(&app, &format!("/api/sessions/{session}/stop")).await;
+    assert_eq!(again["stopped"], false);
 }

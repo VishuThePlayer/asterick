@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import { CodeBlock } from "../kit/affect/CodeBlock";
 import { ToolCallCard, ToolCallGroup, ToolCode } from "../kit/affect/ToolCall";
 import { DiffView } from "./parts/DiffView";
+import { titleOf } from "./toolHint";
 import type { ToolPart } from "./turns";
 
 type Label = { running: string; done: string; icon: LucideIcon; failed?: string };
@@ -77,22 +78,6 @@ function humanise(name: string): string {
   return name.replace(/[_-]+/g, " ").trim().toLowerCase() || "a step";
 }
 
-/** The first argument that is a word or a number says what the call was about: the search query, the story. */
-function hintFrom(raw: string | null): string | null {
-  if (!raw) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return null;
-    const entries = Object.entries(parsed);
-    const text = entries.find((entry): entry is [string, string] => typeof entry[1] === "string");
-    if (text) return text[1];
-    const number = entries.find((entry): entry is [string, number] => typeof entry[1] === "number");
-    return number ? `${number[0].replace(/_id$/, "").replaceAll("_", " ")} ${number[1]}` : null;
-  } catch {
-    return null;
-  }
-}
-
 /** The arguments as sent, or nothing when the call took none. */
 function argumentsOf(raw: string | null): string | undefined {
   if (!raw) return undefined;
@@ -112,7 +97,7 @@ function hostname(url: string): string {
 function toolCard(tool: ToolPart): ReactElement {
   const label = labelFor(tool.name);
   const Icon = label.icon;
-  const hint = hintFrom(tool.arguments);
+  const { name, hint } = titleOf(tool, label);
   const failed = tool.state === "failed";
   // A call with no stored result did not fail with a message: the reply stopped before it came back.
   const unanswered = failed && tool.output === null;
@@ -128,7 +113,7 @@ function toolCard(tool: ToolPart): ReactElement {
   return (
     <ToolCallCard
       key={tool.id}
-      name={tool.state === "running" ? label.running : label.done}
+      name={name}
       icon={<Icon aria-hidden="true" />}
       summary={
         hint || sources > 0 ? (

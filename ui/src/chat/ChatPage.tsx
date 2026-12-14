@@ -176,6 +176,7 @@ export function ChatPage() {
                     parts={shown.parts}
                     pending
                     live
+                    quietSince={run.quietSince}
                     error={run.error && friendlyIds(run.error)}
                     onAgain={run.error && run.user !== null ? () => send(run.user ?? "") : undefined}
                   />

@@ -30,7 +30,19 @@ export function useGate(): Gate | null {
   return useSyncExternalStore(subscribe, () => gate);
 }
 
+// Chats that start a run, for the page showing one to attach to a run it did not start.
+const runStarts = new Set<(session: number) => void>();
+
+/** Calls `listener` with the session each time a chat run starts anywhere: another tab, the API. */
+export function onRunStarted(listener: (session: number) => void): () => void {
+  runStarts.add(listener);
+  return () => void runStarts.delete(listener);
+}
+
 type ServerEvent = { type?: string; kind?: unknown } & Partial<Gate> & Partial<TaskNotice>;
+
+/** `run`: a chat run started or ended on `session`. */
+type RunNotice = { session: number; running: boolean };
 
 /**
  * Keeps every screen current from the server's event stream: new feed items, draft and post changes,
@@ -68,6 +80,10 @@ export function useServerEvents() {
           onTaskEvent(event as TaskNotice, { queryClient, toast: latest.current.toast, open: (path) => void latest.current.navigate(path) });
         } else if (event.type === "drafts") {
           for (const queryKey of [["drafts"], ["my-posts"], ["x-feed"], ["fresh-posts"]]) void queryClient.invalidateQueries({ queryKey });
+        } else if (event.type === "run") {
+          const notice = event as unknown as RunNotice;
+          if (notice.running) runStarts.forEach((listener) => listener(notice.session));
+          else void queryClient.invalidateQueries({ queryKey: ["sessions"] });
         } else if (event.type === "learning") {
           for (const queryKey of [["learning-sync"], ["rules"]]) void queryClient.invalidateQueries({ queryKey });
         } else {

@@ -24,8 +24,8 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
-use tokio::sync::{Notify, mpsc, watch};
-use tokio_stream::wrappers::{BroadcastStream, IntervalStream, ReceiverStream, WatchStream};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
+use tokio_stream::wrappers::{BroadcastStream, IntervalStream, WatchStream};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
@@ -33,6 +33,7 @@ use crate::abilities::Abilities;
 
 use crate::error::ApiError;
 use crate::learning_sync::LearningSync;
+use crate::live::{Head, LiveRuns, RunNotice};
 use crate::system::{SystemMonitor, SystemSnapshot};
 
 #[derive(Clone)]
@@ -67,6 +68,8 @@ pub struct AppState {
     pub clone_root: Arc<std::path::PathBuf>,
     /// `[chat] models`: what the chat picker offers first.
     pub chat_models: Arc<Vec<String>>,
+    /// Chat runs in flight, so a page opened mid-turn can watch the rest and stop it.
+    pub live: Arc<LiveRuns>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -109,6 +112,8 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
             post(send_message).get(list_messages),
         )
         .route("/api/sessions/{id}/continue", post(continue_reply))
+        .route("/api/sessions/{id}/live", get(live_run))
+        .route("/api/sessions/{id}/stop", post(stop_run))
         .route("/api/drafts/{id}/approve", post(approve_draft))
         .route("/api/drafts/{id}/reject", post(reject_draft))
         .route("/api/drafts/{id}/publish", post(publish_draft))
@@ -194,8 +199,18 @@ async fn stream_run(
     let kind = state.agent.store.session_kind(session).await?;
     let agent = Arc::clone(state.abilities.for_kind(&kind));
     let note = state.abilities.note(&kind).await?;
+    let before = state.agent.store.session_messages(session).await?.len();
+    let user = match &run {
+        Run::Answer(Message::User { content }) => Some(content.clone()),
+        Run::Answer(_) | Run::Continue => None,
+    };
 
     let (events, receiver) = mpsc::channel(64);
+    // The run is the server's from here: the client leaving does not stop it, Stop does.
+    let watcher = state
+        .live
+        .start(session, user, before, receiver)
+        .map_err(|busy| ApiError::Conflict(busy.to_string()))?;
     tokio::spawn(async move {
         let result = match run {
             Run::Answer(user) => agent.answer(session, user, &note, &events).await,
@@ -215,8 +230,62 @@ async fn stream_run(
         }
     });
 
-    let stream = ReceiverStream::new(receiver).map(|event| Event::default().json_data(event));
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Ok(Sse::new(watch(watcher)).keep_alive(KeepAlive::default()))
+}
+
+/// A run's events as server-sent events, until it ends. A watcher that fell too far behind is
+/// let go; it attaches again and is given everything so far.
+fn watch(
+    events: broadcast::Receiver<AgentEvent>,
+) -> impl Stream<Item = Result<Event, axum::Error>> + use<> {
+    BroadcastStream::new(events)
+        .take_while(|event| std::future::ready(event.is_ok()))
+        .filter_map(|event| std::future::ready(event.ok()))
+        .map(|event| Event::default().json_data(event))
+}
+
+#[derive(serde::Serialize)]
+struct Attached {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    head: Head,
+}
+
+/// The run in flight on a session, for a page opened or reloaded mid-turn: an `attached` event
+/// saying what it answers, every event so far, `caught_up`, then the rest as it comes. 204 when
+/// none is running.
+async fn live_run(State(state): State<AppState>, Path(session): Path<SessionId>) -> Response {
+    let Some(attached) = state.live.attach(session) else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    let head = Event::default().json_data(Attached {
+        kind: "attached",
+        head: attached.head,
+    });
+    let replay = attached
+        .replay
+        .into_iter()
+        .map(|event| Event::default().json_data(event));
+    // Said once the replay is over, so the page times the quiet from the run, not from attaching.
+    let caught_up = Event::default().json_data(serde_json::json!({ "type": "caught_up" }));
+    let stream = futures_util::stream::iter(
+        std::iter::once(head)
+            .chain(replay)
+            .chain(std::iter::once(caught_up)),
+    )
+    .chain(watch(attached.events));
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// Stops the session's run, whoever started it. `{ stopped }` is false when none was running.
+async fn stop_run(
+    State(state): State<AppState>,
+    Path(session): Path<SessionId>,
+) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "stopped": state.live.stop(session) }))
 }
 
 #[derive(Deserialize)]
@@ -542,14 +611,31 @@ async fn events(
                 })
             })
         });
+    // A chat starting or ending a run, so an open page attaches to one it did not start.
+    let runs = BroadcastStream::new(state.live.notices()).filter_map(|notice| async move {
+        notice.ok().map(|notice| {
+            Event::default().json_data(RunEvent {
+                kind: "run",
+                notice,
+            })
+        })
+    });
     Sse::new(futures_util::stream::select(
-        feed,
+        futures_util::stream::select(feed, runs),
         futures_util::stream::select(
             drafts,
             futures_util::stream::select(learning, futures_util::stream::select(gate, tasks)),
         ),
     ))
     .keep_alive(KeepAlive::default())
+}
+
+#[derive(serde::Serialize)]
+struct RunEvent {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(flatten)]
+    notice: RunNotice,
 }
 
 #[derive(serde::Serialize)]

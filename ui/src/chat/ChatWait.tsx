@@ -3,13 +3,18 @@ import { useNow } from "../jobs/hooks";
 import { ThinkingLoader } from "../kit/affect/ThinkingLoader";
 import { useGate } from "../shell/serverEvents";
 
-/** Says why the reply has not started: another job holds the model, the GPU is cooling, or the prompt is being read. */
-export function ChatWait() {
+/**
+ * Says why the reply has not started: another job holds the model, the GPU is cooling, or the prompt
+ * is being read. Mid-reply, `since` is when the run last said anything, and the model is writing.
+ */
+export function ChatWait({ since }: { since?: string } = {}) {
   const gate = useGate();
   const now = useNow();
   const waiting = gate?.waiting.find((entry) => entry.lane === "interactive");
   const running = gate?.running ?? null;
 
+  // Queued behind another job or a cooling GPU is said as such, mid-reply too.
+  if (since && !waiting) return <ThinkingLoader label="Writing…" detail={<Elapsed from={since} />} />;
   if (running?.lane === "interactive") return <ThinkingLoader label="Reading the conversation" detail={<Elapsed from={running.since} />} />;
   if (waiting && running) return <ThinkingLoader label={`Waiting for ${running.label} to finish`} detail={<Elapsed from={waiting.since} />} />;
   if (waiting && gate?.cooling_until) {

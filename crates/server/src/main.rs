@@ -11,6 +11,7 @@ mod jobs_proxy;
 mod knowledge;
 mod learning;
 mod learning_sync;
+mod live;
 mod permissions;
 mod remote;
 mod replies;
@@ -252,6 +253,7 @@ async fn main() -> anyhow::Result<()> {
             x_search,
             clone_root: Arc::new(config.projects.clone_root.clone()),
             chat_models: Arc::new(config.chat.models.clone()),
+            live: Arc::default(),
         },
         &config.web_dir,
     );

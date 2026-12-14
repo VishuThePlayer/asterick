@@ -1,19 +1,27 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import { api, type ChatChoice } from "../api";
+import { onRunStarted } from "../shell/serverEvents";
 import { useRuns } from "./runs";
-import { toTurns, type Turn } from "./turns";
+import { settledMessages, toTurns, type Turn } from "./turns";
 
 /** The stored messages and the in-flight run for one session. */
 export function useSessionChat(session: number | null) {
-  const { live, stats, ask, resume, stop } = useRuns();
+  const { live, stats, ask, resume, stop, attach } = useRuns();
   const messages = useQuery({
     queryKey: ["messages", session],
     queryFn: () => api.messages(session as number),
     enabled: session !== null,
   });
-  const turns: Turn[] = toTurns(messages.data ?? []);
   const run = session === null ? undefined : live[session];
+  // A chat opened mid-turn, or one a run starts on from elsewhere, is watched like one sent from here.
+  useEffect(() => {
+    if (session === null) return;
+    void attach(session);
+    return onRunStarted((started) => started === session && void attach(session));
+  }, [session, attach]);
+  const turns: Turn[] = toTurns(settledMessages(messages.data ?? [], run));
 
   return {
     turns,

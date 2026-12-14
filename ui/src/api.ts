@@ -41,7 +41,21 @@ export type AgentEvent =
   /** Output of the command the tool call `id` is running. */
   | { type: "command_output"; id: string; chunk: string }
   | { type: "finished"; tokens_per_second?: number | null }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  /** First on a page that attaches to a run in flight; its events so far follow, then `caught_up`. */
+  | ({ type: "attached" } & RunHead)
+  | { type: "caught_up" };
+
+/** What a page attaching to a run in flight learns first. */
+export type RunHead = {
+  /** The message the run answers; null when it carries on the last reply. */
+  user: string | null;
+  /** How many stored messages came before the run: the rest are drawn from its events. */
+  before: number;
+  started_at: string;
+  /** When the run last said anything. */
+  quiet_since: string;
+};
 
 /** Reply and quote target the draft's source post, so they need an X source. */
 export type PublishMode = "post" | "reply" | "quote";
@@ -1090,6 +1104,8 @@ export const api = {
   /** A server without /api/status reads as both services being down. */
   status: () => optional(request<ServiceStatus>("/api/status"), { model: false, bridge: false }),
   messages: (session: number) => request<Message[]>(`/api/sessions/${session}/messages`),
+  /** Stops the session's run, wherever it was started; false when none was running. */
+  stopRun: (session: number) => post<{ stopped: boolean }>(`/api/sessions/${session}/stop`),
   chatModels: () => request<ChatModel[]>("/api/chat/models"),
   chatCaps: () => request<ChatCap[]>("/api/chat/caps"),
   /** Sets a model's cap on chat calls; with neither limit it is removed. */
@@ -1238,6 +1254,26 @@ export async function* continueReply(session: number, signal: AbortSignal): Asyn
   yield* agentEvents(`/api/sessions/${session}/continue`, {}, signal);
 }
 
+/**
+ * The run in flight on a session, from its start, for a page opened or reloaded mid-turn. Yields
+ * nothing when none is running. A watcher the server let go of mid-run attaches again.
+ */
+export async function* watchRun(session: number, signal: AbortSignal): AsyncGenerator<AgentEvent> {
+  for (;;) {
+    const response = await fetch(`/api/sessions/${session}/live`, { signal });
+    // A server without the route answers with the app's page, which is not a stream.
+    if (response.status === 204 || !response.ok || !response.headers.get("content-type")?.startsWith("text/event-stream")) return;
+    let attached = false;
+    let ended = false;
+    for await (const event of readEvents(response)) {
+      attached ||= event.type === "attached";
+      ended ||= event.type === "finished" || event.type === "error";
+      yield event;
+    }
+    if (!attached || ended) return;
+  }
+}
+
 async function* agentEvents(url: string, body: object, signal: AbortSignal): AsyncGenerator<AgentEvent> {
   const response = await fetch(url, {
     method: "POST",
@@ -1249,6 +1285,12 @@ async function* agentEvents(url: string, body: object, signal: AbortSignal): Asy
     const body = await response.text();
     throw new ApiError(errorMessage(body) ?? response.statusText);
   }
+  yield* readEvents(response);
+}
+
+/** A server-sent event stream's data lines, as agent events. */
+async function* readEvents(response: Response): AsyncGenerator<AgentEvent> {
+  if (!response.body) return;
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   for (;;) {

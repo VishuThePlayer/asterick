@@ -9,11 +9,12 @@ import { Popover, popoverRow } from "../kit/arc/Popover";
 import { MessageActions, type MessageActionKey } from "../kit/affect/MessageActions";
 import { ConversationBubble, ConversationContent } from "../kit/Bubble";
 import { Button } from "../ui/Button";
+import { useNow } from "../jobs/hooks";
 import { ChatWait } from "./ChatWait";
 import type { ReplyStats, Served } from "./runs";
 import { PART_VIEWS } from "./parts";
 import { ToolCalls } from "./ToolRow";
-import type { Part, ToolPart, Turn } from "./turns";
+import { waitFor, type Part, type ToolPart, type Turn } from "./turns";
 import { modelName } from "../modelNames";
 
 const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -58,10 +59,12 @@ type ReplyProps = {
   onAgain?: () => void;
   /** Carries on a reply the output limit cut off. */
   onContinue?: () => void;
+  /** For a reply in flight: when the run last said anything. */
+  quietSince?: string;
 };
 
 /** An assistant reply: tool calls and serif markdown in the order they happened, then what can be done with it. */
-export function AssistantReply({ parts, at, pending = false, error, live = false, last = false, stats, onAgain, onContinue }: ReplyProps) {
+export function AssistantReply({ parts, at, pending = false, error, live = false, last = false, stats, onAgain, onContinue, quietSince }: ReplyProps) {
   const blocks = blocksOf(parts);
   const text = parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
   const actions: MessageActionKey[] = [...(text ? (["copy"] as const) : []), ...(onAgain ? (["regenerate"] as const) : [])];
@@ -78,7 +81,7 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
           <PartBlock key={index} part={block.part} />
         ),
       )}
-      {pending && !error && awaitingModel(parts) && <ChatWait />}
+      {pending && !error && <Working parts={parts} since={quietSince} />}
       {onContinue && (
         <p className="quiet reply-cut" role="note">
           <span>The answer stopped at the output limit.</span>{" "}
@@ -216,10 +219,15 @@ function blocksOf(parts: Part[]): Block[] {
   return blocks;
 }
 
-/** Before the first word, and between tool steps, the model is the thing being waited for. */
-function awaitingModel(parts: Part[]): boolean {
-  const last = parts.at(-1);
-  return last === undefined || (last.kind === "tool" && last.state !== "running");
+/**
+ * The line under a reply in flight while the model is what is being waited for: before its first
+ * word, and while it writes its next step, which can be minutes of a tool call nothing streams of.
+ */
+function Working({ parts, since }: { parts: Part[]; since?: string }) {
+  const now = useNow();
+  const wait = waitFor(parts, since ? now - new Date(since).getTime() : 0);
+  if (wait === null) return null;
+  return <ChatWait since={wait === "writing" ? since : undefined} />;
 }
 
 type TurnProps = { turn: Turn; last?: boolean; stats?: ReplyStats; onAgain?: () => void; onContinue?: () => void };

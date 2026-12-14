@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { continueReply, sendMessage, type AgentEvent, type ChatChoice } from "../api";
+import { api, continueReply, sendMessage, watchRun, type AgentEvent, type ChatChoice } from "../api";
 import { applyEvent, type Part, type ReplyStats, type Served } from "./turns";
 
 export type { ReplyStats, Served } from "./turns";
@@ -9,9 +9,10 @@ export type { ReplyStats, Served } from "./turns";
 /**
  * A run in flight. `user` is null when it continues the last reply rather than answering a new
  * message. `stored` turns true once a model has taken the request, which is when the server stores
- * the message: from then on the transcript has it.
+ * the message: from then on the transcript has it. `before` is set on a run this page attached to
+ * mid-turn: how many stored messages came before it. `quietSince` is when it last said anything.
  */
-export type Live = { user: string | null; parts: Part[]; error: string | null; stored: boolean };
+export type Live = { user: string | null; parts: Part[]; error: string | null; stored: boolean; before: number | null; quietSince: string };
 
 type RunsValue = {
   /** In-flight runs by session id; a finished run is dropped once the stored log has reloaded. */
@@ -22,6 +23,8 @@ type RunsValue = {
   /** Carries on the last reply where the output limit cut it off. */
   resume: (session: number) => Promise<void>;
   stop: (session: number) => void;
+  /** Watches the run in flight on a session this page did not start, if there is one. */
+  attach: (session: number) => Promise<void>;
 };
 
 const RunsContext = createContext<RunsValue | null>(null);
@@ -44,15 +47,36 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const run = useCallback(
-    async (session: number, user: string | null, events: (signal: AbortSignal) => AsyncGenerator<AgentEvent>) => {
+    async (session: number, user: string | null, events: (signal: AbortSignal) => AsyncGenerator<AgentEvent>, attaching = false) => {
       const controller = new AbortController();
       aborts.current.set(session, controller);
-      const started = Date.now();
-      setLive((runs) => ({ ...runs, [session]: { user, parts: [], error: null, stored: false } }));
-      setStats(({ [session]: _previous, ...rest }) => rest);
+      let started = Date.now();
+      // A run being attached to shows only once the server says there is one.
+      let shown = !attaching;
+      // Events replayed on attaching happened earlier, so they do not reset the quiet.
+      let replaying = false;
+      const fresh = (): Live => ({ user, parts: [], error: null, stored: false, before: null, quietSince: new Date().toISOString() });
+      if (shown) {
+        setLive((runs) => ({ ...runs, [session]: fresh() }));
+        setStats(({ [session]: _previous, ...rest }) => rest);
+      }
       let served: Served | null = null;
       try {
         for await (const event of events(controller.signal)) {
+          if (event.type === "attached") {
+            shown = true;
+            replaying = true;
+            started = new Date(event.started_at).getTime();
+            const head: Live = { ...fresh(), user: event.user, stored: true, before: event.before, quietSince: event.quiet_since };
+            setLive((runs) => ({ ...runs, [session]: head }));
+            setStats(({ [session]: _previous, ...rest }) => rest);
+            continue;
+          }
+          if (event.type === "caught_up") {
+            replaying = false;
+            continue;
+          }
+          if (!replaying) update(session, (run) => ({ ...run, quietSince: new Date().toISOString() }));
           if (event.type === "served") served = { model: event.model, tools: event.tools };
           // Any event but an error means a model took the request, so the server has stored it.
           if (event.type !== "error") update(session, (run) => (run.stored ? run : { ...run, stored: true }));
@@ -68,16 +92,19 @@ export function RunsProvider({ children }: { children: ReactNode }) {
         if (!controller.signal.aborted) update(session, (run) => ({ ...run, error: error instanceof Error ? error.message : String(error) }));
       } finally {
         aborts.current.delete(session);
-        // The server log is the source of truth; tools may also have changed drafts and the feed.
-        await Promise.all(
-          [["messages", session], ["sessions"], ["drafts"], ["x-feed"], ["chat-choice", session], ["chat-models"]].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
-        );
-        // Keep a failed run visible; a finished one is now in the reloaded transcript.
-        setLive((runs) => {
-          if (runs[session]?.error) return runs;
-          const { [session]: _finished, ...rest } = runs;
-          return rest;
-        });
+        // Nothing was running where this page looked, so nothing changed.
+        if (shown) {
+          // The server log is the source of truth; tools may also have changed drafts and the feed.
+          await Promise.all(
+            [["messages", session], ["sessions"], ["drafts"], ["x-feed"], ["chat-choice", session], ["chat-models"]].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+          );
+          // Keep a failed run visible; a finished one is now in the reloaded transcript.
+          setLive((runs) => {
+            if (runs[session]?.error) return runs;
+            const { [session]: _finished, ...rest } = runs;
+            return rest;
+          });
+        }
       }
     },
     [queryClient, update],
@@ -89,9 +116,24 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     [run],
   );
   const resume = useCallback((session: number) => run(session, null, (signal) => continueReply(session, signal)), [run]);
+  const attach = useCallback(
+    async (session: number) => {
+      if (aborts.current.has(session)) return;
+      await run(session, null, (signal) => watchRun(session, signal), true);
+    },
+    [run],
+  );
 
-  const stop = useCallback((session: number) => aborts.current.get(session)?.abort(), []);
+  // The run is the server's, so leaving its stream does not stop it: Stop asks, and the stream ends.
+  // An older server stopped a run only when its stream was dropped.
+  const stop = useCallback((session: number) => {
+    const controller = aborts.current.get(session);
+    api.stopRun(session).then(
+      ({ stopped }) => stopped || controller?.abort(),
+      () => controller?.abort(),
+    );
+  }, []);
 
-  const value = useMemo(() => ({ live, stats, ask, resume, stop }), [live, stats, ask, resume, stop]);
+  const value = useMemo(() => ({ live, stats, ask, resume, stop, attach }), [live, stats, ask, resume, stop, attach]);
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>;
 }

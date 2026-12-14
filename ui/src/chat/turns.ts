@@ -61,7 +61,39 @@ export function statsOf(reply: ReplyMeta | null): ReplyStats | undefined {
 }
 
 /** A run in flight, as far as deciding what to show of it goes. */
-export type RunView = { user: string | null; parts: Part[]; error: string | null; stored: boolean };
+export type RunView = {
+  user: string | null;
+  parts: Part[];
+  error: string | null;
+  stored: boolean;
+  /** For a run this page attached to: how many stored messages came before it. */
+  before?: number | null;
+};
+
+/**
+ * The stored messages to draw above a run this page attached to mid-turn. The server stores each
+ * step as it goes, and the run's events replay them all, so the log is cut where the run began.
+ * A failed run is drawn from the whole reloaded log, as `shownRun` expects.
+ */
+export function settledMessages(messages: Message[], run: RunView | undefined): Message[] {
+  if (!run || run.error || run.before == null) return messages;
+  return messages.slice(0, run.before);
+}
+
+/** After streamed words, this long a quiet means the model is writing something it does not stream: a tool call. */
+export const QUIET_MS = 3000;
+
+/**
+ * What the line under a reply in flight says: `start` before its first word, `writing` while the
+ * model works on its next step, nothing while a tool runs, he is asked something, or words stream.
+ */
+export function waitFor(parts: Part[], quietMs: number): "start" | "writing" | null {
+  if (parts.some((part) => (part.kind === "tool" && part.state === "running") || (part.kind === "permission" && part.settled === null))) return null;
+  const last = parts.at(-1);
+  if (last === undefined) return "start";
+  if (last.kind === "text" && quietMs < QUIET_MS) return null;
+  return "writing";
+}
 
 /**
  * What the page draws for a run under the stored transcript. Once a model took the message, the

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Message } from "../src/api.ts";
-import { shownRun, statsOf, toTurns, type Part } from "../src/chat/turns.ts";
+import { QUIET_MS, settledMessages, shownRun, statsOf, toTurns, waitFor, type Part } from "../src/chat/turns.ts";
 
 const at = "2026-12-13T10:00:00Z";
 const question: Message = { role: "user", content: "what is new?", created_at: at };
@@ -60,4 +60,25 @@ test("the stored model footer comes back after a reload", () => {
   // Replies stored before the footer was kept have none.
   const old = toTurns([question, { ...answer, reply: undefined }])[1];
   assert.ok(old?.role === "assistant" && statsOf(old.reply) === undefined);
+});
+
+test("a page that attached mid-run draws the log up to the run, and the run from its events", () => {
+  const log = [question, toolStep, ...results];
+  const attached = { user: question.content, parts: [], error: null, stored: true, before: 0 };
+  assert.deepEqual(settledMessages(log, attached), []);
+  assert.deepEqual(settledMessages(log, { ...attached, before: 1 }), [question]);
+  // A run sent from this page, a failed one, or none: the whole log.
+  assert.equal(settledMessages(log, { ...attached, before: null }).length, 4);
+  assert.equal(settledMessages(log, { ...attached, error: "stopped" }).length, 4);
+  assert.equal(settledMessages(log, undefined).length, 4);
+});
+
+test("the wait line shows before the first word and while a silent step is written", () => {
+  const text: Part = { kind: "text", text: "Writing the app." };
+  const tool = (state: "running" | "done"): Part => ({ kind: "tool", id: "t", name: "write_file", arguments: null, state, output: null, sources: [], startedAt: null, ms: null });
+  assert.equal(waitFor([], 0), "start");
+  assert.equal(waitFor([tool("running")], 60_000), null, "a running tool shows its own state");
+  assert.equal(waitFor([tool("done")], 0), "writing");
+  assert.equal(waitFor([text], 500), null, "words are streaming");
+  assert.equal(waitFor([text], QUIET_MS), "writing", "quiet after words: a tool call is being written");
 });
