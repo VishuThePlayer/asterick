@@ -307,6 +307,26 @@ export function pauseVerdict(look: { tabOpen: boolean; composer: boolean; blocke
 export const isToolPrompt = (prompt: string): boolean => /reply with a fenced block of exactly this form/i.test(prompt) && prompt.includes('```tool');
 
 export type CanvasPart = { path: string; language: string; code: string };
+
+const DOC_LANGUAGES: Record<string, string> = { md: 'markdown', markdown: 'markdown', txt: 'text', js: 'javascript', jsx: 'jsx', ts: 'typescript', tsx: 'tsx', py: 'python', html: 'html', css: 'css', json: 'json', rs: 'rust', sh: 'shell', svg: 'svg', xml: 'xml' };
+/**
+ * A document Canvas as one file. A title that is a file name ("x.txt", "app.py") names it and keeps its text as written:
+ * the document's text (paragraphs apart), or the code of a document that is a single code block. Any other title is a markdown file of the
+ * document (its code blocks fenced). `markdown` is the document walked as markdown, `plain` its text.
+ */
+export function documentFile(title: string, markdown: string, plain: string): CanvasPart | null {
+  const named = /^[^\s/\\]+\.([a-z0-9]{1,8})$/i.exec(title.trim());
+  const ext = named?.[1]?.toLowerCase() ?? '';
+  if (!named || ext === 'md' || ext === 'markdown') {
+    const code = (markdown || plain).trim();
+    const base = title.toLowerCase().replace(/\.(md|markdown)$/i, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'canvas';
+    return code ? { path: named ? title.trim() : `${base}.md`, language: 'markdown', code } : null;
+  }
+  const block = /^(`{3,})([\w+-]*)\n([\s\S]*?)\n\1$/.exec(markdown.trim());
+  const code = (block && !block[3]!.includes(block[1]!) ? block[3]! : markdown || plain).replace(/\s+$/, '');
+  if (!code.trim()) return null;
+  return { path: title.trim(), language: DOC_LANGUAGES[ext] ?? (block?.[2] || ext), code };
+}
 /** The fence around `code`: longer than any run of backticks inside it. */
 const fenceFor = (code: string) => '`'.repeat(Math.max(3, ...[...code.matchAll(/`+/g)].map(run => run[0].length + 1)));
 /**
