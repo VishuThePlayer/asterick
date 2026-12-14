@@ -241,7 +241,9 @@ async function inPage<T>(tabId: number, func: (...args: never[]) => T | Promise<
   const [result] = await bounded(browser.scripting.executeScript({ target: { tabId }, func: func as (...args: unknown[]) => T, args, ...(world ? { world } : {}) }), ms, func.name || 'page script');
   return result?.result as T | undefined;
 }
-async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms: number, every = 300): Promise<T> {
+/** How often a step polls the page for its result (live 2026-12-14: 250 to 300 ms polls were a good share of the overhead). */
+export const POLL_MS = 100;
+async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms: number, every = POLL_MS): Promise<T> {
   const stop = Date.now() + ms;
   for (let value = await read(); ; value = await read()) {
     if (good(value) || Date.now() >= stop) return value;
@@ -253,12 +255,12 @@ async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms:
 async function press(tabId: number, kind: ClickKind, name: string | undefined, worked: () => Promise<boolean>, log: string[]): Promise<boolean> {
   const spec = { kind, ...(name ? { name } : {}) };
   const clicked = await act(tabId, { op: 'click', ...spec });
-  if (clicked.ok && await until(worked, Boolean, 2_500, 250)) { log.push(`${kind}:script`); return true; }
+  if (clicked.ok && await until(worked, Boolean, 2_500)) { log.push(`${kind}:script`); return true; }
   const point = await act(tabId, { op: 'point', ...spec });
   if (!point.ok || point.x === undefined || point.y === undefined) return false;
   await prepareTrustedInput(tabId).catch(() => undefined);
   await trustedClick(tabId, point.x, point.y);
-  const done = await until(worked, Boolean, 3_000, 250);
+  const done = await until(worked, Boolean, 3_000);
   log.push(`${kind}:${done ? 'cdp' : 'failed'}`);
   return done;
 }
@@ -333,8 +335,8 @@ const keepTab = (tabId: number) => browser.tabs.update(tabId, { autoDiscardable:
 async function pressNewChat(tabId: number, user: number, log: string[]): Promise<boolean> {
   const clicked = await act(tabId, { op: 'click', kind: 'new-chat' });
   if (!clicked.ok) return false;
-  const there = await until(async () => isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user), Boolean, 6_000, 250);
-  await sleep(300);
+  const there = await until(async () => isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user), Boolean, 6_000);
+  await sleep(100);
   if (there) log.push('new-chat:click');
   return there;
 }
@@ -539,16 +541,17 @@ const probeOf = (prompt: string) => prompt.replace(/\s+/g, ' ').slice(0, 24);
 async function typePrompt(tabId: number, prompt: string, log: string[]) {
   const probe = probeOf(prompt);
   const typed = await act(tabId, { op: 'type', text: prompt });
-  await sleep(200);
-  if (typed.ok && (await act(tabId, { op: 'composer-text' })).text.includes(probe)) { log.push(`type:script(${typed.text})`); return; }
+  // No fixed wait: the prompt box is read back at once, and for a moment more only when it does not show the text yet.
+  const shows = async () => (await act(tabId, { op: 'composer-text' })).text.includes(probe);
+  if (typed.ok && await until(shows, Boolean, 600, 50)) { log.push(`type:script(${typed.text})`); return; }
   const point = await act(tabId, { op: 'point', kind: 'composer' });
   if (!point.ok || point.x === undefined || point.y === undefined) throw driftError('composer');
   await prepareTrustedInput(tabId);
   await trustedClick(tabId, point.x, point.y);
   await trustedKey(tabId, 'ctrl+a');
+  // One Input.insertText for the whole prompt (never key by key, never the clipboard).
   await trustedType(tabId, prompt);
-  await sleep(200);
-  if (!(await act(tabId, { op: 'composer-text' })).text.includes(probe)) throw new GeminiError('failed', 'The prompt could not be typed into Gemini.');
+  if (!await until(shows, Boolean, 1_000, 50)) throw new GeminiError('failed', 'The prompt could not be typed into Gemini.');
   log.push('type:cdp');
 }
 
@@ -563,26 +566,26 @@ async function sendPrompt(tabId: number, baseline: number, prompt: string, log: 
   /** The prompt left the box (it was sent) but no answer shows: wait for one, and never send again. */
   const leftBox = async (how: string) => {
     log.push(`send:${how}`);
-    if (await until(started, Boolean, 8_000, 250)) return;
+    if (await until(started, Boolean, 8_000)) return;
     if (await responseMissing(tabId)) throw driftError('response');
     throw new GeminiError('failed', 'Gemini took the prompt but showed no answer. It was not sent again.');
   };
   const clicked = await act(tabId, { op: 'send' });
-  if (clicked.ok && await until(started, Boolean, 3_000, 250)) { log.push('send:script'); return; }
+  if (clicked.ok && await until(started, Boolean, 3_000)) { log.push('send:script'); return; }
   if (!await stillTyped()) return leftBox('script-late');
   const point = await act(tabId, { op: 'point', kind: 'send' });
   if (!point.ok) log.push('send:missing');
   await prepareTrustedInput(tabId);
   if (point.ok && point.x !== undefined && point.y !== undefined) {
     await trustedClick(tabId, point.x, point.y);
-    if (await until(started, Boolean, 3_000, 250)) { log.push('send:cdp-click'); return; }
+    if (await until(started, Boolean, 3_000)) { log.push('send:cdp-click'); return; }
     if (!await stillTyped()) return leftBox('cdp-click-late');
   }
   // The proven manual path: focus the prompt box and press Enter.
   const box = await act(tabId, { op: 'point', kind: 'composer' });
   if (box.ok && box.x !== undefined && box.y !== undefined) await trustedClick(tabId, box.x, box.y);
   await trustedKey(tabId, 'Enter');
-  if (await until(started, Boolean, 4_000, 250)) { log.push('send:cdp-enter'); return; }
+  if (await until(started, Boolean, 4_000)) { log.push('send:cdp-enter'); return; }
   if (!await stillTyped()) return leftBox('enter-late');
   if (!point.ok) throw driftError('send');
   throw new GeminiError('failed', 'Gemini did not start answering after the prompt was sent.');
@@ -865,11 +868,28 @@ async function geminiWebOnce(context: Context, args: GeminiArgs, deadlineAt: num
   }
 }
 
+/** A normal chat whose id had not shown when the answer was returned: the lane's cleanup registers it first. */
+type LateId = { user: number; owner: string; requestId: string; probeHash: string; until: number };
+const lateIds = new Map<number, LateId>();
+/** The chat id shows in the address 5 to 7 s after the send (live test T1): it is waited for at most this long. */
+export const CHAT_ID_MS = 10_000;
+async function registerLate(tabId: number, late: LateId, log: string[]) {
+  const seen = await until(() => sample(tabId).catch(() => null), value => !!value?.chatId, Math.max(0, late.until - Date.now()), 300).catch(() => null);
+  const id = seen?.chatId ?? '';
+  if (!id) return;
+  const now = Date.now();
+  await changeRegistry(registry => markDone(noteLive(registry, { id, user: late.user, owner: late.owner, requestId: late.requestId, probeHash: late.probeHash }, now), id, now));
+  log.push('chat-id:late');
+}
+
 /** The lane's cleanup after an answer was returned, then the lane is given back (always, whatever cleanup did). */
 async function afterAnswer(tabId: number, owner: string, lease: Lease, log: string[], idle: () => void) {
   try {
     // The answer goes out first: the cleanup starts on the next turn of the event loop.
     await sleep(0);
+    const late = lateIds.get(tabId);
+    lateIds.delete(tabId);
+    if (late && notTaken(lease)) await registerLate(tabId, late, log);
     // Room for one cleanup pass. It is not cut short by a timer (a delete half done would then run on beside the next
     // request); every page call in it has its own end, and a pass that still hangs is taken back by the queue.
     if (lease.state === 'held') lease.expiresAt = Math.max(lease.expiresAt, Date.now() + CLEANUP_HOLD_MS);
@@ -1029,6 +1049,8 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
   timings.lap('open');
   if (attempt === 1 && healthDue(health.at, Date.now())) { await checkHealth(tabId).catch(() => undefined); timings.lap('health'); }
   let chat: { id: string; user: number } | null = null;
+  /** After the send: waits (up to 10 s from it) for the chat id to show and registers it. */
+  let waitForId: (() => Promise<void>) | null = null;
   let kept = false;
   try {
     stopIfGone(lease, args.requestId);
@@ -1070,10 +1092,27 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
       await markInFlight(args.requestId, 'sent', id);
       if (temp) { notes.push('temp:leaked'); console.warn(`[gemini_web] a Temporary chat got an id (${id}): registered, and deleted like any other`); }
     };
-    // The address shows the chat id 5 to 7 s after the send (live test T1); a Temporary chat has none.
-    if (!temp) await register((await until(() => sample(tabId), value => value.chatId !== '', 10_000, 300)).chatId);
+    // The address shows the chat id 5 to 7 s after the send (live test T1); a Temporary chat has none. It is looked for
+    // beside the watch, not before it (a short answer no longer waits for it), and once more after the answer.
+    let watching = true;
+    const idSeen = temp ? Promise.resolve() : (async () => {
+      const until10s = Date.now() + 10_000;
+      while (watching && !chat && Date.now() < until10s) {
+        const id = (await sample(tabId).catch(() => null))?.chatId ?? '';
+        if (id) { await register(id); return; }
+        await sleep(300);
+      }
+    })().catch(() => undefined);
+    const idBy = sentAt + CHAT_ID_MS;
+    waitForId = async () => {
+      if (temp || chat) return;
+      const seen = await until(() => sample(tabId).catch(() => null), value => !!value?.chatId, Math.max(0, idBy - Date.now()), 300).catch(() => null);
+      await register(seen?.chatId ?? '');
+    };
     timings.lap('chat_id');
-    const outcome = await watchAnswer(tabId, fresh.responses, watchBudget(args.mode, deadlineAt, Date.now()), args.mode === 'image', args.requestId, log, lease);
+    let outcome: WatchOutcome;
+    try { outcome = await watchAnswer(tabId, fresh.responses, watchBudget(args.mode, deadlineAt, Date.now()), args.mode === 'image', args.requestId, log, lease); }
+    finally { watching = false; await idSeen; }
     timings.lap('answer');
     timings.firstText(outcome.firstTextAt ?? 0, sentAt);
     await register((await sample(tabId).catch(() => null))?.chatId ?? '');
@@ -1082,7 +1121,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     if (outcome.reason === 'timeout') throw new GeminiError('timeout', `Gemini did not finish answering in time${outcome.sample.notice ? `: ${outcome.sample.notice}` : ''}.`);
     if (outcome.reason === 'empty') {
       // Retried once, only when the first answer never had any words.
-      if (!outcome.sawText) return { retry: 'empty' };
+      if (!outcome.sawText) { await waitForId(); return { retry: 'empty' }; }
       throw new GeminiError('empty', 'Gemini answered with nothing.');
     }
     const answer = (await inPage<GeminiReading>(tabId, geminiRead, [SEL]))!;
@@ -1090,7 +1129,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     if (answer.video) notes.push('media:video');
     if (answer.audio) notes.push('media:audio');
     // A Deep Research plan waiting for "Start research" is not an answer; Start is never pressed.
-    if (answer.plan) return { retry: 'plan' };
+    if (answer.plan) { await waitForId(); return { retry: 'plan' }; }
     if (outcome.reason === 'words') {
       const refusal = classified('', answer.text);
       if (refusal) throw refusal;
@@ -1114,6 +1153,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
       imageFailures = got?.failed ?? answer.images.length;
     }
     if (args.mode === 'image' && images.length === 0) {
+      if (imageFailures) await waitForId();
       if (imageFailures && chat) {
         // Drawn but not fetchable: the chat is kept so the picture can be opened in Gemini.
         const url = await keep(chat, 'image');
@@ -1129,12 +1169,17 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     const accountLabel = (await act(tabId, { op: 'account' }).catch(() => null))?.text.replace(/^google account:?\s*/i, '') ?? '';
     // A chat with a Canvas (read or not) or one the caller keeps stays for "Open in Gemini"; any other is deleted.
     const keptReason: ChatReason | null = args.keepChat ? 'caller' : canvas ? 'canvas' : null;
+    // A kept chat needs its id now (for "Open in Gemini"); any other may get it after the answer is returned.
+    if (keptReason) await waitForId();
     let keptId = '';
     let url = '';
     const made = chat as { id: string; user: number } | null;
     if (made && keptReason) { keptId = made.id; url = await keep(made, keptReason); kept = true; }
+    // No id yet: the lane's cleanup waits for it (up to 10 s from the send), registers it and deletes the chat.
+    const late = !temp && !made;
+    if (late) lateIds.set(tabId, { user: args.user, owner, requestId: args.requestId, probeHash, until: idBy });
     // Deleted after the answer is returned (the lane's cleanup), so the caller never waits for it.
-    const cleanupWord = temp && !made ? 'temporary' : kept ? 'kept' : made ? 'after' : 'none';
+    const cleanupWord = temp && !made ? 'temporary' : kept ? 'kept' : made || late ? 'after' : 'none';
     let text = answer.text;
     timings.lap('read');
     let artifacts: Artifact[] = [];
@@ -1160,6 +1205,8 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
       },
     };
   } catch (error) {
+    // A request that fails after its send still has its chat registered (and deleted), as when the id was awaited first.
+    if (!kept) await waitForId?.().catch(() => undefined);
     const made = chat as { id: string; user: number } | null;
     if (made && !kept && args.keepChat && error instanceof GeminiError) {
       const url = await keep(made, 'caller');

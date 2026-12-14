@@ -448,6 +448,30 @@ describe('the answer so far, while it streams', () => {
   });
 });
 
+describe('the chat id, beside the watch', () => {
+  const quick = '<message-content><div class="markdown"><p>Quick.</p></div></message-content>';
+  it('a short answer is returned before its chat id shows; the id is registered after and the chat deleted', async () => {
+    sim.answers = [{ html: quick, streamMs: 500, idDelayMs: 6_000 }];
+    const { value, ms } = await drive(ask());
+    expect(body(value)).toMatchObject({ text: 'Quick.', chat_cleanup: 'after' });
+    expect(ms).toBeLessThan(5_000);
+    await lanesIdle();
+    expect(deletedEverywhere()).toEqual(['chat1x1']);
+  });
+  it('a kept chat waits for its id, so "Open in Gemini" has it', async () => {
+    sim.answers = [{ html: quick, streamMs: 500, idDelayMs: 4_000 }];
+    const result = body((await drive(ask({ keep_chat: true }))).value);
+    expect(result).toMatchObject({ kept_chat_id: 'chat1x1', chat_cleanup: 'kept' });
+  });
+  it('an id that never shows leaves nothing behind and does not hold the answer', async () => {
+    sim.answers = [{ html: quick, streamMs: 500, idDelayMs: 60_000 }];
+    const { ms } = await drive(ask());
+    expect(ms).toBeLessThan(5_000);
+    await lanesIdle();
+    expect((await status()).cleanup.pending).toBe(0);
+  });
+});
+
 describe('timings', () => {
   it('every step of an answer is timed, and the steps add up to the total', async () => {
     sim.answers = [{ html: '<message-content><div class="markdown"><p>Timed.</p></div></message-content>', streamMs: 2_000 }];

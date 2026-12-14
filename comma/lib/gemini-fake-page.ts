@@ -11,6 +11,8 @@ export type Answer = {
   html: string;
   /** How long the answer streams (the stop button shows meanwhile). */
   streamMs?: number;
+  /** The chat id shows in the address this long after the answer starts (live: 5 to 7 s after the send). */
+  idDelayMs?: number;
   /** No stop button at all while streaming (a page whose indicator drifted). */
   noStop?: boolean;
   /** What the answer shows while it streams, in order, spread over `streamMs` (each the inside of <model-response>). */
@@ -235,6 +237,8 @@ export class FakeGemini {
         this.setUrl(tabId, page, `https://gemini.google.com/u/1/app/${id}`);
         page.chatsEl.insertAdjacentHTML('beforeend', `<div class="conversation"><a href="/u/1/app/${id}" title="Chat ${id}">Chat ${id}</a><button aria-label="More options for Chat ${id}">more_vert</button></div>`);
       }
+    }, 300 + (answer.idDelayMs ?? 0));
+    setTimeout(() => {
       doc.querySelector('#main')!.insertAdjacentHTML('beforeend', '<model-response><message-content><div class="markdown"></div></message-content></model-response>');
       if (!answer.noStop) doc.body.insertAdjacentHTML('beforeend', '<button aria-label="Stop response" id="stop">stop</button>');
     }, 300);
