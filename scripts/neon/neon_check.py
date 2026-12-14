@@ -56,14 +56,10 @@ def main():
         else: report("status lanes+cleanup", "FAIL" if miss else "PASS", ("missing " + ",".join(miss)) if miss else "")
     except Exception as e: report("status lanes+cleanup", "FAIL", str(e)[:120])
 
-    # 2. chat delete on a session this script creates (Asterick API; no Gemini)
-    sid = None
-    try:
-        with req("POST", A + "/api/sessions", {}, timeout=10) as r: sid = json.load(r)
-        with req("DELETE", A + "/api/sessions/%s" % sid, timeout=10): pass
-        ids = [s.get("id", s) if isinstance(s, dict) else s for s in jget(A + "/api/sessions")]
-        report("chat delete", "FAIL" if sid in ids else "PASS", "created+deleted session %s" % sid)
-    except Exception as e: report("chat delete", "FAIL", "session %s: %s" % (sid, str(e)[:100]))
+    # 2. (removed 2026-12-14) This script never creates or deletes Asterick chats: POST /api/sessions can hand back
+    #    an existing empty chat, and an image-only chat counted as empty, so a "delete what I made" step deleted the
+    #    owner's live chat. Read-only from here on.
+    report("chat delete", "SKIP", "removed: never delete chats from a test script")
 
     # 3. routing migration (no Gemini)
     try:
@@ -134,9 +130,7 @@ def main():
     except urllib.error.HTTPError as e: report("asterick chat streamed", "SKIP (route missing)" if e.code == 404 else "FAIL", "HTTP %d" % e.code)
     except Exception as e: report("asterick chat streamed", "FAIL", str(e)[:120])
     finally:
-        if sid:
-            try: req("DELETE", A + "/api/sessions/%s" % sid, timeout=10).close()
-            except Exception: pass
+        pass  # never delete: the session may not be ours (see check 2)
     sys.exit(1 if fails else 0)
 
 main()
