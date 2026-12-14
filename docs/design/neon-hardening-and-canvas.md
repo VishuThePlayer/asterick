@@ -418,3 +418,236 @@ Relay sentence.
 | 7. Canvas on purpose | The `canvas: true` argument, used by Artifact mode on Neon when phase 6 has read every Canvas in a week of use | `canvas_set` is true and the extraction rate stays at 100 percent; otherwise leave it off |
 
 Phases 1 to 3 are what make Neon "just work"; 4 and 5 are useful with no Gemini at all; 6 depends on 0.
+
+## 5. Image generation in chat
+
+### 5.1 What exists today
+
+| Layer | State |
+| --- | --- |
+| Comma | Done. `gemini_web` takes `mode: "image"`, `aspect_ratio` (16:9, 1:1, 4:5, 3:2, 2:3) and up to 6 input `images` (`rules:16`, `:31-41`); the prompt is turned into a drawing request (`rules:90-93`); it waits for a picture up to 200 s (`web:394`), fetches it at full size with the page's session (`page:129-153`) and returns its real size (`web:416`) |
+| Jobs API | Done. Saves the pictures as files and returns paths (`api gemini-web.ts:189`), serves them (`api app.ts:333`) |
+| Relay | Done. `POST /v1/images/generations` and `/v1/images/edits` (`relay main.rs:104-105`, `gemini.rs:518`, `:538`), `n` up to 4 (`gemini.rs:19`), `response_format: "url"` keeps a file and returns a link (`gemini.rs:501-505`), `aspect_ratio` or `size` (`gemini.rs:110`). Each job keeps only its first picture (`gemini.rs:483`) |
+| Asterick | **Nothing.** No code calls the image endpoints, the composer has no image control, there is no image part in `ui/src/chat/turns.ts:39`, and `feat/gemini-images-in-chat` is empty. Pictures Gemini draws inside a normal chat answer are dropped (row 11) |
+
+So the whole job is in Asterick: one tool, one route, file storage, one card.
+
+### 5.2 How chat knows it is an image request
+
+**Recommendation: both, on one executor. The tool is the mechanism; the chip is the fast, certain path.**
+
+- **`generate_image` tool** (`crates/core/src/tools/image.rs`), offered to every chat model that takes tools:
+  `{ prompt, aspect_ratio?, count? (1-2), from_image? (an image id: edit or variation), reference_images? [ids] }`.
+  The model writes the drawing prompt, so "make the logo from earlier but blue" works in the flow of a chat.
+- **Image chip** in the composer chip row (`ui/src/chat/chips/`), with an aspect-ratio menu drawn as five small
+  outlined rectangles. With the chip on, the message is sent as `POST /api/sessions/{id}/images` and the server
+  runs the same executor directly: **no chat-model step**. The turn is stored as a user message plus a
+  `generate_image` call and result, so the log reads the same either way.
+
+Why not the tool alone: with Neon as the chat model a tool step is one whole Gemini web request to decide and a
+second to draw, and at thinking High Neon has no tools at all (`router:738-743`). The chip costs one request and
+always works. Why not the chip alone: the model cannot then illustrate or revise on its own.
+
+A third source needs no detection: when Neon draws inside a normal answer, the picture arrives as
+`message.images` (section 2.4) and becomes the same card.
+
+### 5.3 Routing
+
+- A new `image` purpose in the routing config with its own steps. First step: Relay's image endpoints, model
+  `gemini-web` (Relay then uses its configured image-capable default; a named model can be pinned).
+- `crates/core/src/providers/image.rs`: `trait ImageClient { async fn generate(&self, ask: ImageAsk) ->
+  Result<Vec<ImageBytes>, ModelError>; }`. `RelayImages` implements it: JSON to `/v1/images/generations`, or
+  multipart to `/v1/images/edits` when `from_image` or `reference_images` are set, always
+  `response_format: "url"`, then fetches each URL at once. Other providers (an OpenRouter image model, a paid
+  Gemini API image model) are later steps behind the same trait; Relay itself notes the free Gemini API has no
+  image model (`relay gemini.rs:491`), so today there is no fallback and the card must say so on failure.
+- Count: default 1, at most 2 for Neon. Relay runs each as its own Gemini chat and there are only two tabs
+  (`rules:8`), so 4 would queue behind itself and hold up the chat.
+- The request carries `request_id` and `deadline_ms` (rows 15 and 19). Image budget: 240 s.
+- The request is "not attempted" on `captcha`, `captcha_paused`, `backoff`, `busy` (`relay gemini.rs:134`), so
+  those never spend the allowance.
+
+### 5.4 How pictures travel and where they live
+
+Files on disk, ids everywhere else. No base64 in the database, the transcript, a session event or a prompt.
+
+1. `RelayImages` downloads the bytes, checks the magic bytes are PNG, JPEG or WebP, caps one picture at 20 MB.
+2. Written to `<data>/chat-images/<session>/<image id>.<ext>`; a 640 px WebP preview next to it
+   (`<id>.preview.webp`) and a 24 px one inlined in the event as a tiny data URL (under 1 KB) for the blur-up.
+3. Table `chat_images`: `id, session_id, message_id, path, mime, width, height, bytes, prompt, aspect, model,
+   parent_id, source (tool | chip | answer), created_at`.
+4. Served by `GET /api/sessions/{s}/images/{id}` (`?size=preview`), with the session's own access check,
+   `X-Content-Type-Options: nosniff`, the stored mime, and `Cache-Control: private, immutable`.
+5. The tool result the model reads is small text:
+   `{"images":[{"id":"img_12","width":1344,"height":768}],"note":"shown to the user"}`. In later turns the log
+   says `[image img_12: 1344x768, "<prompt>"]`. A model that can see pictures gets the file attached only when
+   the user asks about it or makes it the input of the turn.
+6. Deleting a chat deletes its folder. Relay's kept copy is Relay's to expire.
+
+### 5.5 Stages, progress and Cancel
+
+Session events:
+
+```
+{ type: "image_started",  id, call_id, prompt, aspect, count, started_at }
+{ type: "image_stage",    id, stage, at }      // queued | sending | drawing | fetching | saving
+{ type: "image_done",     id, images: [{ image_id, width, height, tiny }] }
+{ type: "image_failed",   id, code, message, action?, retry_at? }
+```
+
+Stages must be true, never a timer pretending:
+
+- **Step A (no Comma change):** Asterick knows `queued` (waiting for the route), `sending` (request written),
+  `drawing` (from then until the reply), `fetching` (reply in, bytes downloading), `saving`.
+- **Step B (real stages):** Comma already logs each phase in `paths` (`web:331`); send each as a bridge
+  `progress` message keyed by `request_id` (`queued`, `opening`, `typing`, `sent`, `drawing`,
+  `picture-seen`, `fetching`). The jobs API keeps the latest per id (`GET /v1/comma/gemini-progress/:id`),
+  Relay mirrors it (`GET /v1/progress/:id`), Asterick polls once a second while the call is open. "Queued
+  behind 1" comes from the same channel.
+
+Cancel: the card's Cancel aborts the tool call; Asterick drops the Relay request; Relay calls
+`gemini_cancel(request_id)` (row 15); Comma stops watching and deletes that chat. Until `gemini_cancel` exists,
+Cancel says exactly what happened: "Stopped waiting. Gemini may still finish in its tab; the picture will not
+be added." Cancelling before the prompt is sent costs nothing; after, it has used one request, and the card
+says so.
+
+### 5.6 The generating card: "developing"
+
+The idea is a print coming up in a darkroom tray, not a grey skeleton and not a spinner. Component
+`ui/src/chat/parts/ImageCard.tsx` with `ImageDeveloping.tsx`, styles in `image-card.css`, using `motion`.
+
+**Frame.** A box at exactly the asked ratio (`aspect-ratio: 16 / 9`), at most 520 px wide and 60 vh tall, so
+nothing moves when the picture lands. A hairline border, the app's card radius, no drop shadow.
+
+**Three layers, all cheap (transform and opacity only):**
+
+1. **Paper.** A warm-neutral base taken from the theme's surface colour, light and dark.
+2. **Latent image.** Three or four large soft colour fields, placed and tinted from a hash of the prompt, so
+   every request has its own look and the same prompt always looks the same. They drift a few percent over
+   14 to 20 s loops, out of phase. Low saturation, so it reads as something forming rather than a gradient
+   demo. No rainbow, no purple-to-blue sweep.
+3. **Grain.** One small pre-rendered noise tile (a 128 px PNG) repeated across the frame at about 9 percent
+   opacity with `mix-blend-mode: overlay`, shifted by whole steps eight times a second
+   (`animation-timing-function: steps(1)`), like film grain. Not an animated SVG turbulence filter, which
+   repaints the whole frame each tick.
+
+**Stage changes what you see, so the picture tells you where it is:**
+
+| Stage | Look | Text |
+| --- | --- | --- |
+| queued | Paper and grain only, colour fields at 0 | "Waiting for a free Gemini tab" (or "Queued behind 1") |
+| sending | Colour fields fade in to 35 percent | "Sending the prompt" |
+| drawing | Fields at full strength and drifting; a single soft band of light crosses the frame every 2.6 s, like liquid moving in the tray; grain a little stronger | "Gemini is drawing" |
+| fetching | The drift slows to a stop, the band stops, grain thins | "Fetching the picture" |
+| saving | Still | "Saving" |
+
+**Text line** under the frame, one row: the stage text on the left with the last word change cross-faded (not
+typed out); elapsed time on the right in tabular numerals ("0:42"), ticking once a second; after it a quiet
+"usually about 40 s" taken from the median of the last ten successful runs, shown only when there are at least
+three. No percentage and no progress bar: nothing here knows a percentage. A ghost **Cancel** button at the
+end of the row. The prompt sits above the frame in small muted text, two lines at most.
+
+**Reveal.** When `image_done` arrives:
+
+1. Put the 24 px `tiny` under the grain at once, scaled up and blurred 24 px: the composition appears as a soft
+   shape (about 250 ms fade over the colour fields).
+2. Load the preview file, `await img.decode()` off screen so there is never a half-painted frame.
+3. Cross-fade to it over 700 ms with an ease-out curve while its filter goes from
+   `blur(18px) saturate(0.7) brightness(1.06)` to none and its scale from 1.03 to 1. It reads as focus being
+   pulled and the print darkening to its real tones.
+4. The grain goes last, over 400 ms. The text row gives way to the action row with a 150 ms fade.
+
+If the real ratio differs from the one asked (Gemini does not always obey), the frame animates to the real
+ratio with a layout transition during step 3, not after it.
+
+**Reduced motion** (`prefers-reduced-motion: reduce`, read with `useReducedMotion` from `motion`): no drift, no
+band, no grain stepping, no blur pull. The frame shows the still colour fields and still grain; the stage text
+and the timer still update, since they are information, not decoration; the reveal is a 150 ms opacity fade.
+
+**Accessibility.** The frame is `role="img"` with `aria-label="Generating image: <prompt>"`; the stage line is
+`aria-live="polite"` and announces stage changes only, never the timer; Cancel is a real button, reachable by
+keyboard; on arrival the image gets the prompt as `alt`.
+
+**Several pictures.** Two frames side by side at the asked ratio, each developing on its own; each reveals
+when its own file is ready. Under 480 px wide they stack.
+
+**Leaving and returning.** The card is driven by stored events and `started_at`, so opening the chat mid-run
+(or from the phone view) shows the right stage and the true elapsed time, as the live-turn indicator does.
+
+### 5.7 After it arrives
+
+Action row under the picture; icons with labels on hover and focus, the first two always labelled:
+
+| Action | Behaviour |
+| --- | --- |
+| Click the picture | **Lightbox**: full size from the original file, the page behind dimmed, zoom with wheel or pinch, drag to pan, Left and Right between the pictures of the chat, Escape to close, focus returned to the card. The prompt, size and model sit in a strip at the bottom. Opens with a shared-element transition from the card (`layoutId`), a plain fade under reduced motion |
+| **Download** | The original file through the browser, named from the first words of the prompt and the id |
+| **Save to folder** | The same save flow as artifacts (section 2.5): no folder gives the picker; with one, a `write_file`-class permission for `images/<name>.<ext>` in the working folder. The server copies the bytes; the model never handles them. The file tool needs a binary write for this: add `write_bytes` behind the same permission check rather than pushing base64 through `write_file` |
+| **Regenerate** | Same prompt and ratio, a new request. The new picture becomes version 2 in the same card with a "2 / 2" switcher; the old one is kept |
+| **Variations** | Two requests with `from_image` set to this picture and the prompt "A variation of the attached image, same subject and style" plus the original prompt |
+| **Edit** | A one-line field opens under the picture ("Describe the change"). Sends `from_image` plus the text through `/v1/images/edits`. The result is a new card that names its parent ("Edited from img_12") |
+| **Use in next message** | Puts the picture in the composer as an attachment chip. The next turn sends it as input: to a model that sees pictures, as an image part; with the Image chip on, as `from_image`. This also gives the composer its first image attachment, so the chip row needs the attachment slot |
+| Copy prompt, Delete | In an overflow menu. Delete removes the file and the row, and leaves a one-line "picture deleted" in the turn |
+
+### 5.8 Failures
+
+The frame never just disappears. On failure the colour fields drain to the paper over 300 ms, the grain stays
+still, and the message and actions sit centred in the frame at the same size, so the turn does not jump.
+
+| Failure | Detection | What the user sees |
+| --- | --- | --- |
+| Refusal or safety block | `refused` from Comma (`web:412`, `rules:63`), 422 from Relay (`relay gemini.rs:38`) | "Gemini would not draw this." with Gemini's own first sentence under it, and **Edit prompt** (puts the prompt back in the composer). No automatic retry and no rewording behind his back. No fallback to another provider for a refusal |
+| Quota | `quota`, 429, `retry_at` when the page gave one (row 4) | "Gemini's picture limit is reached until 6:40 pm." with **Try at 6:40** (queues it once) and **Dismiss** |
+| CAPTCHA | `captcha` or `captcha_paused`, 503 (`relay gemini.rs:491` already words it) | The frame holds, paused and still: "Gemini needs you: tick the check in the Gemini tab." with **Open the tab**. The request was never sent, so when the pause clears (`web:360-373`) the card offers **Draw it now**. Asterick never solves, skips or works around the check |
+| Timeout | No picture inside the budget (`web:394`, `:397`) | "Still nothing after 4 minutes." with **Keep waiting** (re-attaches by `request_id` if Comma is still on it) and **Try again**. Before `request_id` exists: **Try again** only, with the note that it uses another request |
+| No picture returned | Gemini answered in words (`web:412` gives `refused` with the text; Relay "Gemini made no picture", `relay gemini.rs:489`) | "Gemini answered in words instead of drawing:" and its text, quoted, with **Try again** and **Edit prompt**. Often it is asking a question; showing the text lets him answer it |
+| Picture made but unreadable | `failed`, "could not be read from the page" (`web:412`), `image_failures` | "Gemini drew it but the picture could not be fetched." with **Open in Gemini** (needs the kept chat, row 20) and **Try again** |
+| More pictures than asked | Comma returns all (`web:402-411`); Relay keeps the first per job (`relay gemini.rs:483`) | Keep them: Relay returns every picture; the card shows the first large and the rest as a strip of thumbnails. Nothing is thrown away |
+| Fewer than asked | One job failed, one worked (`relay gemini.rs:476-486`) | The pictures that came, and one small failed frame with its reason and **Try this one again** |
+| Signed out, Comma offline, Relay down, wrong account | Rows 1, 2, 13b, 18 | The same action cards, inside the frame |
+| Cancelled | The user | "Cancelled after 0:18." and **Draw again**. If the prompt had been sent: "This used one request." |
+| Bad file | Magic bytes do not match, or over 20 MB | "Gemini sent something that is not a picture." with **Try again**; nothing is saved |
+
+### 5.9 Code direction
+
+| Where | What |
+| --- | --- |
+| `relay/src/gemini.rs` | Return every picture of a job, not the first (`:483`); add `request_id`, `deadline_ms`; put `code`, `action`, `retry_at` in the error body; mirror progress (step B) |
+| `comma/lib/gemini-web.ts` | Progress messages by `request_id`; `gemini_cancel`; keep the chat when a picture could not be read so Open in Gemini works |
+| `crates/core/src/providers/image.rs` | `ImageClient`, `ImageAsk { prompt, aspect, count, from, references, request_id }`, `RelayImages` |
+| `crates/core/src/tools/image.rs` | The `generate_image` tool: validates, emits the `image_*` events, stores files and rows, returns the small result. Not offered when the route has no image step |
+| `crates/core/src/store/` | `chat_images` table and its queries; deletion with the session |
+| `crates/core/src/providers/router.rs` | The `image` purpose and its route; typed errors as in 1.4 |
+| `crates/server/src/` | `POST /api/sessions/{id}/images` (the chip path), `GET .../images/{image}` with `?size=`, `POST .../images/{image}/save`, cancel on the existing stop path; the preview maker (the `image` crate, WebP) |
+| `ui/src/api.ts` | The four events, the endpoints |
+| `ui/src/chat/turns.ts` | `ImagePart = { kind: "image"; id; prompt; aspect; stage; startedAt; images; error?; parentId?; versions }`, built from the events and, on reload, from the stored call and rows |
+| `ui/src/chat/parts/` | `ImageCard.tsx`, `ImageDeveloping.tsx`, `ImageLightbox.tsx`, `image-card.css`, `imageReducer.ts`, `promptTint.ts` (prompt hash to colour fields) |
+| `ui/src/chat/chips/ImageChip.tsx`, `Composer.tsx` | The chip with the ratio menu; the attachment slot for Use in next message |
+| `ui/public/grain-128.png` | The noise tile |
+
+### 5.10 Tests
+
+- Relay: two pictures from one job are both returned; a refusal is 422 with `code: "refused"`; a CAPTCHA is not
+  counted; the error body carries `retry_at`.
+- Core: `RelayImages` against a stub server for generate and edit; a non-image body is rejected; a file over
+  the cap is rejected; the tool result holds ids and sizes and no base64 (assert the stored message is under
+  1 KB); `chat_images` rows are removed with the session; the chip path stores the same log as the tool path.
+- Server: the image endpoint refuses another session's id; `?size=preview` returns WebP; save without a folder
+  is 409 `no_workdir`; save asks permission and a denial writes nothing; cancel ends the call and emits
+  `image_failed` with `cancelled`.
+- UI: the reducer walks `started -> stage* -> done` and `-> failed`; a card rebuilt mid-run from `started_at`
+  shows the right elapsed time; the frame keeps the asked ratio before and after the reveal; with reduced
+  motion mocked no animation class is applied and the stage text still changes; `promptTint` is the same for
+  the same prompt; each failure code renders its sentence and its buttons; the lightbox closes on Escape and
+  returns focus.
+- Comma: progress messages come in order for `gemini-image.html`; a cancel before send types nothing; a cancel
+  after send deletes the chat.
+- Live, once each: the chip at 16:9; the tool from Sonnet; an edit; a refusal; Cancel at 10 s.
+
+### 5.11 Phases (after phase 3 of section 4; independent of artifacts)
+
+| Phase | Scope | Done when |
+| --- | --- | --- |
+| I1. Pictures in chat | `ImageClient`, storage, the serving route, the Image chip, `ImagePart`, the developing card with step A stages, reveal, reduced motion, failures table, Download, lightbox | The chip at 16:9 shows the card developing and resolving; nothing over 1 KB about it is in the database |
+| I2. The tool and the follow-ups | `generate_image` for chat models, Regenerate, Edit, Variations, Use in next message, Save to folder with `write_bytes`, pictures from a normal Neon answer (row 11) | Sonnet can draw and revise in one chat; a saved picture is in the working folder after one approval |
+| I3. True stages and Cancel | Comma progress, `gemini_cancel`, Keep waiting by `request_id`, the queue position, the "usually about" hint | Each stage text matches what the Gemini tab is doing; Cancel frees the tab within 2 s |
