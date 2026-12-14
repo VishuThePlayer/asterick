@@ -53,6 +53,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0048_chat_trash.sql"),
     include_str!("../../migrations/0049_session_ids_never_reused.sql"),
     include_str!("../../migrations/0050_superseded_answers.sql"),
+    include_str!("../../migrations/0051_no_haiku.sql"),
 ];
 
 /// The first line of a migration that rebuilds a table: it runs with foreign keys off, because
@@ -692,6 +693,120 @@ mod tests {
             .unwrap();
         assert_eq!(version, 37, "nothing was migrated");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0051 on a database at 0050 with Haiku saved on routes, in a chat and in a cap.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one migration, every table it touches")]
+    fn haiku_leaves_every_saved_route_once_and_a_second_run_changes_nothing() {
+        use rusqlite::OptionalExtension as _;
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        for (index, sql) in MIGRATIONS[..50].iter().enumerate() {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", index + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute_batch(
+            r#"INSERT INTO route_overrides (task, steps) VALUES
+                 ('judge', '["gemini:gemini-3.1-flash-lite","groq:openai/gpt-oss-120b","relay:claude:haiku"]'),
+                 ('check', '["relay:claude:haiku","relay:claude:opus","gemini:gemini-3.5-flash"]'),
+                 ('shiplog', '["relay:claude:haiku"]'),
+                 ('reply', '["relay:claude:sonnet","relay:claude:opus"]');
+               INSERT INTO sessions (id, created_at, model) VALUES
+                 (1, 'now', 'relay:claude:haiku'), (2, 'now', 'relay:claude:opus'), (3, 'now', 'auto');
+               INSERT INTO chat_caps (step, per_day, per_hour) VALUES
+                 ('relay:claude:haiku', 10, 3), ('relay:claude:sonnet', 20, 5);"#,
+        )
+        .unwrap();
+        apply(&mut conn).unwrap();
+        let steps = |task: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT steps FROM route_overrides WHERE task = ?1",
+                [task],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap()
+        };
+        assert_eq!(
+            steps("judge").as_deref(),
+            Some(r#"["gemini:gemini-3.1-flash-lite","groq:openai/gpt-oss-120b"]"#)
+        );
+        assert_eq!(
+            steps("check").as_deref(),
+            Some(r#"["relay:claude:opus","gemini:gemini-3.5-flash"]"#),
+            "the other steps keep their order"
+        );
+        assert_eq!(steps("shiplog"), None, "Haiku alone: back to the file's route");
+        assert_eq!(
+            steps("reply").as_deref(),
+            Some(r#"["relay:claude:sonnet","relay:claude:opus"]"#),
+            "a route without Haiku is not touched"
+        );
+        let haiku_left: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM route_overrides WHERE steps LIKE '%haiku%')
+                      + (SELECT COUNT(*) FROM sessions WHERE model LIKE '%haiku%')
+                      + (SELECT COUNT(*) FROM chat_caps WHERE step LIKE '%haiku%')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(haiku_left, 0);
+        let (source, before, after): (String, String, String) = conn
+            .query_row(
+                "SELECT source, before, after FROM route_revisions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(source, "migration:no-haiku");
+        let before: serde_json::Value = serde_json::from_str(&before).unwrap();
+        let after: serde_json::Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(before["overrides"]["judge"][2], "relay:claude:haiku");
+        assert_eq!(after["overrides"]["judge"].as_array().unwrap().len(), 2);
+        assert!(after["overrides"].get("shiplog").is_none());
+        let pins: Vec<String> = conn
+            .prepare("SELECT model FROM sessions ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(pins, ["relay:claude:sonnet", "relay:claude:opus", "auto"]);
+        // Every saved route now passes the step parser, which refuses Haiku.
+        let saved: Vec<String> = conn
+            .prepare("SELECT steps FROM route_overrides")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for route in saved {
+            let route: Vec<String> = serde_json::from_str(&route).unwrap();
+            for step in route {
+                assert!(
+                    step.parse::<crate::providers::HopSpec>().is_ok(),
+                    "{step}"
+                );
+            }
+        }
+        // Again: nothing to rewrite, no second revision.
+        let counts = |conn: &Connection| -> (i64, i64, i64) {
+            conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM route_overrides), (SELECT COUNT(*) FROM route_revisions),
+                        (SELECT COUNT(*) FROM chat_caps)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+        };
+        let first = counts(&conn);
+        conn.execute_batch(MIGRATIONS[50]).unwrap();
+        assert_eq!(counts(&conn), first);
+        assert_eq!(first, (3, 1, 1));
     }
 
     /// 0047 on a database at 0046 with Relay's Gemini web steps saved everywhere.

@@ -17,7 +17,7 @@ use super::verify::{self, Verdict};
 use super::voice;
 use super::write::{WriteError, complete_json};
 use crate::bridge::{BridgeClient, BridgeError, XRead};
-use crate::model::{Avoiding, Labelled, Lane, Message, ModelClient, Purpose};
+use crate::model::{Judging, Labelled, Lane, Message, ModelClient, Purpose};
 use crate::privacy;
 use crate::providers::guard;
 use crate::skills::SkillLibrary;
@@ -126,6 +126,9 @@ pub enum ReplyError {
     PostMissing,
     #[error(transparent)]
     Write(#[from] WriteError),
+    /// The options were written, and no model that may judge them answered.
+    #[error("the judge could not run: {0}")]
+    Judge(#[source] WriteError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("cannot build the reply link: {0}")]
@@ -488,7 +491,9 @@ pub async fn write_and_judge(
 }
 
 /// The judge's step: the options that passed code, judged on the `check` route by a model other
-/// than the writer's. Returns the options it kept, what it said of the post, and its step.
+/// than the writer's and at least as strong as it (Opus when Sonnet wrote). When no such model
+/// answers this fails with [`ReplyError::Judge`]; a weaker model is never asked instead. Returns
+/// the options it kept, what it said of the post, and its step.
 async fn judge_options(
     model: &dyn ModelClient,
     store: &Store,
@@ -506,9 +511,9 @@ async fn judge_options(
         None => None,
     };
     let checker = Labelled::new(model, Lane::Background, "Judging replies").task(Purpose::Check);
-    let avoiding = avoid.map(|avoid| Avoiding::new(&checker, avoid));
-    let judge: &dyn ModelClient = match &avoiding {
-        Some(avoiding) => avoiding,
+    let judging = avoid.map(|writer| Judging::new(&checker, writer));
+    let judge: &dyn ModelClient = match &judging {
+        Some(judging) => judging,
         None => &checker,
     };
     let his = his_voice::pick_lines(store.his_replies().await?, his_voice::SHOWN);
@@ -517,7 +522,7 @@ async fn judge_options(
         Ok(judged) => judged,
         Err(error) => {
             step_failed(step, format!("The judge could not run: {error}")).await;
-            return Err(error.into());
+            return Err(ReplyError::Judge(error));
         }
     };
     let post_sensitive = judged.post_sensitive;

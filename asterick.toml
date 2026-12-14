@@ -66,7 +66,7 @@ chat_to_cloud = true
 
 # Relay (C:\coding\relay) now fronts Claude only; Gemini, Groq and OpenRouter are called directly
 # with the keys above. It holds the Claude login, so there is no key here. Route steps read
-# "relay:claude:<haiku|sonnet|opus>". It counts as cloud for the privacy rule. If Relay is not
+# "relay:claude:<sonnet|opus>" (never Haiku: a Haiku step is refused). It counts as cloud for the privacy rule. If Relay is not
 # running the call fails at once and the next step is tried; Asterick never starts it.
 [providers.relay]
 base_url = "http://127.0.0.1:8799/v1"
@@ -105,7 +105,7 @@ timeout_seconds = 60
 "nvidia/nemotron-3.5-super-vl:free" = { rpm = 15, tpm = 0, rpd = 45 }
 
 # For each kind of work, the providers to try in order. "glm" is the local model above; the others
-# are "gemini:<model>", "groq:<model>", "openrouter:<model>", "relay:claude:<haiku|sonnet|opus>", "comma:gemini-web:<name>" (Gemini web straight to Comma) and "relay:gemini-web:<name>" (the same through Relay). A provider is skipped when it fails (429, 5xx, a timeout,
+# are "gemini:<model>", "groq:<model>", "openrouter:<model>", "relay:claude:<sonnet|opus>" (Claude Haiku is refused wherever a step is named), "comma:gemini-web:<name>" (Gemini web straight to Comma) and "relay:gemini-web:<name>" (the same through Relay). A provider is skipped when it fails (429, 5xx, a timeout,
 # a model that is down) or is at its own limit above, and the next one is tried.
 #
 # The privacy rule is enforced in code, not here. Only study, reply, quote, vision and check work may
@@ -123,9 +123,9 @@ chat = ["relay:claude:sonnet", "groq:openai/gpt-oss-120b", "openrouter:nvidia/ne
 post = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
 learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
 # Posts about his own projects (ship log, episodes, the weekly post, encores): Claude through Relay
-# only, for now. Haiku is Sonnet's own fallback. Relay's daily cap is 60 calls, so a story costs a
-# few. Back to the free models by listing them here instead.
-shiplog = ["relay:claude:sonnet", "relay:claude:haiku"]
+# only, for now. Opus is Sonnet's own fallback (never Haiku). Relay has no cap of its own; the
+# calls share the Claude plan. Back to the free models by listing them here instead.
+shiplog = ["relay:claude:sonnet", "relay:claude:opus"]
 # Bake-off 2026-12-13: Sonnet 6.0, Opus 6.15, Neon 5.92, Nemotron 5.48, gpt-oss 3.35. Sonnet first; then
 # Gemini web Neon through Relay; then Nemotron.
 # 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
@@ -136,17 +136,21 @@ quote = ["relay:claude:sonnet", "comma:gemini-web:Neon", "gemini:gemini-3.5-flas
 study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
 # The second reader ("check"): decides whether a post is worth a reply at all, then fact-checks
 # what was written, whether it fits and whether it invents a scene the post never mentions. It is
-# never the model that wrote what it checks: with Sonnet writing it is Flash or Nemotron, with Neon
-# or Nemotron writing it can be Sonnet. It runs the worth step on every candidate, so Sonnet does
-# not lead it. On
+# never the model that wrote what it checks, and as the judge of replies it is never weaker than
+# their writer: with Sonnet writing the judge is Opus. Flash judges what Neon or the Gemini API
+# wrote when Opus cannot answer; it is never asked to judge Sonnet. When no model strong enough
+# answers, the reply is left for you, the channel shows an alert and waits 15 minutes.
+# 2026-12-14: with Flash and Flash-Lite out of quota this route fell to Haiku (Sonnet, the writer,
+# is skipped), and 40 replies were skipped. On
 # 2026-12-12 two replies written by Flash-Lite and passed by Groq's gpt-oss-120b invented an
 # airport and a stay under one-line posts about Hyderabad and Indore.
 # 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
-check = ["gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "relay:claude:sonnet", "relay:claude:haiku"]
+check = ["relay:claude:opus", "gemini:gemini-3.5-flash"]
 # The reviewer, which compares a draft with posts whose outcome is known and, once measured and
 # trusted, chooses which draft goes out. Never glm: a score from a judge nobody measured is not a
-# score. `asterick calibrate --db <copy> --judge <step>` measures one step on its own.
-judge = ["gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:haiku"]
+# score. Opus, the strongest model, and no light fallback after it.
+# `asterick calibrate --db <copy> --judge <step>` measures one step on its own.
+judge = ["relay:claude:opus"]
 vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "gemini:gemini-flash-lite-latest", "gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3.5-super-vl:free"]
 
 # The chat page's model picker: every model he may pick for one chat, in the picker's order. Every
@@ -155,8 +159,9 @@ vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "gemin
 # is any name in Gemini's own picker ("comma:gemini-web:<name>"); it is paced by Comma's limit, not
 # here. A chat locked to this machine uses the private_chat route, which may only be ["glm"].
 # Caps on a model's chat calls are set in the picker; [[providers.caps]] above apply as well.
+# Claude is Sonnet or Opus only: "relay:claude:haiku" here stops Asterick from starting.
 [chat]
-models = ["relay:claude:sonnet", "relay:claude:opus", "relay:claude:haiku", "comma:gemini-web:Neon", "comma:gemini-web:Hydrogen", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
+models = ["relay:claude:sonnet", "relay:claude:opus", "comma:gemini-web:Neon", "comma:gemini-web:Hydrogen", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 
 [x]
 handle = "vishubissa1"

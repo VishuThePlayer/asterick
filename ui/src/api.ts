@@ -652,6 +652,19 @@ export type AutopilotChannel = {
   mode?: AutopilotMode;
   /** Why the autopilot dropped it from Auto to Draft by itself, until he chooses a mode again. */
   fell_back?: string | null;
+  /**
+   * Why no model on the channel's own route can write now ("Relay is down", "All reply models are out of quota"),
+   * and until when if that is known. Null while any step of the route can write: the local model being off is no
+   * blocker then. An older server sends nothing, and the card falls back to the local model's state.
+   */
+  writer_down?: { why: string; until: string | null } | null;
+  /** Replies, outside the sending hours: the hour they open again on his clock ("09:30"). Drafts wait meanwhile. */
+  quiet?: { until: string; at: string } | null;
+  /**
+   * No judge strong enough could read what the channel wrote (a judge is never weaker than the writer), so it is
+   * left for him: why, since when, how many, and when the channel tries again. Null while a judge answers.
+   */
+  no_judge?: { why: string; since: string; at: string; left: number; retry_at: string } | null;
   /** Drafts waiting for his Send. No more are written at five. */
   waiting?: number;
 };

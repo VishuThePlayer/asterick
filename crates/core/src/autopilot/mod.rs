@@ -86,6 +86,14 @@ impl Channel {
         }
     }
 
+    /// The setting that holds why no judge strong enough could read the channel's last texts.
+    pub(crate) fn no_judge_key(self) -> &'static str {
+        match self {
+            Self::Posts => "autopilot.posts.no_judge",
+            Self::Replies => "autopilot.replies.no_judge",
+        }
+    }
+
     /// The setting that holds when the user last put the channel on Auto.
     pub(crate) fn auto_since_key(self) -> &'static str {
         match self {
@@ -330,6 +338,29 @@ fn in_window(at: DateTime<Utc>, offset_minutes: i32, start: &str, end: &str) -> 
     };
     let (_, minute) = local(at, offset_minutes);
     minute >= start && minute <= end
+}
+
+/// While `now` is outside the replies' sending hours: when they next open, and that hour as his
+/// own clock reads it ("09:30"). `None` inside the hours, or when they cannot be read. Outside
+/// them nothing is sent by itself: what is written waits as a draft.
+#[must_use]
+pub fn quiet_until(now: DateTime<Utc>, settings: &ReplySettings) -> Option<(DateTime<Utc>, String)> {
+    let start = minutes_of_day(&settings.window_start)?;
+    let end = minutes_of_day(&settings.window_end)?;
+    let (_, minute) = local(now, settings.utc_offset_minutes);
+    if minute >= start && minute <= end {
+        return None;
+    }
+    // Before the hours open today, or after they closed: the next opening is tomorrow's.
+    let wait = if minute < start {
+        start - minute
+    } else {
+        24 * 60 - minute + start
+    };
+    let opens = now + TimeDelta::minutes(wait)
+        - TimeDelta::seconds(i64::from(now.second()))
+        - TimeDelta::nanoseconds(i64::from(now.timestamp_subsec_nanos()));
+    Some((opens, format!("{:02}:{:02}", start / 60, start % 60)))
 }
 
 fn round_up(at: DateTime<Utc>, step: TimeDelta) -> DateTime<Utc> {
@@ -1282,6 +1313,33 @@ mod tests {
             plan_slot(ist(12, 8, 0), &busy, &settings, 2, &Timing::any()).unwrap(),
             ist(13, 9, 0)
         );
+    }
+
+    #[test]
+    fn quiet_hours_say_when_the_sending_hours_open_again() {
+        // The defaults: replies go out from 09:30 to 22:30 on his clock.
+        let settings = ReplySettings::default();
+        assert_eq!(quiet_until(ist(12, 12, 0), &settings), None);
+        assert_eq!(quiet_until(ist(12, 9, 30), &settings), None);
+        assert_eq!(quiet_until(ist(12, 22, 30), &settings), None);
+        // Late evening: tomorrow at 09:30.
+        let (opens, clock) = quiet_until(ist(12, 23, 10), &settings).unwrap();
+        assert_eq!((opens, clock.as_str()), (ist(13, 9, 30), "09:30"));
+        // Before the hours open: today at 09:30.
+        let (opens, clock) = quiet_until(ist(12, 6, 45), &settings).unwrap();
+        assert_eq!((opens, clock.as_str()), (ist(12, 9, 30), "09:30"));
+        // It agrees with the pacing rule that stops a send.
+        assert_eq!(
+            reply_pacing(ist(12, 23, 10), &[], &settings),
+            Some("outside the sending hours")
+        );
+        assert_eq!(reply_pacing(ist(12, 12, 0), &[], &settings), None);
+        // Hours that cannot be read are not called quiet.
+        let unreadable = ReplySettings {
+            window_start: "soon".to_owned(),
+            ..ReplySettings::default()
+        };
+        assert_eq!(quiet_until(ist(12, 23, 10), &unreadable), None);
     }
 
     #[test]

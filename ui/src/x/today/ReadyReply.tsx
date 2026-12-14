@@ -5,7 +5,7 @@ import type { FreshPost } from "../../api";
 import { ago, count } from "../../format";
 import { DraftCard, ReceiptIcon } from "../../kit/affect/DraftCard";
 import { isOpen } from "../../shell/tasks";
-import { MODEL_DOWN_REASON, useModelDown } from "../../shell/useModelDown";
+import { useWriterDown } from "../../shell/useModelDown";
 import { Button } from "../../ui/Button";
 import { Fold } from "../../ui/Fold";
 import { clock, isClosing, isLate, tier, timeLeft, timeToLate } from "../fresh";
@@ -27,7 +27,8 @@ type Props = { post: FreshPost; now: number; onDismiss: (post: FreshPost, reason
  */
 export function ReadyReply({ post, now, onDismiss }: Props) {
   const { send, write } = useReplyItem(post);
-  const modelDown = useModelDown();
+  const writerDown = useWriterDown("replies");
+  const modelDown = writerDown !== null;
   const details = useId();
   const [picked, setPicked] = useState(0);
   const option = post.options[Math.min(picked, post.options.length - 1)]!;
@@ -111,7 +112,7 @@ export function ReadyReply({ post, now, onDismiss }: Props) {
           <button type="button" className="draft-card__tool" aria-pressed={editing} aria-label="Edit" title="Edit (E)" disabled={busy} onMouseDown={(event) => event.preventDefault()} onClick={() => setEditing(!editing)}>
             <Pencil aria-hidden="true" />
           </button>
-          <button type="button" className="draft-card__tool" aria-label="Write again" title={modelDown ? MODEL_DOWN_REASON : "Write again (R)"} disabled={busy} aria-disabled={modelDown || undefined} onClick={() => !modelDown && write.mutate()}>
+          <button type="button" className="draft-card__tool" aria-label="Write again" title={writerDown ? `${writerDown}: nothing can be written` : "Write again (R)"} disabled={busy} aria-disabled={modelDown || undefined} onClick={() => !modelDown && write.mutate()}>
             <RefreshCw aria-hidden="true" className={writing ? "spin" : undefined} />
           </button>
           {edited && (

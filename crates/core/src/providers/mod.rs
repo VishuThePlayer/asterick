@@ -19,17 +19,19 @@ pub mod presets;
 mod relay;
 mod router;
 pub mod rules;
+pub mod strength;
 pub mod suggest;
 pub mod text_tools;
 
 pub use config::{
-    Cap, CloudConfig, HopSpec, Limit, NeonConfig, NeonVia, PrivacyConfig, Provider,
+    Cap, CloudConfig, HopSpec, is_haiku, Limit, NeonConfig, NeonVia, PrivacyConfig, Provider,
     ProvidersConfig, RelayConfig, RoutingConfig, RoutingError,
 };
 pub use day::{day_start, next_reset};
 pub use gemini::{GeminiClient, GeminiModel};
 pub use keys::{Key, Keys, read_key};
 pub use router::{
-    CapLine, CapWindow, ChatModel, KeyUsage, LOCAL_OFF, ModelUsage, Only, Quota, Route, RouteTable,
+    Blocker, blocker, CapLine, CapWindow, ChatModel, KeyUsage, LOCAL_OFF, ModelUsage, NO_JUDGE, Only, Quota, Route,
+    RouteTable,
     Router, Setup, Skipped, StepError, StepState, StepStatus, ToolUse, Usage,
 };

@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use super::config::{Cap, HopSpec, PrivacyConfig, Provider, RoutingError};
+use super::strength;
 use crate::model::Purpose;
 
 /// Work whose text the second reader (`check`) reads afterwards.
@@ -26,6 +27,8 @@ pub const LOCKED: [Purpose; 2] = [Purpose::PrivateChat, Purpose::Other];
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
     BadStep,
+    /// Claude Haiku, which is never a step.
+    Haiku,
     Empty,
     PrivateOnCloud,
     Locked,
@@ -40,6 +43,8 @@ pub enum Rule {
     OneStep,
     /// Gemini web direct and through Relay on one route: the second is no real second try.
     SameComma,
+    /// The second reader has no model as strong as the one that writes replies first.
+    WeakJudge,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -203,6 +208,27 @@ fn gemini_web_via(step: &str) -> Option<bool> {
     }
 }
 
+/// A step read as one, or the violation that says why it is not: Claude Haiku by name.
+fn parsed(job: Purpose, step: &str) -> Result<HopSpec, Violation> {
+    step.parse::<HopSpec>().map_err(|error| match error {
+        RoutingError::Haiku(_) => violation(
+            Rule::Haiku,
+            job,
+            Some(step),
+            format!(
+                "{step} is Claude Haiku, which Asterick never uses. Choose Claude Sonnet or Claude Opus for {}.",
+                title(job)
+            ),
+        ),
+        _ => violation(
+            Rule::BadStep,
+            job,
+            Some(step),
+            format!("{step} is not a model step."),
+        ),
+    })
+}
+
 /// Every rule over the whole proposed table.
 #[must_use]
 #[allow(clippy::implicit_hasher, reason = "route tables are plain HashMaps")]
@@ -229,14 +255,12 @@ pub fn validate(table: &HashMap<Purpose, Vec<String>>, ctx: &RuleContext<'_>) ->
             ));
         }
         for step in steps {
-            let Ok(spec) = step.parse::<HopSpec>() else {
-                bad.push(violation(
-                    Rule::BadStep,
-                    job,
-                    Some(step),
-                    format!("{step} is not a model step."),
-                ));
-                continue;
+            let spec = match parsed(job, step) {
+                Ok(spec) => spec,
+                Err(refused) => {
+                    bad.push(refused);
+                    continue;
+                }
             };
             if spec.provider.is_cloud() && !job.may_leave(ctx.privacy) {
                 bad.push(violation(
@@ -316,6 +340,28 @@ fn warnings(
                 format!(
                     "{lead} leads the second reader and also writes first for {}; it is skipped for that work every time.",
                     led.join(", ").to_lowercase()
+                ),
+            ));
+        }
+    }
+    // A judge is never weaker than the writer: with nothing strong enough on the second reader,
+    // every reply the lead writer makes is left for the owner.
+    for writer in [Purpose::Reply, Purpose::Quote] {
+        let Some(lead) = route(table, writer).first() else {
+            continue;
+        };
+        let check = route(table, Purpose::Check);
+        let judged = check
+            .iter()
+            .any(|step| step != lead && strength::may_judge(Some(lead), step));
+        if !check.is_empty() && !judged {
+            out.push(violation(
+                Rule::WeakJudge,
+                Purpose::Check,
+                Some(lead),
+                format!(
+                    "No model on the second reader is as strong as {lead}, which writes {} first, so what it writes cannot be judged and is left for you. Add a model at least as strong (Claude Opus for Claude Sonnet).",
+                    title(writer).to_lowercase()
                 ),
             ));
         }
@@ -492,6 +538,46 @@ mod tests {
     }
 
     #[test]
+    fn haiku_is_refused_on_every_route_with_words_that_say_what_to_pick() {
+        for job in [Purpose::Judge, Purpose::Check, Purpose::Reply, Purpose::Chat] {
+            let report = check(&[(job, &["relay:claude:opus", "relay:claude:haiku"])]);
+            let haiku: Vec<&Violation> = report
+                .violations
+                .iter()
+                .filter(|violation| violation.rule == Rule::Haiku)
+                .collect();
+            assert_eq!(haiku.len(), 1, "{job:?}: {:?}", report.violations);
+            assert_eq!(haiku[0].job, job);
+            assert_eq!(haiku[0].step.as_deref(), Some("relay:claude:haiku"));
+            assert!(
+                haiku[0].message.contains("Claude Haiku")
+                    && haiku[0].message.contains("Claude Sonnet or Claude Opus"),
+                "{}",
+                haiku[0].message
+            );
+            assert!(!report.passes());
+        }
+    }
+
+    #[test]
+    fn a_second_reader_weaker_than_the_lead_reply_writer_is_warned_about() {
+        // Sonnet writes replies first by default; Flash cannot judge it, Opus can.
+        let weak = check(&[(Purpose::Check, &[FLASH, LITE])]);
+        let warned: Vec<&Violation> = weak
+            .warnings
+            .iter()
+            .filter(|warning| warning.rule == Rule::WeakJudge)
+            .collect();
+        assert!(!warned.is_empty(), "{:?}", weak.warnings);
+        assert_eq!(warned[0].step.as_deref(), Some(SONNET));
+        assert!(warned[0].message.contains("Claude Opus"));
+        let strong = check(&[(Purpose::Check, &["relay:claude:opus", FLASH])]);
+        assert!(!rules(&strong.warnings).contains(&Rule::WeakJudge));
+        // The defaults themselves raise no such warning.
+        assert!(!rules(&check(&[]).warnings).contains(&Rule::WeakJudge));
+    }
+
+    #[test]
     fn the_judge_may_not_name_glm() {
         let report = check(&[(Purpose::Judge, &[LITE, "glm"])]);
         assert_eq!(rules(&report.violations), [Rule::JudgeLocal]);
@@ -571,7 +657,10 @@ mod tests {
 
     #[test]
     fn a_checker_that_leads_a_writer_route_is_a_warning_not_a_refusal() {
-        let report = check(&[(Purpose::Reply, &[FLASH, SONNET])]);
+        let report = check(&[
+            (Purpose::Reply, &[FLASH, SONNET]),
+            (Purpose::Check, &[FLASH, "relay:claude:opus"]),
+        ]);
         assert!(report.passes());
         assert!(rules(&report.warnings).contains(&Rule::CheckerLeads));
     }

@@ -8,7 +8,7 @@ import { ago } from "../../format";
 import { Accordion, type AccordionItem } from "../../kit/arc/Accordion";
 import { motionTokens } from "../../kit/arc/motion-tokens";
 import { ScoreRing } from "../../kit/arc/ScoreRing";
-import { MODEL_DOWN_REASON, useModelDown } from "../../shell/useModelDown";
+import { useWriterDown } from "../../shell/useModelDown";
 import { Button } from "../../ui/Button";
 import { Chip, type ChipTone } from "../../ui/Chip";
 import { Fold } from "../../ui/Fold";
@@ -118,7 +118,8 @@ function VersionEditor({ version, number, saving, onSave, onCancel }: { version:
 function VersionCard({ version, number, locked, busy, editing, setEditing, onFocus, actions }: VersionProps) {
   const chip = verdictChip(version);
   const length = [...version.text].length;
-  const modelDown = useModelDown();
+  const writerDown = useWriterDown("posts");
+  const modelDown = writerDown !== null;
   const working = busy === version.id;
   const [notes, setNotes] = useState(false);
   const notesId = useId();
@@ -183,7 +184,7 @@ function VersionCard({ version, number, locked, busy, editing, setEditing, onFoc
           <IconButton
             size="sm"
             icon={RefreshCw}
-            label={modelDown ? MODEL_DOWN_REASON : "Have this angle written again"}
+            label={writerDown ? `${writerDown}: nothing can be written` : "Have this angle written again"}
             shortcut={modelDown ? undefined : "R"}
             disabled={locked || busy !== null}
             aria-disabled={modelDown || undefined}
@@ -284,7 +285,8 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
   const [focused, setFocused] = useState<number | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const modelDown = useModelDown();
+  const writerDown = useWriterDown("posts");
+  const modelDown = writerDown !== null;
   const draft = liveDraft(story);
   const stand = standing(story, draft, auto, posting, now);
   const { latest, earlier } = rounds(story);
@@ -567,7 +569,7 @@ export function StoryCard({ story, auto, posting, open = true }: Props) {
               icon={RotateCcw}
               aria-disabled={modelDown || undefined}
               onClick={() => !modelDown && setRetrying(true)}
-              title={modelDown ? MODEL_DOWN_REASON : "Say why, and have it planned and written again (T)"}
+              title={writerDown ? `${writerDown}: nothing can be written` : "Say why, and have it planned and written again (T)"}
             >
               Retry
             </Button>

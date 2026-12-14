@@ -21,8 +21,10 @@ use crate::engine::checks;
 use crate::engine::his_voice;
 use crate::engine::reply::{self, ReplyError, Suggestions};
 use crate::engine::verify::{self, Verdict};
+use crate::engine::write::WriteError;
 use crate::model::{Avoiding, Labelled, Lane, ModelClient, Purpose};
 use crate::privacy;
+use crate::providers::{NO_JUDGE, strength};
 use crate::skills::SkillLibrary;
 use crate::store::{FreshPost, LogRow, NewEntryOwned, OwnHandle, Store, StoreError};
 use crate::trace::{self, Kind, State};
@@ -346,6 +348,15 @@ pub async fn tick(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Result<Tick, StoreError>
     if !waiting.is_empty() {
         return dispatch(ctx, waiting, pass.room).await;
     }
+    // No judge strong enough answered a moment ago: writing more replies now would only leave
+    // more of them unjudged. The alert stays up and the next try waits.
+    if let Some(alert) = ctx.store.autopilot_no_judge(Channel::Replies).await?
+        && now - alert.at < JUDGE_RETRY
+    {
+        return Ok(Tick::Idle(
+            "no judge strong enough is available; replies wait",
+        ));
+    }
     let at_once = ctx.model.parallel(Purpose::Reply);
     let posts = pick(ctx, &fresh, now, pass, at_once, &ctx.ready.ids()).await?;
     if posts.is_empty() {
@@ -511,6 +522,19 @@ async fn work_on(
                     .await
                     .map(Worked::Done);
             }
+            // The options are written and no model that may judge them answered: left for him,
+            // with the reason, and the alert goes up.
+            Err(ReplyError::Judge(WriteError::Model(error))) => {
+                tracing::warn!(%error, post = post.id, "no judge strong enough for a reply");
+                return no_judge(ctx, post, no_judge_words(&error.to_string()))
+                    .await
+                    .map(Worked::Done);
+            }
+            Err(ReplyError::Judge(error)) => {
+                return run_failed(ctx, post, &format!("the judge's answer could not be read: {error}"))
+                    .await
+                    .map(Worked::Done);
+            }
             Err(error) => {
                 return skipped(
                     ctx,
@@ -621,26 +645,45 @@ enum Judged {
     },
 }
 
-/// How strong a model on a route is: 2 for the ones that can judge a reply, 1 for the light
-/// fallbacks (Flash-Lite, Haiku, the local model). Unknown models count as strong, since only
-/// the ledger names what really answered.
-fn strength(model: &str) -> u8 {
-    let weak = model.contains("lite") || model.contains("haiku") || model.starts_with("glm");
-    if weak { 1 } else { 2 }
-}
+/// How long the channel waits before it writes again after no judge strong enough answered.
+pub const JUDGE_RETRY: TimeDelta = TimeDelta::minutes(15);
 
-/// Why the judge that ran is too weak to trust with this writer's options, if it is: a judge
-/// must never be weaker than the writer, and a light fallback never judges.
+/// Why the judge that ran may not be trusted with this writer's options, if so: a judge is never
+/// weaker than the writer (with Sonnet writing it is Opus), and a light model never judges. The
+/// router already keeps a judge's request from such a model; this is the same rule read back
+/// from the ledger, which names what really answered.
 fn weak_judge(writer: Option<&str>, judge: Option<&str>) -> Option<String> {
     let judge = judge?;
-    let judge_strength = strength(judge);
-    let writer_strength = writer.map_or(0, strength);
-    (judge_strength < 2 || judge_strength < writer_strength).then(|| {
+    (!strength::may_judge(writer, judge)).then(|| {
         format!(
-            "the judge fell back to {judge}, too weak to check {}; skipped rather than risk it",
-            writer.unwrap_or("the writer")
+            "the judge that answered ({judge}) is weaker than the writer ({}), and a judge must be at least as strong as the writer; the reply is left for you",
+            writer.unwrap_or("unknown")
         )
     })
+}
+
+/// The router's "no judge" error as the card and the alert say it: without the router's own
+/// lead-in, and saying what happens to the reply.
+fn no_judge_words(error: &str) -> String {
+    let said = error
+        .rsplit_once("no provider can take this request: ")
+        .map_or(error, |(_, said)| said);
+    if said.starts_with(NO_JUDGE) {
+        format!("{said}; the reply is left for you")
+    } else {
+        format!("the judge could not run ({said}); the reply is left for you")
+    }
+}
+
+/// No model that may judge this writer's options answered: the options stay on the card for
+/// him, the row says why, and the channel's alert goes up (once, however many posts it meets).
+async fn no_judge(ctx: &Ctx<'_>, post: &FreshPost, why: String) -> Result<Tick, StoreError> {
+    ctx.store
+        .autopilot_set_no_judge(Channel::Replies, why.clone())
+        .await?;
+    let found = vec![Check::new("judge_strength", false, why)];
+    checks_step(&found).await;
+    skipped(ctx, post, "", found).await
 }
 
 /// The post a round's options are judged for.
@@ -694,10 +737,10 @@ async fn judge(
         ledger_model(suggestions.judge_step).await,
     );
     if let Some(why) = weak_judge(writer_model.as_deref(), judge_model.as_deref()) {
-        let found = vec![Check::new("judge_strength", false, why)];
-        checks_step(&found).await;
-        return skipped(ctx, post, "", found).await.map(Judged::Done);
+        return no_judge(ctx, post, why).await.map(Judged::Done);
     }
+    // A judge strong enough answered: the alert, if one was up, comes down.
+    ctx.store.autopilot_clear_no_judge(Channel::Replies).await?;
     let checked_with = settings_for(&ctx.settings.replies, judging.route);
     let check = |text: &str, option: &reply::Suggestion| {
         let house_rules = checks::check_fixed(text)
@@ -1985,24 +2028,100 @@ mod tests {
     }
 
     #[test]
-    fn a_light_fallback_never_judges_and_never_judges_a_stronger_writer() {
-        assert!(weak_judge(Some("gemini:gemini-3.5-flash"), Some("relay:claude:haiku")).is_some());
-        assert!(
-            weak_judge(
-                Some("gemini:gemini-3.1-flash-lite"),
-                Some("relay:claude:haiku")
-            )
-            .is_some()
+    fn a_judge_is_never_weaker_than_the_writer_and_a_light_one_never_judges() {
+        const SONNET: &str = "relay:claude:sonnet";
+        const OPUS: &str = "relay:claude:opus";
+        const FLASH: &str = "gemini:gemini-3.5-flash";
+        // With Sonnet writing, the judge is Opus: nothing else on a route is strong enough.
+        assert!(weak_judge(Some(SONNET), Some(OPUS)).is_none());
+        for weaker in [
+            FLASH,
+            "comma:gemini-web:Neon",
+            "groq:openai/gpt-oss-120b",
+            "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+            "gemini:gemini-3.1-flash-lite",
+            "relay:claude:haiku",
+        ] {
+            let why = weak_judge(Some(SONNET), Some(weaker)).expect(weaker);
+            assert!(
+                why.contains(weaker) && why.contains(SONNET) && why.contains("left for you"),
+                "{why}"
+            );
+        }
+        // A light model never judges, whoever wrote (old ledger rows still name Haiku).
+        for light in ["relay:claude:haiku", "gemini:gemini-3.1-flash-lite", "glm:glm-5.2"] {
+            assert!(weak_judge(Some(FLASH), Some(light)).is_some(), "{light}");
+            assert!(weak_judge(Some("gemini:gemini-3.1-flash-lite"), Some(light)).is_some());
+        }
+        // A full-size writer takes any full-size judge.
+        assert!(weak_judge(Some(FLASH), Some("groq:openai/gpt-oss-120b")).is_none());
+        assert!(weak_judge(Some(FLASH), Some(SONNET)).is_none());
+        assert!(weak_judge(Some(FLASH), None).is_none());
+    }
+
+    #[test]
+    fn the_no_judge_reason_reads_plainly() {
+        let routers = format!(
+            "no provider can take this request: {NO_JUDGE} relay:claude:sonnet could answer (relay:claude:opus rate limited; gemini:gemini-3.5-flash is too weak to judge it)"
         );
-        assert!(
-            weak_judge(
-                Some("gemini:gemini-3.5-flash"),
-                Some("groq:openai/gpt-oss-120b")
-            )
-            .is_none()
+        let said = no_judge_words(&routers);
+        assert!(said.starts_with(NO_JUDGE), "{said}");
+        assert!(said.contains("relay:claude:opus rate limited") && said.ends_with("the reply is left for you"));
+        assert_eq!(
+            no_judge_words("Relay is not running"),
+            "the judge could not run (Relay is not running); the reply is left for you"
         );
-        assert!(weak_judge(Some("gemini:gemini-3.5-flash"), Some("relay:claude:sonnet")).is_none());
-        assert!(weak_judge(Some("gemini:gemini-3.5-flash"), None).is_none());
+    }
+
+    #[tokio::test]
+    async fn no_judge_strong_enough_is_one_alert_and_a_wait_not_a_run_of_silent_skips() {
+        let post = fresh("the smaller regional airports are packed this week");
+        let setup = Setup::new(answers(false, false));
+        setup.arm(&[&post.id]).await;
+        let ctx = setup.ctx();
+        assert_eq!(setup.store.autopilot_no_judge(Channel::Replies).await.unwrap(), None);
+        let why = "no judge at least as strong as relay:claude:sonnet could answer (relay:claude:opus rate limited); the reply is left for you";
+        let tick = no_judge(&ctx, &post, why.to_owned()).await.unwrap();
+        assert!(
+            matches!(&tick, Tick::Skipped { why: said, .. } if said.starts_with("judge_strength") && said.contains("relay:claude:opus rate limited")),
+            "{tick:?}"
+        );
+        let alert = setup
+            .store
+            .autopilot_no_judge(Channel::Replies)
+            .await
+            .unwrap()
+            .expect("the alert is up");
+        assert_eq!((alert.left, alert.why.as_str()), (1, why));
+        // The next pass writes nothing: it waits, and says why.
+        let waiting = tick_at(&ctx, Utc::now()).await;
+        assert!(
+            matches!(waiting, Tick::Idle(why) if why.contains("no judge strong enough")),
+            "{waiting:?}"
+        );
+        // A second one in the same spell counts up and keeps when the spell began.
+        no_judge(&ctx, &post, why.to_owned()).await.unwrap();
+        let again = setup.store.autopilot_no_judge(Channel::Replies).await.unwrap().unwrap();
+        assert_eq!((again.left, again.since), (2, alert.since));
+        // After the wait it tries again (here there is no fresh post to try).
+        let later = tick_at(&ctx, Utc::now() + JUDGE_RETRY + TimeDelta::minutes(1)).await;
+        assert!(
+            !matches!(later, Tick::Idle(why) if why.contains("no judge strong enough")),
+            "{later:?}"
+        );
+        // A judge strong enough answers: the alert comes down.
+        let good = suggestions(
+            &post,
+            "reaction",
+            "Wadu heck the smaller regional airports are packed",
+            &[],
+        );
+        let _ = setup.judge_as(&post, &good).await;
+        assert_eq!(setup.store.autopilot_no_judge(Channel::Replies).await.unwrap(), None);
+    }
+
+    async fn tick_at(ctx: &Ctx<'_>, now: DateTime<Utc>) -> Tick {
+        tick(ctx, now).await.unwrap()
     }
 
     #[tokio::test]
