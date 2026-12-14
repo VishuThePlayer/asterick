@@ -559,8 +559,8 @@ export function geminiHealth(sel: GeminiSelectors, idle: string[], required: str
   return { controls, missing, required_missing: missing.filter(name => required.includes(name)), url: location.href };
 }
 
-export type ClickKind = 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option' | 'canvas' | 'canvas-off' | 'canvas-close' | 'canvas-code-tab' | 'tool-off' | 'tools-menu' | 'tool-item';
-type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' };
+export type ClickKind = 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option' | 'canvas' | 'canvas-off' | 'canvas-close' | 'canvas-code-tab' | 'tool-off' | 'tools-menu' | 'tool-item' | 'temp-toggle';
+type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' } | { op: 'temp-state' } | { op: 'first-turn' };
 export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[] };
 
 /** One small action on the page. `click` presses from script; `point` says where a real click would land. */
@@ -610,7 +610,8 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
   /** The levels of its submenu, with the one that is ticked. */
   const levels = () => all('[role="menuitemradio"], [role="menuitem"], [role="option"], gem-menu-item').filter(isLevel).filter((el, _, list) => !list.some(other => other !== el && el.contains(other))).map(el => ({ el, name: levelName(el), checked: el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true' || !!el.querySelector('[class*="check"], [data-mat-icon-name="check"]') || [...el.querySelectorAll('mat-icon, .mat-icon')].some(icon => /^check/i.test(norm(icon.textContent))) }));
   const pickerButton = () => pick('picker')[0] ?? null;
-  const dialog = () => all('[role="dialog"], mat-dialog-container').find(el => /delete chat/i.test(el.textContent ?? '')) ?? null;
+  /** Gemini's own "Delete chat?" confirm, told apart from any other dialog by its text. */
+  const dialog = () => all('[role="dialog"], [role="alertdialog"], mat-dialog-container').find(el => /delete (this )?(chat|conversation)/i.test(el.textContent ?? '')) ?? null;
   const chatLink = (id: string) => [...document.querySelectorAll('a[href]')].find(a => new RegExp(`/app/${id}/?$`).test(a.getAttribute('href') ?? '')) ?? null;
   /** The "More options for <title>" button of exactly this chat's sidebar entry, or null. */
   const moreFor = (id: string) => {
@@ -624,7 +625,8 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
     return inRow ?? [...document.querySelectorAll('button[aria-label]')].find(button => norm(button.getAttribute('aria-label')).toLowerCase() === wanted && (button.closest('[data-test-id="conversation"], .conversation') ?? link.parentElement)?.contains(link)) ?? null;
   };
   /** The prompt box's picked tools, by the name their deselect button gives ("Deselect Deep Research" -> "Deep Research"). */
-  const toolChips = () => pick('tool-chip').map(el => ({ el, name: named(el).replace(/^(deselect|turn off)\s*/i, '').trim() || label(el) })).filter(chip => chip.name);
+  // "Turn off temporary chat" (the Temporary toggle while on) reads like a chip's deselect button, but is not a tool.
+  const toolChips = () => pick('tool-chip').filter(el => !/temporary chat/i.test(named(el))).map(el => ({ el, name: named(el).replace(/^(deselect|turn off)\s*/i, '').trim() || label(el) })).filter(chip => chip.name);
   /** The open Canvas panel: a known panel tag, else the nearest ancestor of the "Canvas editor" area holding its buttons. */
   const panelOf = (): Element | null => {
     const matched = pick('canvas-panel')[0] ?? null;
@@ -649,7 +651,8 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
       case 'option': return models().find(m => !m.locked && [m.name, m.title, m.subtitle].some(text => text.toLowerCase() === (name ?? '').toLowerCase()))?.el ?? null;
       case 'more': return moreFor(chatId);
       case 'menu-delete': return first(menuItems(), el => /^delete$/i.test(label(el)));
-      case 'dialog-delete': return first([...(dialog()?.querySelectorAll('button') ?? [])], el => /^delete$/i.test(label(el)));
+      case 'dialog-delete': { const box = dialog(); return box ? (pick('delete-confirm', box)[0] ?? null) : null; }
+      case 'temp-toggle': return pick('temp-toggle')[0] ?? null;
       case 'canvas': {
         // A Canvas chip of the last answer (the `name`-th, from 0) opens its panel.
         const last = pick('response').at(-1);
@@ -714,6 +717,15 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
     case 'chat-menu': return { ok: !!moreFor(action.chatId), text: moreFor(action.chatId)?.getAttribute('aria-label') ?? '' };
     case 'chat-listed': return { ok: !!chatLink(action.chatId), text: '' };
     case 'tool-chips': { const names = toolChips().map(chip => chip.name); return { ok: true, text: names.join(', '), names }; }
+    case 'temp-state': {
+      // 'on' needs both signals (the toggle offers to turn it off, and the page's marker); one alone is not enough.
+      const toggle = pick('temp-toggle')[0];
+      if (!toggle) return { ok: false, text: 'absent' };
+      const on = /turn off temporary chat/i.test(named(toggle));
+      const marker = pick('temp-marker').length > 0;
+      return { ok: true, text: on && marker ? 'on' : on ? 'toggle-only' : marker ? 'marker-only' : 'off' };
+    }
+    case 'first-turn': { const turn = pick('user-turn')[0]; return { ok: !!turn, text: turn ? norm((turn as HTMLElement).innerText ?? turn.textContent) : '' }; }
     case 'account': { const button = pick('account-button')[0]; return { ok: !!button, text: button ? named(button) : '' }; }
     case 'escape': {
       const press = (el: EventTarget | null) => el?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));

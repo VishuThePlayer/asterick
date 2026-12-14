@@ -15,8 +15,9 @@ const data: Record<string, unknown> = {};
 /** `storage.session`: like local, but a test can clear it alone to play a browser restart. */
 const sessionData: Record<string, unknown> = {};
 const area = (store: Record<string, unknown>) => ({
-  get: async (key: string) => (key in store ? { [key]: structuredClone(store[key]) } : {}),
+  get: async (keys: string | string[]) => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter(key => key in store).map(key => [key, structuredClone(store[key])])),
   set: async (items: Record<string, unknown>) => { Object.assign(store, structuredClone(items)); },
+  remove: async (keys: string | string[]) => { for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key]; },
 });
 /** What `scripting.executeScript` does: tests that drive a page set this. */
 export const scriptRunner: { current: ((call: { target: { tabId: number }; func: (...args: unknown[]) => unknown; args?: unknown[]; world?: string }) => Promise<Array<{ result: unknown }>>) | null } = { current: null };
@@ -43,6 +44,7 @@ export const fake = {
       return groupId;
     },
     remove: async (id: number) => { tabs.delete(id); tabEvents.removed.emit(id); },
+    reload: async (id: number) => { if (!tabs.has(id)) throw new Error(`No tab with id ${id}`); },
     update: async (id: number, info: Partial<FakeTab>) => Object.assign(tabs.get(id) ?? {}, info),
     onCreated: tabEvents.created, onRemoved: tabEvents.removed, onReplaced: tabEvents.replaced,
   },

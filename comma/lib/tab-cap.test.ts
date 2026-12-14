@@ -127,6 +127,19 @@ describe('Gemini\'s share: 1 tab guaranteed, 2 at most, through a lease', () => 
     await waiting;
     expect(tabs.tabsWaiting()).toBe(0);
   });
+
+  it('a lease nobody gives back expires, and the reset gives every lease back', async () => {
+    for (const host of ['a', 'b', 'c']) await tabs.openTab(`caller:${host}`, `https://${host}.example/`, 'work');
+    const laneB = 'gemini-web:shared:1';
+    // A short lease: the place it held is free again after its end, with no release called.
+    expect(await tabs.tabBudget.tryLease('gemini', laneB, 1)).not.toBeNull();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(await tabs.tabBudget.tryLease('gemini', 'gemini-web:shared:0')).not.toBeNull();
+    expect(await tabs.tabBudget.tryLease('gemini', laneB)).toBeNull();
+    expect(tabs.releaseGeminiLeases()).toBe(1);
+    expect(await tabs.tabBudget.tryLease('gemini', laneB)).not.toBeNull();
+    tabs.releaseGeminiLeases();
+  });
 });
 
 describe('tabs close when their work is done', () => {

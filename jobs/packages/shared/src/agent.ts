@@ -49,6 +49,8 @@ export const BrowserToolNameSchema = z.enum([
   'gemini_forget',
   /** The Gemini tab as a fixture, personal parts blanked (a dev tool for selector drift). */
   'gemini_snapshot',
+  /** Free every Gemini lane, queue entry and tab-budget lease (laptop-only admin reset; logged). */
+  'gemini_reset',
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 

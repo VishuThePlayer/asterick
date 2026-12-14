@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
 import * as page from './gemini-page';
 import { GEMINI_SELECTORS as S } from './gemini-selectors';
-import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, type PauseState } from './gemini-web-rules';
+import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, slotOwner, type PauseState } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
 import quota from './fixtures/gemini-quota.html?raw';
@@ -164,18 +164,6 @@ describe('rules', () => {
     expect(imagePrompt('draw a fox', false)).toBe('draw a fox');
   });
   it('keeps slots apart per caller', () => { expect(slotOwner('caller:relay', 2)).toBe('gemini-web:relay:2'); });
-  it('runs at most `limit` at once and queues the rest', async () => {
-    const pool = new SlotPool(2);
-    const a = await pool.acquire(); const b = await pool.acquire();
-    expect([a, b]).toEqual([0, 1]);
-    let third = -1;
-    const waiting = pool.acquire().then(slot => { third = slot; });
-    await new Promise(resolve => setTimeout(resolve, 10));
-    expect(third).toBe(-1); expect(pool.queued).toBe(1);
-    pool.release(a);
-    await waiting;
-    expect(third).toBe(0);
-  });
 });
 
 /** A clock the tests move by hand; sleeping moves it forward. */
@@ -202,19 +190,6 @@ describe('pacing', () => {
     expect(parseGeminiArgs({ prompt: 'hi', pool: 8 })).toMatchObject({ pool: 2 });
   });
 
-  it('runs 2, queues 2 and turns the fifth task away', async () => {
-    const pool = new SlotPool(2);
-    const first = await pool.acquire();
-    const second = await pool.acquire();
-    expect([first, second].sort()).toEqual([0, 1]);
-    const third = pool.acquire();
-    const fourth = pool.acquire();
-    await expect(pool.acquire()).rejects.toThrow('busy');
-    pool.release(first);
-    expect(await third).toBe(first);
-    pool.release(second);
-    expect(await fourth).toBe(second);
-  });
 });
 
 describe('back-off after failures', () => {

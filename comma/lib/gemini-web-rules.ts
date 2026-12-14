@@ -4,9 +4,8 @@
 export const GEMINI_CALLERS: ReadonlySet<string> = new Set(['caller:asterick', 'caller:asterick-auto', 'caller:relay']);
 export const GEMINI_HOST = 'gemini.google.com';
 export const DEFAULT_POOL = 2;
-/** The user's rule (2026-12-12): never more than 2 Gemini tabs, and at most 4 tasks at once (2 running, 2 waiting). */
+/** The user's rule (2026-12-12): never more than 2 Gemini tabs (lane A resident, lane B on demand; see gemini-queue.ts). */
 export const MAX_POOL = 2;
-export const MAX_WAITING = 2;
 
 export type GeminiMode = 'text' | 'image';
 /** The thinking levels asked for (ours; Comma maps them to the page's own labels). */
@@ -14,12 +13,14 @@ export type Thinking = 'low' | 'medium' | 'high';
 export const THINKING_LEVELS: readonly Thinking[] = ['low', 'medium', 'high'];
 /** The picture shapes accepted, written the way a person would ask for them. */
 export const ASPECT_RATIOS: readonly string[] = ['16:9', '1:1', '4:5', '3:2', '2:3'];
+/** A request's priority class, as a caller may ask for it (it may only lower its own; see gemini-queue.ts classOf). */
+export const PRIORITIES: readonly string[] = ['user', 'auto', 'background'];
 /** The model used when a request names none: never "whatever the tab had last". */
 export const DEFAULT_MODEL = 'Auto';
 /** `requestId`: the caller's id for this request ('' when none), so a repeat is never typed twice. `deadlineMs`: the time the caller gives the whole request (0: the defaults). */
 /** `canvas`: ask for Gemini's Canvas tool on purpose (it is used when the page offers it, and asked for in words otherwise). */
-export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string; requestId: string; deadlineMs: number; canvas: boolean };
-export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed' | 'wrong_account' | 'cancelled' | 'empty'
+export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string; requestId: string; deadlineMs: number; canvas: boolean; priority: '' | 'user' | 'auto' | 'background' };
+export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed' | 'wrong_account' | 'cancelled' | 'empty' | 'tab_unresponsive'
   | 'selector_drift' | 'needs_confirmation' | 'dialog' | 'no_image' | 'image_unreadable' | 'lost_after_send' | 'comma_offline';
 
 /** What a failure carries besides its code and words: when to try again, the kept chat to open, and Gemini's own words. */
@@ -73,7 +74,9 @@ export function parseGeminiArgs(raw: Record<string, unknown>): GeminiArgs | stri
   const deadline = raw.deadline_ms === undefined ? 0 : raw.deadline_ms;
   if (typeof deadline !== 'number' || !Number.isFinite(deadline) || (deadline !== 0 && (deadline < MIN_DEADLINE_MS || deadline > MAX_DEADLINE_MS))) return `deadline_ms must be between ${MIN_DEADLINE_MS} and ${MAX_DEADLINE_MS}.`;
   if (raw.canvas !== undefined && typeof raw.canvas !== 'boolean') return 'canvas must be true or false.';
-  return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool, requestId, deadlineMs: Math.floor(deadline), canvas: raw.canvas === true };
+  const priority = raw.priority === undefined || raw.priority === '' ? '' : raw.priority;
+  if (priority !== '' && !PRIORITIES.includes(priority as string)) return `priority must be one of ${PRIORITIES.join(', ')} (it can only lower a caller's own).`;
+  return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool, requestId, deadlineMs: Math.floor(deadline), canvas: raw.canvas === true, priority: priority as GeminiArgs['priority'] };
 }
 
 /**
@@ -184,34 +187,12 @@ export function imagePrompt(prompt: string, editing: boolean, aspect = ''): stri
 }
 const ASPECT_WORDS: Record<string, string> = { '16:9': 'landscape', '3:2': 'landscape', '1:1': 'square', '4:5': 'portrait', '2:3': 'portrait' };
 
-/** At most `limit` slots run at once; the rest wait in order. A slot is a small number, so each keeps its own tab. */
-export class SlotPool {
-  private busy = new Set<number>();
-  private waiting: Array<() => void> = [];
-  constructor(private limit: number) {}
-  setLimit(limit: number) { this.limit = Math.min(MAX_POOL, Math.max(1, limit)); this.wake(); }
-  get size() { return this.busy.size; }
-  get queued() { return this.waiting.length; }
-  /** Throws when MAX_WAITING are already waiting: a fifth task is turned away at once, not queued. */
-  async acquire(): Promise<number> {
-    if (this.busy.size >= this.limit && this.waiting.length >= MAX_WAITING) throw new Error('busy');
-    while (this.busy.size >= this.limit) await new Promise<void>(resolve => this.waiting.push(resolve));
-    let slot = 0;
-    while (this.busy.has(slot)) slot += 1;
-    this.busy.add(slot);
-    return slot;
-  }
-  /** A free slot now, or -1 (never waits). */
-  tryAcquire(): number {
-    if (this.busy.size >= this.limit) return -1;
-    let slot = 0;
-    while (this.busy.has(slot)) slot += 1;
-    this.busy.add(slot);
-    return slot;
-  }
-  get full() { return this.busy.size >= this.limit; }
-  release(slot: number) { this.busy.delete(slot); this.wake(); }
-  private wake() { while (this.waiting.length && this.busy.size < this.limit) this.waiting.shift()?.(); }
+/**
+ * Whether a request runs in Temporary chat (live test T4, 2026-12-14): only a plain text one-shot. Temporary chat has
+ * no Canvas and refuses pictures, and it has no address, so a kept chat (or a Canvas, which is kept) needs a normal one.
+ */
+export function useTemporary(args: Pick<GeminiArgs, 'mode' | 'canvas' | 'keepChat' | 'prompt' | 'images'>, config: { temp: 'off' | 'auto' }): boolean {
+  return config.temp === 'auto' && args.mode === 'text' && !args.canvas && !args.keepChat && args.images.length === 0 && !/\bcanvas\b/i.test(args.prompt);
 }
 
 /** The tab owner of one slot of one caller: a registry id of its own, so its tab never mixes with the caller's. */
@@ -247,6 +228,8 @@ export class Pacer {
 export const backsOff = (code: string): boolean => !['bad_args', 'forbidden_caller', 'site_not_allowed', 'model_not_found', 'refused', 'captcha', 'captcha_paused', 'backoff', 'busy',
   // A person fixes these (signs in, switches account), and the next call checks the page again: waiting would only refuse him after he did.
   'not_logged_in', 'wrong_account', 'cancelled', 'dialog', 'needs_confirmation', 'lost_after_send',
+  // A tab the browser froze: the next request wakes or reloads it before typing; waiting would only refuse that one.
+  'tab_unresponsive',
   // These say what the page did with one request; trying the path again at once is fine.
   'no_image', 'image_unreadable',
   // Nothing was sent, so no quota was used; waiting would only hide the drift message behind "backoff".
@@ -265,6 +248,8 @@ export class Backoff {
     return wait;
   }
   succeeded(path: string) { this.paths.delete(path); }
+  /** Every path free again (the admin reset). */
+  clear() { this.paths.clear(); }
 }
 
 /** The path a request belongs to: its kind of work on one Google account. */
@@ -449,34 +434,6 @@ export function uniquePaths<T extends { path: string }>(files: T[]): T[] {
     seen.add(path.toLowerCase());
     return { ...file, path };
   });
-}
-
-// ---- chats kept for "Open in Gemini" ----
-
-/** A chat kept on purpose (a Canvas was read, a picture could not be fetched, or the caller asked): the sweep skips it. */
-export type KeptChat = { id: string; user: number; owner: string; at: number; reason: 'canvas' | 'image' | 'caller' };
-export const KEPT_MAX = 20;
-export const KEPT_MS = 7 * 86_400_000;
-
-/** The list with `chat` added (or refreshed), and the chats that leave it: past 7 days, or the oldest past 20. */
-export function keepChat(list: KeptChat[], chat: KeptChat, now: number): { list: KeptChat[]; dropped: KeptChat[] } {
-  const others = list.filter(item => item.id !== chat.id);
-  const live = others.filter(item => now - item.at < KEPT_MS);
-  const dropped = others.filter(item => now - item.at >= KEPT_MS);
-  const all = [...live, chat].sort((a, b) => a.at - b.at);
-  const over = Math.max(0, all.length - KEPT_MAX);
-  return { list: all.slice(over), dropped: [...dropped, ...all.slice(0, over)] };
-}
-
-/** The kept chats still within their week, and the ones past it (they go back to be deleted). */
-export function expireKept(list: KeptChat[], now: number): { list: KeptChat[]; expired: KeptChat[] } {
-  return { list: list.filter(item => now - item.at < KEPT_MS), expired: list.filter(item => now - item.at >= KEPT_MS) };
-}
-
-/** The chats one slot's sweep deletes: the ones this tool made in that slot, never one that is kept. */
-export function sweepCandidates<T extends { id: string; owner: string }>(made: T[], kept: Array<{ id: string }>, owner: string): T[] {
-  const keep = new Set(kept.map(item => item.id));
-  return made.filter(item => item.owner === owner && !keep.has(item.id));
 }
 
 // ---- evidence of a page that changed ----

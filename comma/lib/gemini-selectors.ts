@@ -16,7 +16,7 @@ export const CONTROLS = [
   'picture-pending', 'captcha', 'response-error', 'picker', 'model-item', 'thinking-item', 'menu-item', 'new-chat', 'upload',
   'canvas-chip', 'canvas-panel', 'canvas-anchor', 'canvas-title', 'canvas-editor', 'canvas-doc', 'canvas-copy', 'canvas-close', 'canvas-busy',
   'canvas-code-tab', 'tool-chip', 'tools-menu', 'tool-item', 'dialog', 'account-button', 'research-plan',
-  'video', 'audio',
+  'video', 'audio', 'temp-toggle', 'temp-marker', 'user-turn', 'delete-confirm',
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 export type GeminiSelectors = Record<Control, Candidate[]>;
@@ -68,6 +68,16 @@ export const GEMINI_SELECTORS: GeminiSelectors = {
   dialog: css('[role="dialog"]', '[role="alertdialog"]', 'mat-dialog-container'),
   'account-button': [{ css: 'a', name: '^google account' }, { css: 'button', name: '^google account' }],
   'research-plan': [{ css: 'deep-research-confirmation-widget' }, { css: '[data-test-id*="research-plan" i]' }, { css: 'button', name: '^start research$' }],
+  // Temporary chat (live test T4, 2026-12-14): a top-bar `button` named "Turn on temporary chat", "Turn off temporary
+  // chat" once on. The marker before sending is the heading "Just stopping by?"; after, "Temporary Chat" in the chat.
+  'temp-toggle': [{ css: 'button', name: '^turn (on|off) temporary chat$' }, { css: 'button', name: 'temporary chat' }, { css: '[data-test-id*="temp" i]' }],
+  'temp-marker': [{ css: 'h1, h2, h3, [role="heading"]', name: '^just stopping by\\?$' }, { css: 'h1, h2, h3, [role="heading"], span, div', name: '^temporary chat$' }],
+  // The prompts on the page (the first one is checked against the one Comma typed before a chat is deleted). UNVERIFIED
+  // against the live page: when none is found the check is skipped and noted (`delete:probe-unread`), never guessed.
+  'user-turn': css('user-query .query-text', 'user-query', '[data-test-id="user-query"]', '.query-text'),
+  // The Delete confirm button (its label was not seen live: refused before the dialog in T1). Only ever pressed inside a
+  // dialog whose text says it deletes a chat; none matching is `failedStep: dialog`, loud, and nothing is pressed.
+  'delete-confirm': [{ css: 'button', name: '^delete$' }, { css: 'button', name: '^(yes,? )?delete( chat| conversation)?$' }, { css: 'button[data-test-id="confirm-button"]' }, { css: 'button[data-test-id*="delete" i]' }],
   video: css('video', 'generated-video'),
   audio: css('audio', 'generated-audio'),
 };

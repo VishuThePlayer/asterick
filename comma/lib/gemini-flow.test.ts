@@ -24,8 +24,10 @@ beforeEach(async () => {
   // Each test starts two hours on: any back-off a test left behind has run out.
   clock += 2 * 3_600_000;
   vi.setSystemTime(clock);
-  await fake.storage.local.set({ commaAllowedSites: { 'gemini.google.com': null } });
+  await fake.storage.local.set({ commaAllowedSites: { 'gemini.google.com': null }, commaGeminiConfig: { temp: 'off' }, commaGeminiAdopted: 1 });
   pageEvents(parseHTML('<html><body></body></html>').window as unknown as { Event: typeof Event });
+  // Each test starts with free lanes, whatever the one before left running.
+  await web.geminiReset({ runId: 'system', runTitle: 'test' });
   sim = new FakeGemini().install();
 });
 afterEach(() => { setProgressSink(null); sim.uninstall(); vi.useRealTimers(); });
@@ -47,16 +49,28 @@ const ask = (args: Record<string, unknown> = {}) => web.geminiWeb(caller, { prom
 const body = (result: { text: string }) => JSON.parse(result.text) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const answerOf = (html: string) => /<model-response>([\s\S]*)<\/model-response>/.exec(html)?.[1] ?? html;
 const deletedEverywhere = () => [...sim.pages.values()].flatMap(page => page.deleted);
+const status = async () => body(await web.geminiStatus());
+/** Moves fake time on until both lanes are free (the cleanup after an answer holds its lane a moment). */
+async function lanesIdle(limitMs = 120_000) {
+  const start = Date.now();
+  while (((await status()).lanes.lanes as Array<{ busy: boolean }>).some(lane => lane.busy)) {
+    if (Date.now() - start > limitMs) throw new Error('the lanes stayed busy');
+    await vi.advanceTimersByTimeAsync(50);
+  }
+}
 
 describe('a plain answer', () => {
   it('is typed once, returned with what really ran, and its chat is deleted', async () => {
     const { value } = await drive(ask({ model: 'Neon' }));
     const result = body(value);
     expect(value.ok).toBe(true);
-    expect(result).toMatchObject({ text: 'Hello there.', finish: 'stop', model: 'Neon', model_after: 'Neon', account: 1, account_label: 'Test User (test@example.com)', chat_deleted: true, kept_chat_id: '' });
+    expect(result).toMatchObject({ text: 'Hello there.', finish: 'stop', model: 'Neon', model_after: 'Neon', account: 1, account_label: 'Test User (test@example.com)', chat_cleanup: 'after', kept_chat_id: '' });
     expect(result.notes).toEqual([]);
     expect(result.queued_ms).toBeGreaterThanOrEqual(0);
     expect(sim.sent).toEqual(['Say hello']);
+    // The answer is returned before the first delete click; the chat goes right after.
+    expect(deletedEverywhere()).toHaveLength(0);
+    await lanesIdle();
     expect(deletedEverywhere()).toHaveLength(1);
   });
   it('is never typed twice for one request id', async () => {
@@ -100,6 +114,7 @@ describe('stages and cancel', () => {
     await web.geminiCancel({ request_id: id });
     const { value } = await drive(running);
     expect(body(value).error).toBe('cancelled');
+    await lanesIdle();
     expect(deletedEverywhere()).toHaveLength(1);
   });
 });
@@ -258,5 +273,194 @@ describe('a restarted service worker', () => {
     expect(sim.sent).toEqual([]);
     expect((await drive(web.geminiWeb(caller, { prompt: 'x', request_id: 'not-sent' }))).value.ok).toBe(true);
     expect(sim.sent).toEqual(['x']);
+  });
+});
+
+describe('a lane is always given back (the stuck "busy" of 2026-12-14)', () => {
+  const lanesBusy = async () => ((await status()).lanes.lanes as Array<{ busy: boolean }>).filter(lane => lane.busy).length;
+  it('a tab whose scripts never return (frozen) is reloaded before anything is typed, and the request still runs', async () => {
+    await drive(ask());
+    await lanesIdle();
+    const [tab] = sim.pages.keys();
+    sim.frozen.add(tab!);
+    const { value } = await drive(ask());
+    expect(value.ok).toBe(true);
+    expect(body(value).paths).toContain('tab:revived');
+  });
+  it('a tab that stays frozen fails in seconds as `tab_unresponsive`, frees its lane, and the next request works', async () => {
+    await drive(ask());
+    await lanesIdle();
+    const [tab] = sim.pages.keys();
+    sim.frozen.add(tab!);
+    sim.stuck = true;
+    const { value, ms } = await drive(ask());
+    expect(body(value).error).toBe('tab_unresponsive');
+    expect(ms).toBeLessThan(90_000);
+    expect(await lanesBusy()).toBe(0);
+    sim.stuck = false;
+    sim.frozen.clear();
+    expect((await drive(ask())).value.ok).toBe(true);
+  });
+  it('a page that freezes mid-answer: the watch gives up on its own, and the lane is free', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Slow.</p></div></message-content>', streamMs: 600_000 }];
+    const running = ask({ deadline_ms: 120_000 });
+    await drive(running, () => sim.sent.length === 1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    sim.frozen.add([...sim.pages.keys()][0]!);
+    sim.stuck = true;
+    const { value } = await drive(running);
+    expect(['tab_unresponsive', 'timeout']).toContain(body(value).error);
+    await lanesIdle();
+  });
+  it('a timeout frees the lane', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Never done.</p></div></message-content>', streamMs: 900_000 }];
+    const { value } = await drive(ask({ deadline_ms: 60_000 }));
+    expect(body(value).error).toBe('timeout');
+    await lanesIdle();
+  });
+  it('cancel frees a lane whose page stopped answering', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Slow.</p></div></message-content>', streamMs: 600_000 }];
+    const id = `stuck-${(ids += 1)}`;
+    const running = web.geminiWeb(caller, { prompt: 'Say hello', request_id: id });
+    await drive(running, () => sim.sent.length === 1);
+    sim.frozen.add([...sim.pages.keys()][0]!);
+    sim.stuck = true;
+    expect(body(await web.geminiCancel({ request_id: id })).known).toBe(true);
+    const { ms } = await drive(running);
+    expect(ms).toBeLessThan(40_000);
+    await lanesIdle(40_000);
+  });
+  it('the tab closed mid-answer: the request ends, and the lane is free', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Slow.</p></div></message-content>', streamMs: 600_000 }];
+    const running = ask();
+    await drive(running, () => sim.sent.length === 1);
+    await fake.tabs.remove([...sim.pages.keys()][0]!);
+    const { value } = await drive(running);
+    expect(value.ok).toBe(false);
+    await lanesIdle();
+    // A failure backs its path off a minute; then the next request opens a fresh tab.
+    await vi.advanceTimersByTimeAsync(61_000);
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Back.</p></div></message-content>' }];
+    expect((await drive(ask())).value.ok).toBe(true);
+  });
+  it('gemini_reset frees a stuck lane at once and empties the queue; only the laptop route may send it', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Slow.</p></div></message-content>', streamMs: 600_000 }];
+    const running = ask();
+    await drive(running, () => sim.sent.length === 1);
+    sim.frozen.add([...sim.pages.keys()][0]!);
+    sim.stuck = true;
+    expect(body(await web.geminiReset(caller)).error).toBe('forbidden_caller');
+    const reset = body(await web.geminiReset({ runId: 'system', runTitle: 'admin' }));
+    expect(reset.freed).toEqual([expect.objectContaining({ lane: 'A' })]);
+    expect(await lanesBusy()).toBe(0);
+    const { value } = await drive(running);
+    expect(body(value).error).toBe('cancelled');
+    sim.stuck = false;
+    sim.frozen.clear();
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Back.</p></div></message-content>' }];
+    expect((await drive(ask())).value.ok).toBe(true);
+  });
+  it('health and snapshot never hold a lane after they answer, even on a frozen tab', async () => {
+    await drive(ask());
+    await lanesIdle();
+    sim.frozen.add([...sim.pages.keys()][0]!);
+    sim.stuck = true;
+    await drive(web.geminiSnapshotTool(caller));
+    await drive(web.geminiHealthTool(caller, { refresh: true }));
+    expect(await lanesBusy()).toBe(0);
+  });
+  it('the status names who holds a lane', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Slow.</p></div></message-content>', streamMs: 30_000 }];
+    const running = ask({ request_id: 'seen-1' });
+    await drive(running, () => sim.sent.length === 1);
+    expect((await status()).lanes.lanes[0]).toMatchObject({ lane: 'A', busy: true, id: 'seen-1', kind: 'request', class: 'user' });
+    await drive(running);
+  });
+});
+
+describe('priorities and lane B', () => {
+  it('a user chat does not wait behind the autopilot: it gets lane B', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Long.</p></div></message-content>', streamMs: 120_000 }];
+    const auto = web.geminiWeb({ runId: 'caller:asterick-auto', runTitle: 'auto' }, { prompt: 'autopilot', request_id: 'auto-1' });
+    await drive(auto, () => sim.sent.length === 1);
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Quick.</p></div></message-content>' }];
+    const user = await drive(web.geminiWeb({ runId: 'caller:asterick', runTitle: 'user' }, { prompt: 'user chat', request_id: 'user-1' }));
+    expect(body(user.value).paths).toContain('lane:B');
+    expect(user.ms).toBeLessThan(30_000);
+    await drive(auto);
+  });
+});
+
+describe('Temporary chat for plain text (live test T4)', () => {
+  beforeEach(async () => { await fake.storage.local.set({ commaGeminiConfig: { temp: 'auto' } }); });
+  it('a plain text one-shot runs in Temporary chat: no chat id, nothing to delete', async () => {
+    const { value } = await drive(ask());
+    expect(body(value)).toMatchObject({ text: 'Hello there.', temporary: true, chat_cleanup: 'temporary', kept_chat_id: '' });
+    await lanesIdle();
+    expect(deletedEverywhere()).toEqual([]);
+    expect((await status()).cleanup.pending).toBe(0);
+  });
+  it('Canvas, pictures and kept chats use a normal chat', async () => {
+    const kept = body((await drive(ask({ keep_chat: true }))).value);
+    expect(kept).toMatchObject({ temporary: false, chat_cleanup: 'kept' });
+    sim.answers = [{ html: answerOf(imageFixture) }];
+    expect(body((await drive(ask({ mode: 'image', prompt: 'a fox' }))).value).temporary).toBe(false);
+  });
+  it('a toggle without its marker is not trusted: a normal chat, deleted, noted `temp:unavailable`', async () => {
+    sim.tempNoMarker = true;
+    const { value } = await drive(ask());
+    expect(body(value)).toMatchObject({ temporary: false, chat_cleanup: 'after' });
+    expect(body(value).notes).toContain('temp:unavailable');
+    await lanesIdle();
+    expect(deletedEverywhere()).toHaveLength(1);
+  });
+  it('a Temporary chat that got an id anyway is registered and deleted (`temp:leaked`)', async () => {
+    sim.tempLeaks = true;
+    const { value } = await drive(ask());
+    expect(body(value).notes).toContain('temp:leaked');
+    await lanesIdle();
+    expect(deletedEverywhere()).toHaveLength(1);
+  });
+});
+
+describe('deleting only what Comma made, safely', () => {
+  it('a chat whose first prompt is not the one Comma typed is never deleted, and is listed for the owner', async () => {
+    const { value } = await drive(ask({ keep_chat: true }));
+    const id = body(value).kept_chat_id as string;
+    // He reused the chat for something of his own: its first prompt is no longer the one Comma typed.
+    sim.firstPrompts.set(id, 'Something he typed himself');
+    for (const tab of sim.pages.keys()) sim.navigate(tab, 'https://gemini.google.com/u/1/app');
+    await web.geminiForget(caller, { chat_id: id });
+    await lanesIdle();
+    expect(deletedEverywhere()).toEqual([]);
+    expect((await status()).cleanup.failed).toEqual([expect.objectContaining({ id, reason: 'suspect', step: 'probe' })]);
+  });
+  it('an unknown confirm dialog is never pressed; the chat is not forgotten but tried again later', async () => {
+    sim.deleteDialogText = 'Something else entirely?';
+    await drive(ask());
+    await lanesIdle();
+    expect(deletedEverywhere()).toEqual([]);
+    expect((await status()).cleanup.pending).toBe(1);
+    const registry = (await fake.storage.local.get('commaGeminiRegistry')).commaGeminiRegistry as Record<string, { state: string; failedStep: string; tries: number }>;
+    expect(Object.values(registry)).toEqual([expect.objectContaining({ state: 'done', failedStep: 'dialog', tries: 1 })]);
+    // Once the dialog is back to normal, the next cleanup (after the retry time) deletes it.
+    sim.deleteDialogText = 'Delete chat?';
+    await vi.advanceTimersByTimeAsync(61_000);
+    await drive(ask());
+    await lanesIdle();
+    expect(deletedEverywhere()).toHaveLength(2);
+  });
+  it('the owner\'s three test chats are adopted once and deleted through the same path; his other chats are never touched', async () => {
+    await fake.storage.local.set({ commaGeminiAdopted: 0 });
+    sim.ownChats = { '7a8ec42e80e769d7': 'Keeper of the Light', c527763fcd93c53b: 'The Last Light', a1bfa05a15fb9dae: 'The Fog Bell', beefbeefbeefbeef: 'His own chat' };
+    await drive(ask());
+    await lanesIdle();
+    // One cleanup pass deletes at most 3; the request's own chat and two of the three go first.
+    await drive(ask());
+    await lanesIdle();
+    const deleted = deletedEverywhere();
+    expect(deleted).toEqual(expect.arrayContaining(['7a8ec42e80e769d7', 'c527763fcd93c53b', 'a1bfa05a15fb9dae']));
+    expect(deleted).not.toContain('beefbeefbeefbeef');
+    expect((await fake.storage.local.get('commaGeminiAdopted')).commaGeminiAdopted).toBe(1);
   });
 });

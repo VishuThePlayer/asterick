@@ -13,6 +13,10 @@ export const GEMINI_TIMEOUT_MS = 240_000;
 export function geminiTimeout(deadlineMs: unknown): number {
   return typeof deadlineMs === "number" && Number.isFinite(deadlineMs) && deadlineMs > 0 ? Math.min(deadlineMs, 900_000) + 10_000 : GEMINI_TIMEOUT_MS;
 }
+/** An id for a gemini_web call that came without one, so the bridge can cancel it when it stops waiting. */
+export const bridgeRequestId = () => `brg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+/** The bridge's own "timed out" (ExtensionBridge.call): Comma never answered in time. */
+export const isBridgeTimeout = (output: { text: string; isError?: boolean }) => output.isError === true && /^Browser tool "[\w]+" timed out after/.test(output.text);
 export const GEMINI_DEFAULT_POOL = 2;
 export const GEMINI_DEFAULT_MODEL = "Auto";
 export const GEMINI_HOURLY_CAP = 20;

@@ -7,8 +7,8 @@ import * as page from './gemini-page';
 import { pageEvents } from './gemini-fake-page';
 import { GEMINI_SELECTORS as S, IDLE_CONTROLS, REQUIRED_CONTROLS } from './gemini-selectors';
 import {
-  artifactKind, canvasBlock, documentFile, canvasEntry, classifyNotice, cutToBytes, DriftTracker, expireKept, failurePayload, finishOf, GeminiError, healthDue, interruptedVerdict, keepChat, KEPT_MAX, KEPT_MS,
-  limitFiles, parseGeminiArgs, retryAtOf, sweepCandidates, uniquePaths, CANVAS_FILE_BYTES, type KeptChat,
+  artifactKind, canvasBlock, documentFile, canvasEntry, classifyNotice, cutToBytes, DriftTracker, failurePayload, finishOf, GeminiError, healthDue, interruptedVerdict,
+  limitFiles, parseGeminiArgs, retryAtOf, uniquePaths, CANVAS_FILE_BYTES,
 } from './gemini-web-rules';
 import canvasCode from './fixtures/gemini-canvas-code.html?raw';
 import canvasVirtual from './fixtures/gemini-canvas-virtual.html?raw';
@@ -273,20 +273,6 @@ describe('rules', () => {
     expect(payload).toMatchObject({ error: 'refused', message: 'Gemini declined.', chat_url: 'https://gemini.google.com/u/1/app/a' });
     expect(payload.detail).toHaveLength(600);
     expect(failurePayload(new GeminiError('timeout', 't'))).toEqual({ error: 'timeout', message: 't' });
-  });
-  it('keeps at most 20 chats for a week; the rest go back to be deleted', () => {
-    const chat = (id: string, at: number): KeptChat => ({ id, user: 1, owner: 'o', at, reason: 'canvas' });
-    let list: KeptChat[] = [];
-    const dropped: string[] = [];
-    for (let n = 0; n < KEPT_MAX + 2; n += 1) { const next = keepChat(list, chat(`c${n}`, now + n), now + n); list = next.list; dropped.push(...next.dropped.map(item => item.id)); }
-    expect(list).toHaveLength(KEPT_MAX);
-    expect(dropped).toEqual(['c0', 'c1']);
-    const later = expireKept(list, now + KEPT_MS + 5);
-    expect(later.expired.map(item => item.id)).toEqual(['c2', 'c3', 'c4', 'c5']);
-  });
-  it('the sweep never deletes a kept chat', () => {
-    const made = [{ id: 'a', owner: 'slot0' }, { id: 'kept', owner: 'slot0' }, { id: 'b', owner: 'slot1' }];
-    expect(sweepCandidates(made, [{ id: 'kept' }], 'slot0').map(item => item.id)).toEqual(['a']);
   });
   it('three requests in a row with one degraded note are drift; one without it starts over', () => {
     const drift = new DriftTracker();

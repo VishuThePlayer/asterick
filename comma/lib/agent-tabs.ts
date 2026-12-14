@@ -152,6 +152,8 @@ export const GEMINI_OWNER_PREFIX = 'gemini-web:';
 /** Gemini's share of MAX_OPEN_TABS: 1 tab it can always open (never queued behind other tabs), and 2 at most. */
 export const GEMINI_GUARANTEED = 1;
 export const GEMINI_MAX = 2;
+/** A Gemini lease ends this long after it was taken unless taken again (an open tab of its owner counts on its own). */
+export const GEMINI_LEASE_MS = 10 * 60_000;
 export type TabKind = 'general' | 'gemini';
 const kindOf = (owner: string): TabKind => (owner.startsWith(GEMINI_OWNER_PREFIX) ? 'gemini' : 'general');
 
@@ -196,7 +198,8 @@ export const noRoomText = (limit: number, waitedMs: number) => `No free tab: ${l
 export class TabBudget {
   private promisedGeneral = 0;
   private promisedGemini = 0;
-  private readonly leases = new Set<string>();
+  /** Gemini leases by owner, each with its end: a lease nobody gave back expires instead of holding a place for ever. */
+  private readonly leases = new Map<string, number>();
   private readonly wakers = new Set<() => void>();
   private readonly queues: Record<TabKind, Promise<unknown>> = { general: Promise.resolve(), gemini: Promise.resolve() };
   private readonly waiters: Record<TabKind, number> = { general: 0, gemini: 0 };
@@ -209,28 +212,35 @@ export class TabBudget {
   /** Places in use: Gemini's are its open tabs, its leases that have no tab yet, and its tabs being opened. */
   private async places() {
     const now = await this.use();
+    this.dropExpired();
     let gemini = this.promisedGemini;
     for (const count of now.gemini.values()) gemini += count;
-    for (const owner of this.leases) if (!now.gemini.has(owner)) gemini += 1;
-    const holders = new Set([...now.gemini.keys(), ...this.leases]);
+    for (const owner of this.leases.keys()) if (!now.gemini.has(owner)) gemini += 1;
+    const holders = new Set([...now.gemini.keys(), ...this.leases.keys()]);
     return { general: now.general + this.promisedGeneral, gemini, holders };
   }
   /** A place for `owner`'s Gemini tab, held until the returned function is called; null when the budget is full. Never waits. */
-  async tryLease(kind: 'gemini', owner: string): Promise<(() => void) | null> {
+  async tryLease(kind: 'gemini', owner: string, ttlMs = GEMINI_LEASE_MS): Promise<(() => void) | null> {
     if (kindOf(owner) !== kind) throw new Error(`A Gemini lease is for a Gemini owner (${GEMINI_OWNER_PREFIX}...), not "${owner}".`);
     const use = await this.places();
     // An owner that already has its tab (or a lease) takes no new place.
     if (!use.holders.has(owner) && !budgetAllows('gemini', use, this.limit)) return null;
-    this.leases.add(owner);
+    const end = Date.now() + ttlMs;
+    this.leases.set(owner, end);
     let given = false;
-    return () => { if (given) return; given = true; this.leases.delete(owner); this.wake(); };
+    // A later lease of the same owner is not given back by an earlier one's release.
+    return () => { if (given) return; given = true; if (this.leases.get(owner) === end) this.leases.delete(owner); this.wake(); };
   }
+  /** Gives back every Gemini lease (the admin reset). Says how many there were. */
+  releaseAll(): number { const count = this.leases.size; this.leases.clear(); this.wake(); return count; }
+  /** Leases past their end, given back. */
+  private dropExpired() { const now = Date.now(); for (const [owner, end] of this.leases) if (end <= now) this.leases.delete(owner); }
   /** Called when other tabs wait while Gemini holds two places. Returns the function that stops it. */
   onPressure(listener: () => void): () => void { this.pressure.add(listener); return () => { this.pressure.delete(listener); }; }
   take(owner: string, timeoutMs: number, onWait?: (text: string) => void): Promise<() => void> {
     const kind = kindOf(owner);
     // A Gemini owner holding a lease opens its tab on it.
-    if (kind === 'gemini' && this.leases.has(owner)) return Promise.resolve(() => undefined);
+    if (kind === 'gemini' && (this.leases.get(owner) ?? 0) > Date.now()) return Promise.resolve(() => undefined);
     this.waiters[kind] += 1;
     const turn = this.queues[kind].then(() => this.waitForPlace(kind, owner, timeoutMs, onWait)).finally(() => { this.waiters[kind] -= 1; });
     this.queues[kind] = turn.catch(() => undefined);
@@ -261,7 +271,9 @@ export class TabBudget {
 }
 const room = new TabBudget(MAX_OPEN_TABS, budgetUse);
 /** The general tab budget's contract for Gemini (docs/design/gemini-tab-manager.md, 2.1): `tryLease` and `onPressure`. */
-export const tabBudget = { tryLease: (kind: 'gemini', owner: string) => room.tryLease(kind, owner), onPressure: (listener: () => void) => room.onPressure(listener) };
+export const tabBudget = { tryLease: (kind: 'gemini', owner: string, ttlMs?: number) => room.tryLease(kind, owner, ttlMs), onPressure: (listener: () => void) => room.onPressure(listener) };
+/** Every Gemini lease given back at once (gemini_reset). */
+export const releaseGeminiLeases = () => room.releaseAll();
 /** For tests: a different limit (and back to MAX_OPEN_TABS). */
 export const setOpenTabLimit = (limit = MAX_OPEN_TABS) => { room.limit = limit; room.wake(); };
 /** Calls waiting for a free tab now (the side panel and tests). */

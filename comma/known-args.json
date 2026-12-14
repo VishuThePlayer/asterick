@@ -48,7 +48,8 @@
       "aspect_ratio",
       "request_id",
       "deadline_ms",
-      "canvas"
+      "canvas",
+      "priority"
     ],
     "gemini_cancel": [
       "request_id"
@@ -67,7 +68,8 @@
     "gemini_forget": [
       "chat_id"
     ],
-    "gemini_snapshot": []
+    "gemini_snapshot": [],
+    "gemini_reset": []
   },
   "values": {
     "thinking": [
@@ -85,6 +87,11 @@
     "mode": [
       "text",
       "image"
+    ],
+    "priority": [
+      "user",
+      "auto",
+      "background"
     ],
     "deadline_ms": [
       30000,

@@ -15,7 +15,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
-import { GEMINI_CLIENTS, GeminiStatus, geminiTimeout, capReply, capsFromEnv, geminiDefaults, isNotAttempted, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
+import { bridgeRequestId, GEMINI_CLIENTS, GeminiStatus, geminiTimeout, isBridgeTimeout, capReply, capsFromEnv, geminiDefaults, isNotAttempted, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
 import { RunManager } from "./runs.js";
 import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
@@ -286,7 +286,14 @@ export function createApp(services: Services) {
       const stopped = counted ? geminiCaps.take(client) : null;
       if (stopped) return context.json(capReply(stopped, geminiCaps));
       const args = body.tool === "gemini_models" ? accountArgs(given) : { ...geminiDefaults(), ...given };
+      // Every web request has an id, so the bridge can cancel it when it stops waiting (below).
+      if (body.tool === "gemini_web" && !args.request_id) args.request_id = bridgeRequestId();
       const output = await services.bridge.call(`caller:${client}`, body.tool, args, geminiTimeout(given.deadline_ms));
+      // The bridge gave up waiting: the caller has hung up, so Comma stops the request and frees its lane at once
+      // (it would also end at its own deadline; this way a lane is never held for an answer nobody reads).
+      if (body.tool === "gemini_web" && isBridgeTimeout(output)) {
+        void services.bridge.call(`caller:${client}`, "gemini_cancel", { request_id: args.request_id }, 10_000).catch(() => undefined);
+      }
       const reply = await shapeReply(client, output);
       if (counted && isNotAttempted(reply)) geminiCaps.refund(client);
       geminiStatus.observe(reply);
@@ -344,6 +351,13 @@ export function createApp(services: Services) {
       extra.image_paths = paths.map((path, index) => ({ path, at: times[index] ?? null }));
     }
     return context.json({ ...rest, ...extra });
+  });
+  // Laptop only ("comma" is never reachable from a phone, crates/server/src/remote.rs): frees every Gemini lane, queued
+  // request and tab-budget lease in Comma, for lanes that look stuck. Logged here and in Comma's service worker.
+  app.post("/v1/comma/gemini-reset", async (context) => {
+    const output = await services.bridge.call("system", "gemini_reset", {}, 15_000);
+    console.warn(`[gemini] lanes reset from the laptop: ${output.text.slice(0, 400)}`);
+    return context.json(await shapeReply("system", output), output.isError ? 502 : 200);
   });
   // Is Gemini web paused for a CAPTCHA the user must tick? Asterick's UI can show a banner from this.
   app.get("/v1/comma/gemini-status", async (context) => {
