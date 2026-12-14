@@ -292,7 +292,9 @@ export const variationPrompt = (prompt: string) => `A variation of the attached 
 export type ImageVersions = { versions: ImagePart[]; index: number };
 
 /** Groups the chat's picture cards by the card they regenerate, following `versionOf` back to the first. */
-export function imageVersions(parts: ImagePart[]): Map<string, ImageVersions> {
+export function imageVersions(all: ImagePart[]): Map<string, ImageVersions> {
+  // One card drawn twice (stored and live at once) is one version, not two: the newer copy wins.
+  const parts = [...new Map(all.map((part) => [part.id, part])).values()];
   const byId = new Map(parts.map((part) => [part.id, part]));
   const rootOf = (part: ImagePart) => {
     let at = part;

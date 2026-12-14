@@ -49,17 +49,11 @@ type BubbleProps = Omit<ComponentProps<"div">, "onDrag" | "onDragStart" | "onDra
 export function ConversationBubble({ variant = "muted", align = "start", animated = false, className, children, ...props }: BubbleProps) {
   const still = useReducedMotion();
   const classes = cx("group/bubble relative flex min-w-0 flex-col data-[align=end]:self-end", bubbleVariants[variant], className);
-  if (animated && !still) {
-    return (
-      <motion.div data-slot="conversation-bubble" data-variant={variant} data-align={align} className={classes} initial={ENTER.initial} animate={ENTER.animate} transition={ENTER.transition} {...props}>
-        {children}
-      </motion.div>
-    );
-  }
+  // Always the same element, so a live message that becomes the stored one keeps its instance and does not come in again.
   return (
-    <div data-slot="conversation-bubble" data-variant={variant} data-align={align} className={classes} {...props}>
+    <motion.div data-slot="conversation-bubble" data-variant={variant} data-align={align} className={classes} initial={animated && !still ? ENTER.initial : false} animate={animated && !still ? ENTER.animate : undefined} transition={ENTER.transition} {...props}>
       {children}
-    </div>
+    </motion.div>
   );
 }
 

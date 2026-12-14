@@ -56,7 +56,8 @@ export type Served = { model: string; tools: boolean; build?: BuildMode };
 export type ReplyStats = { tokensPerSecond: number | null; seconds: number; served: Served | null };
 
 export type Turn =
-  | { role: "user"; text: string; at: string | null }
+  /** `unanswered`: no reply was stored after it (the run was stopped or failed). */
+  | { role: "user"; text: string; at: string | null; unanswered?: boolean }
   | {
       role: "assistant";
       parts: Part[];
@@ -91,6 +92,15 @@ export function settledMessages(messages: Message[], run: RunView | undefined): 
   return messages.slice(0, run.before);
 }
 
+/**
+ * Where the server will cut the log for a message sent now: the same words as an unanswered last question are
+ * answered where they stand (the server does not store them again), anything else comes after the whole log.
+ */
+export function expectedBefore(messages: Message[], text: string, attachments = false): number {
+  const last = messages.at(-1);
+  return !attachments && last?.role === "user" && last.content === text ? messages.length - 1 : messages.length;
+}
+
 /** After streamed words, this long a quiet means the model is writing something it does not stream: a tool call. */
 export const QUIET_MS = 3000;
 
@@ -98,12 +108,14 @@ export const QUIET_MS = 3000;
  * What the line under a reply in flight says: `start` before its first word, `writing` while the
  * model works on its next step, nothing while a tool runs, he is asked something, or words stream.
  */
-export function waitFor(parts: Part[], quietMs: number): "start" | "writing" | null {
+export function waitFor(parts: Part[], quietMs: number, drawing = false): "start" | "writing" | null {
   // A Gemini web status line stands for the wait itself; it is not an answer part.
   parts = dropProgress(parts);
   if (parts.some((part) => (part.kind === "tool" && part.state === "running") || (part.kind === "permission" && part.settled === null))) return null;
   const last = parts.at(-1);
   if (last === undefined) return "start";
+  // A drawing has no next step: once its picture is settled nothing more is written.
+  if (drawing && last.kind === "image" && last.status !== "running") return null;
   if (last.kind === "text" && quietMs < QUIET_MS) return null;
   return "writing";
 }
@@ -177,6 +189,10 @@ export function toTurns(messages: Message[]): Turn[] {
       } else turns.push({ role: "assistant", parts, at: message.created_at ?? null, reply });
     }
   }
+  // A question with no reply after it: the next turn is his too, or it is the last.
+  turns.forEach((turn, index) => {
+    if (turn.role === "user" && turns[index + 1]?.role !== "assistant") turn.unanswered = true;
+  });
   // A reply's notes go under its words, once, from the meta that ended it.
   // Pictures drawn inside an answer come back from the reply's ids, after its words and before its notes.
   turns.forEach((turn, index) => {

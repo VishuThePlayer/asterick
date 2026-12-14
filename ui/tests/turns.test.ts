@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Message } from "../src/api.ts";
-import { QUIET_MS, settledMessages, shownRun, statsOf, toTurns, waitFor, type Part } from "../src/chat/turns.ts";
+import { expectedBefore, QUIET_MS, settledMessages, shownRun, statsOf, toTurns, waitFor, type Part } from "../src/chat/turns.ts";
 
 const at = "2026-12-13T10:00:00Z";
 const question: Message = { role: "user", content: "what is new?", created_at: at };
@@ -81,4 +81,35 @@ test("the wait line shows before the first word and while a silent step is writt
   assert.equal(waitFor([tool("done")], 0), "writing");
   assert.equal(waitFor([text], 500), null, "words are streaming");
   assert.equal(waitFor([text], QUIET_MS), "writing", "quiet after words: a tool call is being written");
+});
+
+test("a run sent from this page cuts the log once it knows where it began, and an ended one does not", () => {
+  const log: Message[] = [question, toolStep, ...results];
+  const own = { user: question.content, parts: [], error: null, stored: true, before: 0 };
+  assert.deepEqual(settledMessages(log, own), []);
+  // A finished run kept for its picture card is drawn from the whole stored turn.
+  assert.equal(settledMessages(log, { ...own, before: null }).length, 4);
+});
+
+test("a question with no reply after it is marked unanswered, as chat 101's repeats were", () => {
+  const ask = (content: string): Message => ({ role: "user", content, created_at: at });
+  const answer: Message = { role: "assistant", content: "done", created_at: at };
+  // Messages 28 to 31: the same question three times, then an answer to the last.
+  const turns = toTurns([ask("pricing card"), ask("pricing card"), ask("pricing card"), answer, ask("stop me")]);
+  const marks = turns.flatMap((turn) => (turn.role === "user" ? [Boolean(turn.unanswered)] : []));
+  assert.deepEqual(marks, [true, true, false, true]);
+});
+
+test("the cut guessed at send: the same words as an unanswered question stand in its place", () => {
+  const unanswered: Message[] = [question, toolStep, ...results, { role: "user", content: "again?", created_at: at }];
+  assert.equal(expectedBefore(unanswered, "again?"), 4);
+  assert.equal(expectedBefore(unanswered, "something else"), 5);
+  assert.equal(expectedBefore(unanswered, "again?", true), 5);
+  assert.equal(expectedBefore([], "hi"), 0);
+});
+
+test("the wait line is gone under a finished drawing", () => {
+  const picture = { kind: "image", status: "done" } as unknown as Part;
+  assert.equal(waitFor([picture], QUIET_MS + 1, true), null);
+  assert.equal(waitFor([picture], QUIET_MS + 1), "writing");
 });

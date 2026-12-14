@@ -69,10 +69,12 @@ type ReplyProps = {
   onContinue?: () => void;
   /** For a reply in flight: when the run last said anything. */
   quietSince?: string;
+  /** A drawing from the Image chip: once its picture is settled, nothing more is written. */
+  drawing?: boolean;
 };
 
 /** An assistant reply: tool calls and serif markdown in the order they happened, then what can be done with it. */
-export function AssistantReply({ parts, at, pending = false, error, failure = null, live = false, last = false, stats, onAgain, onContinue, quietSince }: ReplyProps) {
+export function AssistantReply({ parts, at, pending = false, error, failure = null, live = false, last = false, stats, onAgain, onContinue, quietSince, drawing = false }: ReplyProps) {
   const blocks = blocksOf(parts);
   const text = parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
   const actions: MessageActionKey[] = [...(text ? (["copy"] as const) : []), ...(onAgain ? (["regenerate"] as const) : [])];
@@ -87,7 +89,7 @@ export function AssistantReply({ parts, at, pending = false, error, failure = nu
           <PartBlock key={index} part={block.part} />
         ),
       )}
-      {pending && !error && <Working parts={parts} since={quietSince} />}
+      {pending && !error && <Working parts={parts} since={quietSince} drawing={drawing} />}
       {onContinue && (
         <p className="quiet reply-cut" role="note">
           <span>The answer stopped at the output limit.</span>{" "}
@@ -246,19 +248,47 @@ function blocksOf(parts: Part[]): Block[] {
  * The line under a reply in flight while the model is what is being waited for: before its first
  * word, and while it writes its next step, which can be minutes of a tool call nothing streams of.
  */
-function Working({ parts, since }: { parts: Part[]; since?: string }) {
+function Working({ parts, since, drawing }: { parts: Part[]; since?: string; drawing: boolean }) {
   const now = useNow();
-  const wait = waitFor(parts, since ? now - new Date(since).getTime() : 0);
+  const wait = waitFor(parts, since ? now - new Date(since).getTime() : 0, drawing);
   if (wait === null) return null;
   return <ChatWait since={wait === "writing" ? since : undefined} stage={progressLine(parts)} />;
 }
 
-type TurnProps = { turn: Turn; last?: boolean; stats?: ReplyStats; onAgain?: () => void; onContinue?: () => void };
+/** What only a reply in flight has: drawn by the same view as a stored turn, so the end of a run is a prop change. */
+export type LiveProps = Pick<ReplyProps, "pending" | "quietSince" | "error" | "failure" | "drawing">;
 
-export function TurnView({ turn, last, stats, onAgain, onContinue }: TurnProps) {
-  return turn.role === "user" ? (
-    <UserBubble text={turn.text} at={turn.at} />
-  ) : (
-    <AssistantReply parts={turn.parts} at={turn.at} last={last} stats={stats} onAgain={onAgain} onContinue={onContinue} />
+type TurnProps = {
+  turn: Turn;
+  last?: boolean;
+  stats?: ReplyStats;
+  onAgain?: () => void;
+  onContinue?: () => void;
+  /** Set while this turn is part of the run in flight. */
+  live?: LiveProps;
+  /** For a question no reply came to: asks it again (the server answers it where it stands). */
+  onAskAgain?: () => void;
+};
+
+export function TurnView({ turn, last, stats, onAgain, onContinue, live, onAskAgain }: TurnProps) {
+  if (turn.role === "user")
+    return (
+      <>
+        <UserBubble text={turn.text} at={turn.at} live={live !== undefined} />
+        {turn.unanswered && onAskAgain !== undefined && <NoReply onAskAgain={onAskAgain} />}
+      </>
+    );
+  return <AssistantReply parts={turn.parts} at={turn.at} last={last} stats={stats} onAgain={onAgain} onContinue={onContinue} live={live !== undefined} {...live} />;
+}
+
+/** The stored-looking line under a question that got no answer: it was stopped or failed. */
+function NoReply({ onAskAgain }: { onAskAgain: () => void }) {
+  return (
+    <p className="quiet no-reply" role="note">
+      <span>No reply (stopped)</span>
+      <Button size="sm" variant="ghost" onClick={onAskAgain}>
+        Ask again
+      </Button>
+    </p>
   );
 }

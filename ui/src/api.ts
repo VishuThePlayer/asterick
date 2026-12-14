@@ -125,6 +125,8 @@ export type AgentEvent =
       sent?: boolean | null;
     }
   /** First on a page that attaches to a run in flight; its events so far follow, then `caught_up`. */
+  /** First on the stream of a run this page started: how many stored messages came before it. */
+  | { type: "started"; before: number }
   | ({ type: "attached" } & RunHead)
   | { type: "caught_up" };
 

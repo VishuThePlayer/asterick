@@ -81,6 +81,37 @@ pub struct AppState {
     pub neon: Arc<asterick_core::providers::NeonConfig>,
     /// Where a backup is made before the trash is purged.
     pub backups: Arc<std::path::PathBuf>,
+    /// The last probe of the local model server, shared by every route that asks.
+    pub local_up: Arc<UpCache>,
+}
+
+/// How long one probe of the local model stands for.
+const PROBE_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+/// A port nothing listens on can take 2 s to refuse on Windows; a local server answers far sooner.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// One probe of the local model for everyone who asks within [`PROBE_FOR`]: the status poll, the
+/// model picker and the routing page share it, and callers arriving mid-probe wait for its answer.
+#[derive(Default)]
+pub struct UpCache {
+    last: tokio::sync::Mutex<Option<(std::time::Instant, bool)>>,
+}
+
+impl UpCache {
+    pub async fn get_or<F>(&self, probe: impl FnOnce() -> F) -> bool
+    where
+        F: Future<Output = bool>,
+    {
+        let mut last = self.last.lock().await;
+        if let Some((at, up)) = *last
+            && at.elapsed() < PROBE_FOR
+        {
+            return up;
+        }
+        let up = probe().await;
+        *last = Some((std::time::Instant::now(), up));
+        up
+    }
 }
 
 const LIST_LIMIT: usize = 100;
@@ -306,7 +337,15 @@ pub(crate) async fn stream_run(
     let kind = state.agent.store.session_kind(session).await?;
     let agent = Arc::clone(state.abilities.for_kind(&kind));
     let note = state.abilities.note(&kind).await?;
-    let before = state.agent.store.session_messages(session).await?.len();
+    let log = state.agent.store.session_messages(session).await?;
+    // A question in the chat once: the same words sent again after a run that stored them and
+    // failed or was stopped are answered where they stand, not appended a second time.
+    let reused = matches!(
+        (&run, log.last()),
+        (Run::Answer(Message::User { content }), Some(Message::User { content: last }))
+            if content == last
+    );
+    let before = log.len() - usize::from(reused);
     let key = match &run {
         Run::Draw(args) => args.request_id.clone(),
         _ => None,
@@ -330,6 +369,8 @@ pub(crate) async fn stream_run(
     }
     tokio::spawn(async move {
         let result = match run {
+            // The log already ends with his message.
+            Run::Answer(_) if reused => agent.run(session, &note, &events).await,
             Run::Answer(user) => agent.answer(session, user, &note, &events).await,
             Run::Continue => agent.continue_reply(session, &note, &events).await,
             Run::Save(files, incomplete) => {
@@ -354,7 +395,11 @@ pub(crate) async fn stream_run(
         }
     });
 
-    Ok(Sse::new(watch(watcher)).keep_alive(KeepAlive::default()))
+    // The page that sent it learns where the run begins in the stored log, so a reload mid-run
+    // never draws the run twice.
+    let started = Event::default().json_data(serde_json::json!({ "type": "started", "before": before }));
+    let stream = futures_util::stream::iter(std::iter::once(started)).chain(watch(watcher));
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 /// A run's events as server-sent events, until it ends. A watcher that fell too far behind is
@@ -871,7 +916,26 @@ struct Status {
 /// whether chat can answer, for its composer.
 /// Whether the local model server answers its model list.
 pub async fn local_model_up(state: &AppState) -> bool {
+    state.local_up.get_or(|| probe_local(state)).await
+}
+
+/// Connects first with a short timeout, so a server that is off is known at once; only one that
+/// accepts is asked for its model list.
+async fn probe_local(state: &AppState) -> bool {
     let models = format!("{}/models", state.model_url.trim_end_matches('/'));
+    let Ok(url) = reqwest::Url::parse(&models) else {
+        return false;
+    };
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return false;
+    };
+    let connect = tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port));
+    if !matches!(
+        tokio::time::timeout(CONNECT_TIMEOUT, connect).await,
+        Ok(Ok(_))
+    ) {
+        return false;
+    }
     let model = state.http.get(models).timeout(STATUS_TIMEOUT).send().await;
     model.is_ok_and(|response| response.status().is_success())
 }

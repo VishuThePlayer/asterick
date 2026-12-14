@@ -1,37 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { ApiError, api, continueReply, generateImage, saveArtifact, saveImage, sendMessage, watchRun, type AgentEvent, type ChatChoice, type ImageAsk, type Message } from "../api";
+import { ApiError, api, continueReply, generateImage, saveArtifact, saveImage, sendMessage, watchRun, type AgentEvent, type ChatChoice, type ImageAsk, type Message, type SessionSummary } from "../api";
 import { busyText } from "./chatGone";
 import { cardsNotInTranscript, requestId, type QueuedDraw } from "./drawQueue";
 import { endRunning } from "./parts/imageReducer";
-import { failureOfEvent, type TypedFailure } from "./parts/notes";
-import { applyEvent, type Part, type ReplyStats, type Served } from "./turns";
+import type { TypedFailure } from "./parts/notes";
+import { foldRun, type Live } from "./runFold";
+import type { ReplyStats, Served } from "./turns";
 
 export type { ReplyStats, Served } from "./turns";
-
-/**
- * A run in flight. `user` is null when it continues the last reply rather than answering a new
- * message. `stored` turns true once a model has taken the request, which is when the server stores
- * the message: from then on the transcript has it. `before` is set on a run this page attached to
- * mid-turn: how many stored messages came before it. `quietSince` is when it last said anything.
- * `token` tells this run from a later one on the same chat, so a stale stream never writes into a
- * newer card. `ended` is a finished run kept only for picture cards the transcript does not hold yet.
- */
-export type Live = {
-  user: string | null;
-  parts: Part[];
-  error: string | null;
-  /** The error's code and what it asks him to do, when the server typed it (sign in, start Comma, pick a model). */
-  failure: TypedFailure | null;
-  /** A drawing request: Try again draws it again rather than sending its prompt as a message. */
-  drawing: ImageAsk | null;
-  stored: boolean;
-  before: number | null;
-  quietSince: string;
-  token: number;
-  ended?: boolean;
-};
+export type { Live } from "./runFold";
 
 type RunsValue = {
   /** In-flight runs by session id; a finished run is dropped once the stored log has reloaded. */
@@ -39,8 +18,11 @@ type RunsValue = {
   stats: Record<number, ReplyStats>;
   /** Picture requests waiting for the chat's run to end, in the order asked. */
   queued: Record<number, QueuedDraw[]>;
-  /** `choice`, when given, is saved on the session with the message. */
-  ask: (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[]) => Promise<void>;
+  /**
+   * `choice`, when given, is saved on the session with the message. `before` is how many stored messages come
+   * before the run, as far as the page knows at send, so the log is cut there from the first frame.
+   */
+  ask: (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[], before?: number | null) => Promise<void>;
   /** Draws a picture with no chat-model step: the Image chip, and the picture card's Regenerate, Variations and Edit. While the chat is busy it waits its turn, shown at once. */
   draw: (session: number, ask: ImageAsk) => Promise<void>;
   /** Takes a waiting picture request out of the line. */
@@ -76,6 +58,13 @@ function refusalOf(error: unknown): { message: string; failure: TypedFailure | n
   return { message: words, failure: { message: words, code: error.code, action: null, retryAt: null, choices: [] } };
 }
 
+/** Names a chat that has no title yet after his first line, at send, so the sidebar does not say "Chat 101" for the whole run. */
+export function nameSession(queryClient: ReturnType<typeof useQueryClient>, session: number, text: string) {
+  const title = text.split("\n")[0]?.trim();
+  if (!title) return;
+  queryClient.setQueryData<SessionSummary[]>(["sessions"], (list) => list?.map((row) => (row.id === session && !row.title?.trim() ? { ...row, title } : row)));
+}
+
 /** Owns streaming runs above the router, so a run keeps going while the user changes screens. */
 export function RunsProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
@@ -109,7 +98,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
    * whose stream this page already holds is refused here, so it can never overwrite the first one's card.
    */
   const run = useCallback(
-    async (session: number, user: string | null, events: Events, attaching = false, drawing: ImageAsk | null = null): Promise<boolean> => {
+    async (session: number, user: string | null, events: Events, attaching = false, drawing: ImageAsk | null = null, before: number | null = null): Promise<boolean> => {
       if (aborts.current.has(session)) return false;
       const controller = new AbortController();
       aborts.current.set(session, controller);
@@ -122,7 +111,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
       let replaying = false;
       let finished = false;
       let dropped: string | null = null;
-      const fresh = (): Live => ({ user, parts: [], error: null, failure: null, drawing, stored: false, before: null, quietSince: new Date().toISOString(), token });
+      const fresh = (): Live => ({ user, parts: [], error: null, failure: null, drawing, stored: false, before, quietSince: new Date().toISOString(), token });
       if (shown) {
         setLive((runs) => ({ ...runs, [session]: fresh() }));
         setStats(({ [session]: _previous, ...rest }) => rest);
@@ -130,16 +119,13 @@ export function RunsProvider({ children }: { children: ReactNode }) {
       let served: Served | null = null;
       try {
         for await (const event of events(controller.signal)) {
+          const at = { now: new Date().toISOString(), replaying };
           if (event.type === "attached") {
             shown = true;
             replaying = true;
             started = new Date(event.started_at).getTime();
             // Re-attaching after a dropped stream keeps what the page asked, so Try again still knows it was a drawing.
-            setLive((runs) => {
-              const was = runs[session];
-              const head: Live = { ...fresh(), user: event.user, drawing: was?.drawing ?? drawing, stored: true, before: event.before, quietSince: event.quiet_since };
-              return { ...runs, [session]: head };
-            });
+            setLive((runs) => ({ ...runs, [session]: foldRun({ ...fresh(), drawing: runs[session]?.drawing ?? drawing }, event, at) }));
             setStats(({ [session]: _previous, ...rest }) => rest);
             continue;
           }
@@ -147,19 +133,14 @@ export function RunsProvider({ children }: { children: ReactNode }) {
             replaying = false;
             continue;
           }
-          if (!replaying) update(session, token, (run) => ({ ...run, quietSince: new Date().toISOString() }));
           if (event.type === "served") served = { model: event.model, tools: event.tools, ...(event.build ? { build: event.build } : {}) };
-          // Any event but an error means a model took the request, so the server has stored it.
-          if (event.type !== "error") update(session, token, (run) => (run.stored ? run : { ...run, stored: true }));
           if (event.type === "finished") {
             finished = true;
             const seconds = Math.round((Date.now() - started) / 1000);
             setStats((all) => ({ ...all, [session]: { tokensPerSecond: event.tokens_per_second ?? null, seconds, served } }));
           }
           if (event.type === "error") finished = true;
-          update(session, token, (run) =>
-            event.type === "error" ? { ...run, error: event.message, failure: failureOfEvent(event) } : { ...run, parts: applyEvent(run.parts, event) },
-          );
+          update(session, token, (run) => foldRun(run, event, at));
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -190,16 +171,15 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     [queryClient, update],
   );
 
-  /** After a run ends: reload the transcript, and drop the live card once the transcript holds what it showed. */
+  /**
+   * After a run ends: reload the transcript, and drop the live card once the transcript holds what it showed.
+   * Only the log is waited for; the rest reloads behind it, so a finished run never lingers as "live".
+   */
   async function settle(session: number, token: number, dropped: string | null) {
-    const reload = () =>
-      Promise.all(
-        [["messages", session], ["sessions"], ["drafts"], ["x-feed"], ["chat-choice", session], ["chat-models"], ["chat-images", session]].map((queryKey) =>
-          queryClient.invalidateQueries({ queryKey }),
-        ),
-      );
-    // The server log is the source of truth; tools may also have changed drafts and the feed.
-    await reload();
+    // Tools may also have changed drafts and the feed. The model list has its own event.
+    for (const queryKey of [["sessions"], ["drafts"], ["x-feed"], ["chat-choice", session], ["chat-images", session]]) void queryClient.invalidateQueries({ queryKey });
+    // The server log is the source of truth.
+    await queryClient.invalidateQueries({ queryKey: ["messages", session] });
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const current = liveNow.current[session];
       if (!current || current.token !== token) return;
@@ -219,17 +199,19 @@ export function RunsProvider({ children }: { children: ReactNode }) {
         return;
       }
       // Its picture is saved but the transcript is not there yet: the card stays, and the log is read again.
-      update(session, token, (run) => ({ ...run, user: null, parts: left, ended: true }));
+      // The stored turn is drawn whole from here, so the cut is dropped.
+      update(session, token, (run) => ({ ...run, user: null, parts: left, ended: true, before: null }));
       await pause(1500);
       await queryClient.invalidateQueries({ queryKey: ["messages", session] });
     }
   }
 
   const ask = useCallback(
-    async (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[]) => {
-      await run(session, text, (signal) => sendMessage(session, text, signal, choice, attachments));
+    async (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[], before: number | null = null) => {
+      nameSession(queryClient, session, text);
+      await run(session, text, (signal) => sendMessage(session, text, signal, choice, attachments), false, null, before);
     },
-    [run],
+    [run, queryClient],
   );
   const startDraw = useCallback(
     async (session: number, ask: ImageAsk) => {

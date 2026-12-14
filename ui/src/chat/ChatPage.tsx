@@ -23,11 +23,11 @@ import { AUTO_CHOICE } from "./ChoiceChips";
 import { Composer } from "./Composer";
 import { openPlan } from "./parts/plan";
 import { PlanContext } from "./parts/PlanCard";
-import { useRuns } from "./runs";
+import { nameSession, useRuns } from "./runs";
 import { SidePane } from "./SidePane";
 import { hasCommands, TerminalPane } from "./TerminalPane";
-import { AssistantReply, TurnView, UserBubble } from "./TurnView";
-import { shownRun, statsOf, type Part } from "./turns";
+import { AssistantReply, TurnView, UserBubble, type LiveProps } from "./TurnView";
+import { shownRun, statsOf, type Part, type Turn } from "./turns";
 import { useSessionChat } from "./useSessionChat";
 
 function greeting(now = new Date()): string {
@@ -56,13 +56,16 @@ export function NewChat() {
       if (workdir !== null) await api.setChatWorkdir(id, workdir);
       // The Image chip picked before the chat existed makes the first message a drawing.
       const first = firstSend(text);
+      // The chat was just made, so the run begins at the start of its log.
       if ("draw" in first) void draw(id, first.draw);
-      else void ask(id, first.ask, { model: choice.model, thinking: choice.thinking });
-      return id;
+      else void ask(id, first.ask, { model: choice.model, thinking: choice.thinking }, undefined, 0);
+      return { id, text };
     },
-    onSuccess: async (id) => {
+    onSuccess: async ({ id, text }) => {
       key.current = requestId();
       await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      // The list was read before the server stored his message: it is named from his first line meanwhile.
+      nameSession(queryClient, id, text);
       void navigate(`/c/${id}`);
     },
   });
@@ -215,6 +218,14 @@ export function ChatPage() {
     else send(text);
   };
   const shown = run ? shownRun(run) : null;
+  // The stored turns, then the run in flight drawn as turns of the same list.
+  const liveView: LiveProps | undefined = run ? { pending: !run.ended, quietSince: run.quietSince, error: run.error && friendlyIds(run.error), failure: run.failure, drawing: run.drawing !== null } : undefined;
+  const rows: { turn: Turn; live?: LiveProps }[] = [
+    ...turns.map((turn) => ({ turn })),
+    ...(shown?.user != null ? [{ turn: { role: "user" as const, text: shown.user, at: null }, live: liveView }] : []),
+    ...(run && shown ? [{ turn: { role: "assistant" as const, parts: shown.parts, at: null, reply: null }, live: liveView }] : []),
+  ];
+  const liveAgain = run?.error && run.user !== null ? () => (run.drawing ? chat.draw(run.drawing) : send(run.user ?? "")) : undefined;
 
   // What every card can see of the rest of the chat: artifact versions, the pictures, and how to act in it.
   const everyPart: Part[] = useMemo(() => [...turns.flatMap((turn) => (turn.role === "assistant" ? turn.parts : [])), ...(shown?.parts ?? [])], [turns, shown?.parts]);
@@ -251,14 +262,15 @@ export function ChatPage() {
               )}
               {session !== null && !chat.loading && !chat.error && turns.length === 0 && !run && <p className="quiet">Nothing has been said here yet.</p>}
               {gone && session !== null && <GoneState session={session} state={gone} onRetry={chat.reload} />}
-              {turns.map((turn, index) => {
+              {rows.map(({ turn, live }, index) => {
                 const day = turn.at ? new Date(turn.at) : null;
-                const before = turns[index - 1]?.at;
+                const before = rows[index - 1]?.turn.at;
                 const newDay = day !== null && (!before || dayKey(new Date(before)) !== dayKey(day));
                 const newest = index === lastReply;
                 // The footer measured on this page while it is open, else the one stored with the reply.
                 const stats = turn.role === "assistant" ? ((newest ? chat.stats : undefined) ?? statsOf(turn.reply)) : undefined;
                 const cut = newest && turn.role === "assistant" && turn.reply?.truncated === true;
+                // Keyed by place: the live run's turns take the keys its stored turns will have, so the hand-over keeps them.
                 return (
                   <Fragment key={index}>
                     {newDay && <ThreadDay date={day} />}
@@ -266,37 +278,25 @@ export function ChatPage() {
                       turn={turn}
                       last={newest}
                       stats={stats}
-                      onAgain={newest && asked?.role === "user" ? () => againFor(turn, asked.text) : undefined}
+                      live={live}
+                      onAgain={live ? liveAgain : newest && asked?.role === "user" ? () => againFor(turn, asked.text) : undefined}
                       onContinue={cut ? chat.resume : undefined}
+                      onAskAgain={!run && turn.role === "user" ? () => send(turn.text) : undefined}
                     />
                   </Fragment>
                 );
               })}
-              {run && shown && (
-                <>
-                  {shown.user !== null && <UserBubble text={shown.user} live />}
-                  <AssistantReply
-                    parts={shown.parts}
-                    pending={!run.ended}
-                    live
-                    quietSince={run.quietSince}
-                    error={run.error && friendlyIds(run.error)}
-                    failure={run.failure}
-                    onAgain={run.error && run.user !== null ? () => (run.drawing ? chat.draw(run.drawing) : send(run.user ?? "")) : undefined}
-                  />
-                  {run.error && choice.private && (
-                    <p className="quiet private-offer" role="note">
-                      This chat is locked to this machine, so only GLM can answer it.{" "}
-                      <Link className="link" to="/settings#system">
-                        Start GLM
-                      </Link>{" "}
-                      or{" "}
-                      <Button size="sm" variant="ghost" onClick={() => window.confirm("Unlock this chat? Its earlier messages will be sent to the model you pick, which may be a cloud model.") && change.mutate({ private: false })}>
-                        Unlock this chat
-                      </Button>
-                    </p>
-                  )}
-                </>
+              {run?.error && choice.private && (
+                <p className="quiet private-offer" role="note">
+                  This chat is locked to this machine, so only GLM can answer it.{" "}
+                  <Link className="link" to="/settings#system">
+                    Start GLM
+                  </Link>{" "}
+                  or{" "}
+                  <Button size="sm" variant="ghost" onClick={() => window.confirm("Unlock this chat? Its earlier messages will be sent to the model you pick, which may be a cloud model.") && change.mutate({ private: false })}>
+                    Unlock this chat
+                  </Button>
+                </p>
               )}
               {/* Pictures asked for while the chat was busy: each in its place at once, in the order asked. */}
               {queuedCards(chat.queued, running).map((card) => (

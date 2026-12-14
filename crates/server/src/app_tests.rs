@@ -198,6 +198,7 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             backups: Arc::new(
                 std::env::temp_dir().join(format!("asterick-backups-{}", uuid_like())),
             ),
+            local_up: Arc::default(),
         },
         &root.join("web/dist"),
     );
@@ -1059,6 +1060,69 @@ async fn a_chat_run_goes_on_without_its_client_and_a_page_opened_later_watches_a
     assert_eq!(client.get(&live).send().await.unwrap().status(), 204);
     let (_, again) = post(&app, &format!("/api/sessions/{session}/stop")).await;
     assert_eq!(again["stopped"], false);
+}
+
+#[tokio::test]
+async fn the_send_stream_starts_with_before_and_an_unanswered_question_is_not_stored_twice() {
+    let app = test_app().await;
+    let client = reqwest::Client::new();
+    let (_, session) = post(&app, "/api/sessions").await;
+    let id: asterick_core::store::SessionId = serde_json::from_value(session.clone()).unwrap();
+    let path = format!("/api/sessions/{session}/messages");
+    let url = format!("{}{path}", app.base);
+    // A run stored his question and then failed: the log ends with it, unanswered.
+    let question = asterick_core::model::Message::User {
+        content: "hello".into(),
+    };
+    app.store.append(id, question).await.unwrap();
+
+    app.model.release.add_permits(1);
+    let body = client
+        .post(&url)
+        .json(&json!({"text": "hello"}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let first = body.lines().find_map(|line| line.strip_prefix("data:")).unwrap();
+    let first: Value = serde_json::from_str(first.trim()).unwrap();
+    assert_eq!(first, json!({"type": "started", "before": 0}), "{body}");
+    assert!(body.contains(r#""type":"finished""#), "{body}");
+    let log = get(&app, &path).await;
+    let roles: Vec<&str> = log.as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant"], "{log}");
+
+    // Different words are a new question, appended after the answer.
+    app.model.release.add_permits(1);
+    let body = client
+        .post(&url)
+        .json(&json!({"text": "and then?"}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let first = body.lines().find_map(|line| line.strip_prefix("data:")).unwrap();
+    let first: Value = serde_json::from_str(first.trim()).unwrap();
+    assert_eq!(first, json!({"type": "started", "before": 2}), "{body}");
+    let log = get(&app, &path).await;
+    assert_eq!(log.as_array().unwrap().len(), 4, "{log}");
+}
+
+#[tokio::test]
+async fn the_local_model_probe_is_shared_for_ten_seconds() {
+    let cache = routes::UpCache::default();
+    let probes = AtomicUsize::new(0);
+    let probe = || async {
+        probes.fetch_add(1, Ordering::SeqCst);
+        false
+    };
+    assert!(!cache.get_or(probe).await);
+    assert!(!cache.get_or(probe).await);
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
 }
 
 // The routing page's API.

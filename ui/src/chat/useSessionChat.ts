@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { api, ApiError, type ChatChoice, type ImageAsk } from "../api";
 import { onRunStarted } from "../shell/serverEvents";
 import { useRuns } from "./runs";
-import { settledMessages, toTurns, type Turn } from "./turns";
+import { expectedBefore, settledMessages, toTurns, type Turn } from "./turns";
 
 /** The stored messages and the in-flight run for one session. */
 export function useSessionChat(session: number | null) {
@@ -33,7 +33,9 @@ export function useSessionChat(session: number | null) {
     loading: messages.isLoading,
     error: messages.error,
     reload: () => void messages.refetch(),
-    send: (text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[]) => session !== null && void ask(session, text, choice, attachments),
+    // The cut is known at send, so the stored log never shows the run's own question while it streams.
+    send: (text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[]) =>
+      session !== null && void ask(session, text, choice, attachments, messages.data ? expectedBefore(messages.data, text, Boolean(attachments?.length)) : null),
     draw: (request: ImageAsk) => session !== null && void draw(session, request),
     resume: () => session !== null && void resume(session),
     stop: () => session !== null && stop(session),

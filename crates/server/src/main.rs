@@ -275,6 +275,7 @@ async fn main() -> anyhow::Result<()> {
         relay_caller: config.providers.relay.caller.as_str().into(),
         neon: Arc::new(config.neon.clone()),
         backups: Arc::new(backups),
+        local_up: Arc::default(),
     };
     // Chats whose time in the trash is over are purged at startup and once a day.
     tokio::spawn(trash::purge_loop(state.clone()));

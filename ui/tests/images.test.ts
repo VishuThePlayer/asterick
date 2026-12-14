@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import type { AgentEvent } from "../src/api.ts";
 import { failureView } from "../src/chat/parts/imageFailure.ts";
-import { clock, downloadName, elapsedMs, imageFromStored, imageReducer, ratioOf, stageText, typicalText, type ImageFailure } from "../src/chat/parts/imageReducer.ts";
+import { clock, downloadName, elapsedMs, imageFromStored, imageReducer, imageVersions, ratioOf, stageText, typicalText, type ImageFailure } from "../src/chat/parts/imageReducer.ts";
 import { promptTint } from "../src/chat/parts/promptTint.ts";
 import { applyEvent, toTurns, type Part } from "../src/chat/turns.ts";
 
@@ -175,4 +175,10 @@ test("Stop mid-draw says how long it ran; pictures from an answer come back from
   const card = reply.parts[1];
   assert.ok(card?.kind === "image" && card.source === "answer" && card.status === "done");
   assert.deepEqual(card.images.map((shot) => shot.imageId), ["img_7", "img_8"]);
+});
+
+test("one picture drawn twice, stored and live at once, is one version", () => {
+  const card = imageFromStored("c1", JSON.stringify({ prompt: "a cat", aspect: "1:1", count: 1 }), undefined, null);
+  const versions = imageVersions([card, { ...card }]);
+  assert.equal(versions.get(card.id)?.versions.length, 1);
 });
