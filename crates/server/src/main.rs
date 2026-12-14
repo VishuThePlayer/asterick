@@ -22,6 +22,7 @@ mod scheduler;
 mod searches;
 mod shiplog;
 mod system;
+mod trash;
 mod voice;
 mod worktree;
 mod xpages;
@@ -84,6 +85,7 @@ async fn main() -> anyhow::Result<()> {
 
     // The X Manager conversation always exists; the UI pins it.
     store.x_manager_session().await?;
+    store.set_trash_days(config.chat.trash_days);
 
     let http = reqwest::Client::builder()
         .user_agent(concat!("asterick/", env!("CARGO_PKG_VERSION")))
@@ -246,36 +248,37 @@ async fn main() -> anyhow::Result<()> {
     let voice_dir = Arc::new(config.voice_imports_dir());
     let sync = LearningSync::new(store.clone(), model.clone(), own_handle.clone()).await?;
     let runner = start_tasks(&abilities, &sync, &store).await?;
-    let app = routes::router(
-        AppState {
-            agent: abilities.chat().clone(),
-            abilities,
-            skills,
-            runner,
-            handle: own_handle.clone(),
-            reply_schedule: schedule,
-            bridge,
-            http,
-            model_url: config.model.base_url.as_str().into(),
-            jobs_url: config.jobs.endpoint.as_str().into(),
-            checker,
-            sync,
-            monitor,
-            gate: gated.watch(),
-            router,
-            routing,
-            ship_log,
-            voice_dir,
-            x_search,
-            clone_root: Arc::new(config.projects.clone_root.clone()),
-            chat_models: Arc::new(config.chat.models.clone()),
-            live: Arc::default(),
-            relay_url: config.providers.relay.base_url.as_str().into(),
-            relay_caller: config.providers.relay.caller.as_str().into(),
-            neon: Arc::new(config.neon.clone()),
-        },
-        &config.web_dir,
-    );
+    let state = AppState {
+        agent: abilities.chat().clone(),
+        abilities,
+        skills,
+        runner,
+        handle: own_handle.clone(),
+        reply_schedule: schedule,
+        bridge,
+        http,
+        model_url: config.model.base_url.as_str().into(),
+        jobs_url: config.jobs.endpoint.as_str().into(),
+        checker,
+        sync,
+        monitor,
+        gate: gated.watch(),
+        router,
+        routing,
+        ship_log,
+        voice_dir,
+        x_search,
+        clone_root: Arc::new(config.projects.clone_root.clone()),
+        chat_models: Arc::new(config.chat.models.clone()),
+        live: Arc::default(),
+        relay_url: config.providers.relay.base_url.as_str().into(),
+        relay_caller: config.providers.relay.caller.as_str().into(),
+        neon: Arc::new(config.neon.clone()),
+        backups: Arc::new(backups),
+    };
+    // Chats whose time in the trash is over are purged at startup and once a day.
+    tokio::spawn(trash::purge_loop(state.clone()));
+    let app = routes::router(state, &config.web_dir);
 
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await

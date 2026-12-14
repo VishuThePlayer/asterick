@@ -174,12 +174,16 @@ export function imageFromStored(callId: string, args: string | null, result: str
   return { ...part, status: "done", images, missing };
 }
 
-/** Pictures Gemini drew inside a normal answer, rebuilt from the reply's stored ids; their sizes and prompt come from the picture list. */
-export function imagesFromAnswer(ids: string[], at: string | null): ImagePart {
+/**
+ * Pictures Gemini drew inside a normal answer, rebuilt from their stored ids; their sizes and prompt come from the
+ * picture list. The same card as a drawing: when none came, it fails with its own reason, like a drawing does.
+ */
+export function imagesFromAnswer(ids: string[], at: string | null, missing: { code: string; message: string }[] = [], key = ids[0] ?? "none"): ImagePart {
+  const first = missing[0];
   return {
     kind: "image",
-    id: `answer-${ids[0] ?? "none"}`,
-    eventId: `answer-${ids[0] ?? "none"}`,
+    id: `answer-${key}`,
+    eventId: `answer-${key}`,
     prompt: "",
     aspect: "1:1",
     count: ids.length,
@@ -190,11 +194,12 @@ export function imagesFromAnswer(ids: string[], at: string | null): ImagePart {
     startedAt: at,
     typicalMs: null,
     images: ids.map((imageId) => ({ imageId, width: 0, height: 0, tiny: null })),
-    missing: [],
-    failure: null,
+    missing: ids.length ? missing : [],
+    failure: ids.length ? null : failureOf({ code: first?.code ?? "image_unreadable", message: first?.message ?? "The picture in the answer could not be fetched.", sent: true }, null),
     fromImage: null,
     versionOf: null,
     source: "answer",
+    ...(ids.length ? {} : { status: "failed" as const }),
   };
 }
 
@@ -234,7 +239,7 @@ export const elapsedMs = (startedAt: string | null, now: number) => (startedAt ?
 export function stageText(stage: ImageStage, ahead: number | null): string {
   switch (stage) {
     case "queued":
-      return ahead && ahead > 0 ? `Queued behind ${ahead}` : "Waiting for a free Gemini tab";
+      return ahead && ahead > 0 ? `Queued, ${ahead} ahead` : "Waiting for a free Gemini tab";
     case "sending":
       return "Sending the prompt";
     case "drawing":
@@ -244,6 +249,19 @@ export function stageText(stage: ImageStage, ahead: number | null): string {
     case "saving":
       return "Saving";
   }
+}
+
+/** A draw is usually about this long when there are no runs to tell. */
+const USUAL_MS = 40_000;
+
+/**
+ * Past one and a half times the usual time a card says so, so "no news yet" never looks like "stuck": "Taking longer
+ * than usual (usually about 40 s)". Nothing before that, or while it waits its turn.
+ */
+export function slowText(elapsedMs: number, typicalMs: number | null, stage: ImageStage): string | null {
+  if (stage === "queued") return null;
+  const usual = typicalMs && typicalMs > 0 ? typicalMs : USUAL_MS;
+  return elapsedMs > usual * 1.5 ? `Taking longer than usual (${typicalText(usual)})` : null;
 }
 
 /** "usually about 40 s", from the median of the last runs; nothing without one. */

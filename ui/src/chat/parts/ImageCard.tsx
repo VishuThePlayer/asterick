@@ -8,6 +8,7 @@ import { api, imageUrl, type ImageAsk } from "../../api";
 import { Popover } from "../../kit/arc/Popover";
 import { useChatShared } from "../chatShared";
 import { attachImage, fillComposer, setComposerExtras } from "../composerState";
+import { isQueuedCard } from "../drawQueue";
 import { useRuns } from "../runs";
 import type { Part } from "../turns";
 import { ACTION_LABELS, failureView, localTime, type ImageAction } from "./imageFailure";
@@ -263,7 +264,10 @@ export function ImageCard({ part: given }: { part: Part }) {
   const removed = part.images.length - shots.length;
   const current = shots[Math.min(active, shots.length - 1)];
   const models = new Map((listed.data ?? []).map((row) => [row.id, row.model]));
-  const busy = shared.running || session === null;
+  // Drawing while the chat runs is fine: the request waits its turn, shown at once as "Queued, 1 ahead".
+  // Saving needs the run, so it waits for the chat.
+  const busy = session === null;
+  const saving = shared.running || session === null;
 
   const draw = (ask: ImageAsk) => {
     setNote(null);
@@ -346,6 +350,8 @@ export function ImageCard({ part: given }: { part: Part }) {
           part={part}
           cancelling={cancelling}
           onCancel={() => {
+            // A request still waiting its turn leaves the line; one being drawn is stopped.
+            if (isQueuedCard(part.id)) return runs.unqueue(session, part.id);
             setCancelling(true);
             runs.stop(session);
           }}
@@ -388,7 +394,7 @@ export function ImageCard({ part: given }: { part: Part }) {
           {current && (
             <motion.div className="img-actions" initial={live ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={{ duration: 0.15, delay: live ? 0.9 : 0 }}>
               <Action labelled icon={<Download aria-hidden />} label="Download" href={imageUrl(session, current.imageId)} download={downloadName(part.prompt, current.imageId, listed.data?.find((row) => row.id === current.imageId)?.mime)} />
-              <Action labelled icon={<FolderDown aria-hidden />} label="Save to folder" onClick={() => void saveToFolder()} disabled={busy} />
+              <Action labelled icon={<FolderDown aria-hidden />} label="Save to folder" onClick={() => void saveToFolder()} disabled={saving} />
               <Action icon={<RefreshCw aria-hidden />} label="Regenerate" onClick={() => draw({ ...askOf(part), version_of: versions[0]?.id ?? part.id })} disabled={busy} />
               <Action icon={<Layers aria-hidden />} label="Variations" onClick={() => draw({ prompt: variationPrompt(part.prompt), aspect: part.aspect, count: 2, from_image: current.imageId })} disabled={busy} />
               <Action icon={<PencilLine aria-hidden />} label="Edit" onClick={() => setEditing((was) => !was)} disabled={busy} expanded={editing} />

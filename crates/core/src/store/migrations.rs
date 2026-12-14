@@ -50,7 +50,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0045_routing.sql"),
     include_str!("../../migrations/0046_chat_images_build.sql"),
     include_str!("../../migrations/0047_neon_direct.sql"),
+    include_str!("../../migrations/0048_chat_trash.sql"),
+    include_str!("../../migrations/0049_session_ids_never_reused.sql"),
 ];
+
+/// The first line of a migration that rebuilds a table: it runs with foreign keys off, because
+/// `DROP TABLE` with them on is an implicit `DELETE` that fires every `ON DELETE CASCADE`.
+const REBUILD: &str = "-- pragma: foreign_keys=off";
 
 /// What had to be copied before migrating: nothing, or where the copy went.
 pub(super) fn backup_if_pending(
@@ -100,12 +106,54 @@ pub(super) fn backup_if_pending(
 }
 
 pub(super) fn apply(conn: &mut Connection) -> rusqlite::Result<()> {
+    apply_list(conn, MIGRATIONS)
+}
+
+/// A failure the runner itself raises, as SQLite would.
+fn refused(code: std::ffi::c_int, why: String) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), Some(why))
+}
+
+fn apply_list(conn: &mut Connection, migrations: &[&str]) -> rusqlite::Result<()> {
     let applied: usize = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", index + 1)?;
-        tx.commit()?;
+    for (index, sql) in migrations.iter().enumerate().skip(applied) {
+        let rebuild = sql.starts_with(REBUILD);
+        let restore: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+        if rebuild {
+            // Outside any transaction: inside one this pragma does nothing.
+            conn.pragma_update(None, "foreign_keys", "OFF")?;
+            let now: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+            if now != 0 {
+                return Err(refused(
+                    rusqlite::ffi::SQLITE_MISUSE,
+                    format!("migration {} needs foreign keys off and they stayed on", index + 1),
+                ));
+            }
+        }
+        let result = (|| {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            if rebuild {
+                let broken: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM pragma_foreign_key_check",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if broken > 0 {
+                    // Dropping the transaction rolls it back.
+                    return Err(refused(
+                        rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY,
+                        format!("migration {} left {broken} broken references", index + 1),
+                    ));
+                }
+            }
+            tx.pragma_update(None, "user_version", index + 1)?;
+            tx.commit()
+        })();
+        if rebuild {
+            conn.pragma_update(None, "foreign_keys", restore)?;
+        }
+        result?;
     }
     Ok(())
 }
@@ -763,5 +811,88 @@ mod tests {
         let once = dump(&conn);
         conn.execute_batch(MIGRATIONS[46]).unwrap();
         assert_eq!(dump(&conn), once);
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn session_columns(conn: &Connection) -> Vec<(String, String, i64, Option<String>, i64)> {
+        conn.prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('sessions')")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_session_rebuild_keeps_every_child_row_and_never_hands_out_an_old_id() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        apply_list(&mut conn, &MIGRATIONS[..48]).unwrap();
+        let at = "2026-12-14T10:00:00Z";
+        conn.execute_batch(&format!(
+            "INSERT INTO sessions (id, created_at, kind) VALUES (1, '{at}', 'x_manager');
+             INSERT INTO sessions (id, created_at, model, workdir, mode, build) VALUES (26, '{at}', 'glm', 'C:/w', 'plan', 'files');
+             INSERT INTO sessions (id, created_at, deleted_at, deleted_by) VALUES (27, '{at}', '{at}', 'show');
+             INSERT INTO messages (session_id, seq, body, created_at) VALUES (26, 1, '{{}}', '{at}'), (27, 1, '{{}}', '{at}');
+             INSERT INTO chat_images (id, session_id, path, mime, width, height, bytes, prompt, source, created_at)
+                 VALUES ('img_a', 26, 'a.png', 'image/png', 1, 1, 1, 'fox', 'chip', '{at}'),
+                        ('img_b', 27, 'b.png', 'image/png', 1, 1, 1, 'owl', 'tool', '{at}');
+             INSERT INTO chat_grants (session_id, kind, prefix, created_at) VALUES (26, 'read', 'C:/w', '{at}'), (27, 'command', 'git status', '{at}');"
+        ))
+        .unwrap();
+        let children = ["sessions", "messages", "chat_images", "chat_grants"];
+        let before: Vec<i64> = children.iter().map(|table| count(&conn, table)).collect();
+        let shape = session_columns(&conn);
+
+        apply(&mut conn).unwrap();
+
+        // The cascade did not fire: every child row is still there.
+        let after: Vec<i64> = children.iter().map(|table| count(&conn, table)).collect();
+        assert_eq!(after, before);
+        assert_eq!(session_columns(&conn), shape);
+        let (model, workdir, deleted_by): (String, String, String) = conn
+            .query_row(
+                "SELECT s.model, s.workdir, t.deleted_by FROM sessions s, sessions t WHERE s.id = 26 AND t.id = 27",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((model.as_str(), workdir.as_str(), deleted_by.as_str()), ("glm", "C:/w", "show"));
+        for (kind, name) in [("index", "one_x_manager"), ("trigger", "sessions_never_deleted")] {
+            let found: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = ?1 AND name = ?2", [kind, name], |row| row.get(0))
+                .unwrap();
+            assert_eq!(found, 1, "{name}");
+        }
+        assert_eq!(count(&conn, "pragma_foreign_key_check"), 0);
+        let keys: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
+        assert_eq!(keys, 1);
+        // The next chat is 100, whatever ids were handed out and lost before.
+        conn.execute("INSERT INTO sessions (created_at) VALUES (?1)", [at]).unwrap();
+        assert_eq!(conn.last_insert_rowid(), 100);
+        assert!(conn.execute("DELETE FROM sessions WHERE id = 100", []).is_err());
+        assert!(conn.execute("INSERT INTO sessions (created_at, kind) VALUES (?1, 'x_manager')", [at]).is_err());
+        // The foreign keys still hold.
+        assert!(conn.execute("INSERT INTO messages (session_id, seq, body, created_at) VALUES (5000, 1, '{}', ?1)", [at]).is_err());
+    }
+
+    #[test]
+    fn a_rebuild_that_breaks_a_reference_rolls_back() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let list = [
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (parent INTEGER NOT NULL REFERENCES parent (id));",
+            "-- pragma: foreign_keys=off\nINSERT INTO child (parent) VALUES (999);",
+        ];
+        assert!(apply_list(&mut conn, &list).is_err());
+        let version: usize = conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, 1);
+        assert_eq!(count(&conn, "child"), 0);
+        let keys: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
+        assert_eq!(keys, 1);
     }
 }

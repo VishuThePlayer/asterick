@@ -66,6 +66,8 @@ pub struct ChatConfig {
     pub models: Vec<String>,
     /// The bash `run_command` runs each command line with: Git for Windows' by default.
     pub shell: PathBuf,
+    /// How many days a deleted chat stays in the trash before it is purged.
+    pub trash_days: u32,
 }
 
 impl Default for ChatConfig {
@@ -86,6 +88,7 @@ impl Default for ChatConfig {
             .map(str::to_owned)
             .to_vec(),
             shell: asterick_core::tools::GIT_BASH.into(),
+            trash_days: 30,
         }
     }
 }

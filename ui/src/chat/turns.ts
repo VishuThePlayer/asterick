@@ -126,6 +126,8 @@ export function toTurns(messages: Message[]): Turn[] {
   }
 
   const turns: Turn[] = [];
+  /** Turns whose answer pictures came back on their steps; an older reply keeps them in its footer. */
+  const placed = new Set<number>();
   for (const message of messages) {
     if (message.role === "tool") {
       // A turn that ended on a tool keeps its footer on that result.
@@ -136,6 +138,11 @@ export function toTurns(messages: Message[]): Turn[] {
     } else if (message.role === "assistant") {
       const parts: Part[] = [];
       if (message.content) parts.push({ kind: "text", text: message.content });
+      // Pictures drawn in this step's answer, where they were drawn: after its words, before its calls.
+      if (message.pictures) {
+        parts.push(imagesFromAnswer(message.pictures.ids, message.created_at ?? null, message.pictures.missing ?? [], message.pictures.ids[0] ?? `${message.created_at ?? ""}-${turns.length}`));
+        placed.add(turns.length);
+      }
       for (const call of message.tool_calls ?? []) {
         const result = results.get(call.id);
         // A picture is drawn as its card, not as a tool row.
@@ -163,16 +170,20 @@ export function toTurns(messages: Message[]): Turn[] {
       if (last?.role === "assistant") {
         last.parts.push(...parts);
         if (reply) last.reply = reply;
+        if (message.pictures) {
+          placed.delete(turns.length);
+          placed.add(turns.length - 1);
+        }
       } else turns.push({ role: "assistant", parts, at: message.created_at ?? null, reply });
     }
   }
   // A reply's notes go under its words, once, from the meta that ended it.
   // Pictures drawn inside an answer come back from the reply's ids, after its words and before its notes.
-  for (const turn of turns) {
-    if (turn.role !== "assistant") continue;
-    if (turn.reply?.images?.length) turn.parts.push(imagesFromAnswer(turn.reply.images, turn.at));
+  turns.forEach((turn, index) => {
+    if (turn.role !== "assistant") return;
+    if (turn.reply?.images?.length && !placed.has(index)) turn.parts.push(imagesFromAnswer(turn.reply.images, turn.at));
     if (turn.reply?.notes?.length) turn.parts.push(...noteParts(turn.reply.notes));
-  }
+  });
   return turns;
 }
 

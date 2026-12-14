@@ -32,7 +32,12 @@
 .recents-loading { display: grid; gap: 24px; padding: 11px var(--s-2); }
 .recent { position: relative; display: flex; }
 .recent-delete { position: absolute; top: 50%; right: 2px; translate: 0 -50%; opacity: 0; }
-.recent:hover .recent-delete, .recent-delete:focus-within, .recent-delete[data-armed] { opacity: 1; }
+.recent:hover .recent-delete, .recent-delete:focus-within, .recent-delete[data-touch] { opacity: 1; }
+.recent-delete [aria-disabled="true"] { opacity: 0.5; }
+.recent-menu-row { display: flex; align-items: center; gap: var(--s-2); width: 100%; padding: 6px var(--s-2); border-radius: 6px; text-align: left; }
+.recent-menu-row:hover, .recent-menu-row:focus-visible { background: var(--surface-2, rgba(127, 127, 127, 0.12)); }
+.recents-trash { display: flex; align-items: center; gap: var(--s-2); padding: 6px var(--s-2); font-size: 12px; opacity: 0.7; }
+.recents-trash:hover, .recents-trash[aria-current="page"] { opacity: 1; }
 
 /* The footer: what is running, whether the services answer, Settings and the theme. Marks sit in the icon column. */
 .sidebar-footer { display: grid; gap: 2px; }

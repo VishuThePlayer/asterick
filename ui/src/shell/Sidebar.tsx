@@ -1,16 +1,21 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AtSign, Briefcase, FolderGit2, Library, PanelLeftClose, PanelLeftOpen, Search, Settings, SquarePen, Trash2 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AtSign, Briefcase, FolderGit2, Library, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, Settings, SquarePen, Trash2 } from "lucide-react";
 import { LayoutGroup, motion } from "motion/react";
 import { useTheme } from "next-themes";
-import { useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
 
-import { api, type SystemSnapshot } from "../api";
+import { api, ApiError, type SystemSnapshot } from "../api";
+import { busyText, trashedText } from "../chat/chatGone";
+import { useRuns } from "../chat/runs";
+import { Popover } from "../kit/arc/Popover";
+import { useToast } from "../ui/Toast";
+import { useMediaQuery } from "../ui/useMediaQuery";
+import { runEnded, useRunningChats } from "./serverEvents";
 import { Kbd } from "../kit/affect/Kbd";
 import { Collapsible, RailItem } from "../kit/board/SidebarRail";
 import { ThemeIcon } from "../kit/ThemeIcon";
 import { Badge } from "../ui/Badge";
-import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { StatusDot, type Status } from "../ui/Status";
 import { Tooltip } from "../ui/Tooltip";
@@ -113,6 +118,7 @@ export function Sidebar({ open, wide, onOpen, onClose }: Props) {
               <RecentItem key={session.id} id={session.id} title={session.title} />
             ))}
           </motion.ul>
+          <TrashLink />
           {sessions.isPending && (
             <div className="recents-loading" aria-busy="true" aria-label="Loading chats">
               {[62, 84, 48].map((width, row) => (
@@ -205,31 +211,88 @@ function modelReadout(system: SystemSnapshot | undefined): string | undefined {
   return parts.filter(Boolean).join(" · ") || undefined;
 }
 
+/** The Trash, at the foot of the recent chats, only when something is in it. */
+function TrashLink() {
+  const trash = useQuery({ queryKey: ["trash"], queryFn: api.trash, retry: false, staleTime: 30_000 });
+  const count = trash.data?.length ?? 0;
+  if (!count) return null;
+  return (
+    <NavLink to="/trash" className="recents-trash">
+      <Trash2 aria-hidden size={14} />
+      <span>Trash ({count})</span>
+    </NavLink>
+  );
+}
+
+/**
+ * One recent chat. Delete is one click: the chat goes to the Trash and a toast offers Undo for 10 s. There is no
+ * second "Delete?" button where the trash icon was, which a double tap used to hit. On touch the delete sits behind
+ * the row's menu, never at its bare edge. A chat with a run going is not deleted: it says why and offers Stop and delete.
+ */
 function RecentItem({ id, title }: { id: number; title: string | null }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const toast = useToast();
   const active = useMatch(`/c/${id}`);
-  const remove = useMutation({
-    mutationFn: () => api.deleteSession(id),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["sessions"] });
-      if (active) void navigate("/");
-    },
-  });
+  const { live } = useRuns();
+  const runningAnywhere = useRunningChats().has(id);
+  const touch = useMediaQuery("(hover: none)");
+  const [menu, setMenu] = useState(false);
+  const more = useRef<HTMLButtonElement>(null);
   const name = title?.trim() || `Chat ${id}`;
-  // Deleting is permanent, so it takes a second, deliberate click.
-  const [confirming, setConfirming] = useState(false);
+  const run = live[id];
+  const running = runningAnywhere || Boolean(run && !run.error && !run.ended);
+  const drawing = run?.parts.some((part) => part.kind === "image" && part.status === "running") ?? false;
+  const reason = running ? busyText(drawing ? "drawing" : "answering") : null;
+
+  const refresh = () => Promise.all([["sessions"], ["trash"], ["messages", id]].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+  const undo = async (wasOpen: boolean) => {
+    await api.restoreSession(id);
+    await refresh();
+    if (wasOpen) void navigate(`/c/${id}`);
+  };
+  const trash = async () => {
+    const wasOpen = Boolean(active);
+    try {
+      await api.deleteSession(id);
+    } catch (error) {
+      // Another device started a run: the same sentence, with the same way out.
+      if (error instanceof ApiError && error.code === "busy") return offerStop(busyText(error.body?.what as string | undefined));
+      toast.show({ message: `Could not move it to Trash: ${error instanceof Error ? error.message : String(error)}`, tone: "error" });
+      return;
+    }
+    await refresh();
+    if (wasOpen) void navigate("/");
+    toast.show({ message: trashedText(title, id), action: { label: "Undo", onClick: () => void undo(wasOpen) }, duration: 10_000 });
+  };
+  const stopAndTrash = async () => {
+    const ended = runEnded(id, 15_000);
+    await api.stopRun(id).catch(() => undefined);
+    await ended;
+    await trash();
+  };
+  const offerStop = (words: string) => toast.show({ message: words, action: { label: "Stop and delete", onClick: () => void stopAndTrash() }, duration: 10_000 });
+  const onDelete = () => {
+    setMenu(false);
+    if (reason) offerStop(reason);
+    else void trash();
+  };
 
   return (
     <li className="recent" title={name}>
       <RailItem to={`/c/${id}`} label={name} collapsed={false} className="[.recent:focus-within_&]:pr-8 [.recent:hover_&]:pr-8" />
-      <span className="recent-delete" data-armed={confirming || undefined}>
-        {confirming ? (
-          <Button size="sm" variant="danger" aria-label={`Confirm deleting ${name}`} loading={remove.isPending} onClick={() => remove.mutate()} onBlur={() => setConfirming(false)} autoFocus>
-            Delete?
-          </Button>
+      <span className="recent-delete" data-touch={touch || undefined}>
+        {touch ? (
+          <>
+            <IconButton ref={more} icon={MoreHorizontal} label={`More for ${name}`} size="sm" onClick={() => setMenu((was) => !was)} />
+            <Popover open={menu} onClose={() => setMenu(false)} anchor={more} label={`${name}: actions`} className="choice-panel">
+              <button type="button" className="recent-menu-row" onClick={onDelete}>
+                <Trash2 aria-hidden size={14} /> {reason ? "Stop and delete…" : "Move to Trash"}
+              </button>
+            </Popover>
+          </>
         ) : (
-          <IconButton icon={Trash2} label={`Delete ${name}`} size="sm" onClick={() => setConfirming(true)} />
+          <IconButton icon={Trash2} label={reason ?? `Move ${name} to Trash`} size="sm" aria-disabled={running || undefined} onClick={onDelete} />
         )}
       </span>
     </li>

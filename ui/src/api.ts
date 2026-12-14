@@ -53,7 +53,10 @@ export type ChatImage = {
   created_at: string;
 };
 /** What the Image chip and the card's actions ask for. */
-export type ImageAsk = { prompt: string; aspect?: string; count?: number; from_image?: string; reference_images?: string[]; version_of?: string };
+export type ImageAsk = { prompt: string; aspect?: string; count?: number; from_image?: string; reference_images?: string[]; version_of?: string; request_id?: string };
+
+/** Pictures Gemini drew inside one step of an answer, kept on that step's message so the card comes back where it was drawn. */
+export type AnswerPictures = { ids: string[]; missing?: { code: string; message: string }[] };
 /** `GET /api/neon/health`: what Comma found of Gemini's page. */
 /** `GET /api/neon/status`: whether Gemini web is paused for a CAPTCHA he has to tick. */
 export type NeonStatus = { paused: boolean; since?: string | null; message?: string | null };
@@ -62,7 +65,7 @@ export type NeonHealth = { ok: boolean; missing: string[]; drift: { note: string
 export type Message =
   | { role: "system"; content: string }
   | { role: "user"; content: string; created_at?: string }
-  | { role: "assistant"; content: string; tool_calls: ToolCall[]; created_at?: string; reply?: ReplyMeta }
+  | { role: "assistant"; content: string; tool_calls: ToolCall[]; created_at?: string; reply?: ReplyMeta; pictures?: AnswerPictures }
   // `reply` is on a tool result when the turn ended on that call.
   | { role: "tool"; tool_call_id: string; content: string; sources?: ToolSource[]; reply?: ReplyMeta };
 
@@ -686,6 +689,11 @@ export type AutopilotToday = { sent: number; drafted: number; remaining: number;
 /** `x_manager` is the X workspace's own conversation, which the chat lists leave out. */
 export type SessionSummary = { id: number; created_at: string; title: string | null; kind?: "chat" | "x_manager" };
 
+/** `DELETE /api/sessions/{id}`: the chat is in the trash until `purge_at`. */
+export type TrashInfo = { deleted_at: string; purge_at: string };
+/** A chat in the trash, for the Trash page. `deleted_by` is local, show or phone. */
+export type TrashedChat = { id: number; title: string | null; created_at: string; deleted_at: string; deleted_by: string; purge_at: string };
+
 export type Thinking = "off" | "low" | "high";
 /** What a chat was set to in the picker. `model` is "auto" or a route step such as "relay:gemini-web:Neon". */
 /** How much a chat does on its own; only his click on the mode switch sets it. */
@@ -1152,10 +1160,22 @@ export class ApiError extends Error {
   status?: number;
   /** The server's code, when its body named one ("no_workdir: ..." or `{ "code": ... }`). */
   code?: string;
-  constructor(message: string, status?: number, code?: string) {
+  /** The parsed body of a failed answer, for errors that carry more than words (a 410's dates). */
+  body?: Record<string, unknown>;
+  constructor(message: string, status?: number, code?: string, body?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.body = body;
+  }
+}
+
+function parsedBody(body: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -1183,7 +1203,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const body = await response.text();
   // A phone whose pairing was revoked: the phone app asks for the code again.
   if (response.status === 401) window.dispatchEvent(new Event(LOCKED_EVENT));
-  if (!response.ok) throw new ApiError(errorMessage(body) ?? `${response.status} ${response.statusText}`, response.status, errorCode(body));
+  if (!response.ok) throw new ApiError(errorMessage(body) ?? `${response.status} ${response.statusText}`, response.status, errorCode(body), parsedBody(body));
   if (!body) return null as T;
   try {
     return JSON.parse(body) as T;
@@ -1260,8 +1280,15 @@ export const api = {
   scanVoiceFolder: () => post<ImportScan>("/api/voice/scan"),
   uploadVoiceFile: (file: File) => request<ImportScan>(`/api/voice/upload?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file }),
   sessions: () => request<SessionSummary[]>("/api/sessions"),
-  createSession: () => post<number>("/api/sessions"),
-  deleteSession: (id: number) => request<null>(`/api/sessions/${id}`, { method: "DELETE" }),
+  /** A retried create with the same `key` returns the chat the first one made. */
+  createSession: (key?: string) => request<number>("/api/sessions", { method: "POST", ...(key ? { headers: { "idempotency-key": key } } : {}) }),
+  /** Moves the chat to the trash; 409 `busy` while it answers or draws. */
+  deleteSession: (id: number) => request<TrashInfo>(`/api/sessions/${id}`, { method: "DELETE" }),
+  restoreSession: (id: number) => post<{ restored: boolean }>(`/api/sessions/${id}/restore`),
+  trash: () => request<TrashedChat[]>("/api/sessions/trash"),
+  /** Laptop only: the server refuses these through the tunnel. */
+  purgeChat: (id: number) => request<{ purged: boolean }>(`/api/trash/${id}`, { method: "DELETE" }),
+  emptyTrash: () => request<{ purged: number; skipped: number[] }>("/api/trash", { method: "DELETE" }),
   /** A server without /api/status reads as both services being down. */
   status: () => optional(request<ServiceStatus>("/api/status"), { model: false, bridge: false }),
   messages: (session: number) => request<Message[]>(`/api/sessions/${session}/messages`),
@@ -1487,7 +1514,7 @@ async function* agentEvents(url: string, body: object, signal: AbortSignal): Asy
   });
   if (!response.ok || !response.body) {
     const body = await response.text();
-    throw new ApiError(errorMessage(body) ?? response.statusText, response.status, errorCode(body));
+    throw new ApiError(errorMessage(body) ?? response.statusText, response.status, errorCode(body), parsedBody(body));
   }
   yield* readEvents(response);
 }

@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pictures_belong_to_their_session_and_go_with_it() {
+    async fn pictures_belong_to_their_session_and_go_only_with_a_purge() {
         let store = Store::open_in_memory().unwrap();
         let mine = store.create_session().await.unwrap();
         let other = store.create_session().await.unwrap();
@@ -239,7 +239,10 @@ mod tests {
         // Another session's id is not found from this one.
         assert!(store.chat_image(other, "img_a").await.unwrap().is_none());
         assert_eq!(store.chat_images(mine).await.unwrap().len(), 1);
-        store.delete_session(mine).await.unwrap();
+        // In the trash they stay; only a purge takes them.
+        store.trash_session(mine, crate::store::ChatCaller::internal()).await.unwrap();
+        assert_eq!(store.chat_images(mine).await.unwrap().len(), 1);
+        store.purge_session(mine, crate::store::ChatCaller::internal(), false).await.unwrap();
         assert_eq!(store.chat_images(mine).await.unwrap(), Vec::new());
     }
 

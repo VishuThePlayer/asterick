@@ -282,7 +282,13 @@ async fn draw(
     State(state): State<AppState>,
     Path(session): Path<SessionId>,
     Json(args): Json<DrawArgs>,
-) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>>>, ApiError> {
+) -> Result<Response, ApiError> {
+    // The same request again (a stream that dropped, then Try again): watch the first draw.
+    if let Some(key) = &args.request_id
+        && state.live.runs_key(session, key)
+    {
+        return Ok(crate::routes::attach_response(&state, session));
+    }
     if state.agent.images.is_none() {
         return Err(ApiError::Conflict(
             "no_image_route: no image model is on the image route; add comma:gemini-web to \
@@ -303,7 +309,9 @@ async fn draw(
             return Err(StoreError::Missing(format!("picture {id} in this chat")).into());
         }
     }
-    stream_run(&state, session, Run::Draw(args)).await
+    Ok(stream_run(&state, session, Run::Draw(args))
+        .await?
+        .into_response())
 }
 
 #[derive(Deserialize)]

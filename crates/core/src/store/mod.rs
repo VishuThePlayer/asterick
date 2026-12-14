@@ -36,6 +36,7 @@ mod skipped;
 mod steps;
 mod sync;
 mod tasks;
+mod trash;
 mod versions;
 mod voice;
 mod xcard;
@@ -85,10 +86,13 @@ pub use retries::{ScheduledOnX, StoryRetry, XStage};
 pub use routing::{RouteRevision, RoutingSnapshot, Saved, SavedRouting, Score};
 pub use safety::DayCounts;
 pub use searches::{Search, SearchRead};
-pub use sessions::{ReplyMeta, ReplyNote, SessionId, SessionSummary, TimedMessage};
+pub use sessions::{
+    AnswerPictures, PictureGap, ReplyMeta, ReplyNote, SessionId, SessionSummary, TimedMessage,
+};
 pub use skipped::SkippedAuthor;
 pub use steps::{StepCall, StoredLine, StoredStep};
 pub use sync::{SyncFinish, SyncHistory, SyncOutcome, SyncRun, SyncTrigger};
+pub use trash::{AuditRow, ChatCaller, Gone, SessionNotice, TrashInfo, Trashed};
 pub use tasks::{
     NewTask, Pool, RestartPolicy, STOPPED, Task, TaskEvent, TaskFilter, TaskState, Write,
 };
@@ -112,6 +116,9 @@ pub enum StoreError {
     UnknownSession(SessionId),
     #[error("session {0} is the X Manager and cannot be deleted")]
     Protected(SessionId),
+    /// A chat in the trash, or purged from it: the page shows Restore, or that it is gone.
+    #[error("chat {} was {}", .0.session, if .0.code == "purged" { "deleted for good" } else { "moved to the trash" })]
+    Gone(Box<Gone>),
     #[error("rule {0} does not exist")]
     UnknownRule(i64),
     #[error("{0}")]
@@ -138,6 +145,10 @@ pub struct Store {
     drafts: tokio::sync::broadcast::Sender<()>,
     /// Announces every change to a task, so the UI can show what is being worked on.
     tasks: tokio::sync::broadcast::Sender<TaskEvent>,
+    /// Announces a chat moved to the trash, restored or purged, so an open page follows at once.
+    sessions: tokio::sync::broadcast::Sender<SessionNotice>,
+    /// How long a chat stays in the trash before it is purged.
+    trash_days: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Store {
@@ -171,6 +182,8 @@ impl Store {
             feed: tokio::sync::broadcast::channel(FEED_BUFFER).0,
             drafts: tokio::sync::broadcast::channel(FEED_BUFFER).0,
             tasks: tokio::sync::broadcast::channel(FEED_BUFFER).0,
+            sessions: tokio::sync::broadcast::channel(FEED_BUFFER).0,
+            trash_days: Arc::new(std::sync::atomic::AtomicU32::new(trash::TRASH_DAYS)),
         })
     }
 

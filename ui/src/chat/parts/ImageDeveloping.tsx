@@ -2,7 +2,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useMemo, type CSSProperties, type ReactNode } from "react";
 
 import { useNow } from "../../jobs/hooks";
-import { clock, elapsedMs, ratioOf, stageText, typicalText, type ImagePart } from "./imageReducer";
+import { clock, elapsedMs, ratioOf, slowText, stageText, typicalText, type ImagePart } from "./imageReducer";
 import { fieldColor, promptTint } from "./promptTint";
 import "./image-card.css";
 
@@ -77,7 +77,7 @@ export function ImageDeveloping({ part, onCancel, cancelling }: Props) {
   const now = useNow();
   const reduced = !!useReducedMotion();
   const words = stageText(part.stage, part.ahead);
-  const usual = typicalText(part.typicalMs);
+  const usual = slowText(elapsedMs(part.startedAt, now), part.typicalMs, part.stage) ?? typicalText(part.typicalMs);
   const frames = Math.max(1, Math.min(part.count, 2));
   return (
     <>

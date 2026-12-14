@@ -19,7 +19,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures_util::{Stream, StreamExt};
@@ -79,6 +79,8 @@ pub struct AppState {
     /// `[neon]`: the bridge Neon's health, pause state and kept chats are read from directly,
     /// unless `via = "relay"`.
     pub neon: Arc<asterick_core::providers::NeonConfig>,
+    /// Where a backup is made before the trash is purged.
+    pub backups: Arc<std::path::PathBuf>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -86,7 +88,7 @@ const LIST_LIMIT: usize = 100;
 pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
     Router::new()
         .route("/api/sessions", get(list_sessions).post(create_session))
-        .route("/api/sessions/{id}", delete(delete_session))
+        .merge(crate::trash::routes())
         .route("/api/status", get(status))
         .route("/api/jobs/{*path}", any(crate::jobs_proxy::forward))
         .route("/api/auth/session", get(crate::remote::session))
@@ -137,6 +139,11 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .fallback_service(
             ServeDir::new(web_dir).fallback(ServeFile::new(web_dir.join("index.html"))),
         )
+        // Inside the guard: a refused request never reads the database.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::trash::gate,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::remote::guard,
@@ -145,8 +152,14 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .with_state(state)
 }
 
-async fn create_session(State(state): State<AppState>) -> Result<Json<SessionId>, ApiError> {
-    Ok(Json(state.agent.store.create_session().await?))
+/// A new chat. A repeat with the same `Idempotency-Key` returns the chat the first one made.
+async fn create_session(
+    State(state): State<AppState>,
+    caller: Option<axum::Extension<crate::remote::Caller>>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<SessionId>, ApiError> {
+    let caller = crate::trash::caller_of(caller.as_deref(), &headers);
+    Ok(Json(state.agent.store.create_session_by(caller).await?))
 }
 
 async fn list_messages(
@@ -294,6 +307,10 @@ pub(crate) async fn stream_run(
     let agent = Arc::clone(state.abilities.for_kind(&kind));
     let note = state.abilities.note(&kind).await?;
     let before = state.agent.store.session_messages(session).await?.len();
+    let key = match &run {
+        Run::Draw(args) => args.request_id.clone(),
+        _ => None,
+    };
     let user = match &run {
         Run::Answer(Message::User { content }) => Some(content.clone()),
         // A drawing stores his message itself, at once.
@@ -308,6 +325,9 @@ pub(crate) async fn stream_run(
         .live
         .start(session, user, before, receiver)
         .map_err(|busy| ApiError::Conflict(busy.to_string()))?;
+    if let Some(key) = key {
+        state.live.set_key(session, key);
+    }
     tokio::spawn(async move {
         let result = match run {
             Run::Answer(user) => agent.answer(session, user, &note, &events).await,
@@ -360,6 +380,11 @@ struct Attached {
 /// saying what it answers, every event so far, `caught_up`, then the rest as it comes. 204 when
 /// none is running.
 async fn live_run(State(state): State<AppState>, Path(session): Path<SessionId>) -> Response {
+    attach_response(&state, session)
+}
+
+/// [`live_run`]'s answer, also given to a repeated draw request so it watches the first.
+pub(crate) fn attach_response(state: &AppState, session: SessionId) -> Response {
     let Some(attached) = state.live.attach(session) else {
         return StatusCode::NO_CONTENT.into_response();
     };
@@ -649,18 +674,6 @@ async fn suggest_replies(
     queue(&state, handlers::suggest_url_task(&body.url)?).await
 }
 
-async fn delete_session(
-    State(state): State<AppState>,
-    Path(session): Path<SessionId>,
-) -> Result<StatusCode, ApiError> {
-    state.agent.store.delete_session(session).await?;
-    // Its pictures go with it.
-    if let Some(images) = &state.agent.images {
-        images.forget_session(session).await;
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-
 const FEED_PAGE: usize = 50;
 
 #[derive(Deserialize)]
@@ -728,6 +741,18 @@ async fn events(
             })
         })
     });
+    // A chat trashed, restored or purged anywhere, so its open page and the list follow at once.
+    let sessions = BroadcastStream::new(state.agent.store.subscribe_sessions()).filter_map(
+        |notice| async move {
+            notice.ok().map(|notice| {
+                Event::default().json_data(serde_json::json!({
+                    "type": "session",
+                    "session": notice.session,
+                    "change": notice.change,
+                }))
+            })
+        },
+    );
     // A route change, so an open routing page reloads (or warns a draft that it is stale).
     let routing = BroadcastStream::new(state.routing.subscribe()).filter_map(|revision| async move {
         revision.ok().map(|revision| {
@@ -735,7 +760,10 @@ async fn events(
         })
     });
     Sse::new(futures_util::stream::select(
-        futures_util::stream::select(feed, futures_util::stream::select(runs, routing)),
+        futures_util::stream::select(
+            futures_util::stream::select(feed, sessions),
+            futures_util::stream::select(runs, routing),
+        ),
         futures_util::stream::select(
             drafts,
             futures_util::stream::select(learning, futures_util::stream::select(gate, tasks)),

@@ -1,6 +1,6 @@
 //! The agent loop: render context, call the model, run requested tools, repeat.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -387,8 +387,6 @@ struct Generated {
     no_folder: bool,
     /// The notes said in this turn (code, text), kept with the reply.
     notes: Vec<(String, String)>,
-    /// Pictures the model drew inside its answers in this turn.
-    images: Vec<String>,
     /// What the Build chip came to, when the request was a build ask.
     build: Option<Build>,
     /// The chat's working folder, when it was set but no longer exists on disk.
@@ -409,7 +407,6 @@ impl Generated {
             nudged: false,
             no_folder: false,
             notes: Vec::new(),
-            images: Vec::new(),
             build: None,
             workdir_missing: None,
         }
@@ -453,10 +450,33 @@ impl Generated {
                     text: text.clone(),
                 })
                 .collect(),
-            images: self.images.clone(),
+            // Pictures are kept on the step that drew them (`pictures`), not here.
+            images: Vec::new(),
             build: self.build,
         })
     }
+}
+
+/// One draw per request. A step whose answer already holds pictures (Gemini drew in its own
+/// chat) does not also call `generate_image`, which would draw the same thing a second time; and
+/// the same `generate_image` call twice in one step is drawn once.
+fn one_draw(calls: Vec<ToolCall>, answer_drew: bool) -> Vec<ToolCall> {
+    let mut seen = HashSet::new();
+    calls
+        .into_iter()
+        .filter(|call| {
+            if call.name != GENERATE_IMAGE {
+                return true;
+            }
+            if answer_drew {
+                tracing::info!(call = call.id, "dropped a second draw: the answer already drew");
+                return false;
+            }
+            let arguments = serde_json::from_str::<serde_json::Value>(&call.arguments)
+                .map_or_else(|_| call.arguments.clone(), |value| value.to_string());
+            seen.insert(arguments)
+        })
+        .collect()
 }
 
 enum Step {
@@ -860,14 +880,15 @@ impl Agent {
         if text.is_empty() && calls.is_empty() && pictures.is_empty() {
             return Err(AgentError::EmptyResponse);
         }
-        // Pictures the model drew in its answer become a card like any other; their ids go in
-        // the reply's footer so the card is drawn again after a reload.
+        // Pictures the model drew in its answer become a card like any other, kept on this step's
+        // message so the card comes back in the place it was drawn.
+        let mut drawn = None;
         if !pictures.is_empty()
             && let Some(images) = &self.images
         {
-            let kept = images.keep_answer(session, &pictures, events).await;
-            generated.images.extend(kept);
+            drawn = Some(images.keep_answer(session, &pictures, events).await);
         }
+        let calls = one_draw(calls, drawn.is_some());
 
         if calls.is_empty() {
             let (text, retry) = self.check_claims(text, events, generated).await?;
@@ -877,7 +898,7 @@ impl Agent {
                     content: text,
                     tool_calls: Vec::new(),
                 };
-                self.store.append(session, reply).await?;
+                self.store.append_step(session, reply, None, drawn).await?;
                 return Ok(Step::Continue);
             }
             let truncated = finish == FinishReason::Length;
@@ -886,7 +907,7 @@ impl Agent {
                 tool_calls: Vec::new(),
             };
             self.store
-                .append_reply(session, reply, generated.meta(truncated))
+                .append_step(session, reply, generated.meta(truncated), drawn)
                 .await?;
             return Ok(Step::Finished { truncated });
         }
@@ -894,7 +915,7 @@ impl Agent {
             content: text,
             tool_calls: calls.clone(),
         };
-        self.store.append(session, reply).await?;
+        self.store.append_step(session, reply, None, drawn).await?;
 
         if self.run_calls(session, route, calls, events, generated).await? {
             return Ok(Step::Finished { truncated: false });
@@ -2243,6 +2264,63 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(64);
         let locked = crate::images::DrawArgs { prompt: "x".into(), ..Default::default() };
         assert!(agent.draw_turn(session, locked, &sender).await.is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Draws like [`OnePicture`], counting each request.
+    struct Counted(Arc<std::sync::atomic::AtomicUsize>);
+
+    #[async_trait]
+    impl crate::providers::image::ImageClient for Counted {
+        async fn generate(
+            &self,
+            ask: &crate::providers::image::ImageAsk,
+        ) -> Result<crate::providers::image::Drawn, ModelError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            OnePicture.generate(ask).await
+        }
+
+        async fn fetch(&self, url: &str) -> Result<crate::providers::image::ImageBytes, ModelError> {
+            OnePicture.fetch(url).await
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_drew_is_one_draw_and_its_card_stays_where_it_was_drawn() {
+        let draw = |id: &str| ToolCall {
+            id: id.into(),
+            name: GENERATE_IMAGE.into(),
+            arguments: r#"{"prompt": "a fox"}"#.into(),
+        };
+        // Gemini drew in its own answer and also asked for the tool: one picture, not two.
+        let (mut agent, session) = setup(vec![
+            vec![
+                ChatEvent::TextDelta("Here is your fox.".into()),
+                ChatEvent::Images(vec!["http://relay/files/a.png".into()]),
+                ChatEvent::ToolCall(draw("c1")),
+                done(FinishReason::ToolCalls),
+            ],
+        ])
+        .await;
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dir = std::env::temp_dir().join(format!("asterick-one-draw-{}", uuid::Uuid::new_v4().simple()));
+        let images = Arc::new(ChatImages::new(dir.clone(), Arc::new(Counted(Arc::clone(&requests))), agent.store.clone(), "comma:gemini-web"));
+        agent.tools.register(Arc::new(crate::tools::GenerateImage::new(Arc::clone(&images))));
+        agent.images = Some(images);
+        let (result, events) = collect(&agent, session).await;
+        result.unwrap();
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0, "the tool drew again");
+        assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::ImageStarted { .. })).count(), 1, "{events:?}");
+        let log = agent.store.session_messages_timed(session).await.unwrap();
+        let last = log.last().unwrap();
+        assert!(matches!(&last.message, Message::Assistant { tool_calls, .. } if tool_calls.is_empty()), "{log:?}");
+        let pictures = last.pictures.as_ref().expect("the card is kept on its step");
+        assert_eq!(pictures.ids.len(), 1);
+        assert_eq!(agent.store.chat_images(session).await.unwrap()[0].id, pictures.ids[0]);
+
+        // The same call twice in one step is drawn once.
+        let calls = one_draw(vec![draw("c1"), draw("c2"), ToolCall { id: "c3".into(), name: "clock".into(), arguments: "{}".into() }], false);
+        assert_eq!(calls.iter().map(|call| call.id.as_str()).collect::<Vec<_>>(), ["c1", "c3"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

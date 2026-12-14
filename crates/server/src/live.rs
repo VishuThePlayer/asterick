@@ -49,6 +49,8 @@ struct Entry {
     log: Vec<AgentEvent>,
     sender: broadcast::Sender<AgentEvent>,
     stop: Arc<Notify>,
+    /// The client's request id of a draw, so a repeat of it watches this run instead of drawing twice.
+    key: Option<String>,
 }
 
 /// One attachment: what the run was, what it has said, and the rest as it comes.
@@ -110,6 +112,7 @@ impl LiveRuns {
                     log: Vec::new(),
                     sender,
                     stop: Arc::clone(&stop),
+                    key: None,
                 },
             );
             subscription
@@ -194,6 +197,40 @@ impl LiveRuns {
 
     pub fn notices(&self) -> broadcast::Receiver<RunNotice> {
         self.notices.subscribe()
+    }
+
+    /// What the run on `session` is doing, when one is: `drawing` while a picture is being made,
+    /// otherwise `answering`.
+    pub fn busy(&self, session: SessionId) -> Option<&'static str> {
+        let runs = self.runs();
+        let entry = runs.get(&session)?;
+        let mut open = std::collections::HashSet::new();
+        for event in &entry.log {
+            match event {
+                AgentEvent::ImageStarted { id, .. } => {
+                    open.insert(id.as_str());
+                }
+                AgentEvent::ImageDone { id, .. } | AgentEvent::ImageFailed { id, .. } => {
+                    open.remove(id.as_str());
+                }
+                _ => {}
+            }
+        }
+        Some(if open.is_empty() { "answering" } else { "drawing" })
+    }
+
+    /// Names the run on `session` by the client's request id.
+    pub fn set_key(&self, session: SessionId, key: String) {
+        if let Some(entry) = self.runs().get_mut(&session) {
+            entry.key = Some(key);
+        }
+    }
+
+    /// True when the run on `session` is the one the client's request id named.
+    pub fn runs_key(&self, session: SessionId, key: &str) -> bool {
+        self.runs()
+            .get(&session)
+            .is_some_and(|entry| entry.key.as_deref() == Some(key))
     }
 }
 
@@ -309,6 +346,43 @@ mod tests {
             "the agent sees it was stopped"
         );
         assert!(runs.start(session, None, 0, mpsc::channel(1).1).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_run_says_whether_it_draws_or_answers_and_keeps_its_request_id() {
+        let runs = Arc::new(LiveRuns::default());
+        let chat = session(9);
+        assert_eq!(runs.busy(chat), None);
+        let (agent, events) = mpsc::channel(8);
+        let _watcher = runs.start(chat, None, 0, events).unwrap();
+        assert_eq!(runs.busy(chat), Some("answering"));
+        runs.set_key(chat, "draw-1".into());
+        assert!(runs.runs_key(chat, "draw-1") && !runs.runs_key(chat, "draw-2"));
+        agent
+            .send(AgentEvent::ImageStarted {
+                id: "c1".into(),
+                call_id: "c1".into(),
+                prompt: "fox".into(),
+                aspect: None,
+                count: 1,
+                started_at: String::new(),
+                typical_ms: None,
+                from_image: None,
+                version_of: None,
+                source: asterick_core::store::ImageSource::Chip,
+            })
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if runs.busy(chat) == Some("drawing") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(runs.busy(chat), Some("drawing"));
+        assert!(runs.stop(chat));
+        ended(&runs, chat).await;
+        assert_eq!(runs.busy(chat), None);
     }
 
     #[test]

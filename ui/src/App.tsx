@@ -14,6 +14,7 @@ import { ProjectsPage } from "./projects/ProjectsPage";
 import { Pairing } from "./phone/Pairing";
 import { PhoneApp } from "./phone/PhoneApp";
 import { Settings } from "./screens/Settings";
+import { TrashPage } from "./screens/TrashPage";
 import { ShotPage } from "./screens/ShotPage";
 import { SESSION_KEY } from "./shell/authSession";
 import { Booting } from "./shell/Booting";
@@ -107,6 +108,7 @@ function Laptop() {
         <Route path="skills" element={<SkillsPage />} />
         <Route path="projects" element={<ProjectsPage />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="trash" element={<TrashPage />} />
         <Route path="*" element={<NewChat />} />
       </Route>
     </Routes>
