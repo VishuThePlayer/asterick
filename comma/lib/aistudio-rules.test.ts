@@ -96,6 +96,15 @@ describe('the thinking map (plan 2.2)', () => {
     expect(mapThinking('high', [])).toEqual({ apply: { kind: 'none' }, applied: '', noted: 'thinking:absent' });
     expect(mapThinking('high', ['Auto']).noted).toBe('thinking:absent');
   });
+  it('reads Neon\'s live list (Low, Medium, High, Extra High; no Minimal): off goes down to Low and is noted; Extra High is never chosen', () => {
+    const NEON = ['Low', 'Medium', 'High', 'Extra High'];
+    expect(mapThinking('off', NEON)).toEqual({ apply: { kind: 'level', level: 'Low' }, applied: 'low', noted: 'thinking:off->low' });
+    expect(mapThinking('high', NEON)).toEqual({ apply: { kind: 'level', level: 'High' }, applied: 'high', noted: '' });
+    expect(mapThinking('medium', NEON).apply).toEqual({ kind: 'level', level: 'Medium' });
+    expect(mapThinking('high', ['Low', 'Extra High']).apply).toEqual({ kind: 'level', level: 'Low' });
+    // Flash-Lite's list has Minimal: off is applied as asked would be (minimal), and said.
+    expect(mapThinking('off', ['Minimal', 'Low', 'Medium', 'High']).applied).toBe('minimal');
+  });
   it('on a budget: off is the toggle off, else the least; low 1024, medium 8192, high the most or dynamic', () => {
     const budget = { toggle: true, min: 0, max: 24_576, dynamic: true };
     expect(mapThinking('off', budget)).toEqual({ apply: { kind: 'budget', on: false, budget: null }, applied: 'off', noted: '' });

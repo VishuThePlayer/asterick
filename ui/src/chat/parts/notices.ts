@@ -68,6 +68,8 @@ const NO_TOOLS_ON_HIGH = /^(relay|comma):gemini-web(:|$)/;
  * "Neon on High answers without tools." with a one-click switch to Low. Null when it has tools.
  */
 export function toolsHint(model: string, name: string, thinking: string, levels: readonly string[]): { text: string; action: string; to: "low" } | null {
+  // AI Studio has the tools at every level.
+  if (model.startsWith("comma:aistudio:")) return null;
   if (!NO_TOOLS_ON_HIGH.test(model) || thinking !== "high" || !levels.includes("low")) return null;
   return { text: `${name} on High answers without tools.`, action: "Switch to Low for tools", to: "low" };
 }

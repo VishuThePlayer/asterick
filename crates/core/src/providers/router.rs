@@ -21,7 +21,7 @@ use serde::Serialize;
 
 use super::comma::{CommaClient, How};
 use super::config::{
-    Cap, HopSpec, Limit, NeonVia, PrivacyConfig, Provider, ProvidersConfig, RelayConfig,
+    Cap, HopSpec, Limit, NeonVia, PrivacyConfig, Provider, ProvidersConfig, RelayConfig, Site,
 };
 use super::day;
 use super::gemini::{GeminiClient, GeminiModel, Generated};
@@ -163,8 +163,12 @@ impl HopFactory {
         let (provider, model) = self.key(spec);
         let config = &self.config;
         let cloud = config.cloud(provider);
-        // `[neon] via = "relay"` sends a `comma:` step through Relay as before: the kill switch.
-        let via_relay = provider == Provider::Comma && config.neon.via == NeonVia::Relay;
+        // The web chat a `comma:` step drives. Relay has no AI Studio, so `[neon] via = "relay"`
+        // sends only a Gemini web step through Relay as before: the kill switch.
+        let site = spec.site().unwrap_or(Site::GeminiWeb);
+        let via_relay = provider == Provider::Comma
+            && site == Site::GeminiWeb
+            && config.neon.via == NeonVia::Relay;
         let relay = (provider == Provider::Relay || via_relay).then(|| {
             Arc::new(
                 RelayClient::new(
@@ -178,10 +182,12 @@ impl HopFactory {
             )
         });
         let comma = (provider == Provider::Comma && !via_relay).then(|| {
-            Arc::new(
-                CommaClient::new(self.http.clone(), &config.neon, &model)
-                    .with_thinking(&config.relay.gemini_thinking),
-            )
+            let client = CommaClient::new(self.http.clone(), &config.neon, site, &model)
+                .with_thinking(&config.relay.gemini_thinking);
+            Arc::new(match site {
+                Site::GeminiWeb => client,
+                Site::AiStudio => client.with_timeout(config.aistudio.timeout_seconds),
+            })
         });
         let base_url = cloud.map_or("", |cloud| cloud.base_url.as_str());
         let keyless = |client: Arc<dyn ModelClient>| {
@@ -302,6 +308,7 @@ fn comma_how(request: &ChatRequest<'_>) -> How {
         } else {
             "auto"
         },
+        search: false,
     }
 }
 
@@ -939,10 +946,11 @@ impl Router {
         } else {
             guard::for_local(request.messages)
         };
-        // Only a step that can think is sent the chat's level.
+        // Only a step that can think is sent the chat's level, or its nearest (Medium where only
+        // AI Studio lists it).
         let thinking = request
             .thinking
-            .filter(|level| hop_spec(hop).thinking_levels().contains(level));
+            .and_then(|level| hop_spec(hop).thinking_for(level));
         // A chat step whose client sends no tools gets them in the prompt. Gemini web at thinking
         // high answers without them: a turn of slow tool steps spends its hourly allowance.
         let answer_only = is_gemini_web(hop)
@@ -3955,7 +3963,7 @@ mod tests {
         );
         assert!(
             "comma:claude:sonnet".parse::<HopSpec>().is_err(),
-            "Comma reaches Gemini web only"
+            "Comma reaches Gemini web and AI Studio only"
         );
         let store = Store::open_in_memory().unwrap();
         let factory = HopFactory {
@@ -3976,6 +3984,66 @@ mod tests {
         assert!(!is_gemini_web(
             &factory.build(&"relay:claude:sonnet".parse().unwrap())
         ));
+    }
+
+    #[tokio::test]
+    async fn a_pinned_aistudio_chat_goes_to_its_route_with_tools_at_every_level() {
+        let server = MockServer::start().await;
+        let done = json!({ "text": "from AI Studio", "model": "gemini-4-neon" });
+        Mock::given(method("POST"))
+            .and(path("/v1/aistudio/chat"))
+            .and(wiremock::matchers::header("x-asterick", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(format!("event: done\ndata: {done}\n\n"), "text/event-stream"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        // On no route, and `[neon] via = "relay"`: AI Studio still goes straight to the bridge.
+        let mut config = config(&server);
+        config.neon.bridge = format!("{}/v1", server.uri());
+        config.neon.via = NeonVia::Relay;
+        config.aistudio.timeout_seconds = 200;
+        let local_only = RoutingConfig::from_steps(Purpose::Chat, &["glm"])
+            .resolve_with(config.privacy)
+            .unwrap();
+        let router = router_with(&store, &glm, &config, Keys::default(), local_only);
+        let specs = [ToolSpec {
+            name: "web_search",
+            description: "Search the web.",
+            parameters: json!({ "type": "object", "properties": {} }),
+        }];
+        for thinking in [Thinking::Off, Thinking::Medium, Thinking::High] {
+            let messages = [Message::User { content: "hi".into() }];
+            let request = ChatRequest {
+                messages: &messages,
+                tools: &specs,
+                max_tokens: 100,
+                json: false,
+                lane: Lane::Interactive,
+                label: "test",
+                task: Purpose::Chat,
+                pin: Some("comma:aistudio:gemini-4-neon".parse().unwrap()),
+                thinking: Some(thinking),
+            };
+            let events: Vec<ChatEvent> = router.chat(request).await.unwrap().try_collect().await.unwrap();
+            assert_eq!(
+                events[0],
+                ChatEvent::Served { model: "comma:aistudio:gemini-4-neon".into(), tools: true },
+                "{thinking:?}"
+            );
+        }
+        let sent = bodies(&server).await;
+        let words: Vec<&Value> = sent.iter().map(|body| &body["thinking"]).collect();
+        assert_eq!(words, [&json!("off"), &json!("medium"), &json!("high")]);
+        assert!(sent.iter().all(|body| body["model"] == "gemini-4-neon" && body["deadline_ms"] == 190_000));
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+        let row = router.chat_model("comma:aistudio:gemini-4-neon").await;
+        assert_eq!(row.group, "AI Studio (beta)");
+        assert_eq!(row.label, "Gemini 4 Neon");
+        assert_eq!(row.thinking, [Thinking::Off, Thinking::Low, Thinking::Medium, Thinking::High]);
+        assert!(row.available, "{:?}", row.why_not);
+        let spec: HopSpec = "comma:aistudio:gemini-4-neon".parse().unwrap();
+        assert_eq!(router.step_status(Purpose::Chat, &spec, true).await.state, StepState::Paced);
     }
 
     #[tokio::test]

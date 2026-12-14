@@ -148,6 +148,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::bip::routes())
         .merge(crate::chat::routes())
         .merge(crate::neon::routes())
+        .merge(crate::aistudio::routes())
         .merge(crate::permissions::routes())
         .merge(crate::worktree::routes())
         .merge(crate::routing::routes())

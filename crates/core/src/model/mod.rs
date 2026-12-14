@@ -200,13 +200,17 @@ pub struct ChatRequest<'a> {
     pub thinking: Option<Thinking>,
 }
 
-/// The thinking level picked for a chat. Gemini web (through Relay) takes all three; the local
-/// model only off and on (high); the rest take none.
+/// The thinking level picked for a chat. AI Studio takes all four; Gemini web and Claude (both
+/// through Relay or Comma) off, low and high; the local model only off and on (high); the rest
+/// take none. `sessions.thinking` holds `as_str`, as text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Thinking {
     Off,
     Low,
+    /// AI Studio's own middle level. A step that lists no Medium is sent its nearest
+    /// (`HopSpec::thinking_for`).
+    Medium,
     High,
 }
 
@@ -216,6 +220,7 @@ impl Thinking {
         match self {
             Self::Off => "off",
             Self::Low => "low",
+            Self::Medium => "medium",
             Self::High => "high",
         }
     }
@@ -225,6 +230,7 @@ impl Thinking {
         match name {
             "off" => Some(Self::Off),
             "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
             _ => None,
         }

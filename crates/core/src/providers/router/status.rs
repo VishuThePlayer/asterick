@@ -299,7 +299,9 @@ impl Router {
                     quota,
                 );
             }
-            let paced = hop.model.starts_with("gemini-web");
+            // Gemini web and AI Studio are both paced by Comma.
+            let paced = hop.model.starts_with("gemini-web")
+                || super::hop_spec(hop).site() == Some(crate::providers::Site::AiStudio);
             return (
                 if paced {
                     StepState::Paced

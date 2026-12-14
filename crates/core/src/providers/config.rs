@@ -2,6 +2,7 @@
 //! private task off the cloud. Keys are never in the file: it names the environment variable.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,8 @@ pub enum Provider {
     /// Treated as cloud.
     Relay,
     /// Gemini's web chat straight through the jobs API's bridge to Comma
-    /// (`comma:gemini-web:<name>`), no Relay in between. Treated as cloud.
+    /// (`comma:gemini-web:<name>`), no Relay in between, or AI Studio's chat the same way
+    /// (`comma:aistudio:<api id>`). Treated as cloud.
     Comma,
 }
 
@@ -96,8 +98,8 @@ pub enum ToolUse {
 }
 
 /// One step of a route: `glm`, or `gemini:<model>`, `groq:<model>`, `openrouter:<model>` or
-/// `relay:claude:<sonnet|opus>`, `relay:gemini-web:<name>` or `comma:gemini-web:<name>`
-/// (`comma:gemini-web` alone on the image route). Claude Haiku is never a step: it is refused by
+/// `relay:claude:<sonnet|opus>`, `relay:gemini-web:<name>`, `comma:gemini-web:<name>`
+/// (`comma:gemini-web` alone on the image route) or `comma:aistudio:<api id>`. Claude Haiku is never a step: it is refused by
 /// name wherever a step is read (the file, the app, the chat picker).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HopSpec {
@@ -109,7 +111,7 @@ pub struct HopSpec {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RoutingError {
     #[error(
-        "{0:?} is not a provider step; write glm, gemini:<model>, groq:<model>, openrouter:<model>, relay:<target> or comma:gemini-web:<name>"
+        "{0:?} is not a provider step; write glm, gemini:<model>, groq:<model>, openrouter:<model>, relay:<target>, comma:gemini-web:<name> or comma:aistudio:<model id>"
     )]
     BadStep(String),
     #[error(
@@ -132,16 +134,69 @@ pub enum RoutingError {
     Duplicate { task: Purpose, step: String },
 }
 
+/// The web chat a browser step drives through Comma.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Site {
+    /// Gemini's web chat (`gemini.google.com`): `relay:gemini-web...` or `comma:gemini-web...`.
+    GeminiWeb,
+    /// Google AI Studio's chat (`aistudio.google.com`): `comma:aistudio:<api id>`.
+    AiStudio,
+}
+
+/// Whether `id` is an AI Studio model id as its API names it: `gemini-4-neon`,
+/// `gemini-3.5-flash-lite` (`^[a-z0-9][a-z0-9.-]{1,60}$`).
+fn is_aistudio_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && (2..=61).contains(&id.len())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+}
+
 impl HopSpec {
-    /// The thinking levels this step takes: all three for Relay (Gemini's web chat, and Claude,
-    /// whose level Relay turns into the CLI's thinking budget), off and on (high) for the local
-    /// model, none elsewhere.
+    /// The web chat this step drives, if it is a browser step at all.
+    #[must_use]
+    pub fn site(&self) -> Option<Site> {
+        match self.provider {
+            Provider::Relay | Provider::Comma if self.model.starts_with("gemini-web") => {
+                Some(Site::GeminiWeb)
+            }
+            Provider::Comma if self.model.starts_with("aistudio:") => Some(Site::AiStudio),
+            _ => None,
+        }
+    }
+
+    /// The thinking levels this step takes: all four on AI Studio; off, low and high for Relay
+    /// (Gemini's web chat, and Claude, whose level Relay turns into the CLI's thinking budget) and
+    /// Gemini web through Comma; off and on (high) for the local model; none elsewhere.
     #[must_use]
     pub fn thinking_levels(&self) -> &'static [Thinking] {
+        if self.site() == Some(Site::AiStudio) {
+            return &[Thinking::Off, Thinking::Low, Thinking::Medium, Thinking::High];
+        }
         match self.provider {
             Provider::Relay | Provider::Comma => &[Thinking::Off, Thinking::Low, Thinking::High],
             Provider::Glm => &[Thinking::Off, Thinking::High],
             _ => &[],
+        }
+    }
+
+    /// The level this step is sent when `asked` is picked: the level itself where the step lists
+    /// it. Medium, which only AI Studio lists, is still sent as Medium to Relay and to Gemini web
+    /// through Comma: Relay takes `medium` (for Gemini web, and as Claude's middle budget) and
+    /// Comma's Gemini web tool takes it too. On the local model, which is off or on, it is on
+    /// (High). A step that takes no level gets none.
+    #[must_use]
+    pub fn thinking_for(&self, asked: Thinking) -> Option<Thinking> {
+        if self.thinking_levels().contains(&asked) {
+            return Some(asked);
+        }
+        match (asked, self.provider) {
+            (Thinking::Medium, Provider::Relay | Provider::Comma) => Some(Thinking::Medium),
+            (Thinking::Medium, Provider::Glm) => Some(Thinking::High),
+            _ => None,
         }
     }
 }
@@ -165,8 +220,12 @@ impl FromStr for HopSpec {
                     "groq" => Provider::Groq,
                     "openrouter" => Provider::OpenRouter,
                     "relay" => Provider::Relay,
-                    // Comma reaches Gemini's web chat only.
-                    "comma" if model == "gemini-web" || model.starts_with("gemini-web:") => {
+                    // Comma reaches Gemini's web chat and AI Studio's, by its API model id.
+                    "comma"
+                        if model == "gemini-web"
+                            || model.starts_with("gemini-web:")
+                            || model.strip_prefix("aistudio:").is_some_and(is_aistudio_id) =>
+                    {
                         Provider::Comma
                     }
                     _ => return Err(bad()),
@@ -293,6 +352,13 @@ impl Default for NeonConfig {
     }
 }
 
+/// The `deadline_ms` sent to the bridge for a wait of `timeout_seconds`: 10 s less, and never
+/// under the bridge's least (40 s).
+#[must_use]
+pub fn deadline_for(timeout_seconds: u64) -> u64 {
+    timeout_seconds.saturating_sub(10).max(40) * 1_000
+}
+
 impl NeonConfig {
     /// The jobs API root from `[comma] endpoint` (`http://127.0.0.1:8787/v1/comma/call`).
     #[must_use]
@@ -308,7 +374,68 @@ impl NeonConfig {
     /// least (40 s).
     #[must_use]
     pub fn deadline_ms(&self) -> u64 {
-        self.timeout_seconds.saturating_sub(10).max(40) * 1_000
+        deadline_for(self.timeout_seconds)
+    }
+}
+
+/// Which client a `comma:aistudio:<id>` step uses. Only stored so far: every AI Studio step goes
+/// to AI Studio until the cutover reads it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum AiStudioVia {
+    /// Straight to the jobs API's `/v1/aistudio/chat`.
+    #[default]
+    #[serde(rename = "aistudio")]
+    AiStudio,
+    /// Gemini web's client instead: the kill switch, as `[neon] via = "relay"` is for Neon.
+    #[serde(rename = "gemini-web")]
+    GeminiWeb,
+}
+
+/// How an AI Studio step is given the chat's tools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolChannel {
+    /// Described in the prompt and read back from fenced blocks, as for Gemini web.
+    #[default]
+    Text,
+    /// AI Studio's structured output (a JSON schema). Not built yet.
+    Schema,
+}
+
+/// `[aistudio]`: Google AI Studio through the bridge. The bridge address and the client name
+/// come from `[neon]` and `[comma]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiStudioConfig {
+    /// `aistudio` (default) or `gemini-web`.
+    pub via: AiStudioVia,
+    /// Where AI Studio Build projects are kept, one folder each.
+    pub root: PathBuf,
+    /// The Google account's index in AI Studio's address (`/u/1/`).
+    pub user: u32,
+    /// `text` (default) or `schema`.
+    pub tool_channel: ToolChannel,
+    /// The whole wait for one request; the bridge is given 10 s less, as for `[neon]`.
+    pub timeout_seconds: u64,
+}
+
+impl Default for AiStudioConfig {
+    fn default() -> Self {
+        Self {
+            via: AiStudioVia::AiStudio,
+            root: PathBuf::from("C:\\coding\\aistudio"),
+            user: 1,
+            tool_channel: ToolChannel::Text,
+            timeout_seconds: 330,
+        }
+    }
+}
+
+impl AiStudioConfig {
+    /// The `deadline_ms` sent to the bridge for one AI Studio request.
+    #[must_use]
+    pub fn deadline_ms(&self) -> u64 {
+        deadline_for(self.timeout_seconds)
     }
 }
 
@@ -323,6 +450,10 @@ pub struct ProvidersConfig {
     /// from `[neon]` and `[comma]`.
     #[serde(skip)]
     pub neon: NeonConfig,
+    /// How `comma:aistudio:<id>` steps are sent. Not read from `[providers]`: the app fills it
+    /// from `[aistudio]`.
+    #[serde(skip)]
+    pub aistudio: AiStudioConfig,
     pub privacy: PrivacyConfig,
     /// Optional limits on how often a route step may be called (`[[providers.caps]]`). A step
     /// with none is unlimited here; the provider's own refusal still moves on to the next step.
@@ -426,6 +557,7 @@ impl Default for ProvidersConfig {
             chat_output: CHAT_OUTPUT,
             relay: RelayConfig::default(),
             neon: NeonConfig::default(),
+            aistudio: AiStudioConfig::default(),
             groq: CloudConfig {
                 key_envs: envs(&["GROQ_API_KEY"]),
                 key_env: String::new(),
@@ -757,6 +889,116 @@ mod tests {
             serde_json::from_str(r#"{ "reply": ["relay:gemini-web:Neon", "glm"] }"#).unwrap();
         let reply = &table.0[&Purpose::Reply];
         assert_eq!(reply[0].parse::<HopSpec>().unwrap(), step);
+    }
+
+    #[test]
+    fn an_aistudio_step_is_comma_with_its_api_id() {
+        for id in [
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+            "gemini-pro-latest",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+        ] {
+            let step: HopSpec = format!("comma:aistudio:{id}").parse().unwrap();
+            assert_eq!(step.provider, Provider::Comma, "{id}");
+            assert_eq!(step.model, format!("aistudio:{id}"));
+            assert_eq!(step.site(), Some(Site::AiStudio));
+        }
+        for bad in [
+            "comma:aistudio",
+            "comma:aistudio:",
+            "comma:aistudio:x",
+            "comma:aistudio:Gemini-4-Neon",
+            "comma:aistudio:-gemini",
+            "comma:aistudio:gemini 4",
+            "comma:aistudio:gemini_4",
+            "comma:aistudio:gemini/4",
+            "comma:aistudio:gemini-4-neon:high",
+            "comma:other:gemini-4-neon",
+            "relay:aistudio:gemini-4-neon",
+        ] {
+            let parsed = bad.parse::<HopSpec>();
+            assert!(
+                !parsed.as_ref().is_ok_and(|spec| spec.site() == Some(Site::AiStudio)),
+                "{bad}: {parsed:?}"
+            );
+        }
+        // Relay takes any target, so `relay:aistudio:` parses, but it is no AI Studio step.
+        assert_eq!(
+            "relay:aistudio:gemini-4-neon".parse::<HopSpec>().unwrap().site(),
+            None
+        );
+        let longest = format!("comma:aistudio:a{}", "b".repeat(60));
+        assert!(longest.parse::<HopSpec>().is_ok());
+        assert!(format!("{longest}c").parse::<HopSpec>().is_err());
+        // Gemini web keeps its own site, through Relay or direct.
+        for step in ["comma:gemini-web:Neon", "comma:gemini-web", "relay:gemini-web:Neon"] {
+            assert_eq!(step.parse::<HopSpec>().unwrap().site(), Some(Site::GeminiWeb), "{step}");
+        }
+        for step in ["relay:claude:sonnet", "gemini:gemini-3.5-flash-lite", "glm"] {
+            assert_eq!(step.parse::<HopSpec>().unwrap().site(), None, "{step}");
+        }
+    }
+
+    #[test]
+    fn ai_studio_takes_four_thinking_levels_and_medium_goes_to_the_nearest_elsewhere() {
+        let level = |step: &str| step.parse::<HopSpec>().unwrap();
+        let aistudio = level("comma:aistudio:gemini-4-neon");
+        assert_eq!(
+            aistudio.thinking_levels(),
+            [Thinking::Off, Thinking::Low, Thinking::Medium, Thinking::High]
+        );
+        for step in ["comma:gemini-web:Neon", "relay:gemini-web:Neon", "relay:claude:opus"] {
+            assert_eq!(
+                level(step).thinking_levels(),
+                [Thinking::Off, Thinking::Low, Thinking::High],
+                "{step}"
+            );
+            // Relay and Comma's Gemini web tool take `medium` themselves.
+            assert_eq!(level(step).thinking_for(Thinking::Medium), Some(Thinking::Medium));
+        }
+        assert_eq!(level("glm").thinking_for(Thinking::Medium), Some(Thinking::High));
+        assert_eq!(level("glm").thinking_for(Thinking::Low), None);
+        assert_eq!(level("gemini:gemini-3.5-flash").thinking_for(Thinking::Medium), None);
+        assert_eq!(aistudio.thinking_for(Thinking::Medium), Some(Thinking::Medium));
+        assert_eq!(aistudio.thinking_for(Thinking::Off), Some(Thinking::Off));
+        // The word as `sessions.thinking` stores it, both ways.
+        assert_eq!(Thinking::named("medium"), Some(Thinking::Medium));
+        assert_eq!(Thinking::Medium.as_str(), "medium");
+        assert_eq!(serde_json::to_value(Thinking::Medium).unwrap(), json!("medium"));
+        assert_eq!(
+            serde_json::from_value::<Thinking>(json!("medium")).unwrap(),
+            Thinking::Medium
+        );
+    }
+
+    #[test]
+    fn the_aistudio_section_has_its_defaults_and_refuses_unknown_words() {
+        let config = AiStudioConfig::default();
+        assert_eq!(config.via, AiStudioVia::AiStudio);
+        assert_eq!(config.root, PathBuf::from("C:\\coding\\aistudio"));
+        assert_eq!((config.user, config.tool_channel), (1, ToolChannel::Text));
+        assert_eq!(config.deadline_ms(), 320_000);
+        let parsed: AiStudioConfig = serde_json::from_value(json!({
+            "via": "gemini-web",
+            "tool_channel": "schema",
+            "user": 0,
+            "timeout_seconds": 120
+        }))
+        .unwrap();
+        assert_eq!(parsed.via, AiStudioVia::GeminiWeb);
+        assert_eq!(parsed.tool_channel, ToolChannel::Schema);
+        assert_eq!((parsed.user, parsed.deadline_ms()), (0, 110_000));
+        for bad in [
+            json!({ "via": "relay" }),
+            json!({ "tool_channel": "json" }),
+            json!({ "user": -1 }),
+            json!({ "bridge": "http://x" }),
+        ] {
+            assert!(serde_json::from_value::<AiStudioConfig>(bad.clone()).is_err(), "{bad}");
+        }
+        assert_eq!(deadline_for(20), 40_000);
     }
 
     #[test]

@@ -1,7 +1,10 @@
 //! Gemini's web chat straight through the jobs API's bridge to Comma (`comma:gemini-web:<name>`),
-//! with no Relay in between. One `POST /v1/gemini/chat` per request, streamed as server-sent
-//! events: `progress` (where the request is), `delta` (text as it is written), then `done` (the
-//! whole answer, authoritative) or `error`. Closing the connection cancels the request in Comma.
+//! with no Relay in between, and AI Studio's chat the same way (`comma:aistudio:<api id>`). One
+//! `POST /v1/gemini/chat` (or `/v1/aistudio/chat`) per request, streamed as server-sent events:
+//! `progress` (where the request is), `delta` (text as it is written), then `done` (the whole
+//! answer, authoritative) or `error`. Closing the connection cancels the request in Comma. The
+//! client's [`Site`] decides the path, the model text, the thinking words and the files address;
+//! the reader and the one retry are shared.
 //!
 //! The bridge owns turning messages into one prompt and the deadline ladder; this client sends
 //! the messages and the whole budget, and waits 10 s longer than it.
@@ -17,7 +20,7 @@ use eventsource_stream::{Event, Eventsource};
 use futures_util::{Stream, StreamExt, stream};
 use serde_json::{Value, json};
 
-use super::config::NeonConfig;
+use super::config::{NeonConfig, Site, deadline_for};
 use super::gemini_reply::{answer_text, gemini_notes, timings_line, typed_error};
 use super::image::{
     Drawn, ImageAsk, ImageBytes, ImageClient, InputImage, MAX_COUNT, MAX_IMAGE_BYTES, Progress,
@@ -41,16 +44,20 @@ pub struct How {
     pub buffered: bool,
     /// `user` for a chat, `auto` for work nobody watches. Comma can only lower a caller's own.
     pub priority: &'static str,
+    /// Ground the answer in Google Search. AI Studio only; nothing asks for it yet.
+    pub search: bool,
 }
 
-/// One Gemini web model through the bridge, such as `gemini-web:Neon`.
+/// One web chat model through the bridge, such as `gemini-web:Neon` or `aistudio:gemini-4-neon`.
 #[derive(Clone)]
 pub struct CommaClient {
     http: reqwest::Client,
+    /// Gemini web or AI Studio.
+    site: Site,
     /// The jobs API root, `http://127.0.0.1:8787/v1`.
     base: String,
     client: String,
-    /// The name in Gemini's picker; empty leaves the bridge's default.
+    /// The name in Gemini's picker (empty leaves the bridge's default), or AI Studio's API id.
     model: String,
     /// The level sent when the chat picked none.
     thinking: Option<&'static str>,
@@ -67,6 +74,19 @@ fn level_word(word: &str) -> Option<&'static str> {
     }
 }
 
+/// AI Studio's levels for a configured or picked word. Off is a word of its own (the model's
+/// least, minimal where it cannot stop thinking): the page's default differs per model, so a
+/// level is always sent.
+fn aistudio_word(word: &str) -> Option<&'static str> {
+    match word.trim() {
+        "off" | "none" | "minimal" => Some("off"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" | "xhigh" => Some("high"),
+        _ => None,
+    }
+}
+
 /// The step's model as Gemini's picker names it: `gemini-web:Neon` is `Neon`.
 fn picker_name(target: &str) -> String {
     target
@@ -75,13 +95,34 @@ fn picker_name(target: &str) -> String {
         .to_owned()
 }
 
+/// The model text a site's request carries: Gemini's picker name, or AI Studio's API id
+/// (`aistudio:gemini-4-neon` is `gemini-4-neon`).
+fn model_text(site: Site, target: &str) -> String {
+    match site {
+        Site::GeminiWeb => picker_name(target),
+        Site::AiStudio => target.strip_prefix("aistudio:").unwrap_or(target).to_owned(),
+    }
+}
+
+/// The bridge's route for one site's chat, under the API root.
+fn chat_path(site: Site) -> &'static str {
+    match site {
+        Site::GeminiWeb => "/gemini/chat",
+        Site::AiStudio => "/aistudio/chat",
+    }
+}
+
 /// Where the bridge serves a picture it saved under `client`: by its file name only.
-fn file_url(base: &str, client: &str, path: &str) -> String {
+fn file_url(site: Site, base: &str, client: &str, path: &str) -> String {
     let name = Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(path);
-    format!("{base}/comma/gemini-files/{client}/{name}")
+    let files = match site {
+        Site::GeminiWeb => "gemini-files",
+        Site::AiStudio => "aistudio-files",
+    };
+    format!("{base}/comma/{files}/{client}/{name}")
 }
 
 /// A new id for one request, end to end: a repeat is answered from Comma's record, never typed
@@ -121,7 +162,7 @@ fn bridge_down(error: &reqwest::Error, base: &str) -> ModelError {
 
 /// A refused request: the bridge's typed `{ ok: false, error }` body, an older bridge with no
 /// such route, or the status and words.
-fn refused(status: u16, body: &str) -> ModelError {
+fn refused(site: Site, status: u16, body: &str) -> ModelError {
     if let Ok(value) = serde_json::from_str::<Value>(body)
         && value["error"]["code"].is_string()
     {
@@ -130,10 +171,14 @@ fn refused(status: u16, body: &str) -> ModelError {
         return ModelError::Provider(Box::new(typed));
     }
     if status == 404 {
+        let message = match site {
+            Site::GeminiWeb => "The jobs API has no /v1/gemini/chat (an older build). Restart it on the new build, or set [neon] via = \"relay\".",
+            Site::AiStudio => "The jobs API has no /v1/aistudio/chat (an older build). Restart it on the new build, or pick a Gemini web model.",
+        };
         return ModelError::Provider(Box::new(ProviderError {
             status,
             code: "bridge_old".to_owned(),
-            message: "The jobs API has no /v1/gemini/chat (an older build). Restart it on the new build, or set [neon] via = \"relay\".".to_owned(),
+            message: message.to_owned(),
             ..ProviderError::default()
         }));
     }
@@ -144,13 +189,15 @@ fn refused(status: u16, body: &str) -> ModelError {
 }
 
 impl CommaClient {
+    /// The client for `target` (`gemini-web:Neon`, `aistudio:gemini-4-neon`) on `site`.
     #[must_use]
-    pub fn new(http: reqwest::Client, neon: &NeonConfig, target: &str) -> Self {
+    pub fn new(http: reqwest::Client, neon: &NeonConfig, site: Site, target: &str) -> Self {
         Self {
             http,
+            site,
             base: neon.bridge.trim_end_matches('/').to_owned(),
             client: neon.client.clone(),
-            model: picker_name(target),
+            model: model_text(site, target),
             thinking: None,
             deadline_ms: neon.deadline_ms(),
         }
@@ -159,8 +206,23 @@ impl CommaClient {
     /// Sends `level` when the chat picked none (`[providers.relay] gemini_thinking`).
     #[must_use]
     pub fn with_thinking(mut self, level: &str) -> Self {
-        self.thinking = level_word(level);
+        self.thinking = self.word(level);
         self
+    }
+
+    /// Waits `timeout_seconds` for one request, the bridge given 10 s less (`[aistudio]`).
+    #[must_use]
+    pub fn with_timeout(mut self, timeout_seconds: u64) -> Self {
+        self.deadline_ms = deadline_for(timeout_seconds);
+        self
+    }
+
+    /// The site's word for a level.
+    fn word(&self, level: &str) -> Option<&'static str> {
+        match self.site {
+            Site::GeminiWeb => level_word(level),
+            Site::AiStudio => aistudio_word(level),
+        }
     }
 
     /// How long this client waits for one request: the bridge's budget and 10 s.
@@ -169,23 +231,27 @@ impl CommaClient {
         Duration::from_millis(self.deadline_ms + 10_000)
     }
 
-    /// The level a request carries: the chat's own (off leaves the tab's), else the default.
+    /// The level a request carries: the chat's own, else the default. Off leaves Gemini web's
+    /// tab at its own and is sent to AI Studio as `off`.
     fn level(&self, picked: Option<Thinking>) -> Option<&'static str> {
-        match picked {
-            Some(Thinking::Off) => None,
-            Some(level) => level_word(level.as_str()),
-            None => self.thinking,
+        match (self.site, picked) {
+            (Site::GeminiWeb, Some(Thinking::Off)) => None,
+            (_, Some(level)) => self.word(level.as_str()),
+            (_, None) => self.thinking,
         }
     }
 
     /// A saved picture's path as the address the bridge serves it at, for this client.
     fn files(&self) -> impl Fn(&str) -> String + Send + 'static {
-        let (base, client) = (self.base.clone(), self.client.clone());
-        move |path: &str| file_url(&base, &client, path)
+        let (site, base, client) = (self.site, self.base.clone(), self.client.clone());
+        move |path: &str| file_url(site, &base, &client, path)
     }
 
-    /// The request body for `/v1/gemini/chat`.
+    /// The request body for `/v1/gemini/chat` or `/v1/aistudio/chat`.
     fn body(&self, request: &ChatRequest<'_>, how: How, id: &str) -> Value {
+        if self.site == Site::AiStudio {
+            return self.aistudio_body(request, how, id);
+        }
         let mut body = json!({
             "client": self.client,
             "request_id": id,
@@ -204,9 +270,31 @@ impl CommaClient {
         body
     }
 
+    /// The body for `/v1/aistudio/chat`, phase 1: plain text, stateless (the bridge flattens the
+    /// messages into one prompt in a new chat), the model always named and the level always set.
+    /// `jobs/apps/api/test/fixtures/asterick-aistudio-chat.json` holds one, posted by the
+    /// bridge's contract test.
+    fn aistudio_body(&self, request: &ChatRequest<'_>, how: How, id: &str) -> Value {
+        let mut body = json!({
+            "client": self.client,
+            "request_id": id,
+            "messages": wire_messages(request.messages),
+            "mode": "text",
+            "model": self.model,
+            "priority": how.priority,
+            "deadline_ms": self.deadline_ms,
+            "stream": true,
+            "search": how.search,
+        });
+        if let Some(level) = self.level(request.thinking) {
+            body["thinking"] = json!(level);
+        }
+        body
+    }
+
     /// Opens the request; the response is the event stream (or the bridge's refusal).
     async fn open(&self, body: &Value) -> Result<reqwest::Response, ModelError> {
-        let url = format!("{}/gemini/chat", self.base);
+        let url = format!("{}{}", self.base, chat_path(self.site));
         // The bridge refuses a call without `x-asterick: 1` (403 MISSING_HEADER), as it does for
         // every caller.
         let response = crate::bridge::for_job_engine(self.http.post(&url))
@@ -222,7 +310,7 @@ impl CommaClient {
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            return Err(refused(status.as_u16(), &text));
+            return Err(refused(self.site, status.as_u16(), &text));
         }
         Ok(response)
     }
@@ -615,6 +703,7 @@ impl ModelClient for CommaClient {
             } else {
                 "auto"
             },
+            search: false,
         };
         self.chat_with(request, how).await
     }
@@ -675,6 +764,7 @@ impl CommaImages {
         }
         let client = CommaClient {
             http: self.http.clone(),
+            site: Site::GeminiWeb,
             base: self.base.clone(),
             client: self.client.clone(),
             model: self.model.clone(),
@@ -833,7 +923,7 @@ mod tests {
             streamed: String::new(),
             buffered,
             asked: Some("high".to_owned()),
-            files: |path: &str| file_url("http://b/v1", "asterick", path),
+            files: |path: &str| file_url(Site::GeminiWeb, "http://b/v1", "asterick", path),
             ended: false,
         }
     }
@@ -996,6 +1086,7 @@ mod tests {
     #[test]
     fn refusals_read_as_typed_failures() {
         let typed = refused(
+            Site::GeminiWeb,
             403,
             r#"{"ok":false,"error":{"code":"forbidden_caller","message":"gemini_web is only for Asterick and Relay."}}"#,
         );
@@ -1003,10 +1094,10 @@ mod tests {
             matches!(typed, ModelError::Provider(error) if error.code == "forbidden_caller" && error.status == 403)
         );
         assert!(
-            matches!(refused(404, "404 Not Found"), ModelError::Provider(error) if error.code == "bridge_old")
+            matches!(refused(Site::GeminiWeb, 404, "404 Not Found"), ModelError::Provider(error) if error.code == "bridge_old" && error.message.contains("/v1/gemini/chat"))
         );
         assert!(matches!(
-            refused(500, "boom"),
+            refused(Site::GeminiWeb, 500, "boom"),
             ModelError::Status { status: 500, .. }
         ));
         assert_eq!(picker_name("gemini-web:Neon"), "Neon");
@@ -1055,7 +1146,7 @@ mod tests {
             bridge: format!("http://127.0.0.1:{port}/v1"),
             ..NeonConfig::default()
         };
-        let client = CommaClient::new(reqwest::Client::new(), &neon, "gemini-web:Neon");
+        let client = CommaClient::new(reqwest::Client::new(), &neon, Site::GeminiWeb, "gemini-web:Neon");
         let messages = [crate::model::Message::User {
             content: "hi".into(),
         }];
@@ -1077,6 +1168,7 @@ mod tests {
                     live: true,
                     buffered: false,
                     priority: "user",
+                    search: false,
                 },
             )
             .await
@@ -1147,7 +1239,7 @@ mod tests {
 
     async fn ask(server: &wiremock::MockServer) -> Result<Vec<ChatEvent>, ModelError> {
         let neon = NeonConfig { bridge: format!("{}/v1", server.uri()), ..NeonConfig::default() };
-        let client = CommaClient::new(reqwest::Client::new(), &neon, "gemini-web:Neon");
+        let client = CommaClient::new(reqwest::Client::new(), &neon, Site::GeminiWeb, "gemini-web:Neon");
         let messages = [crate::model::Message::User { content: "hi".into() }];
         let request = ChatRequest {
             messages: &messages,
@@ -1160,7 +1252,7 @@ mod tests {
             pin: None,
             thinking: None,
         };
-        let how = How { live: true, buffered: false, priority: "user" };
+        let how = How { live: true, buffered: false, priority: "user", search: false };
         client.chat_with(request, how).await?.try_collect().await
     }
 
@@ -1254,7 +1346,7 @@ mod tests {
             pin: None,
             thinking: None,
         };
-        let client = CommaClient::new(reqwest::Client::new(), &neon, "gemini-web:Neon");
+        let client = CommaClient::new(reqwest::Client::new(), &neon, Site::GeminiWeb, "gemini-web:Neon");
         let events: Vec<ChatEvent> = client.chat(request).await.unwrap().try_collect().await.unwrap();
         assert!(matches!(events.last(), Some(ChatEvent::Done { .. })), "{events:?}");
         let images = CommaImages::new(reqwest::Client::new(), &neon, "gemini-web:Neon");
@@ -1274,5 +1366,111 @@ mod tests {
         let seen = server.received_requests().await.unwrap();
         assert_eq!(seen.len(), 3);
         assert!(seen.iter().all(|request| request.headers.get("x-asterick").is_some_and(|value| value == "1")));
+    }
+
+    fn chat_request(
+        messages: &[crate::model::Message],
+        thinking: Option<Thinking>,
+    ) -> ChatRequest<'_> {
+        ChatRequest {
+            messages,
+            tools: &[],
+            max_tokens: 10,
+            json: false,
+            lane: crate::model::Lane::Interactive,
+            label: "test",
+            task: crate::model::Purpose::Chat,
+            pin: None,
+            thinking,
+        }
+    }
+
+    const USER_HOW: How = How { live: true, buffered: false, priority: "user", search: false };
+
+    /// The body the bridge's contract test posts (plan 6.4 item 4): a field added on one side
+    /// fails on the other.
+    #[test]
+    fn the_aistudio_body_is_the_contract_fixture() {
+        let client = CommaClient::new(
+            reqwest::Client::new(),
+            &NeonConfig::default(),
+            Site::AiStudio,
+            "aistudio:gemini-4-neon",
+        );
+        let messages = [
+            crate::model::Message::System { content: "Answer in one short sentence.".into() },
+            crate::model::Message::User { content: "What is the capital of France?".into() },
+        ];
+        let body = client.body(&chat_request(&messages, Some(Thinking::Medium)), USER_HOW, "ast-fixture");
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../jobs/apps/api/test/fixtures/asterick-aistudio-chat.json"
+        ))
+        .unwrap();
+        assert_eq!(body, fixture);
+        // Search goes only when asked.
+        let searched = client.body(&chat_request(&messages, None), How { search: true, ..USER_HOW }, "x");
+        assert_eq!(searched["search"], true);
+    }
+
+    #[test]
+    fn ai_studio_is_sent_off_and_gemini_web_is_not() {
+        let neon = NeonConfig::default();
+        let studio = CommaClient::new(reqwest::Client::new(), &neon, Site::AiStudio, "aistudio:gemini-3.5-flash-lite")
+            .with_thinking("high");
+        assert_eq!(studio.model, "gemini-3.5-flash-lite");
+        assert_eq!(studio.level(Some(Thinking::Off)), Some("off"));
+        assert_eq!(studio.level(Some(Thinking::Low)), Some("low"));
+        assert_eq!(studio.level(Some(Thinking::Medium)), Some("medium"));
+        assert_eq!(studio.level(Some(Thinking::High)), Some("high"));
+        assert_eq!(studio.level(None), Some("high"), "the default is always sent");
+        assert_eq!(studio.clone().with_thinking("minimal").level(None), Some("off"));
+        assert_eq!(studio.clone().with_timeout(120).deadline_ms, 110_000);
+        let web = CommaClient::new(reqwest::Client::new(), &neon, Site::GeminiWeb, "gemini-web:Neon")
+            .with_thinking("high");
+        assert_eq!(web.model, "Neon");
+        assert_eq!(web.level(Some(Thinking::Off)), None, "off leaves the tab's own");
+        assert_eq!(web.level(Some(Thinking::Medium)), Some("medium"));
+        assert_eq!(web.level(None), Some("high"));
+        // Gemini web's body is as it was: no search, no thinking for Off.
+        let messages = [crate::model::Message::User { content: "hi".into() }];
+        let body = web.body(&chat_request(&messages, Some(Thinking::Off)), USER_HOW, "id");
+        assert!(body.get("search").is_none() && body.get("thinking").is_none(), "{body}");
+        assert_eq!(
+            file_url(Site::AiStudio, "http://b/v1", "asterick", "C:\\data\\aistudio\\asterick\\a.png"),
+            "http://b/v1/comma/aistudio-files/asterick/a.png"
+        );
+        let old = refused(Site::AiStudio, 404, "Not Found");
+        assert!(
+            matches!(&old, ModelError::Provider(error) if error.code == "bridge_old" && error.message.contains("/v1/aistudio/chat")),
+            "{old:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_aistudio_step_posts_to_its_own_route() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let done = json!({ "text": "Paris.", "images": ["C:\\data\\aistudio\\asterick\\p-1.png"] });
+        Mock::given(method("POST"))
+            .and(path("/v1/aistudio/chat"))
+            .and(header("x-asterick", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(format!("event: done\ndata: {done}\n\n"), "text/event-stream"))
+            .mount(&server)
+            .await;
+        let neon = NeonConfig { bridge: format!("{}/v1", server.uri()), ..NeonConfig::default() };
+        let client = CommaClient::new(reqwest::Client::new(), &neon, Site::AiStudio, "aistudio:gemini-4-neon");
+        let messages = [crate::model::Message::User { content: "hi".into() }];
+        let events: Vec<ChatEvent> = client
+            .chat_with(chat_request(&messages, Some(Thinking::Off)), USER_HOW)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(events[0], ChatEvent::TextDelta("Paris.".into()));
+        assert!(events.contains(&ChatEvent::Images(vec![format!("{}/v1/comma/aistudio-files/asterick/p-1.png", server.uri())])));
+        let sent: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+        assert_eq!((&sent["model"], &sent["thinking"], &sent["search"]), (&json!("gemini-4-neon"), &json!("off"), &json!(false)));
     }
 }

@@ -1,0 +1,293 @@
+// The whole aistudio_chat flow against a scripted AI Studio page (aistudio-fake-page.ts), with fake timers: what is
+// typed and set, what is deleted or kept, when the answer counts as done, and the tab and restart rules (plan 7, phase 1).
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseHTML } from 'linkedom';
+import { fake, fakeTabs, resetFake } from './fake-chrome';
+import { FakeAiStudio } from './aistudio-fake-page';
+import { pageEvents } from './gemini-fake-page';
+import { probeHashOf } from './chat-registry';
+
+vi.mock('wxt/browser', async () => ({ browser: (await import('./fake-chrome')).fake }));
+const web = await import('./aistudio-web');
+const tabs = await import('./agent-tabs');
+const { setProgressSink } = await import('./gemini-progress');
+
+const caller = { runId: 'caller:asterick', runTitle: 'test' };
+let sim: FakeAiStudio;
+let clock = Date.UTC(2026, 11, 15, 8);
+let ids = 0;
+
+beforeEach(async () => {
+  resetFake();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  clock += 2 * 3_600_000;
+  vi.setSystemTime(clock);
+  await fake.storage.local.set({ commaAllowedSites: { 'aistudio.google.com': null } });
+  pageEvents(parseHTML('<html><body></body></html>').window as unknown as { Event: typeof Event });
+  await web.aistudioReset({ runId: 'system', runTitle: 'test' });
+  sim = new FakeAiStudio().install();
+});
+afterEach(() => { setProgressSink(null); sim.uninstall(); vi.useRealTimers(); });
+
+/** Runs `work` while fake time moves on, and says how long it took in that time. */
+async function drive<T>(work: Promise<T>, until?: () => boolean, limitMs = 900_000): Promise<{ value: T; ms: number; settled: boolean }> {
+  let settled = false;
+  let value: T | undefined;
+  let error: unknown;
+  work.then(result => { settled = true; value = result; }, failure => { settled = true; error = failure; });
+  const start = Date.now();
+  while (!settled && Date.now() - start < limitMs && !(until?.())) await vi.advanceTimersByTimeAsync(50);
+  if (!settled) return { value: undefined as T, ms: Date.now() - start, settled: false };
+  if (error) throw error;
+  return { value: value as T, ms: Date.now() - start, settled: true };
+}
+const ask = (args: Record<string, unknown> = {}) => web.aistudioChat(caller, { prompt: 'Say hello', request_id: `t-${(ids += 1)}`, ...args });
+const body = (result: { text: string }) => JSON.parse(result.text) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const status = async () => body(await web.aistudioStatus());
+const registry = async () => ((await fake.storage.local.get('commaAiStudioRegistry')).commaAiStudioRegistry ?? {}) as Record<string, { state: string; failedStep: string; reason: string }>;
+async function lanesIdle(limitMs = 120_000) {
+  const start = Date.now();
+  while (((await status()).lanes.lanes as Array<{ busy: boolean }>).some(lane => lane.busy)) {
+    if (Date.now() - start > limitMs) throw new Error('the lanes stayed busy');
+    await vi.advanceTimersByTimeAsync(50);
+  }
+}
+
+describe('a plain answer', () => {
+  it('runs in Temporary chat with the model read back, the level and Search set, and returns the 6.1 shape', async () => {
+    const stages: string[] = [];
+    setProgressSink(message => { if (message.kind === 'progress') stages.push(message.stage); });
+    sim.answers = [{ html: '<p>Hello there.</p>', thinkingMs: 2_000, seconds: 7.4 }];
+    const { value } = await drive(ask({ model: 'gemini-4-hydrogen', thinking: 'high' }));
+    const result = body(value);
+    expect(value.ok).toBe(true);
+    expect(result).toMatchObject({ text: 'Hello there.', model: 'gemini-4-hydrogen', model_label: 'Gemini 4 Hydrogen', thinking_asked: 'high', thinking_applied: 'high', search_applied: false, ui_seconds: 7.4, finish: 'stop', chat_id: '', chat_url: '', temporary: true });
+    expect(result.notes).toContain('temp:on');
+    expect(result.timings).toMatchObject({ open: expect.any(Number), settings: expect.any(Number), type: expect.any(Number), send: expect.any(Number), answer: expect.any(Number), read: expect.any(Number), total: expect.any(Number) });
+    expect(sim.sent).toEqual(['Say hello']);
+    expect(sim.atSend[0]).toMatchObject({ temp: true, model: 'gemini-4-hydrogen', thinking: 'High' });
+    // The thought panel is never part of the answer.
+    expect(result.text).not.toMatch(/hidden plan/);
+    expect(stages).toEqual(['opening', 'typing', 'sent', 'thinking', 'answering']);
+    expect(sim.saved.size).toBe(0);
+    expect(sim.clipboardWrites).toEqual([]);
+  });
+
+  it('reads the answer from "Copy as Markdown" (wrapped, his clipboard untouched) when it says what the page says', async () => {
+    sim.answers = [{ html: '<p>Run this:</p><pre><code>print(1)</code></pre>', markdown: 'Run this:\n\n```python\nprint(1)\n```' }];
+    const result = body((await drive(ask())).value);
+    expect(result.text).toBe('Run this:\n\n```python\nprint(1)\n```');
+    expect(result.paths).toContain('read:copy');
+    expect(sim.copyClicks).toBe(1);
+    expect(sim.clipboardWrites).toEqual([]);
+  });
+
+  it('keeps the DOM reading when the copy says something else, and notes it', async () => {
+    sim.answers = [{ html: '<p>Hello there.</p>', markdown: 'Something else entirely.' }];
+    const result = body((await drive(ask())).value);
+    expect(result.text).toBe('Hello there.');
+    expect(result.notes).toContain('copy:mismatch');
+  });
+
+  it('a repeat request_id types nothing twice', async () => {
+    const id = `same-${(ids += 1)}`;
+    const first = await drive(web.aistudioChat(caller, { prompt: 'Say hello', request_id: id }));
+    const again = await drive(web.aistudioChat(caller, { prompt: 'Say hello', request_id: id }));
+    expect(again.value).toEqual(first.value);
+    expect(sim.sent).toHaveLength(1);
+  });
+
+  it('returns the sources of a grounded answer, with Search on as asked', async () => {
+    sim.answers = [{ html: '<p>Paris.</p>', sources: [{ title: 'Paris - Wikipedia', url: 'https://en.wikipedia.org/wiki/Paris' }] }];
+    const result = body((await drive(ask({ search: true }))).value);
+    expect(result.search_applied).toBe(true);
+    expect(result.sources).toEqual([{ title: 'Paris - Wikipedia', url: 'https://en.wikipedia.org/wiki/Paris' }]);
+    expect(sim.atSend[0]!.switches['Grounding with Google Search']).toBe(true);
+  });
+});
+
+describe('the run settings', () => {
+  it('an unknown model fails before typing (model_not_found, sent: false)', async () => {
+    const result = body((await drive(ask({ model: 'gemini-9-ultra' }))).value);
+    expect(result).toMatchObject({ error: 'model_not_found', sent: false });
+    expect(sim.sent).toEqual([]);
+    expect([...sim.pages.values()].every(page => (page.document.querySelector('textarea') as HTMLTextAreaElement | null)?.value === '')).toBe(true);
+  });
+
+  it('a model behind Unlock is model_locked, not retried, and out until the models are read again', async () => {
+    expect(body((await drive(ask({ model: 'gemini-4-carbon' }))).value)).toMatchObject({ error: 'model_locked', sent: false });
+    expect(sim.dialogClicks).toEqual([]);
+    await lanesIdle();
+    expect(body((await drive(ask({ model: 'gemini-4-carbon' }))).value).error).toBe('model_locked');
+    expect(sim.sent).toEqual([]);
+  });
+
+  it('a thinking level not offered is noted, not failed (Neon has no Minimal: off goes to Low)', async () => {
+    const { value } = await drive(ask({ model: 'gemini-4-neon', thinking: 'off' }));
+    const result = body(value);
+    expect(value.ok).toBe(true);
+    expect(result).toMatchObject({ thinking_asked: 'off', thinking_applied: 'low' });
+    expect(result.notes).toContain('thinking:off->low');
+    expect(sim.atSend[0]!.thinking).toBe('Low');
+  });
+
+  it('Search left on by the page is switched off when not asked, and so is any other tool that is on', async () => {
+    sim.startSwitches = { 'Grounding with Google Search': true, 'Code execution': true };
+    const result = body((await drive(ask())).value);
+    expect(result.search_applied).toBe(false);
+    expect(sim.atSend[0]!.switches).toMatchObject({ 'Grounding with Google Search': false, 'Code execution': false });
+    expect(result.notes).toContain('tool:off:code-execution');
+  });
+});
+
+describe('done needs every sign', () => {
+  it('waits for the new turn\'s footer after Stop goes, and reads its seconds', async () => {
+    sim.answers = [{ html: '<p>Hello there.</p>', footerDelayMs: 1_000, seconds: 3.2 }];
+    const result = body((await drive(ask())).value);
+    expect(result.ui_seconds).toBe(3.2);
+    expect(result.notes).not.toContain('footer:absent');
+  });
+
+  it('with Stop seen and no footer at all: done after 1.5 s of quiet, noted footer:absent', async () => {
+    sim.answers = [{ html: '<p>Hello there.</p>', noFooter: true }];
+    const result = body((await drive(ask())).value);
+    expect(result.text).toBe('Hello there.');
+    expect(result.notes).toContain('footer:absent');
+  });
+
+  it('a page with no Stop and no footer is not done (only the stall rule ends it)', async () => {
+    sim.answers = [{ html: '<p>Hello there.</p>', noStop: true, noFooter: true, streamMs: 500 }];
+    const running = ask();
+    const early = await drive(running, undefined, 20_000);
+    expect(early.settled).toBe(false);
+    const { value } = await drive(running);
+    expect(body(value).notes).toContain('answer:stalled');
+  });
+});
+
+describe('cleanup', () => {
+  it('without Temporary chat: the caller\'s promise resolves before the first delete click; the prompt goes right after', async () => {
+    sim.noTemp = true;
+    const { value } = await drive(ask());
+    const result = body(value);
+    expect(value.ok).toBe(true);
+    expect(result.notes).toContain('temp:unavailable');
+    expect(result.chat_cleanup).toBe('after');
+    expect(sim.firstDeleteAt).toBe(0);
+    await lanesIdle();
+    expect(sim.deleted).toHaveLength(1);
+    expect(Object.values(await registry()).map(record => record.state)).toEqual(['deleted']);
+  });
+
+  it('keep_chat keeps the prompt, returns its address, and turns Temporary chat off for it', async () => {
+    const result = body((await drive(ask({ keep_chat: true }))).value);
+    expect(result.chat_id).toMatch(/^p\d+x\d+abc$/);
+    expect(result.chat_url).toBe(`https://aistudio.google.com/u/1/prompts/${result.chat_id}`);
+    await lanesIdle();
+    expect(sim.deleted).toEqual([]);
+    expect((await registry())[result.chat_id]!.state).toBe('kept');
+  });
+
+  it('a leaked Temporary chat (it got a prompt id) is registered and deleted', async () => {
+    sim.tempLeaks = true;
+    const result = body((await drive(ask())).value);
+    expect(result.notes).toEqual(expect.arrayContaining(['temp:on', 'temp:leaked']));
+    await lanesIdle();
+    expect(sim.deleted).toHaveLength(1);
+  });
+
+  /** A due prompt of the registry that no tab is on, deleted through aistudio_forget (it loads the prompt first). */
+  const duePrompt = async () => {
+    sim.saved.set('savedPrompt1', { id: 'savedPrompt1', user: 1, first: 'Say hello', answer: { html: '<p>Old answer.</p>' } });
+    await fake.storage.local.set({ commaAiStudioRegistry: { savedPrompt1: { id: 'savedPrompt1', user: 1, owner: 'aistudio:shared:0', state: 'done', reason: '', requestId: 'old', probeHash: probeHashOf('Say hello'), createdAt: Date.now() - 60_000, at: Date.now() - 60_000, tries: 0, nextDeleteAt: 0, failedStep: '' } } });
+  };
+  it('a due prompt is loaded by its address and deleted after every check', async () => {
+    await duePrompt();
+    expect(body((await drive(web.aistudioForget(caller, { chat_id: 'savedPrompt1' }))).value)).toMatchObject({ known: true, deleted: true });
+    expect(sim.deleted).toEqual(['savedPrompt1']);
+  });
+  const failedDelete = async (setUp: () => void, step: string) => {
+    await duePrompt();
+    setUp();
+    const reply = body((await drive(web.aistudioForget(caller, { chat_id: 'savedPrompt1' }))).value);
+    expect(reply).toMatchObject({ known: true, deleted: false, step });
+    expect(sim.deleted).toEqual([]);
+    expect(sim.firstDeleteAt).toBe(0);
+    // Not forgotten: still in the registry, with the step it stopped at, to be tried again (or listed for him).
+    const record = (await registry()).savedPrompt1!;
+    expect(record.failedStep).toBe(step);
+    expect(record.state).not.toBe('deleted');
+    const cleanup = (await status()).cleanup;
+    expect(cleanup.pending + cleanup.failed.length).toBe(1);
+  };
+  it('a delete refuses on a URL mismatch, and the prompt is not forgotten', async () => {
+    await failedDelete(() => { sim.redirectPrompt = 'https://aistudio.google.com/u/1/prompts/someoneElse1'; }, 'url');
+  });
+  it('a delete refuses on a probe mismatch (the first turn is not the prompt Comma typed)', async () => {
+    await failedDelete(() => { sim.saved.get('savedPrompt1')!.first = 'A prompt he wrote himself'; }, 'probe');
+  });
+  it('a delete refuses a dialog that does not say it deletes a prompt, and presses nothing in it', async () => {
+    await failedDelete(() => { sim.deleteDialogText = 'Discard unsaved changes?'; }, 'dialog');
+    expect(sim.dialogClicks).toEqual([]);
+  });
+});
+
+describe('tabs and restarts', () => {
+  it('a tab that left the site is never navigated back; a new one is opened', async () => {
+    await drive(ask());
+    await lanesIdle();
+    const [first] = fakeTabs();
+    await fake.tabs.update(first!.id, { url: 'https://www.primevideo.com/' });
+    const { value } = await drive(ask());
+    expect(value.ok).toBe(true);
+    expect(body(value).paths).toEqual(expect.arrayContaining(['tab:left-site', 'load:open']));
+    expect((await fake.tabs.get(first!.id)).url).toBe('https://www.primevideo.com/');
+    expect(sim.sent).toEqual(['Say hello', 'Say hello']);
+  });
+
+  it('lane A parks on a new chat after its answer; the next request starts there with no load', async () => {
+    await drive(ask());
+    await lanesIdle();
+    expect((await status()).lane_a_warm).toBe(true);
+    const result = body((await drive(ask())).value);
+    expect(result.paths).toContain('new-chat:warm');
+  });
+
+  it('a service-worker restart in phase `sent` returns the answer from the tab, typing nothing', async () => {
+    const entry = await tabs.openTab('aistudio:shared:0', 'https://aistudio.google.com/u/1/prompts/new_chat?model=gemini-4-neon', 'ai studio');
+    sim.preload(entry.tabId!, 'Say hello', { html: '<p>The answer from before.</p>', seconds: 5 });
+    await fake.storage.session.set({ commaAiStudioInFlight: [{ id: 'was-sent', phase: 'sent', at: Date.now(), chatId: '', owner: 'aistudio:shared:0', user: 1, probe: probeHashOf('Say hello'), tabId: entry.tabId, temp: true }] });
+    const { value } = await drive(web.aistudioChat(caller, { prompt: 'Say hello', request_id: 'was-sent' }));
+    expect(value.ok).toBe(true);
+    expect(body(value).text).toBe('The answer from before.');
+    expect(body(value).notes).toContain('recovered');
+    expect(sim.sent).toEqual([]);
+  });
+
+  it('after a restart, a sent request with a prompt id is read by its address; one with neither is lost, never typed', async () => {
+    sim.saved.set('savedPrompt1', { id: 'savedPrompt1', user: 1, first: 'Say hello', answer: { html: '<p>Saved answer.</p>' } });
+    await fake.storage.session.set({ commaAiStudioInFlight: [
+      { id: 'by-url', phase: 'sent', at: Date.now(), chatId: 'savedPrompt1', owner: 'aistudio:shared:1', user: 1, probe: probeHashOf('Say hello') },
+      { id: 'gone', phase: 'sent', at: Date.now(), chatId: '', owner: 'aistudio:shared:1', user: 1, probe: probeHashOf('Say hello') },
+    ] });
+    expect(body((await drive(web.aistudioChat(caller, { prompt: 'Say hello', request_id: 'by-url' }))).value).text).toBe('Saved answer.');
+    expect(body((await drive(web.aistudioChat(caller, { prompt: 'Say hello', request_id: 'gone' }))).value).error).toBe('lost_after_send');
+    expect(sim.sent).toEqual([]);
+  });
+
+  it('cancel before the send types nothing', async () => {
+    const id = `cancel-${(ids += 1)}`;
+    const running = web.aistudioChat(caller, { prompt: 'Say hello', request_id: id });
+    await web.aistudioCancel({ request_id: id });
+    expect(body((await drive(running)).value).error).toBe('cancelled');
+    expect(sim.sent).toEqual([]);
+  });
+
+  it('a picture request is not built yet, and a rate-limit notice is quota', async () => {
+    expect(body(await web.aistudioChat(caller, { prompt: 'a fox', mode: 'image' })).error).toBe('not_built');
+    sim.answers = [{ html: '', notice: 'You exceeded your current quota. Try again in 20 minutes.' }];
+    const result = body((await drive(ask())).value);
+    expect(result).toMatchObject({ error: 'quota', sent: true });
+    expect(result.retry_at).toBeTruthy();
+  });
+});

@@ -2,7 +2,7 @@
  * Pure rules of the aistudio_* tools (docs/design/aistudio-swap-plan.md 2.1, 2.2, 6.1): addresses, the arguments each
  * tool takes, and the thinking map. Imports only site-neutral files, so deleting Gemini web later is a clean cut.
  */
-import { ASPECT_RATIOS, MAX_DEADLINE_MS, MIN_DEADLINE_MS, PARTIAL_SHAPES, PRIORITIES } from './site-rules';
+import { ASPECT_RATIOS, MAX_DEADLINE_MS, MIN_DEADLINE_MS, PARTIAL_SHAPES, PRIORITIES, retryAtOf } from './site-rules';
 import { SNAPSHOT_OPENERS } from './aistudio-selectors';
 
 export const AISTUDIO_HOST = 'aistudio.google.com';
@@ -170,4 +170,71 @@ export function mapThinking(asked: AiThinking, control: readonly string[] | Budg
   const want = asked === 'low' ? LOW_BUDGET : MEDIUM_BUDGET;
   const value = clamp(want);
   return { apply: { kind: 'budget', on: true, budget: value }, applied: value === want ? asked : `budget-${value}`, noted: value === want ? '' : note(asked, `budget-${value}`) };
+}
+
+// ---- phase 1: aistudio_chat's own rules ----
+
+/** The parsed arguments of aistudio_chat (text mode only in phase 1). */
+export type AiChatArgs = {
+  prompt: string; model: string; thinking: AiThinking; search: boolean; keepChat: boolean; user: number;
+  requestId: string; deadlineMs: number; priority: string; mode: 'text' | 'image';
+};
+/** The level asked when the caller names none: set on every request all the same (2.2 rule 2), never the page's. */
+export const AI_DEFAULT_THINKING: AiThinking = 'medium';
+/** Arguments that phase 1 does not build yet: refused (`not_built`) rather than silently ignored. */
+export const AI_CHAT_LATER: readonly string[] = ['system', 'schema', 'chat_id', 'images', 'aspect_ratio', 'resolution', 'background'];
+/** The arguments of aistudio_chat, or a refusal (the code and the words). */
+export function parseAiChatArgs(raw: Record<string, unknown>): AiChatArgs | { code: 'bad_args' | 'not_built'; message: string } {
+  const refused = aistudioArgsRefusal('aistudio_chat', raw);
+  if (refused) return { code: 'bad_args', message: refused };
+  if (raw.mode === 'image') return { code: 'not_built', message: 'aistudio_chat mode "image" is not built yet (AI Studio phase 3).' };
+  const later = AI_CHAT_LATER.filter(name => raw[name] !== undefined && raw[name] !== '' && !(Array.isArray(raw[name]) && !(raw[name] as unknown[]).length));
+  if (later.length) return { code: 'not_built', message: `aistudio_chat does not take ${later.join(', ')} yet (AI Studio phase 2 and 3).` };
+  return {
+    prompt: (raw.prompt as string).trim(), model: typeof raw.model === 'string' && raw.model ? raw.model : AI_DEFAULT_MODEL,
+    thinking: (typeof raw.thinking === 'string' && raw.thinking ? raw.thinking : AI_DEFAULT_THINKING) as AiThinking,
+    search: raw.search === true, keepChat: raw.keep_chat === true,
+    user: typeof raw.user === 'number' ? raw.user : 1, requestId: typeof raw.request_id === 'string' ? raw.request_id : '',
+    deadlineMs: typeof raw.deadline_ms === 'number' ? raw.deadline_ms : 0, priority: typeof raw.priority === 'string' ? raw.priority : '', mode: 'text',
+  };
+}
+
+/** Notes that say the page may have changed: three requests in a row with one shows as drift in aistudio_status. */
+export const AI_DEGRADED_NOTES: ReadonlySet<string> = new Set(['footer:absent', 'response:fallback-selector', 'temp:unavailable', 'temp:leaked', 'copy:mismatch', 'thinking:absent', 'thinking:not-applied', 'search:absent', 'answer:stalled']);
+
+/** The tools a request switches off when they are on (2.6, the settleTools rule): every one but Search, which is set per request. */
+export const AI_OFF_TOOLS: readonly RegExp[] = [/^code execution$/i, /^browse the url context$/i, /^grounding with google maps$/i, /^structured outputs?$/i, /^function calling$/i];
+export const AI_SEARCH_SWITCH = /^grounding with google search$/i;
+export const toolSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'tool';
+
+/** What a notice on the page means, or null: a rate limit (`quota`, with `retry_at` when it names a time), a blocked answer (`refused`), or any other error. */
+export function classifyAiNotice(notice: string, answer = '', now = Date.now()): { code: 'quota' | 'refused' | 'failed'; message: string; retryAt?: string } | null {
+  const text = notice.replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  if (/quota|rate limit|resource.?exhausted|too many requests|reached .*limit|exceeded .*limit|try again later/i.test(text)) {
+    const retryAt = retryAtOf(text, now);
+    return { code: 'quota', message: `AI Studio says: ${text.slice(0, 200)}`, ...(retryAt ? { retryAt } : {}) };
+  }
+  if (/blocked|safety|prohibited|recitation|content (was )?(not permitted|filtered)/i.test(text)) return { code: 'refused', message: `AI Studio blocked the answer: ${text.slice(0, 200)}` };
+  return answer.trim() ? null : { code: 'failed', message: `AI Studio showed an error: ${text.slice(0, 200)}` };
+}
+
+/** Text compared for the copy check: no whitespace, no Markdown marks, no fence lines (the DOM may not know a block's language), no case. */
+const markless = (text: string) => text.replace(/^[ \t]*(```|~~~)[^\n]*$/gm, '').replace(/[\s*_`#>|~\\[\]()!-]+/g, '').toLowerCase();
+/**
+ * The answer inside what "Copy as Markdown" copied (UNVERIFIED: the whole prompt, or the turn), checked against the
+ * DOM's own reading: the shortest tail of the copy, cut at a line start, that says exactly what the DOM says (Markdown
+ * marks and spaces aside). '' when none does: the copy is then not used (never a wrong text).
+ */
+export function markdownTail(copied: string, domText: string): string {
+  const want = markless(domText);
+  if (!want) return '';
+  const text = copied.replace(/\r\n/g, '\n').replace(/\s+$/, '');
+  if (markless(text) === want) return text.trim();
+  for (let at = text.lastIndexOf('\n'); at > 0; at = text.lastIndexOf('\n', at - 1)) {
+    const tail = markless(text.slice(at + 1));
+    if (tail === want) return text.slice(at + 1).trim();
+    if (tail.length > want.length) break;
+  }
+  return '';
 }

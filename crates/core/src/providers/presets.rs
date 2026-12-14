@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::config::{HopSpec, Provider};
+use super::config::{HopSpec, Provider, Site};
 use super::rules::LOCKED;
 use crate::model::Purpose;
 use crate::store::Score;
@@ -74,7 +74,7 @@ impl PresetId {
 pub enum CostClass {
     /// Gemini, Groq and `OpenRouter`'s free models.
     Free,
-    /// Gemini's web chat through Relay, paced by Comma.
+    /// Gemini's web chat (through Relay or direct) or AI Studio's, paced by Comma.
     Paced,
     /// Claude through Relay, which shares his Claude plan.
     Plan,
@@ -89,6 +89,8 @@ pub fn cost_class(spec: &HopSpec) -> CostClass {
         Provider::Relay | Provider::Comma if spec.model.starts_with("gemini-web") => {
             CostClass::Paced
         }
+        // AI Studio's chat is paced by Comma, as Gemini web is.
+        Provider::Comma if spec.site() == Some(Site::AiStudio) => CostClass::Paced,
         Provider::Relay => CostClass::Plan,
         Provider::Comma => CostClass::Paced,
         Provider::Gemini | Provider::Groq | Provider::OpenRouter => CostClass::Free,
@@ -247,6 +249,14 @@ mod tests {
 
     fn owned(steps: &[&str]) -> Vec<String> {
         steps.iter().map(|&step| step.to_owned()).collect()
+    }
+
+    #[test]
+    fn ai_studio_is_paced_like_gemini_web() {
+        for step in ["comma:aistudio:gemini-4-neon", "comma:gemini-web:Neon", "relay:gemini-web:Neon"] {
+            assert_eq!(class_of(step), CostClass::Paced, "{step}");
+        }
+        assert_eq!(class_of("relay:claude:sonnet"), CostClass::Plan);
     }
 
     fn reply_scores() -> HashMap<String, Vec<Score>> {

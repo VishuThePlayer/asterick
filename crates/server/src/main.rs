@@ -1,4 +1,5 @@
 mod abilities;
+mod aistudio;
 #[cfg(test)]
 mod app_tests;
 mod autopilot;
@@ -69,6 +70,9 @@ async fn main() -> anyhow::Result<()> {
         .first()
         .map_or_else(|| PathBuf::from("asterick.toml"), PathBuf::from);
     let config = Config::load(&config_path)?;
+    for line in asterick_core::providers::rules::aistudio_warnings(&config.aistudio) {
+        tracing::warn!("{line}");
+    }
 
     if let Some(parent) = config.database.parent() {
         std::fs::create_dir_all(parent)

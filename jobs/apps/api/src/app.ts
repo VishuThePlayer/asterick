@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { isRemote } from "./remote.js";
 import { streamSSE } from "hono/streaming";
@@ -16,8 +16,11 @@ import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
 import { GEMINI_CLIENTS, GEMINI_STATUS_PASSTHROUGH, GeminiStatus, geminiTimeout, capsFromEnv, geminiDefaults, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
-import { DeltaFeed, parseChatBody, PING_MS, runGeminiWeb, SeenIds, withBridgeTime, type GeminiDeps } from "./gemini-chat.js";
-import { aistudioArgs, aistudioRefusal, aistudioTimeout, isAistudioTool } from "./aistudio.js";
+import { DeltaFeed, parseChatBody, PING_MS, runGeminiWeb, runSiteChat, SeenIds, withBridgeTime, type ChatRequest, type GeminiDeps, type SiteDeps } from "./gemini-chat.js";
+import {
+  AISTUDIO_CHAT_PASSED, AISTUDIO_STATUS_PASSTHROUGH, aistudioArgs, aistudioCapsFromEnv, aistudioLaterRefusal, aistudioRefusal, aistudioSite, aistudioTimeout, isAistudioTool,
+} from "./aistudio.js";
+import type { GeminiToolReply } from "./gemini-web.js";
 import { RunManager } from "./runs.js";
 import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
@@ -72,6 +75,13 @@ export function createApp(services: Services) {
   const geminiPage: { drift: unknown[]; health: unknown; live: Record<string, unknown> } = { drift: [], health: null, live: {} };
   const geminiDeps: GeminiDeps = { bridge: services.bridge, caps: geminiCaps, status: geminiStatus };
   const chatIds = new SeenIds();
+  // AI Studio (docs/design/aistudio-swap-plan.md 2.9): its own caps, counted per family, and its own CAPTCHA banner.
+  const aistudioCaps = aistudioCapsFromEnv();
+  const aistudioPause = new GeminiStatus(undefined, undefined, "aistudio", "AI Studio needs you: tick the check in the AI Studio tab");
+  const aistudioDeps: SiteDeps = { bridge: services.bridge, status: aistudioPause };
+  const aistudio = aistudioSite(aistudioCaps);
+  const aistudioPage: { live: Record<string, unknown> } = { live: {} };
+  const aistudioIds = new SeenIds();
 
   app.use(
     "*",
@@ -293,12 +303,15 @@ export function createApp(services: Services) {
       geminiStatus.observe(reply);
       return context.json(reply);
     }
-    // AI Studio: the read-only tools of phase 0 for Asterick, Relay and the aistudio-probe shell client; the other
-    // aistudio tools answer not_built. Not counted against the caps (nothing is run).
+    // AI Studio: the read-only tools for Asterick, Relay and the aistudio-probe shell client; aistudio_chat counted
+    // against AI Studio's caps (with the id and the cancel when the bridge stops waiting, as for gemini_web); cancel,
+    // status, forget and reset passed on; the build tools answer not_built.
     if (isAistudioTool(body.tool)) {
       const refused = aistudioRefusal(client, body.tool);
       if (refused) return context.json(refused.body, refused.status);
-      const output = await services.bridge.call(`caller:${client}`, body.tool, aistudioArgs(body.tool, body.args), aistudioTimeout(body.tool));
+      const args = aistudioArgs(body.tool, body.args);
+      if (body.tool === "aistudio_chat") return context.json(await runSiteChat(aistudioDeps, aistudio, client, args, geminiTimeout(args.deadline_ms)));
+      const output = await services.bridge.call(`caller:${client}`, body.tool, args, aistudioTimeout(body.tool));
       return context.json(await shapeReply(client, output));
     }
     const readOnly = [
@@ -363,20 +376,13 @@ export function createApp(services: Services) {
   });
   // Gemini's web chat for Asterick and Relay (docs/design/neon-direct-and-fast.md 3): messages or a prompt in, the
   // answer out, as one JSON reply or as SSE (progress, delta, done, error). Closing the stream cancels the request.
-  app.post("/v1/gemini/chat", async (context) => {
-    const startedAt = Date.now();
-    const decoded = decodeUtf8Json(await context.req.arrayBuffer());
-    if ("error" in decoded) return context.json({ ok: false, error: { code: "bad_args", message: decoded.error } }, 400);
-    const parsed = parseChatBody(decoded.value, GEMINI_CLIENTS);
-    if ("status" in parsed) return context.json({ ok: false, error: parsed.error }, parsed.status);
+  /**
+   * A chat route's reply (shared by /v1/gemini/chat and /v1/aistudio/chat): one JSON body, or SSE (progress, delta,
+   * done, error) with pings on a quiet stream. Closing the stream before the answer cancels the request in Comma.
+   */
+  const chatReply = (context: Context<{ Variables: Variables }>, parsed: ChatRequest, run: () => Promise<GeminiToolReply>, cancelTool: "gemini_cancel" | "aistudio_cancel", failedWord: string) => {
     const { client, requestId } = parsed;
-    const args = { ...parsed.args };
-    try { args.images = await resolveImages(client, parsed.images); }
-    catch (error) { return context.json({ ok: false, error: { code: "bad_args", message: errorText(error) } }, 400); }
-    // A repeat of an id is answered by Comma from its first run, and not counted again.
-    const counted = chatIds.first(requestId);
-    const run = () => runGeminiWeb(geminiDeps, client, args, parsed.waitMs, counted).then((reply) => withBridgeTime(reply, startedAt));
-    if (!parsed.stream) return context.json(await run());
+    if (!parsed.stream) return run().then((reply) => context.json(reply));
     return streamSSE(context, async (stream) => {
       let finished = false;
       let chain: Promise<unknown> = Promise.resolve();
@@ -393,7 +399,7 @@ export function createApp(services: Services) {
       stream.onAbort(() => {
         clearInterval(ping);
         unsubscribe();
-        if (!finished) void services.bridge.call(`caller:${client}`, "gemini_cancel", { request_id: requestId }, 10_000).catch(() => undefined);
+        if (!finished) void services.bridge.call(`caller:${client}`, cancelTool, { request_id: requestId }, 10_000).catch(() => undefined);
       });
       try {
         const known = board?.get(requestId);
@@ -402,10 +408,67 @@ export function createApp(services: Services) {
         finished = true;
         unsubscribe();
         if (reply.ok) send("done", reply.result ?? {});
-        else send("error", reply.error ?? { code: "failed", message: "Gemini failed." });
+        else send("error", reply.error ?? { code: "failed", message: `${failedWord} failed.` });
         await chain;
       } finally { finished = true; clearInterval(ping); unsubscribe(); }
     });
+  };
+  app.post("/v1/gemini/chat", async (context) => {
+    const startedAt = Date.now();
+    const decoded = decodeUtf8Json(await context.req.arrayBuffer());
+    if ("error" in decoded) return context.json({ ok: false, error: { code: "bad_args", message: decoded.error } }, 400);
+    const parsed = parseChatBody(decoded.value, GEMINI_CLIENTS);
+    if ("status" in parsed) return context.json({ ok: false, error: parsed.error }, parsed.status);
+    const { client, requestId } = parsed;
+    const args = { ...parsed.args };
+    try { args.images = await resolveImages(client, parsed.images); }
+    catch (error) { return context.json({ ok: false, error: { code: "bad_args", message: errorText(error) } }, 400); }
+    // A repeat of an id is answered by Comma from its first run, and not counted again.
+    const counted = chatIds.first(requestId);
+    return chatReply(context, parsed, () => runGeminiWeb(geminiDeps, client, args, parsed.waitMs, counted).then((reply) => withBridgeTime(reply, startedAt)), "gemini_cancel", "Gemini");
+  });
+  // AI Studio's chat for Asterick and Relay (docs/design/aistudio-swap-plan.md 6.2): the contract of /v1/gemini/chat.
+  // Phase 1 is text only: system, schema, conversation and pictures are refused as not built (never silently dropped).
+  app.post("/v1/aistudio/chat", async (context) => {
+    const startedAt = Date.now();
+    const decoded = decodeUtf8Json(await context.req.arrayBuffer());
+    if ("error" in decoded) return context.json({ ok: false, error: { code: "bad_args", message: decoded.error } }, 400);
+    const parsed = parseChatBody(decoded.value, GEMINI_CLIENTS, AISTUDIO_CHAT_PASSED, "aistudio_chat");
+    if ("status" in parsed) return context.json({ ok: false, error: parsed.error }, parsed.status);
+    const later = aistudioLaterRefusal(decoded.value, parsed.images);
+    if (later) return context.json({ ok: false, error: { code: "bad_args", message: later } }, 400);
+    const counted = aistudioIds.first(parsed.requestId);
+    return chatReply(context, parsed, () => runSiteChat(aistudioDeps, aistudio, parsed.client, parsed.args, parsed.waitMs, counted).then((reply) => withBridgeTime(reply, startedAt)), "aistudio_cancel", "AI Studio");
+  });
+  // Stops a running /v1/aistudio/chat (or aistudio_chat) request by its id.
+  app.post("/v1/aistudio/cancel", async (context) => {
+    const decoded = decodeUtf8Json(await context.req.arrayBuffer());
+    if ("error" in decoded) return context.json({ ok: false, error: { code: "bad_args", message: decoded.error } }, 400);
+    const body = (decoded.value ?? {}) as { client?: unknown; request_id?: unknown };
+    const client = typeof body.client === "string" ? body.client : "";
+    if (!GEMINI_CLIENTS.has(client)) return context.json({ ok: false, error: { code: "forbidden_caller", message: "aistudio_chat is only for Asterick and Relay." } }, 403);
+    if (typeof body.request_id !== "string" || !body.request_id) return context.json({ ok: false, error: { code: "bad_args", message: "request_id is required." } }, 400);
+    const output = await services.bridge.call(`caller:${client}`, "aistudio_cancel", { request_id: body.request_id }, 10_000);
+    return context.json(await shapeReply(client, output));
+  });
+  // Lanes, the CAPTCHA pause, drift, the last health read, cleanup and AI Studio's caps (reads no page).
+  app.get("/v1/comma/aistudio-status", async (context) => {
+    try {
+      const live = await services.bridge.call("caller:asterick", "aistudio_status", {}, 4_000);
+      if (!live.isError) {
+        const word = JSON.parse(live.text) as Record<string, unknown> & { paused?: boolean; since?: string; message?: string };
+        aistudioPause.adopt(word);
+        aistudioPage.live = Object.fromEntries(AISTUDIO_STATUS_PASSTHROUGH.filter((key) => word[key] !== undefined).map((key) => [key, word[key]]));
+      }
+    } catch { /* the extension is not connected: the last known state stands */ }
+    // Learned limits (2.9) are not built yet: the caps are the configured guesses.
+    return context.json({ ...aistudioPage.live, ...aistudioPause.snapshot(), caps: aistudioCaps.usage(), learned_limits: {} });
+  });
+  // Laptop only, as /v1/comma/gemini-reset: frees every AI Studio lane, queued request and tab-budget lease in Comma.
+  app.post("/v1/comma/aistudio-reset", async (context) => {
+    const output = await services.bridge.call("system", "aistudio_reset", {}, 15_000);
+    console.warn(`[aistudio] lanes reset from the laptop: ${output.text.slice(0, 400)}`);
+    return context.json(await shapeReply("system", output), output.isError ? 502 : 200);
   });
   // Stops a running /v1/gemini/chat (or gemini_web) request by its id: a queued one leaves the queue, a running one stops.
   app.post("/v1/gemini/cancel", async (context) => {

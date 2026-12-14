@@ -1,0 +1,15 @@
+{
+  "client": "asterick",
+  "request_id": "ast-fixture",
+  "messages": [
+    { "role": "system", "content": "Answer in one short sentence." },
+    { "role": "user", "content": "What is the capital of France?" }
+  ],
+  "mode": "text",
+  "model": "gemini-4-neon",
+  "thinking": "medium",
+  "priority": "user",
+  "deadline_ms": 320000,
+  "stream": true,
+  "search": false
+}

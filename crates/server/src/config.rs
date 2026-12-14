@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use asterick_core::engine::authors::Schedule;
-use asterick_core::providers::{Keys, NeonConfig, ProvidersConfig, RoutingConfig};
+use asterick_core::providers::{
+    AiStudioConfig, Keys, NeonConfig, ProvidersConfig, RoutingConfig,
+};
 use chrono::{FixedOffset, NaiveTime, TimeDelta};
 use serde::Deserialize;
 
@@ -33,6 +35,10 @@ pub struct Config {
     /// "comma"`, the default) or through Relay (`via = "relay"`, the fallback).
     #[serde(default)]
     pub neon: NeonConfig,
+    /// Google AI Studio through the same bridge (`comma:aistudio:<id>`): its kill switch, Build
+    /// folder, Google account, tool channel and wait.
+    #[serde(default)]
+    pub aistudio: AiStudioConfig,
     pub x: XConfig,
     pub jobs: JobsConfig,
     #[serde(default)]
@@ -361,12 +367,14 @@ impl Config {
         Ok(config)
     }
 
-    /// `[neon]` as the router reads it: the bridge from `[comma] endpoint` when not named.
+    /// `[neon]` and `[aistudio]` as the router reads them: the bridge from `[comma] endpoint`
+    /// when not named.
     pub fn settle_neon(&mut self) {
         if self.neon.bridge.trim().is_empty() || self.neon.bridge == NeonConfig::default().bridge {
             self.neon.bridge = NeonConfig::bridge_of(&self.comma.endpoint);
         }
         self.providers.neon = self.neon.clone();
+        self.providers.aistudio = self.aistudio.clone();
     }
 }
 
