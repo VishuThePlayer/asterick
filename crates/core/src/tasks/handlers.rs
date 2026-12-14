@@ -284,6 +284,11 @@ fn write_error(error: &WriteError) -> TaskError {
             | ModelError::Stream(_)
             | ModelError::Status { status: 500.., .. },
         )) => TaskError::Retry(error.to_string()),
+        WriteError::Model(CompleteError::Model(ModelError::Provider(typed)))
+            if typed.status >= 500 =>
+        {
+            TaskError::Retry(error.to_string())
+        }
         _ => TaskError::Fatal(error.to_string()),
     }
 }

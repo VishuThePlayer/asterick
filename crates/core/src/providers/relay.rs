@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::model::{
     ChatEvent, ChatRequest, ChatStream, FinishReason, Image, Message, ModelClient, ModelError,
-    Thinking, Usage,
+    ProviderError, Thinking, Usage,
 };
 
 /// One Relay target, such as `claude:sonnet`.
@@ -64,7 +64,10 @@ impl RelayClient {
         }
         let messages = wire_messages(request.messages);
         let thinking = self.thinking_for(request.thinking);
-        self.send(messages, request.max_tokens, request.json, thinking)
+        // A chat pinned to Gemini web gets Gemini web's own failure, never a silent stand-in by
+        // the Gemini API; on a route the next step is the stand-in, and the footer says who.
+        let pinned = request.pin.is_some();
+        self.send(messages, request.max_tokens, request.json, thinking, pinned)
             .await
     }
 
@@ -87,7 +90,7 @@ impl RelayClient {
     ) -> Result<(String, String), ModelError> {
         let message = picture_message(image, prompt);
         let (stream, served) = self
-            .send(vec![message], max_tokens, false, self.thinking.clone())
+            .send(vec![message], max_tokens, false, self.thinking.clone(), false)
             .await?;
         Ok((text_of(stream).await, served))
     }
@@ -98,6 +101,7 @@ impl RelayClient {
         max_tokens: u32,
         json_reply: bool,
         thinking: Option<String>,
+        pinned: bool,
     ) -> Result<(ChatStream, String), ModelError> {
         let mut body =
             json!({ "model": self.target, "messages": messages, "max_tokens": max_tokens });
@@ -113,6 +117,10 @@ impl RelayClient {
             body["request_id"] = json!(format!("ast-{}", uuid::Uuid::new_v4().simple()));
             body["deadline_ms"] = json!(deadline);
         }
+        if pinned && self.target.starts_with("gemini-web") {
+            body["fallback"] = json!(false);
+        }
+        let asked = body["thinking"].as_str().map(str::to_owned);
         let response = self
             .http
             .post(&self.url)
@@ -124,14 +132,127 @@ impl RelayClient {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            if let Some(typed) = ProviderError::from_body(status.as_u16(), &body) {
+                return Err(ModelError::Provider(Box::new(typed)));
+            }
             return Err(ModelError::Status {
                 status: status.as_u16(),
                 body: error_words(&body),
             });
         }
         let reply: Value = response.json().await?;
-        parse(&reply)
+        parse_asked(&reply, asked.as_deref())
     }
+}
+
+/// Comma's Canvas files as the note line and `lang file="path"` fences the chat reads back.
+fn canvas_text(artifacts: &Value) -> String {
+    let Some(list) = artifacts.as_array() else {
+        return String::new();
+    };
+    let mut out = Vec::new();
+    for artifact in list {
+        let title = artifact["title"].as_str().unwrap_or_default().replace('"', "'");
+        let named = if title.is_empty() { String::new() } else { format!(" (\"{title}\")") };
+        out.push(format!("> Made in Gemini Canvas{named}: shown here, nothing was saved to your PC."));
+        for file in artifact["files"].as_array().into_iter().flatten() {
+            let content = file["content"].as_str().unwrap_or_default();
+            let longest = content
+                .split(|c| c != '`')
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            let fence = "`".repeat(longest.max(2) + 1);
+            out.push(format!(
+                "{fence}{} file=\"{}\"\n{content}\n{fence}",
+                file["language"].as_str().filter(|lang| !lang.is_empty()).unwrap_or("text"),
+                file["path"].as_str().unwrap_or("canvas.txt").replace('"', "")
+            ));
+        }
+    }
+    out.join("\n\n")
+}
+
+/// What Comma said about how a Gemini web answer was made, as notes for the chat: another
+/// model answered, the thinking level was not applied, the page looked degraded, it queued.
+/// `asked` is the thinking level the request named.
+fn gemini_notes(gemini: &Value, asked: Option<&str>) -> Vec<ChatEvent> {
+    let note = |code: &str, text: String| ChatEvent::Note {
+        code: code.to_owned(),
+        text,
+    };
+    let mut notes = Vec::new();
+    if !gemini.is_object() {
+        return notes;
+    }
+    let (model, after) = (
+        gemini["model"].as_str().unwrap_or_default(),
+        gemini["model_after"].as_str().unwrap_or_default(),
+    );
+    if !model.is_empty() && !after.is_empty() && !model.eq_ignore_ascii_case(after) {
+        notes.push(note(
+            "model_downgraded",
+            format!("Gemini answered with {after}, not {model}; its limit for {model} may be reached."),
+        ));
+    }
+    if let Some(level) = asked.filter(|level| !matches!(*level, "none" | "off"))
+        && gemini["thinking_set"].as_bool() == Some(false)
+    {
+        let mut word = level.to_owned();
+        if let Some(first) = word.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        notes.push(note(
+            "thinking_unset",
+            format!("Thinking: {word} was not available; Gemini used its default."),
+        ));
+    }
+    let said: Vec<&str> = gemini["notes"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    for item in said {
+        if item == "stream-indicator:absent" {
+            notes.push(note(
+                "stream_indicator_absent",
+                "Gemini's page showed no answer-in-progress sign, so Neon waited for a long pause before reading it.".to_owned(),
+            ));
+        } else if item == "canvas:unread" {
+            notes.push(note(
+                "canvas_unread",
+                "Gemini made a Canvas that could not be read from the page.".to_owned(),
+            ));
+        } else if let Some(tool) = item.strip_prefix("tool-chip:off:") {
+            notes.push(note(
+                "tool_off",
+                format!("Gemini had {tool} switched on; Neon switched it off and asked again."),
+            ));
+        } else if let Some(tool) = item.strip_prefix("tool-chip:stuck:") {
+            notes.push(note(
+                "tool_stuck",
+                format!("Gemini had {tool} switched on and Neon could not switch it off."),
+            ));
+        } else if item == "media:video" || item == "media:audio" {
+            let what = if item == "media:video" { "a video" } else { "audio" };
+            notes.push(note(
+                "media",
+                format!("Gemini made {what}, which is not brought here. Open the chat in Gemini to see it."),
+            ));
+        } else if item == "dialog:closed" {
+            notes.push(note(
+                "dialog_closed",
+                "Gemini showed a notice over the page; Neon closed it.".to_owned(),
+            ));
+        }
+    }
+    let queued = gemini["queued_ms"].as_u64().unwrap_or(0);
+    if queued >= 5_000 {
+        notes.push(note(
+            "queued",
+            format!("Neon waited {} s for a free Gemini tab.", queued / 1_000),
+        ));
+    }
+    notes
 }
 
 /// Relay's `{ "error": { "code", "message" } }` as "message (code)"; any other body as it is.
@@ -185,10 +306,34 @@ pub(super) async fn text_of(stream: ChatStream) -> String {
 }
 
 /// The text, usage and serving target of an `OpenAI`-shaped reply.
+#[cfg(test)]
 fn parse(reply: &Value) -> Result<(ChatStream, String), ModelError> {
-    let text = reply["choices"][0]["message"]["content"]
-        .as_str()
-        .filter(|text| !text.trim().is_empty())
+    parse_asked(reply, None)
+}
+
+/// The text, usage, notes, pictures and serving target of an `OpenAI`-shaped reply to a
+/// request that asked for thinking level `asked`.
+fn parse_asked(reply: &Value, asked: Option<&str>) -> Result<(ChatStream, String), ModelError> {
+    let message = &reply["choices"][0]["message"];
+    let pictures: Vec<String> = message["images"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let said = message["content"].as_str().unwrap_or_default();
+    // A Canvas Comma read but left out of the text is added as named fences, so the card and
+    // the transcript both have its files.
+    let canvas = if said.contains("Made in Gemini Canvas") {
+        String::new()
+    } else {
+        canvas_text(&message["artifacts"])
+    };
+    let joined = [said.trim_end(), canvas.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let text = Some(joined.as_str())
+        .filter(|text| !text.trim().is_empty() || !pictures.is_empty())
         .ok_or_else(|| ModelError::Stream("relay answered with no text".to_owned()))?;
     // Claude replies name a `provider`; a Gemini web reply's `model` says who answered, which is
     // the Gemini API ("gemini-api:...") when it stood in.
@@ -197,11 +342,29 @@ fn parse(reply: &Value) -> Result<(ChatStream, String), ModelError> {
         .or_else(|| reply["model"].as_str().filter(|model| model.starts_with("gemini-api:")))
         .unwrap_or("unknown")
         .to_owned();
-    Ok((answer(reply, text), served))
+    let mut extra = gemini_notes(&reply["gemini"], asked);
+    if !pictures.is_empty() {
+        extra.push(ChatEvent::Images(pictures));
+    }
+    if extra.is_empty() {
+        return Ok((answer(reply, text), served));
+    }
+    // The notes and pictures go just before the end, after the text.
+    let [words, done] = answer_events(reply, text);
+    let all: Vec<Result<ChatEvent, ModelError>> = std::iter::once(words)
+        .chain(extra.into_iter().map(Ok))
+        .chain(std::iter::once(done))
+        .collect();
+    Ok((Box::pin(stream::iter(all)), served))
 }
 
 /// An `OpenAI`-shaped reply's usage and finish reason around its text.
 pub(super) fn answer(reply: &Value, text: &str) -> ChatStream {
+    Box::pin(stream::iter(answer_events(reply, text)))
+}
+
+/// The text and the end of an `OpenAI`-shaped reply, as events.
+fn answer_events(reply: &Value, text: &str) -> [Result<ChatEvent, ModelError>; 2] {
     let count = |name: &str| u32::try_from(reply["usage"][name].as_u64().unwrap_or(0)).unwrap_or(0);
     let usage = reply["usage"].is_object().then(|| Usage {
         prompt_tokens: count("prompt_tokens"),
@@ -212,11 +375,10 @@ pub(super) fn answer(reply: &Value, text: &str) -> ChatStream {
     } else {
         FinishReason::Stop
     };
-    let events = [
+    [
         Ok(ChatEvent::TextDelta(text.to_owned())),
         Ok(ChatEvent::Done { finish, usage }),
-    ];
-    Box::pin(stream::iter(events))
+    ]
 }
 
 #[async_trait]
@@ -271,7 +433,7 @@ mod tests {
         )
         .with_deadline(330);
         assert_eq!(client.deadline_ms, Some(300_000));
-        let Err(error) = client.send(Vec::new(), 10, false, None).await else {
+        let Err(error) = client.send(Vec::new(), 10, false, None, false).await else {
             panic!("a closed port answered");
         };
         let text = error.to_string();
@@ -292,5 +454,52 @@ mod tests {
         assert_eq!(parse(&reply).unwrap().1, "gemini-api:gemini-3.1-flash-lite (gemini-web failed: timeout)");
         let web = json!({ "model": "gemini-web:Neon", "choices": [{ "message": { "content": "hi" } }] });
         assert_eq!(parse(&web).unwrap().1, "unknown");
+    }
+
+    #[tokio::test]
+    async fn what_gemini_did_becomes_notes_and_pictures_before_the_end() {
+        let reply = json!({
+            "choices": [{ "message": { "content": "", "images": ["http://127.0.0.1:8799/files/a.png"] }, "finish_reason": "stop" }],
+            "gemini": { "model": "Neon", "model_after": "Fast", "thinking_set": false, "notes": ["stream-indicator:absent", "tool-chip:off:Deep Research"], "queued_ms": 12_000 },
+        });
+        let (stream, _) = parse_asked(&reply, Some("high")).unwrap();
+        let events: Vec<_> = stream.try_collect().await.unwrap();
+        let codes: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                ChatEvent::Note { code, .. } => Some(code.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(codes, ["model_downgraded", "thinking_unset", "stream_indicator_absent", "tool_off", "queued"]);
+        assert!(events.iter().any(|event| matches!(event, ChatEvent::Note { text, .. } if text == "Thinking: High was not available; Gemini used its default.")));
+        assert!(matches!(&events[events.len() - 2], ChatEvent::Images(urls) if urls.len() == 1));
+        assert!(matches!(events.last(), Some(ChatEvent::Done { .. })));
+        // Nothing to say: just the text and the end.
+        let plain = json!({ "choices": [{ "message": { "content": "hi" } }], "gemini": { "model": "Neon", "model_after": "neon", "thinking_set": true } });
+        let events: Vec<_> = parse_asked(&plain, Some("low")).unwrap().0.try_collect().await.unwrap();
+        assert_eq!(events.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn canvas_files_outside_the_text_become_named_fences() {
+        let reply = json!({ "choices": [{ "message": { "content": "", "artifacts": [{ "title": "Hello", "files": [{ "path": "index.html", "language": "html", "content": "<p>```</p>" }] }] } }] });
+        let (stream, _) = parse(&reply).unwrap();
+        let events: Vec<_> = stream.try_collect().await.unwrap();
+        let ChatEvent::TextDelta(text) = &events[0] else { panic!("{events:?}") };
+        assert!(text.starts_with("> Made in Gemini Canvas (\"Hello\"):"), "{text}");
+        assert!(text.contains("````html file=\"index.html\"\n<p>```</p>\n````"), "{text}");
+    }
+
+    #[test]
+    fn a_typed_relay_failure_keeps_its_code_action_and_choices() {
+        let body = r#"{"error":{"message":"Gemini has no model \"Neon\". Available: Fast, Thinking.","code":"model_not_found","action":"pick_model","choices":["Fast","Thinking"]}}"#;
+        let typed = ProviderError::from_body(404, body).unwrap();
+        assert_eq!((typed.code.as_str(), typed.action.as_deref()), ("model_not_found", Some("pick_model")));
+        assert_eq!(typed.choices, ["Fast", "Thinking"]);
+        assert!(ProviderError::from_body(500, "plain words").is_none());
+        let error = ModelError::Provider(Box::new(typed));
+        assert!(error.to_string().starts_with("Gemini has no model"));
+        assert_eq!(error.typed().unwrap().status, 404);
     }
 }

@@ -408,7 +408,15 @@ impl Reader {
             }
         }
         show.push_str(&std::mem::take(&mut self.caption));
-        self.calls.truncate(MAX_CALLS);
+        // Calls past the cap are not run, and the model is told so in a result of their own.
+        if self.calls.len() > MAX_CALLS {
+            let dropped = self.calls.len() - MAX_CALLS;
+            self.calls.truncate(MAX_CALLS);
+            self.calls.push(bad(&format!(
+                "{dropped} more tool block(s) after the first {MAX_CALLS} were not run; send at \
+                 most {MAX_CALLS} per reply and repeat the rest next time"
+            )));
+        }
         (show, self.calls)
     }
 }
@@ -685,7 +693,9 @@ mod tests {
         let (_, calls) = read(&one.repeat(2));
         assert_eq!(calls.len(), 2);
         let (_, calls) = read(&one.repeat(10));
-        assert_eq!(calls.len(), MAX_CALLS);
+        // The first eight run; the rest are named in one result the model reads.
+        assert_eq!(calls.len(), MAX_CALLS + 1);
+        assert!(calls[MAX_CALLS].arguments.contains("were not run"), "{:?}", calls[MAX_CALLS]);
         let (_, calls) = read(
             "```tool\n[{\"name\": \"web_search\", \"arguments\": {}}, {\"name\": \"read_web_page\", \"arguments\": {\"url\": \"u\"}}]\n```",
         );

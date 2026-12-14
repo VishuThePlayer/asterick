@@ -124,6 +124,8 @@ fn failure_words(provider: Provider, error: &ModelError) -> String {
         ModelError::Decode(_) => "answered something unreadable".to_owned(),
         ModelError::Unavailable(reason) => reason.clone(),
         ModelError::Cooling { .. } => "has no key ready".to_owned(),
+        ModelError::Provider(error) if error.status == 429 => "rate limited".to_owned(),
+        ModelError::Provider(error) => format!("failed ({})", error.code),
     }
 }
 
@@ -161,6 +163,9 @@ fn falls_back(error: &ModelError) -> bool {
         ModelError::Status { status, .. } => {
             matches!(status, 401 | 402 | 403 | 404 | 408 | 429) || *status >= 500
         }
+        ModelError::Provider(error) => {
+            matches!(error.status, 401 | 402 | 403 | 404 | 408 | 429) || error.status >= 500
+        }
         ModelError::Decode(_) | ModelError::Unavailable(_) | ModelError::Cooling { .. } => false,
     }
 }
@@ -168,7 +173,9 @@ fn falls_back(error: &ModelError) -> bool {
 fn outcome_of(error: &ModelError) -> Outcome {
     match error {
         ModelError::Status { status: 429, .. } => Outcome::RateLimited,
+        ModelError::Provider(error) if error.status == 429 => Outcome::RateLimited,
         ModelError::Status { status, .. } if *status >= 500 => Outcome::ServerError,
+        ModelError::Provider(error) if error.status >= 500 => Outcome::ServerError,
         ModelError::Timeout(_) => Outcome::Timeout,
         ModelError::Transport(error) if error.is_timeout() => Outcome::Timeout,
         ModelError::Transport(_) | ModelError::Down { .. } => Outcome::Down,
@@ -756,11 +763,12 @@ impl Router {
             && !request.tools.is_empty()
             && !answer_only;
         let rendered;
+        let mut shortened = false;
         let (messages, tools): (&[Message], &[ToolSpec]) = if text {
             rendered = {
                 let mut rendered = text_tools::render(&messages, request.tools, &text_tools::code());
                 if is_gemini_web(hop) {
-                    text_tools::fit(&mut rendered, text_tools::WEB_PROMPT_CHARS);
+                    shortened = text_tools::fit(&mut rendered, text_tools::WEB_PROMPT_CHARS);
                 }
                 rendered
             };
@@ -784,7 +792,9 @@ impl Router {
                     lane: request.lane,
                     label: request.label,
                     task: request.task,
-                    pin: None,
+                    // A pinned request tells Relay so: Gemini web's own failure comes back,
+                    // never a silent stand-in by the Gemini API.
+                    pin: request.pin.clone(),
                     thinking,
                 };
                 match relay {
@@ -817,9 +827,14 @@ impl Router {
             model: stood_in.unwrap_or_else(|| hop_key(hop)),
             tools: text || !tools.is_empty(),
         };
-        Ok(Box::pin(
-            futures_util::stream::once(async { Ok(served) }).chain(stream),
-        ))
+        let mut first = vec![Ok(served)];
+        if shortened {
+            first.push(Ok(ChatEvent::Note {
+                code: "output_shortened".to_owned(),
+                text: "Older tool output was shortened to fit Gemini.".to_owned(),
+            }));
+        }
+        Ok(Box::pin(futures_util::stream::iter(first).chain(stream)))
     }
 
     async fn describe_with(&self, hop: &Hop, image: &Image, prompt: &str) -> Result<String, Miss> {
@@ -2305,7 +2320,11 @@ mod tests {
         let glm = local(true);
         let router = chat_router(&store, &glm, &server, &CHAT_STEPS, Keys::default(), Vec::new());
         let pinned = ask_chat(&router, Purpose::Chat, Some("relay:gemini-web:Neon"), None).await;
-        assert!(matches!(pinned, Err(ModelError::Status { status: 429, .. })));
+        assert!(
+            matches!(&pinned, Err(ModelError::Status { status: 429, .. }))
+                || matches!(&pinned, Err(ModelError::Provider(typed)) if typed.status == 429),
+            "{pinned:?}"
+        );
         assert_eq!(bodies(&server).await.len(), 1, "only Neon was asked");
         assert_eq!(glm.calls.load(Ordering::SeqCst), 0, "GLM was not asked");
         // Pinned to Sonnet, Sonnet answers and is named.
