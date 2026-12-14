@@ -1,18 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { api, type ChatChoice, type ImageAsk } from "../api";
+import { api, ApiError, type ChatChoice, type ImageAsk } from "../api";
 import { onRunStarted } from "../shell/serverEvents";
 import { useRuns } from "./runs";
 import { settledMessages, toTurns, type Turn } from "./turns";
 
 /** The stored messages and the in-flight run for one session. */
 export function useSessionChat(session: number | null) {
-  const { live, stats, ask, draw, resume, stop, attach } = useRuns();
+  const { live, stats, queued, ask, draw, resume, stop, attach } = useRuns();
   const messages = useQuery({
     queryKey: ["messages", session],
     queryFn: () => api.messages(session as number),
     enabled: session !== null,
+    // A chat in the trash (410) or never there (404) says so at once; only real failures are tried again.
+    retry: (count, error) => !(error instanceof ApiError && (error.status === 410 || error.status === 404)) && count < 3,
   });
   const run = session === null ? undefined : live[session];
   // A chat opened mid-turn, or one a run starts on from elsewhere, is watched like one sent from here.
@@ -26,6 +28,7 @@ export function useSessionChat(session: number | null) {
   return {
     turns,
     run,
+    queued: session === null ? [] : (queued[session] ?? []),
     stats: session === null ? undefined : stats[session],
     loading: messages.isLoading,
     error: messages.error,

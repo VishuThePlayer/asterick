@@ -2,8 +2,9 @@
 //! model drew inside an answer. It tells the card each true stage, keeps the files under the data
 //! folder (`chat-images/<session>/`), and stores only ids and sizes.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -14,7 +15,9 @@ use tokio::sync::mpsc;
 use crate::agent::{AgentEvent, DrawnImage, ImageMissing};
 use crate::model::{ModelError, ProviderError};
 use crate::providers::image::{ASPECTS, ImageAsk, ImageBytes, ImageClient, InputImage, MAX_COUNT};
-use crate::store::{ChatImage, ImageSource, SessionId, Store, StoreError, typical};
+use crate::store::{
+    AnswerPictures, ChatImage, ImageSource, PictureGap, SessionId, Store, StoreError, typical,
+};
 
 /// The whole time one picture request has: Relay, the jobs API and Comma each finish inside it.
 pub const DEADLINE_MS: u64 = 240_000;
@@ -42,6 +45,10 @@ pub struct DrawArgs {
     /// The card this is a new version of (Regenerate).
     #[serde(default)]
     pub version_of: Option<String>,
+    /// The client's id for this request: a repeat of it (Try again after a dropped stream)
+    /// watches the draw already running instead of drawing a second picture.
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
 impl DrawArgs {
@@ -236,6 +243,33 @@ pub struct ChatImages {
     deadline_ms: u64,
     /// How often Comma's stage is asked for.
     poll: Duration,
+    /// One picture request per chat at a time, in the order asked; the rest wait, queued.
+    lanes: Arc<Mutex<HashMap<SessionId, Lane>>>,
+}
+
+/// A chat's line of picture requests: its turn, and how many hold or wait for it.
+#[derive(Clone)]
+struct Lane {
+    turn: Arc<tokio::sync::Mutex<()>>,
+    count: usize,
+}
+
+/// A place in a chat's line; leaving it (done, failed or stopped) lets the next one go.
+struct Place {
+    lanes: Arc<Mutex<HashMap<SessionId, Lane>>>,
+    session: SessionId,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(lane) = lanes.get_mut(&self.session) {
+            lane.count = lane.count.saturating_sub(1);
+            if lane.count == 0 {
+                lanes.remove(&self.session);
+            }
+        }
+    }
 }
 
 impl ChatImages {
@@ -248,6 +282,7 @@ impl ChatImages {
             model: model.to_owned(),
             deadline_ms: DEADLINE_MS,
             poll: Duration::from_secs(1),
+            lanes: Arc::default(),
         }
     }
 
@@ -311,9 +346,74 @@ impl ChatImages {
         self.store.delete_chat_image(session, id).await
     }
 
-    /// Removes the session's folder, when the chat is deleted.
-    pub async fn forget_session(&self, session: SessionId) {
-        let _ = tokio::fs::remove_dir_all(self.folder(session)).await;
+    /// Removes the session's folder, when the chat is purged: renamed to `.purging-<id>` first,
+    /// so a removal that fails part-way never leaves half a folder under a chat's id. True when
+    /// there was a folder.
+    ///
+    /// # Errors
+    ///
+    /// The folder could not be renamed (a file in it is open); it is left whole.
+    pub async fn forget_session(&self, session: SessionId) -> std::io::Result<bool> {
+        let folder = self.folder(session);
+        if tokio::fs::metadata(&folder).await.is_err() {
+            return Ok(false);
+        }
+        let doomed = self.dir.join(format!(".purging-{session}"));
+        tokio::fs::rename(&folder, &doomed).await?;
+        if let Err(error) = tokio::fs::remove_dir_all(&doomed).await {
+            // The startup sweep takes what is left.
+            tracing::warn!(%session, %error, "a purged chat's pictures were not all removed");
+        }
+        Ok(true)
+    }
+
+    /// Removes what a purge left behind (`.purging-*`), at startup.
+    pub async fn sweep_purged(&self) {
+        let Ok(mut entries) = tokio::fs::read_dir(&self.dir).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if entry.file_name().to_string_lossy().starts_with(".purging-") {
+                let _ = tokio::fs::remove_dir_all(entry.path()).await;
+            }
+        }
+    }
+
+    /// Waits for this chat's turn: one request per chat at a time, in the order they were asked.
+    /// The card, made when it was asked, says how many are ahead. None when he stopped it first.
+    async fn wait_turn(
+        &self,
+        session: SessionId,
+        call_id: &str,
+        stage: &mut &'static str,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Option<(Place, tokio::sync::OwnedMutexGuard<()>)> {
+        let (place, turn, ahead) = self.join(session);
+        if ahead > 0 {
+            let ahead = u32::try_from(ahead).unwrap_or(u32::MAX);
+            self.stage(call_id, "queued", Some(ahead), stage, events)
+                .await;
+        }
+        tokio::select! {
+            turn = turn.lock_owned() => Some((place, turn)),
+            () = events.closed() => None,
+        }
+    }
+
+    /// Joins the chat's line; the number before this one in it.
+    fn join(&self, session: SessionId) -> (Place, Arc<tokio::sync::Mutex<()>>, usize) {
+        let mut lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        let lane = lanes.entry(session).or_insert_with(|| Lane {
+            turn: Arc::default(),
+            count: 0,
+        });
+        let ahead = lane.count;
+        lane.count += 1;
+        let place = Place {
+            lanes: Arc::clone(&self.lanes),
+            session,
+        };
+        (place, Arc::clone(&lane.turn), ahead)
     }
 
     async fn inputs(
@@ -399,7 +499,11 @@ impl ChatImages {
             request_id: format!("ast-img-{}", uuid::Uuid::new_v4().simple()),
             deadline_ms: self.deadline_ms,
         };
+        tracing::info!(%session, call_id, ?source, "picture asked for");
         let mut stage = "queued";
+        let Some(_turn) = self.wait_turn(session, call_id, &mut stage, events).await else {
+            return failed_result("cancelled", "Cancelled while it waited its turn.");
+        };
         self.stage(call_id, "sending", None, &mut stage, events)
             .await;
         let watched = format!("{}-0", ask.request_id);
@@ -522,13 +626,14 @@ impl ChatImages {
     }
 
     /// Pictures a model drew inside an ordinary answer: fetched and kept like any other, shown
-    /// as their own card. Their ids, for the reply's footer.
+    /// in the same card as a drawing. Their ids and what did not come, kept on that step's
+    /// message so the card comes back where it was, with its own failure.
     pub async fn keep_answer(
         &self,
         session: SessionId,
         urls: &[String],
         events: &mpsc::Sender<AgentEvent>,
-    ) -> Vec<String> {
+    ) -> AnswerPictures {
         let card = format!("answer-{}", uuid::Uuid::new_v4().simple());
         let count = u32::try_from(urls.len()).unwrap_or(u32::MAX);
         let started = AgentEvent::ImageStarted {
@@ -544,7 +649,7 @@ impl ChatImages {
             source: ImageSource::Answer,
         };
         if events.send(started).await.is_err() {
-            return Vec::new();
+            return AnswerPictures::default();
         }
         let mut kept = Vec::new();
         let mut missing = Vec::new();
@@ -577,6 +682,19 @@ impl ChatImages {
             }
         }
         let ids = kept.iter().map(|image| image.image_id.clone()).collect();
+        let mut gaps: Vec<PictureGap> = missing
+            .iter()
+            .map(|gap| PictureGap {
+                code: gap.code.clone(),
+                message: gap.message.clone(),
+            })
+            .collect();
+        if kept.is_empty() && gaps.is_empty() {
+            gaps.push(PictureGap {
+                code: "image_unreadable".to_owned(),
+                message: "The picture in the answer could not be fetched.".to_owned(),
+            });
+        }
         let event = if kept.is_empty() {
             let first = missing.into_iter().next();
             AgentEvent::ImageFailed {
@@ -603,7 +721,7 @@ impl ChatImages {
             }
         };
         let _ = events.send(event).await;
-        ids
+        AnswerPictures { ids, missing: gaps }
     }
 
     async fn stage(
@@ -623,6 +741,7 @@ impl ChatImages {
             return;
         }
         *stage = next;
+        tracing::info!(call_id = id, stage = next, ?ahead, "picture stage");
         let _ = events
             .send(AgentEvent::ImageStage {
                 id: id.to_owned(),
@@ -786,7 +905,7 @@ mod tests {
         async fn generate(&self, ask: &ImageAsk) -> Result<Drawn, ModelError> {
             self.asked.lock().unwrap().push(ask.clone());
             tokio::time::sleep(self.hold).await;
-            self.reply.lock().unwrap().take().unwrap()
+            self.reply.lock().unwrap().take().unwrap_or_else(|| Ok(drawn(1)))
         }
 
         async fn fetch(&self, _url: &str) -> Result<ImageBytes, ModelError> {
@@ -965,6 +1084,79 @@ mod tests {
             result.text
         );
         assert!(result.text.contains("This used one request."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn one_request_per_chat_at_a_time_in_the_order_asked() {
+        let mut stub = Stub::new(Ok(drawn(1)), png(10, 10));
+        stub.hold = Duration::from_millis(250);
+        stub.stages = Mutex::new(Vec::new());
+        let (images, store, session, dir) = rig(stub).await;
+        let other = store.create_session().await.unwrap();
+        let (first_tx, first_rx) = mpsc::channel(64);
+        let (second_tx, second_rx) = mpsc::channel(64);
+        let (elsewhere_tx, elsewhere_rx) = mpsc::channel(64);
+        let order = Mutex::new(Vec::new());
+        let run = |call: &'static str, chat: SessionId, sender: mpsc::Sender<AgentEvent>, wait: u64| {
+            let (images, order) = (&images, &order);
+            async move {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                let result = images.draw(chat, call, args("x"), ImageSource::Chip, &sender).await;
+                order.lock().unwrap().push(call);
+                drop(sender);
+                result
+            }
+        };
+        let (first, second, elsewhere) = tokio::join!(
+            run("first", session, first_tx, 0),
+            run("second", session, second_tx, 40),
+            run("elsewhere", other, elsewhere_tx, 40),
+        );
+        assert!(first.ok && second.ok && elsewhere.ok);
+        let queued = |events: &[AgentEvent]| {
+            events.iter().find_map(|event| match event {
+                AgentEvent::ImageStage { stage, ahead, .. } if stage == "queued" => Some(*ahead),
+                _ => None,
+            })
+        };
+        let (first, second, elsewhere) = (collect(first_rx).await, collect(second_rx).await, collect(elsewhere_rx).await);
+        // The second request in the chat waits behind the first and says so; its card was made
+        // when it was asked. Another chat does not wait.
+        assert!(matches!(second.first(), Some(AgentEvent::ImageStarted { .. })), "{second:?}");
+        assert_eq!(queued(&second), Some(Some(1)));
+        assert_eq!(queued(&first), None);
+        assert_eq!(queued(&elsewhere), None);
+        let finished = order.lock().unwrap().clone();
+        assert_eq!(finished.iter().position(|call| *call == "first"), Some(0), "{finished:?}");
+        assert!(finished.iter().position(|call| *call == "elsewhere") < finished.iter().position(|call| *call == "second"), "{finished:?}");
+        assert!(images.lanes.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_purge_removes_the_folder_and_a_trashed_draw_still_lands() {
+        let (images, store, session, dir) = rig(Stub::new(Ok(drawn(1)), png(10, 10))).await;
+        let (sender, receiver) = mpsc::channel(64);
+        // He trashed the chat while it drew (another device): the picture still lands, and shows
+        // after a restore.
+        store.trash_session(session, crate::store::ChatCaller::internal()).await.unwrap();
+        let result = images.draw(session, "call-5", args("x"), ImageSource::Chip, &sender).await;
+        drop(sender);
+        drop(collect(receiver).await);
+        assert!(result.ok, "{}", result.text);
+        assert!(images.folder(session).exists());
+        store.restore_session(session, crate::store::ChatCaller::internal()).await.unwrap();
+        assert_eq!(store.chat_images(session).await.unwrap().len(), 1);
+        // Purged: no folder is left under the id, nor a half-removed one.
+        store.trash_session(session, crate::store::ChatCaller::internal()).await.unwrap();
+        store.purge_session(session, crate::store::ChatCaller::internal(), false).await.unwrap();
+        assert!(images.forget_session(session).await.unwrap());
+        assert!(!images.folder(session).exists());
+        assert!(!images.forget_session(session).await.unwrap());
+        std::fs::create_dir_all(dir.join(".purging-7")).unwrap();
+        images.sweep_purged().await;
+        assert!(!dir.join(".purging-7").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -33,6 +33,34 @@ export function useGate(): Gate | null {
 // Chats that start a run, for the page showing one to attach to a run it did not start.
 const runStarts = new Set<(session: number) => void>();
 
+// Chats with a run going anywhere, as the server's run notices say, so a delete can be refused before it is sent.
+let running = new Set<number>();
+const runningListeners = new Set<() => void>();
+const subscribeRunning = (listener: () => void) => {
+  runningListeners.add(listener);
+  return () => void runningListeners.delete(listener);
+};
+const runEnds = new Set<(session: number) => void>();
+
+/** The chats with a run going, from this tab or any other. */
+export function useRunningChats(): ReadonlySet<number> {
+  return useSyncExternalStore(subscribeRunning, () => running);
+}
+
+/** Resolves when the run on `session` ends anywhere, or after `ms`. */
+export function runEnded(session: number, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      runEnds.delete(listener);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const listener = (ended: number) => ended === session && done();
+    const timer = window.setTimeout(done, ms);
+    runEnds.add(listener);
+  });
+}
+
 /** Calls `listener` with the session each time a chat run starts anywhere: another tab, the API. */
 export function onRunStarted(listener: (session: number) => void): () => void {
   runStarts.add(listener);
@@ -82,8 +110,19 @@ export function useServerEvents() {
           for (const queryKey of [["drafts"], ["my-posts"], ["x-feed"], ["fresh-posts"]]) void queryClient.invalidateQueries({ queryKey });
         } else if (event.type === "run") {
           const notice = event as unknown as RunNotice;
+          running = new Set(running);
+          if (notice.running) running.add(notice.session);
+          else running.delete(notice.session);
+          runningListeners.forEach((listener) => listener());
           if (notice.running) runStarts.forEach((listener) => listener(notice.session));
-          else void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+          else {
+            runEnds.forEach((listener) => listener(notice.session));
+            void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+          }
+        } else if (event.type === "session") {
+          // A chat trashed, restored or purged anywhere: its open page switches to that state at once.
+          const notice = event as unknown as { session: number };
+          for (const queryKey of [["messages", notice.session], ["sessions"], ["trash"]]) void queryClient.invalidateQueries({ queryKey });
         } else if (event.type === "routing_changed") {
           // Another tab, the phone's show session or an undo changed the routes: every view of them reloads.
           for (const queryKey of [["routing"], ["routing-suggestions"], ["routing-history"], ["provider-usage"], ["chat-models"]]) void queryClient.invalidateQueries({ queryKey });

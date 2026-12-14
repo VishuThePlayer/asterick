@@ -185,6 +185,11 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .reply-actions { margin: calc(-1 * var(--s-1)) 0 0 -6px; }
 .said-actions { position: absolute; right: 100%; bottom: 5px; padding-right: var(--s-1); }
 .reply-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
+.chat-gone { display: grid; gap: var(--s-2); }
+.chat-gone-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.trash-page { max-width: 720px; margin: 0 auto; padding: var(--s-5) var(--s-4); display: grid; gap: var(--s-3); }
+.trash-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); padding: var(--s-2) 0; border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.2)); }
+.trash-row-actions { display: flex; gap: var(--s-2); }
 
 /* serif markdown */
 .prose { font: var(--t-serif); overflow-wrap: anywhere; }

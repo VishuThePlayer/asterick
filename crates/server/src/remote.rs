@@ -318,13 +318,44 @@ async fn verify(
     reply.json().await.map_err(|_| ())
 }
 
+/// Who a request came from, put into its extensions by [`guard`] for the chat audit trail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    /// `local`, `show` or `phone`.
+    pub kind: &'static str,
+    /// A show or phone session's short id: the first 8 hex of its token's SHA-256, never the token.
+    pub id: Option<String>,
+    pub ip: Option<String>,
+}
+
+impl Caller {
+    pub const LOCAL: Self = Self {
+        kind: "local",
+        id: None,
+        ip: None,
+    };
+}
+
+fn short_id(token: &str) -> String {
+    use sha2::Digest;
+    use std::fmt::Write;
+    sha2::Sha256::digest(token.as_bytes())
+        .iter()
+        .take(4)
+        .fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
 /// The gate in front of every route.
-pub async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub async fn guard(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let authority = request
         .uri()
         .authority()
         .map(axum::http::uri::Authority::as_str);
     if !is_remote(request.headers(), authority) {
+        request.extensions_mut().insert(Caller::LOCAL);
         return next.run(request).await;
     }
     let path = request.uri().path();
@@ -346,11 +377,13 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
     if !path.starts_with("/api/") {
         return next.run(request).await;
     }
-    let token = session_token(request.headers()).unwrap_or_default();
+    let token = session_token(request.headers())
+        .unwrap_or_default()
+        .to_owned();
     let ip = client_ip(request.headers());
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
     let action = changes.then(|| format!("{} {path}", request.method()));
-    match verify(&state, token, &ip, action.as_deref()).await {
+    match verify(&state, &token, &ip, action.as_deref()).await {
         Err(()) => refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "UNAVAILABLE",
@@ -380,6 +413,14 @@ pub async fn guard(State(state): State<AppState>, request: Request, next: Next) 
             if let (Kind::Show, Some(action)) = (kind, &action) {
                 tracing::info!(%ip, %action, "show mode session made a change");
             }
+            request.extensions_mut().insert(Caller {
+                kind: match kind {
+                    Kind::Show => "show",
+                    Kind::Phone => "phone",
+                },
+                id: Some(short_id(&token)),
+                ip: Some(ip),
+            });
             next.run(request).await
         }
     }
@@ -665,6 +706,9 @@ mod tests {
             (&put, "/api/sessions/1/workdir"),
             (&post, "/api/sessions/1/permissions/7"),
             (&delete, "/api/sessions/1"),
+            // Trash and restore are reversible, so show mode has both; purging is the laptop's.
+            (&post, "/api/sessions/1/restore"),
+            (&get, "/api/sessions/trash"),
             (&get, "/api/chat/models"),
             (&get, "/api/chat/folders"),
             (&get, "/api/drafts"),
@@ -720,6 +764,9 @@ mod tests {
             (&get, "/api/jobs/test/form"),
             (&get, "/api/jobs/bridge"),
             (&post, "/api/jobs/extension/reload"),
+            // Deleting a chat for good: the 30-day purge does it, or the laptop.
+            (&Method::DELETE, "/api/trash/1"),
+            (&Method::DELETE, "/api/trash"),
             // Anything not on the list, including look-alike prefixes.
             (&get, "/api/jobs/new-thing"),
             (&get, "/api/jobs/"),
@@ -794,6 +841,9 @@ mod tests {
             (Method::PUT, "/api/jobs/settings"),
             (Method::POST, "/api/jobs/local/start"),
             (Method::POST, "/api/tasks/3/cancel"),
+            (Method::DELETE, "/api/sessions/1"),
+            (Method::DELETE, "/api/trash/1"),
+            (Method::DELETE, "/api/trash"),
         ] {
             assert_eq!(
                 decide(Kind::Phone, None, NOW, &method, path),

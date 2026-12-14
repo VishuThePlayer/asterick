@@ -195,6 +195,9 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
                 bridge: "http://127.0.0.1:9/v1".into(),
                 ..asterick_core::providers::NeonConfig::default()
             }),
+            backups: Arc::new(
+                std::env::temp_dir().join(format!("asterick-backups-{}", uuid_like())),
+            ),
         },
         &root.join("web/dist"),
     );
@@ -207,6 +210,15 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
         store: kept,
         router: kept_router,
     }
+}
+
+/// A name no other test run uses.
+fn uuid_like() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    )
 }
 
 async fn until(mut done: impl AsyncFnMut() -> bool) {
@@ -1439,4 +1451,169 @@ async fn a_working_folder_deleted_after_it_was_picked_reads_as_missing() {
     let view = get(&app, &format!("/api/sessions/{session}/workdir")).await;
     assert_eq!(view["exists"], false);
     assert_eq!(view["workdir"], gone.display().to_string());
+}
+
+// The chat trash.
+
+async fn status_and_body(response: reqwest::Response) -> (u16, Value) {
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap_or(Value::Null))
+}
+
+fn chat_id(value: &Value) -> asterick_core::store::SessionId {
+    serde_json::from_value(value.clone()).unwrap()
+}
+
+fn picture(id: &str) -> asterick_core::store::ChatImage {
+    asterick_core::store::ChatImage {
+        id: id.into(),
+        call_id: "chip-1".into(),
+        path: format!("{id}.png"),
+        mime: "image/png".into(),
+        width: 4,
+        height: 4,
+        bytes: 10,
+        prompt: "a fox".into(),
+        aspect: "1:1".into(),
+        model: "comma:gemini-web".into(),
+        parent_id: None,
+        source: asterick_core::store::ImageSource::Chip,
+        took_ms: 1,
+        created_at: Utc::now(),
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_chat_answers_410_until_restored_and_every_change_is_audited() {
+    let app = test_app().await;
+    let client = reqwest::Client::new();
+    let url = |path: String| format!("{}{path}", app.base);
+    let (_, made) = post(&app, "/api/sessions").await;
+    let session = chat_id(&made);
+    app.store
+        .append(session, asterick_core::model::Message::User { content: "draw a fox".into() })
+        .await
+        .unwrap();
+    app.store.add_chat_image(session, picture("img_fox")).await.unwrap();
+
+    let (status, info) = status_and_body(
+        client
+            .delete(url(format!("/api/sessions/{made}")))
+            .header("user-agent", "python-requests/2.32")
+            .header("x-asterick-caller", "neon_check")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 200, "{info}");
+    assert!(info["purge_at"].is_string() && info["deleted_at"].is_string(), "{info}");
+
+    // Every route that opens it says it was deleted, with what Restore needs.
+    let (status, gone) = status_and_body(client.get(url(format!("/api/sessions/{made}/messages"))).send().await.unwrap()).await;
+    assert_eq!((status, gone["code"].as_str()), (410, Some("deleted")), "{gone}");
+    assert_eq!(gone["title"], "draw a fox");
+    assert!(gone["purge_at"].is_string());
+    let (status, _) = post_json(&app, &format!("/api/sessions/{made}/messages"), json!({ "text": "hi" })).await;
+    assert_eq!(status, 410, "a trashed chat takes no message");
+    let (status, _) = post_json(&app, &format!("/api/sessions/{made}/images"), json!({ "prompt": "x" })).await;
+    assert_eq!(status, 410, "a trashed chat takes no draw");
+    let (status, _) = status_and_body(client.get(url(format!("/api/sessions/{made}/images/img_fox"))).send().await.unwrap()).await;
+    assert_eq!(status, 410, "its pictures are hidden too");
+    assert!(get(&app, "/api/sessions").await.as_array().unwrap().iter().all(|chat| chat["id"] != made));
+    let trash = get(&app, "/api/sessions/trash").await;
+    assert_eq!((trash[0]["id"].clone(), trash[0]["deleted_by"].as_str()), (made.clone(), Some("local")));
+
+    let (status, _) = post(&app, &format!("/api/sessions/{made}/restore")).await;
+    assert_eq!(status, 200);
+    let log = get(&app, &format!("/api/sessions/{made}/messages")).await;
+    assert_eq!(log.as_array().unwrap().len(), 1);
+    assert_eq!(get(&app, &format!("/api/sessions/{made}/images")).await[0]["id"], "img_fox");
+
+    // Purged: the rows go, the id answers 410 purged for good; an id never issued is 404.
+    client.delete(url(format!("/api/sessions/{made}"))).send().await.unwrap();
+    let (status, purged) = status_and_body(client.delete(url(format!("/api/trash/{made}"))).send().await.unwrap()).await;
+    assert_eq!((status, purged["purged"].as_bool()), (200, Some(true)), "{purged}");
+    let (status, gone) = status_and_body(client.get(url(format!("/api/sessions/{made}/messages"))).send().await.unwrap()).await;
+    assert_eq!((status, gone["code"].as_str()), (410, Some("purged")));
+    let (status, _) = post(&app, &format!("/api/sessions/{made}/restore")).await;
+    assert_eq!(status, 410);
+    let (status, _) = status_and_body(client.get(url("/api/sessions/999999/messages".into())).send().await.unwrap()).await;
+    assert_eq!(status, 404);
+    assert_eq!(app.store.chat_images(session).await.unwrap(), Vec::new());
+
+    let trail = app.store.chat_audit(session).await.unwrap();
+    let actions: Vec<(&str, &str)> = trail.iter().map(|row| (row.action.as_str(), row.caller.as_str())).collect();
+    assert_eq!(actions, [("create", "local"), ("trash", "local"), ("restore", "local"), ("trash", "local"), ("purge", "local")]);
+    assert_eq!(
+        (trail[1].caller_id.as_deref(), trail[1].user_agent.as_deref(), trail[1].images),
+        (Some("neon_check"), Some("python-requests/2.32"), 1)
+    );
+
+    // A retried create with the same key is the same chat.
+    let keyed = || client.post(url("/api/sessions".into())).header("idempotency-key", "new-chat-1");
+    let first: Value = keyed().send().await.unwrap().json().await.unwrap();
+    let again: Value = keyed().send().await.unwrap().json().await.unwrap();
+    assert_eq!(first, again);
+}
+
+#[tokio::test]
+async fn a_chat_with_a_run_going_is_not_deleted_and_says_how_to_stop_it() {
+    let app = test_app().await;
+    let client = reqwest::Client::new();
+    let (_, made) = post(&app, "/api/sessions").await;
+    let sent = client
+        .post(format!("{}/api/sessions/{made}/messages", app.base))
+        .json(&json!({ "text": "hello" }))
+        .send()
+        .await
+        .unwrap();
+    until(async || app.model.calls.load(Ordering::SeqCst) == 1).await;
+    let (status, busy) = status_and_body(client.delete(format!("{}/api/sessions/{made}", app.base)).send().await.unwrap()).await;
+    assert_eq!((status, busy["code"].as_str(), busy["what"].as_str()), (409, Some("busy"), Some("answering")), "{busy}");
+    assert!(busy["error"].as_str().unwrap().contains("Stop it to delete"));
+    assert!(get(&app, "/api/sessions").await.as_array().unwrap().iter().any(|chat| chat["id"] == made));
+    // A run that slipped into a chat already in the trash: purging it waits.
+    let id = chat_id(&made);
+    app.store.trash_session(id, asterick_core::store::ChatCaller::internal()).await.unwrap();
+    let (status, _) = status_and_body(client.delete(format!("{}/api/trash/{made}", app.base)).send().await.unwrap()).await;
+    assert_eq!(status, 409, "a running chat is not purged");
+    app.store.restore_session(id, asterick_core::store::ChatCaller::internal()).await.unwrap();
+    // Stop, then delete: the chat goes to the trash.
+    let (_, stopped) = post(&app, &format!("/api/sessions/{made}/stop")).await;
+    assert_eq!(stopped["stopped"], true);
+    sent.text().await.unwrap();
+    until(async || client.get(format!("{}/api/sessions/{made}/live", app.base)).send().await.unwrap().status() == 204).await;
+    let (status, _) = status_and_body(client.delete(format!("{}/api/sessions/{made}", app.base)).send().await.unwrap()).await;
+    assert_eq!(status, 200);
+    app.model.release.add_permits(1);
+}
+
+#[tokio::test]
+async fn show_mode_trashes_and_restores_but_only_the_laptop_purges() {
+    let (jobs, _engine) = engine_stub(true).await;
+    let app = test_app_with_jobs(&jobs).await;
+    let client = reqwest::Client::new();
+    let (_, made) = post(&app, "/api/sessions").await;
+    let as_remote = |method: reqwest::Method, path: String, token: &str| {
+        through_tunnel(client.request(method, format!("{}{path}", app.base)), Some(token))
+    };
+    let trashed = as_remote(reqwest::Method::DELETE, format!("/api/sessions/{made}"), "show-on").send().await.unwrap();
+    assert_eq!(trashed.status(), 200);
+    for token in ["show-on", "paired-phone"] {
+        for path in [format!("/api/trash/{made}"), "/api/trash".to_owned()] {
+            let refused = as_remote(reqwest::Method::DELETE, path.clone(), token).send().await.unwrap();
+            assert_eq!(refused.status(), 403, "{token} {path}");
+        }
+    }
+    // A phone does not reach chats at all.
+    let phone = as_remote(reqwest::Method::POST, format!("/api/sessions/{made}/restore"), "paired-phone").send().await.unwrap();
+    assert_eq!(phone.status(), 403);
+    let restored = as_remote(reqwest::Method::POST, format!("/api/sessions/{made}/restore"), "show-on").send().await.unwrap();
+    assert_eq!(restored.status(), 200);
+    let trail = app.store.chat_audit(chat_id(&made)).await.unwrap();
+    let actions: Vec<(&str, &str)> = trail.iter().map(|row| (row.action.as_str(), row.caller.as_str())).collect();
+    assert_eq!(actions, [("create", "local"), ("trash", "show"), ("restore", "show")]);
+    assert_eq!(trail[1].ip.as_deref(), Some("203.0.113.7"));
+    assert_eq!(trail[1].caller_id.as_ref().map(String::len), Some(8), "a short id, never the token");
 }

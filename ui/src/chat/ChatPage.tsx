@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
-import { Fragment, lazy, Suspense, useMemo, useState } from "react";
+import { Fragment, lazy, Suspense, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { api, type ChatChoice } from "../api";
@@ -11,9 +11,11 @@ import { ModelDownNotice } from "../shell/ModelDownNotice";
 import { useChatDown } from "../shell/useModelDown";
 import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
+import { chatStateOf, goneText, type ChatState } from "./chatGone";
 import { ChatSharedContext, type ChatShared } from "./chatShared";
 import { ChipRow } from "./chips/ChipRow";
 import { composerExtras, firstSend, setComposerExtras } from "./composerState";
+import { queuedCards, requestId } from "./drawQueue";
 import { artifactHistory, artifactsIn, type Artifact } from "./parts/artifact";
 import { DriftBanner } from "./parts/DriftBanner";
 import { imageVersions, shotsIn, type ImagePart } from "./parts/imageReducer";
@@ -44,9 +46,11 @@ export function NewChat() {
   // Picked before the chat exists; saved on it with the first message.
   const [choice, setChoice] = useState<ChatChoice>(AUTO_CHOICE);
   const [workdir, setWorkdir] = useState<string | null>(null);
+  // One key per new chat: sending again after a failure part-way returns the chat already made, not a second one.
+  const key = useRef(requestId());
   const start = useMutation({
     mutationFn: async (text: string) => {
-      const id = await api.createSession();
+      const id = await api.createSession(key.current);
       if (choice.private || (choice.mode ?? "ask") !== "ask" || (choice.build ?? "auto") !== "auto")
         await api.setChatChoice(id, { private: choice.private, mode: choice.mode, ...(choice.build && choice.build !== "auto" ? { build: choice.build } : {}) });
       if (workdir !== null) await api.setChatWorkdir(id, workdir);
@@ -57,6 +61,7 @@ export function NewChat() {
       return id;
     },
     onSuccess: async (id) => {
+      key.current = requestId();
       await queryClient.invalidateQueries({ queryKey: ["sessions"] });
       void navigate(`/c/${id}`);
     },
@@ -125,13 +130,50 @@ function PanePreview({ artifact, onClose }: { artifact: Artifact; onClose: () =>
   );
 }
 
+const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+
+/** A chat that cannot be read: in the trash (Restore), purged, never there, or a failure to try again. */
+function GoneState({ session, state, onRetry }: { session: number; state: ChatState; onRetry: () => void }) {
+  const queryClient = useQueryClient();
+  const restore = useMutation({
+    mutationFn: () => api.restoreSession(session),
+    onSuccess: () => Promise.all([["messages", session], ["sessions"], ["trash"]].map((queryKey) => queryClient.invalidateQueries({ queryKey }))),
+  });
+  if (state.kind === "failed")
+    return (
+      <p className="error reply-error" role="alert">
+        <span>{goneText(state, day)}</span>
+        <Button size="sm" variant="ghost" onClick={onRetry}>
+          Try again
+        </Button>
+      </p>
+    );
+  return (
+    <div className="quiet chat-gone" role="status">
+      <p>{goneText(state, day)}</p>
+      {restore.error && <p className="error">Could not restore it: {restore.error.message}</p>}
+      <p className="chat-gone-actions">
+        {state.kind === "deleted" && (
+          <Button size="sm" loading={restore.isPending} onClick={() => restore.mutate()}>
+            Restore
+          </Button>
+        )}{" "}
+        <Link className="link" to="/">
+          Start a new chat
+        </Link>
+      </p>
+    </div>
+  );
+}
+
 /** `/c/:id`: the transcript, pinned to its newest line, with the composer underneath. */
 export function ChatPage() {
   const { id } = useParams();
   const session = id && /^\d+$/.test(id) ? Number(id) : null;
   const chat = useSessionChat(session);
   const { turns, run } = chat;
-  const running = Boolean(run && !run.error);
+  const running = Boolean(run && !run.error && !run.ended);
+  const gone: ChatState | null = chat.error ? chatStateOf(chat.error) : null;
   const chatDown = useChatDown();
   const queryClient = useQueryClient();
   const saved = useQuery({ queryKey: ["chat-choice", session], queryFn: () => api.chatChoice(session as number), enabled: session !== null });
@@ -208,14 +250,7 @@ export function ChatPage() {
                 </p>
               )}
               {session !== null && !chat.loading && !chat.error && turns.length === 0 && !run && <p className="quiet">Nothing has been said here yet.</p>}
-              {chat.error && (
-                <p className="error reply-error" role="alert">
-                  <span>Could not read this conversation: {chat.error.message}</span>
-                  <Button size="sm" variant="ghost" onClick={chat.reload}>
-                    Try again
-                  </Button>
-                </p>
-              )}
+              {gone && session !== null && <GoneState session={session} state={gone} onRetry={chat.reload} />}
               {turns.map((turn, index) => {
                 const day = turn.at ? new Date(turn.at) : null;
                 const before = turns[index - 1]?.at;
@@ -242,7 +277,7 @@ export function ChatPage() {
                   {shown.user !== null && <UserBubble text={shown.user} live />}
                   <AssistantReply
                     parts={shown.parts}
-                    pending
+                    pending={!run.ended}
                     live
                     quietSince={run.quietSince}
                     error={run.error && friendlyIds(run.error)}
@@ -263,6 +298,13 @@ export function ChatPage() {
                   )}
                 </>
               )}
+              {/* Pictures asked for while the chat was busy: each in its place at once, in the order asked. */}
+              {queuedCards(chat.queued, running).map((card) => (
+                <Fragment key={card.id}>
+                  <UserBubble text={card.prompt} live />
+                  <AssistantReply parts={[card]} pending live quietSince={card.startedAt ?? new Date().toISOString()} />
+                </Fragment>
+              ))}
             </Conversation>
           </PlanContext.Provider>
           </ChatSharedContext.Provider>
@@ -274,7 +316,7 @@ export function ChatPage() {
           </div>
           <Composer
             running={running}
-            disabled={session === null || (chatDown && !running && !choice.private)}
+            disabled={session === null || (gone !== null && gone.kind !== "failed") || (chatDown && !running && !choice.private)}
             placeholder={chatDown && !choice.private ? "No model is connected" : undefined}
             onSend={send}
             onStop={chat.stop}

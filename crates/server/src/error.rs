@@ -33,6 +33,18 @@ pub enum ApiError {
     /// The request is fine but the state of things forbids it.
     #[error("{0}")]
     Conflict(String),
+    /// A chat with a turn or a draw running cannot be deleted: `drawing` or `answering`.
+    #[error("{}", busy_words(.0))]
+    Busy(&'static str),
+}
+
+/// What a refused delete says, as a sentence with its way out.
+fn busy_words(what: &str) -> &'static str {
+    if what == "drawing" {
+        "Drawing a picture. Stop it to delete this chat."
+    } else {
+        "Still answering. Stop it to delete this chat."
+    }
 }
 
 impl From<RehearseError> for ApiError {
@@ -46,6 +58,25 @@ impl From<RehearseError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        match &self {
+            // The page shows Restore (in the trash) or that it is gone for good.
+            Self::Store(StoreError::Gone(gone)) => {
+                let body = json!({
+                    "code": gone.code,
+                    "error": self.to_string(),
+                    "session": gone.session,
+                    "title": gone.title,
+                    "deleted_at": gone.deleted_at,
+                    "purge_at": gone.purge_at,
+                });
+                return (StatusCode::GONE, Json(body)).into_response();
+            }
+            Self::Busy(what) => {
+                let body = json!({ "code": "busy", "what": what, "error": self.to_string() });
+                return (StatusCode::CONFLICT, Json(body)).into_response();
+            }
+            _ => {}
+        }
         let status = match &self {
             Self::Store(
                 StoreError::UnknownSession(_)
@@ -60,7 +91,9 @@ impl IntoResponse for ApiError {
                 StoreError::DraftState { .. } | StoreError::Protected(_) | StoreError::Posting(_),
             )
             | Self::Task(CancelError::Over(_) | CancelError::NotCancellable)
-            | Self::Conflict(_) => StatusCode::CONFLICT,
+            | Self::Conflict(_)
+            | Self::Busy(_) => StatusCode::CONFLICT,
+            Self::Store(StoreError::Gone(_)) => StatusCode::GONE,
             Self::Store(StoreError::Invalid(_))
             | Self::Publish(PublishError::TooLong { .. } | PublishError::NoXSource)
             | Self::Engine(

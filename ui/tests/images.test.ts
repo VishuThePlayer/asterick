@@ -87,7 +87,7 @@ test("a card rebuilt mid-run shows the true elapsed time", () => {
   assert.equal(elapsedMs(null, now), 0);
   assert.equal(typicalText(40_400), "usually about 40 s");
   assert.equal(typicalText(null), null);
-  assert.equal(stageText("queued", 1), "Queued behind 1");
+  assert.equal(stageText("queued", 1), "Queued, 1 ahead");
   assert.equal(stageText("drawing", null), "Gemini is drawing");
   assert.deepEqual(ratioOf("16:9"), [16, 9]);
   assert.deepEqual(ratioOf("bad"), [1, 1]);
