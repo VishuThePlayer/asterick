@@ -16,7 +16,7 @@ export const CONTROLS = [
   'picture-pending', 'captcha', 'response-error', 'picker', 'model-item', 'thinking-item', 'menu-item', 'new-chat', 'upload',
   'canvas-chip', 'canvas-panel', 'canvas-anchor', 'canvas-title', 'canvas-editor', 'canvas-doc', 'canvas-copy', 'canvas-close', 'canvas-busy',
   'canvas-code-tab', 'tool-chip', 'tools-menu', 'tool-item', 'dialog', 'account-button', 'research-plan',
-  'video', 'audio', 'temp-toggle', 'temp-marker', 'user-turn', 'delete-confirm',
+  'video', 'audio', 'temp-toggle', 'temp-marker', 'user-turn', 'delete-confirm', 'sidebar-toggle', 'sidebar-close',
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 export type GeminiSelectors = Record<Control, Candidate[]>;
@@ -78,6 +78,10 @@ export const GEMINI_SELECTORS: GeminiSelectors = {
   // The Delete confirm button (its label was not seen live: refused before the dialog in T1). Only ever pressed inside a
   // dialog whose text says it deletes a chat; none matching is `failedStep: dialog`, loud, and nothing is pressed.
   'delete-confirm': [{ css: 'button', name: '^delete$' }, { css: 'button', name: '^(yes,? )?delete( chat| conversation)?$' }, { css: 'button[data-test-id="confirm-button"]' }, { css: 'button[data-test-id*="delete" i]' }],
+  // The sidebar holds the chat rows a delete needs. Live (gemini-tab-live-tests.md): "Close sidebar" shows while it is
+  // open; the button that opens a collapsed one is "Main menu" (design 2.4, not seen live: noted when absent).
+  'sidebar-toggle': [{ css: 'button', name: '^(main menu|expand menu|open sidebar|open menu|show sidebar)$' }, { css: '[data-test-id="side-nav-menu-button"]' }],
+  'sidebar-close': [{ css: 'button', name: '^(close sidebar|collapse menu|hide sidebar)$' }],
   video: css('video', 'generated-video'),
   audio: css('audio', 'generated-audio'),
 };

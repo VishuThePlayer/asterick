@@ -20,6 +20,14 @@ export const LANE_NAMES = ['A', 'B'] as const;
 export const AGING_MS = 60_000;
 /** Lane B opens for a waiting user request at once, for any other after it waited this long. */
 export const LANE_B_AFTER_MS = 15_000;
+/**
+ * A job does not open lane B for this long while lane A is only finishing up (the cleanup after an answer): lane A is
+ * the resident tab and is free in a moment, and its cleanup stops for a waiting job. Live 2026-12-14: a second
+ * one-shot 1 s after the first opened lane B (a page load) while lane A was deleting the first one's chat.
+ */
+export const LANE_B_GRACE_MS = 5_000;
+/** Stages in which a lane's holder gives the lane up as soon as a job waits (see LANE_B_GRACE_MS). */
+export const YIELDING_STAGES: ReadonlySet<string> = new Set(['cleanup', 'prewarm']);
 /** At most this many wait in all, and at most QUEUE_LOW_MAX of them below `user`. */
 export const QUEUE_MAX = 6;
 export const QUEUE_LOW_MAX = 3;
@@ -73,6 +81,8 @@ type Hooks = {
   onRevoke?: (lease: Lease) => void;
   /** A holder was asked to stop (cancel, expiry): it has FORCE_AFTER_MS to let go. */
   onCancel?: (lease: Lease) => void;
+  /** Pump again in `ms` (a waiter is in its lane B grace). */
+  wake?: (ms: number) => void;
   /** Something worth a line in the log. */
   log?: (line: string) => void;
 };
@@ -233,6 +243,9 @@ export class GeminiQueue {
     const otherLow = (lane: LaneId) => { const other = this.lanes[lane === 0 ? 1 : 0]; return !!other && other.cls > 0; };
     if (!this.lanes[0] && !(spec.cls > 0 && otherLow(0))) return 0;
     if (this.lanes[1] || spec.laneAOnly || this.limit < 2) return null;
+    // Lane A is only finishing up: wait a moment for it rather than open a second tab.
+    const resident = this.lanes[0];
+    if (resident && YIELDING_STAGES.has(resident.stage) && waitedMs < LANE_B_GRACE_MS) { if (mayAskB) this.hooks.wake?.(LANE_B_GRACE_MS - waitedMs); return null; }
     if (spec.cls > 0 && otherLow(1)) return null;
     if (spec.cls > 0 && waitedMs < LANE_B_AFTER_MS) return null;
     if (this.hooks.laneBReady && !this.hooks.laneBReady()) { if (mayAskB) this.hooks.wantLaneB?.(); return null; }
