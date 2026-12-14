@@ -40,6 +40,12 @@ type Variables = { traceId: string };
 // Asterick's server, which forwards /api/jobs/* here, so no web origin is allowed.
 const ALLOWED_ORIGIN = /^(chrome-)?extension:\/\/[a-p]{32}$/;
 
+/** gemini_health takes only refresh, user and pool: the chat defaults also carry a model, which it refuses. */
+function healthArgs(given: Record<string, unknown> | undefined): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...geminiDefaults(), ...(given ?? {}) };
+  return Object.fromEntries(Object.entries(merged).filter(([key]) => key === 'refresh' || key === 'user' || key === 'pool'));
+}
+
 export function createServices(
   env: Record<string, string | undefined> = process.env,
 ): Services {
@@ -263,7 +269,7 @@ export function createApp(services: Services) {
     // Read-only checks of the Gemini page, and taking a kept chat off the list: not counted against the caps.
     if (body.tool === "gemini_health" || body.tool === "gemini_forget" || body.tool === "gemini_snapshot") {
       if (!GEMINI_CLIENTS.has(client)) return context.json({ error: "gemini_web is only for Asterick and Relay." }, 403);
-      const args = body.tool === "gemini_forget" ? { chat_id: body.args?.chat_id } : body.tool === "gemini_snapshot" ? {} : { ...geminiDefaults(), ...(body.args ?? {}) };
+      const args = body.tool === "gemini_forget" ? { chat_id: body.args?.chat_id } : body.tool === "gemini_snapshot" ? {} : healthArgs(body.args);
       const output = await services.bridge.call(`caller:${client}`, body.tool, args, 60_000);
       return context.json(await shapeReply(client, output));
     }
