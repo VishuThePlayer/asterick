@@ -150,7 +150,8 @@ async fn bridge(state: &AppState, tool: &str, args: Option<Value>) -> Result<Val
             "args": args.unwrap_or_else(|| json!({})),
         }))
     };
-    let response = request
+    // The bridge refuses a state-changing call without `x-asterick: 1` (403 MISSING_HEADER).
+    let response = asterick_core::bridge::for_job_engine(request)
         .timeout(Duration::from_secs(70))
         .send()
         .await

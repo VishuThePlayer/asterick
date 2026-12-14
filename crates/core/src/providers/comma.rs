@@ -206,11 +206,9 @@ impl CommaClient {
     /// Opens the request; the response is the event stream (or the bridge's refusal).
     async fn open(&self, body: &Value) -> Result<reqwest::Response, ModelError> {
         let url = format!("{}/gemini/chat", self.base);
-        let response = self
-            .http
-            .post(&url)
-            // The bridge refuses a call without it (403 MISSING_HEADER), as it does for every caller.
-            .header("x-asterick", "1")
+        // The bridge refuses a call without `x-asterick: 1` (403 MISSING_HEADER), as it does for
+        // every caller.
+        let response = crate::bridge::for_job_engine(self.http.post(&url))
             .header("accept", "text/event-stream")
             .timeout(self.wait())
             .json(body)
@@ -611,10 +609,7 @@ impl ImageClient for CommaImages {
     }
 
     async fn fetch(&self, url: &str) -> Result<ImageBytes, ModelError> {
-        let response = self
-            .http
-            .get(url)
-            .header("x-asterick", "1")
+        let response = crate::bridge::for_job_engine(self.http.get(url))
             .timeout(Duration::from_secs(60))
             .send()
             .await
@@ -930,5 +925,98 @@ mod tests {
             closed_rx.await.unwrap(),
             "the bridge saw the connection close, and cancels"
         );
+    }
+
+    /// A bridge that answers only calls carrying `x-asterick: 1`, as the live one does (anything
+    /// else gets its 403 `MISSING_HEADER`). Live 2026-12-14: the direct step sent none and every Neon
+    /// chat failed after the deploy.
+    async fn strict_bridge() -> wiremock::MockServer {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let sse = |mode: &str| {
+            let done = if mode == "image" {
+                json!({ "text": "", "images": ["C:\\data\\gemini-web\\asterick\\pic-1.png"] })
+            } else {
+                json!({ "text": "hi there" })
+            };
+            format!("event: delta\ndata: {{\"seq\":1,\"text\":\"hi \"}}\n\nevent: done\ndata: {done}\n\n")
+        };
+        Mock::given(method("POST"))
+            .and(path("/v1/gemini/chat"))
+            .and(header("x-asterick", "1"))
+            .and(wiremock::matchers::body_partial_json(json!({ "mode": "image" })))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(sse("image"), "text/event-stream"))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/gemini/chat"))
+            .and(header("x-asterick", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(sse("text"), "text/event-stream"))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+            .unwrap();
+        Mock::given(method("GET"))
+            .and(path("/v1/comma/gemini-files/asterick/pic-1.png"))
+            .and(header("x-asterick", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(png, "image/png"))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(403).set_body_json(
+                json!({ "code": "MISSING_HEADER", "message": "Send x-asterick: 1" }),
+            ))
+            .with_priority(10)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn every_bridge_request_carries_x_asterick() {
+        let server = strict_bridge().await;
+        let neon = NeonConfig {
+            bridge: format!("{}/v1", server.uri()),
+            ..NeonConfig::default()
+        };
+        let messages = [crate::model::Message::User {
+            content: "hi".into(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 10,
+            json: false,
+            lane: crate::model::Lane::Interactive,
+            label: "test",
+            task: crate::model::Purpose::Chat,
+            pin: None,
+            thinking: None,
+        };
+        let client = CommaClient::new(reqwest::Client::new(), &neon, "gemini-web:Neon");
+        let events: Vec<ChatEvent> = client.chat(request).await.unwrap().try_collect().await.unwrap();
+        assert!(matches!(events.last(), Some(ChatEvent::Done { .. })), "{events:?}");
+        let images = CommaImages::new(reqwest::Client::new(), &neon, "gemini-web:Neon");
+        let ask = ImageAsk {
+            prompt: "a fox".into(),
+            aspect: None,
+            count: 1,
+            from: None,
+            references: Vec::new(),
+            request_id: "ast-img".into(),
+            deadline_ms: 60_000,
+        };
+        let drawn = images.generate(&ask).await.unwrap();
+        let picture = images.fetch(&drawn.urls[0]).await.unwrap();
+        assert_eq!(picture.mime, "image/png");
+        // Every request the bridge saw had the header (the strict bridge would have refused it).
+        let seen = server.received_requests().await.unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen.iter().all(|request| request.headers.get("x-asterick").is_some_and(|value| value == "1")));
     }
 }

@@ -287,13 +287,15 @@ fn is_gemini_web(hop: &Hop) -> bool {
 
 /// How a direct Gemini web step is read. A pinned chat is read live: its status lines and text
 /// show as they come, and its failure is its own. On a route the first text is waited for, so a
-/// failure before it moves on to the next step. Tool prompts (`text`) and work nobody watches read
-/// the whole answer at the end: a rewritten answer must not slip past the tool reader, or reach a
-/// reader that counts text deltas only.
-fn comma_how(request: &ChatRequest<'_>, text: bool) -> How {
+/// failure before it moves on to the next step; after it, every delta goes on as it comes. A chat
+/// with tools in the prompt streams too: the tool reader hides tool blocks as they stream, and
+/// reads a rewritten answer afresh. Work nobody watches reads the whole answer at the end (its
+/// readers count text deltas only).
+/// Live 2026-12-14: tool prompts were read whole, so a chat with tools got one delta at the end.
+fn comma_how(request: &ChatRequest<'_>) -> How {
     How {
         live: request.pin.is_some() && request.task.is_chat(),
-        buffered: text || !request.task.is_chat(),
+        buffered: !request.task.is_chat(),
         priority: if request.task.is_chat() {
             "user"
         } else {
@@ -973,7 +975,7 @@ impl Router {
         // The rendered messages, so the protocol text counts against the model's room.
         let estimate = estimate_tokens(messages, max_tokens);
         let (relay, comma) = (&hop.relay, &hop.comma);
-        let how = comma_how(request, text);
+        let how = comma_how(request);
         let ((stream, served), id) = self
             .with_keys(hop, request.task, estimate, move |slot| async move {
                 let sent = ChatRequest {
@@ -3763,6 +3765,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/gemini/chat"))
+            .and(wiremock::matchers::header("x-asterick", "1"))
             .and(wiremock::matchers::body_partial_json(json!({ "client": "asterick", "model": "Neon", "priority": "user", "stream": true, "mode": "text", "deadline_ms": 320_000 })))
             .respond_with(ResponseTemplate::new(200).set_body_raw(bridge_sse("Hello from Neon"), "text/event-stream"))
             .mount(&server)
@@ -3861,6 +3864,7 @@ mod tests {
         let server = two_targets(200).await;
         Mock::given(method("POST"))
             .and(path("/v1/gemini/chat"))
+            .and(wiremock::matchers::header("x-asterick", "1"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 "event: progress\ndata: {\"stage\":\"queued\"}\n\nevent: error\ndata: {\"code\":\"hourly_cap\",\"message\":\"Hourly cap of 20 Gemini web requests reached.\"}\n\n",
                 "text/event-stream",
@@ -3915,11 +3919,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tool_prompt_on_direct_neon_shows_no_text_until_the_end() {
+    async fn a_tool_prompt_on_direct_neon_hides_the_tool_block_while_it_streams() {
         let server = MockServer::start().await;
         let fence = "```tool\n{\"name\":\"web_search\",\"arguments\":{\"query\":\"rust\"}}\n```";
         Mock::given(method("POST"))
             .and(path("/v1/gemini/chat"))
+            .and(wiremock::matchers::header("x-asterick", "1"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_raw(bridge_sse(fence), "text/event-stream"),
             )
@@ -3952,5 +3957,126 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, ChatEvent::TextReplace(_)))
         );
+    }
+
+    /// A bridge on a raw socket that sends its deltas `gap` apart (and refuses a call without
+    /// `x-asterick: 1`, as the live one does). Returns its address and when each event was sent.
+    async fn paced_bridge(deltas: Vec<&'static str>, done: String, gap: Duration) -> (String, Arc<Mutex<Vec<std::time::Instant>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/v1", listener.local_addr().unwrap());
+        let sent: Arc<Mutex<Vec<std::time::Instant>>> = Arc::default();
+        let log = Arc::clone(&sent);
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0u8; 64 * 1024];
+            let read = socket.read(&mut buffer).await.unwrap();
+            let head = String::from_utf8_lossy(&buffer[..read]).to_ascii_lowercase();
+            if !head.contains("x-asterick: 1") {
+                let body = r#"{"code":"MISSING_HEADER","message":"Send x-asterick: 1"}"#;
+                let reply = format!("HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                return;
+            }
+            let start = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+            socket.write_all(start.as_bytes()).await.unwrap();
+            let mut chunks: Vec<String> = deltas
+                .iter()
+                .enumerate()
+                .map(|(n, text)| format!("event: delta\ndata: {}\n\n", json!({ "seq": n + 1, "text": text })))
+                .collect();
+            chunks.push(format!("event: done\ndata: {}\n\n", json!({ "text": done, "model": "Neon" })));
+            for chunk in chunks {
+                tokio::time::sleep(gap).await;
+                socket.write_all(format!("{:x}\r\n{chunk}\r\n", chunk.len()).as_bytes()).await.unwrap();
+                socket.flush().await.unwrap();
+                log.lock().unwrap().push(std::time::Instant::now());
+            }
+            socket.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+        (address, sent)
+    }
+
+    /// Live 2026-12-14: a chat with tools on a route got one text delta of 2035 characters at the
+    /// very end. After the first text, each delta reaches the turn as it comes, in order, before
+    /// the end; with tools in the prompt as well.
+    #[tokio::test]
+    async fn direct_neon_on_a_route_streams_each_delta_as_it_comes() {
+        for tools in [false, true] {
+            let deltas = vec!["The fan pulls air in.\n", "The compressor squeezes it.\n", "Fuel burns.\n", "The turbine spins."];
+            let whole = "The fan pulls air in.\nThe compressor squeezes it.\nFuel burns.\nThe turbine spins.";
+            let (bridge, sent) = paced_bridge(deltas.clone(), whole.to_owned(), Duration::from_millis(250)).await;
+            let server = MockServer::start().await;
+            let store = Store::open_in_memory().unwrap();
+            let glm = local(true);
+            let mut config = config(&server);
+            config.neon.bridge = bridge;
+            config.neon.via = NeonVia::Comma;
+            config.relay.gemini_thinking = "low".into();
+            let chat_routes = RoutingConfig::from_steps(Purpose::Chat, &["comma:gemini-web:Neon", "glm"])
+                .resolve_with(config.privacy)
+                .unwrap();
+            let router = router_with(&store, &glm, &config, Keys::default(), chat_routes);
+            let messages = [Message::User {
+                content: "Explain how a jet engine works".into(),
+            }];
+            let specs = [ToolSpec {
+                name: "web_search",
+                description: "Search the web.",
+                parameters: json!({ "type": "object", "properties": {} }),
+            }];
+            let request = ChatRequest {
+                messages: &messages,
+                tools: if tools { &specs } else { &[] },
+                max_tokens: 100,
+                json: false,
+                lane: Lane::Interactive,
+                label: "test",
+                task: Purpose::Chat,
+                pin: None,
+                thinking: Some(Thinking::Low),
+            };
+            let mut stream = router.chat(request).await.unwrap();
+            let mut got: Vec<(ChatEvent, std::time::Instant)> = Vec::new();
+            while let Some(event) = stream.next().await {
+                got.push((event.unwrap(), std::time::Instant::now()));
+            }
+            let texts: Vec<(&str, std::time::Instant)> = got
+                .iter()
+                .filter_map(|(event, at)| match event {
+                    ChatEvent::TextDelta(text) => Some((text.as_str(), *at)),
+                    _ => None,
+                })
+                .collect();
+            let done_at = got.iter().find(|(event, _)| matches!(event, ChatEvent::Done { .. })).map(|(_, at)| *at).unwrap();
+            let shown: String = texts.iter().map(|(text, _)| *text).collect();
+            assert_eq!(shown, whole, "tools: {tools}");
+            assert!(texts.len() >= 3, "tools: {tools}, {texts:?}");
+            // The first part reached the turn before the bridge had even sent the last one.
+            let sent = sent.lock().unwrap().clone();
+            assert!(texts[0].1 < sent[deltas.len() - 1], "tools: {tools}: the first delta came only at the end");
+            assert!(texts.iter().all(|(_, at)| *at <= done_at));
+            assert!(!got.iter().any(|(event, _)| matches!(event, ChatEvent::TextReplace(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rewritten_tool_answer_is_read_afresh_and_its_call_still_made() {
+        let fence = "```tool\n{\"name\":\"web_search\",\"arguments\":{\"query\":\"rust\"}}\n```";
+        let (bridge, _) = paced_bridge(vec!["Draft that will change.\n"], format!("Looking it up.\n{fence}"), Duration::from_millis(20)).await;
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let mut config = config(&server);
+        config.neon.bridge = bridge;
+        config.relay.gemini_thinking = "low".into();
+        let chat_routes = RoutingConfig::from_steps(Purpose::Chat, &["comma:gemini-web:Neon", "glm"])
+            .resolve_with(config.privacy)
+            .unwrap();
+        let router = router_with(&store, &glm, &config, Keys::default(), chat_routes);
+        let events = chat_with_a_tool(&router).await;
+        assert!(events.iter().any(|event| matches!(event, ChatEvent::TextReplace(text) if text.starts_with("Looking it up."))), "{events:?}");
+        assert!(events.iter().any(|event| matches!(event, ChatEvent::ToolCall(call) if call.name == "web_search")), "{events:?}");
+        assert!(!events.iter().any(|event| matches!(event, ChatEvent::TextDelta(text) | ChatEvent::TextReplace(text) if text.contains("```"))), "{events:?}");
     }
 }

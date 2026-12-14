@@ -620,9 +620,17 @@ fn may_be_special(partial: &str, first: bool) -> bool {
 
 /// The reply stream of a text hop, with its tool blocks turned into tool calls.
 pub fn read_stream(inner: ChatStream, known: Vec<String>) -> ChatStream {
-    let mut reader = Some(Reader::new(known));
+    let mut reader = Some(Reader::new(known.clone()));
     Box::pin(inner.flat_map(move |event| {
         let out = match event {
+            // The answer was rewritten (Gemini web's final text differs from what streamed): it is
+            // read afresh, so a tool block in the new text is hidden and still called at the end.
+            Ok(ChatEvent::TextReplace(whole)) => {
+                let mut fresh = Reader::new(known.clone());
+                let show = fresh.feed(&whole);
+                reader = Some(fresh);
+                vec![Ok(ChatEvent::TextReplace(show))]
+            }
             Ok(ChatEvent::TextDelta(delta)) => {
                 let show = reader
                     .as_mut()
