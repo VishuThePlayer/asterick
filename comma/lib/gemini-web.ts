@@ -266,12 +266,18 @@ async function loaded(tabId: number, ms = 25_000) {
   await sleep(500);
 }
 
-/** This lane's own background tab on Gemini (opened once, then reused). */
+/** This lane's own background tab on Gemini (opened once, then reused; a stuck one is replaced). */
 async function slotTab(owner: string, args: Pick<GeminiArgs, 'user'>, title: string, log: string[], lane = -1): Promise<number> {
   // The slot's open tab is reused whatever page it is on (a chat, a sign-in redirect): newChat steers it back.
   // With none, a forgotten Gemini tab in the Comma group is adopted before a new one is opened.
   const mine = await bounded(reuseTab(owner, isGeminiUrl, 'gemini web', title), PAGE_OP_MS, 'tab registry');
-  if (mine !== null) { log.push('tab:reuse'); if (lane >= 0) laneTab[lane] = mine; await keepTab(mine); await revive(mine, log); return mine; }
+  if (mine !== null) {
+    if (lane >= 0) laneTab[lane] = mine;
+    await keepTab(mine);
+    if (await revive(mine, log)) { log.push('tab:reuse'); return mine; }
+    // Live 2026-12-14: a reused tab whose page scripts never returned held both lanes until it was closed by hand.
+    await retireStuck(mine, lane, log, 'tab:replaced-stuck');
+  }
   // Opening may wait for a place in the general tab budget (at most TAB_WAIT_MS there).
   const entry = await bounded(openTab(owner, newChatUrl(args.user), 'gemini web', title), 100_000, 'opening a tab');
   if (entry.tabId === null) throw new GeminiError('failed', 'Could not open a tab.');
@@ -281,29 +287,43 @@ async function slotTab(owner: string, args: Pick<GeminiArgs, 'user'>, title: str
   await loaded(entry.tabId);
   return entry.tabId;
 }
+/** A tab must answer a tiny page script within this long to be reused. */
+export const PROBE_MS = 4_000;
 /**
- * A tab the browser put to sleep never answers a page script: every request on it would hang. A discarded or unloaded
- * tab (Edge restores tabs unloaded after a restart) is reloaded. A frozen one (`tab.frozen`, Chrome 132 and later; Edge's
- * sleeping tabs) is woken over the debugger first, and reloaded only if a page read still does not answer. Revive runs
- * before a request types anything, so a reload here never loses an answer.
+ * Whether a reused tab is alive, before anything is typed. A discarded or unloaded tab (Edge restores tabs unloaded
+ * after a restart) is reloaded. Any other must answer a tiny page script within PROBE_MS; one that does not (frozen,
+ * Edge's sleeping tabs, or a page stuck mid-load) is woken over the debugger and probed once more. False: stuck.
  */
-async function revive(tabId: number, log: string[]): Promise<void> {
+async function revive(tabId: number, log: string[]): Promise<boolean> {
   const tab = await browser.tabs.get(tabId).catch(() => null) as (chrome.tabs.Tab & { frozen?: boolean }) | null;
-  if (!tab) return;
-  let reload = !!(tab.discarded || tab.status === 'unloaded');
-  // A page that answers a read is awake, whatever the browser says; one that does not is woken, then reloaded.
-  const answers = (ms: number) => bounded(sample(tabId), ms, 'read').then(Boolean, () => false);
-  if (!reload && (tab.frozen || !await answers(8_000))) {
-    log.push(tab.frozen ? 'tab:frozen' : 'tab:unresponsive');
-    await wakePage(tabId).catch(() => undefined);
-    reload = !await answers(5_000);
+  if (!tab) return false;
+  if (tab.discarded || tab.status === 'unloaded') {
+    await browser.tabs.reload(tabId).catch(() => undefined);
+    log.push('tab:revived');
+    await sleep(500);
+    await loaded(tabId);
+    return true;
   }
-  if (!reload) return;
-  await browser.tabs.reload(tabId).catch(() => undefined);
-  log.push('tab:revived');
-  await sleep(500);
-  await loaded(tabId);
+  const answers = (ms: number) => bounded(inPage<number>(tabId, () => 1, [], undefined, ms), ms, 'liveness probe').then(value => value === 1, () => false);
+  if (!tab.frozen && await answers(PROBE_MS)) return true;
+  log.push(tab.frozen ? 'tab:frozen' : 'tab:unresponsive');
+  await wakePage(tabId).catch(() => undefined);
+  return answers(PROBE_MS);
 }
+/**
+ * A stuck tab is closed (a page call still waiting on it fails with it) and forgotten by its lane; the next use opens
+ * a fresh one. Logged, and said in the request's paths.
+ */
+async function retireStuck(tabId: number, lane: number, log: string[], mark = 'tab:closed-stuck') {
+  log.push(mark);
+  console.warn(`[gemini_web] ${mark}: tab ${tabId}${lane >= 0 ? ` (lane ${lane === 0 ? 'A' : 'B'})` : ''} did not answer; closed`);
+  await bounded(browser.tabs.remove(tabId), CDP_OP_MS, 'closing a stuck tab').catch(() => undefined);
+  if (lane >= 0 && laneTab[lane] === tabId) laneTab[lane] = null;
+}
+/** A page call ran past its deadline: the tab is stuck. Closed, so the lane's next use starts on a fresh one. */
+const onStuck = async (error: unknown, tabId: number | null, lane: number, log: string[]) => {
+  if (tabId !== null && error instanceof GeminiError && error.code === 'tab_unresponsive') await retireStuck(tabId, lane, log);
+};
 /** A slot tab is never discarded by the browser to save memory: a discarded tab loses a request mid-answer. */
 const keepTab = (tabId: number) => browser.tabs.update(tabId, { autoDiscardable: false } as never).catch(() => undefined);
 
@@ -660,6 +680,8 @@ async function cleanup(tabId: number, owner: string, lease: Lease | null, log: s
     const outcome = await deleteChat(tabId, chat, log, () => !lease || notTaken(lease));
     await recordDelete(chat, outcome, log);
     if (outcome.ok) deleted += 1;
+    // The page stopped answering mid-cleanup: the tab is stuck; closed, and the rest waits for a fresh one.
+    if (!outcome.ok && outcome.step === 'load') { await retireStuck(tabId, lease?.lane ?? -1, log); break; }
   }
   return deleted;
 }
@@ -812,6 +834,7 @@ async function geminiWebOnce(context: Context, args: GeminiArgs, deadlineAt: num
   } catch (error) {
     // A lane taken back (cancel not let go, expiry, reset) ends its request as cancelled, whatever its last step said.
     const known = lease.state === 'revoked' ? new GeminiError('cancelled', `Gemini web took this request's tab back (${lease.why}).`) : await settle(error, tabId, owner, path);
+    await onStuck(known, tabId, lease.lane, log);
     console.info(`[gemini_web] lane ${lease.lane === 0 ? 'A' : 'B'} failed (${known.code}): ${log.filter(item => item.startsWith('load:')).length} page loads`);
     const result = fail(known);
     await markInFlight(args.requestId, 'done', '', result);
@@ -1191,6 +1214,7 @@ export async function geminiHealthTool(context: Context, raw: Record<string, unk
   } catch (error) {
     const known = error instanceof GeminiError ? error : new GeminiError('failed', error instanceof Error ? error.message : String(error));
     if (known.code === 'captcha') await onCaptcha(tabId, owner);
+    await onStuck(known, tabId, lease.lane, log);
     return fail(known);
   } finally { idle(); freeLane(lease); }
 }
@@ -1231,6 +1255,7 @@ export async function geminiForget(context: Context, raw: Record<string, unknown
     await recordDelete(record, outcome, log);
     return ok({ chat_id: id, known: true, deleted: outcome.ok, later: !outcome.ok, ...(outcome.ok ? {} : { step: outcome.step }) });
   } catch (error) {
+    await onStuck(error, laneTab[lease.lane] ?? null, lease.lane, []);
     // The chat stays due: the next cleanup deletes it.
     return ok({ chat_id: id, known: true, deleted: false, later: true, error: error instanceof Error ? error.message : String(error) });
   } finally { idle(); freeLane(lease); }
@@ -1251,9 +1276,9 @@ export async function geminiSnapshotTool(context: Context): Promise<Result> {
     const found = await bounded(reuseTab(owner, isGeminiUrl, 'gemini web', 'Gemini web'), PAGE_OP_MS, 'tab registry');
     if (found === null) return fail(new GeminiError('failed', 'No Gemini tab is open yet: send one request first.'));
     laneTab[lease.lane] = found;
-    await revive(found, []);
-    const html = await inPage<string>(found, geminiSnapshot, []);
-    return ok({ html: html ?? '' });
+    if (!await revive(found, [])) { await retireStuck(found, lease.lane, [], 'tab:replaced-stuck'); return fail(new GeminiError('tab_unresponsive', 'The Gemini tab did not answer, so it was closed; the next request opens a fresh one.')); }
+    try { return ok({ html: (await inPage<string>(found, geminiSnapshot, [])) ?? '' }); }
+    catch (error) { await onStuck(error, found, lease.lane, []); throw error; }
   } catch (error) { return fail(error); } finally { idle(); freeLane(lease); }
 }
 
@@ -1287,6 +1312,7 @@ export async function geminiModels(context: Context, raw: Record<string, unknown
     return ok({ models: names, current, cached: false, paths: log });
   } catch (error) {
     const known = error instanceof GeminiError && error.code === 'captcha_paused' ? error : await settle(error, tabId, owner, pathOf(args));
+    await onStuck(known, tabId, lease.lane, log);
     return fail(known);
   } finally { idle(); freeLane(lease); }
 }

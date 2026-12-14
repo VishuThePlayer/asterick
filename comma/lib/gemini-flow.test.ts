@@ -3,7 +3,7 @@
 // what is deleted or kept, the stages reported, and every way a request ends.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseHTML } from 'linkedom';
-import { fake, resetFake } from './fake-chrome';
+import { fake, fakeTabs, resetFake } from './fake-chrome';
 import { FakeGemini, pageEvents } from './gemini-fake-page';
 import imageFixture from './fixtures/gemini-image.html?raw';
 import dialogFixture from './fixtures/gemini-dialog.html?raw';
@@ -278,28 +278,30 @@ describe('a restarted service worker', () => {
 
 describe('a lane is always given back (the stuck "busy" of 2026-12-14)', () => {
   const lanesBusy = async () => ((await status()).lanes.lanes as Array<{ busy: boolean }>).filter(lane => lane.busy).length;
-  it('a tab whose scripts never return (frozen) is reloaded before anything is typed, and the request still runs', async () => {
+  it('a reused tab whose scripts never return is closed and replaced before anything is typed (`tab:replaced-stuck`)', async () => {
     await drive(ask());
     await lanesIdle();
-    const [tab] = sim.pages.keys();
-    sim.frozen.add(tab!);
-    const { value } = await drive(ask());
-    expect(value.ok).toBe(true);
-    expect(body(value).paths).toContain('tab:revived');
-  });
-  it('a tab that stays frozen fails in seconds as `tab_unresponsive`, frees its lane, and the next request works', async () => {
-    await drive(ask());
-    await lanesIdle();
-    const [tab] = sim.pages.keys();
-    sim.frozen.add(tab!);
+    const [stuck] = sim.pages.keys();
+    sim.frozen.add(stuck!);
     sim.stuck = true;
     const { value, ms } = await drive(ask());
-    expect(body(value).error).toBe('tab_unresponsive');
-    expect(ms).toBeLessThan(90_000);
-    expect(await lanesBusy()).toBe(0);
-    sim.stuck = false;
-    sim.frozen.clear();
-    expect((await drive(ask())).value.ok).toBe(true);
+    expect(value.ok).toBe(true);
+    expect(body(value).paths).toEqual(expect.arrayContaining(['tab:replaced-stuck', 'load:open']));
+    expect(ms).toBeLessThan(30_000);
+    expect(fakeTabs().some(tab => tab.id === stuck)).toBe(false);
+    expect(sim.sent).toEqual(['Say hello', 'Say hello']);
+  });
+  it('health and snapshot replace a stuck tab too, and answer in seconds', async () => {
+    await drive(ask());
+    await lanesIdle();
+    const [stuck] = sim.pages.keys();
+    sim.frozen.add(stuck!);
+    sim.stuck = true;
+    const { value, ms } = await drive(web.geminiHealthTool(caller, { refresh: true }));
+    expect(value.ok).toBe(true);
+    expect(body(value).paths).toContain('tab:replaced-stuck');
+    expect(ms).toBeLessThan(30_000);
+    expect(fakeTabs().some(tab => tab.id === stuck)).toBe(false);
   });
   it('a page that freezes mid-answer: the watch gives up on its own, and the lane is free', async () => {
     sim.answers = [{ html: '<message-content><div class="markdown"><p>Slow.</p></div></message-content>', streamMs: 600_000 }];
@@ -309,8 +311,12 @@ describe('a lane is always given back (the stuck "busy" of 2026-12-14)', () => {
     sim.frozen.add([...sim.pages.keys()][0]!);
     sim.stuck = true;
     const { value } = await drive(running);
-    expect(['tab_unresponsive', 'timeout']).toContain(body(value).error);
+    expect(body(value).error).toBe('tab_unresponsive');
+    // The stuck tab is closed, so the next request starts on a fresh one.
+    expect(body(value).error && fakeTabs().some(tab => sim.frozen.has(tab.id))).toBe(false);
     await lanesIdle();
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Back.</p></div></message-content>' }];
+    expect((await drive(ask())).value.ok).toBe(true);
   });
   it('a timeout frees the lane', async () => {
     sim.answers = [{ html: '<message-content><div class="markdown"><p>Never done.</p></div></message-content>', streamMs: 900_000 }];
