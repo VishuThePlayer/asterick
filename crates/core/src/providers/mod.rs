@@ -13,8 +13,11 @@ pub mod image;
 pub mod guard;
 mod keys;
 mod openrouter;
+pub mod presets;
 mod relay;
 mod router;
+pub mod rules;
+pub mod suggest;
 pub mod text_tools;
 
 pub use config::{
@@ -25,5 +28,6 @@ pub use day::{day_start, next_reset};
 pub use gemini::{GeminiClient, GeminiModel};
 pub use keys::{Key, Keys, read_key};
 pub use router::{
-    CapLine, CapWindow, ChatModel, KeyUsage, ModelUsage, Only, Route, Router, Setup, ToolUse, Usage,
+    CapLine, CapWindow, ChatModel, KeyUsage, LOCAL_OFF, ModelUsage, Only, Quota, Route, RouteTable,
+    Router, Setup, Skipped, StepError, StepState, StepStatus, ToolUse, Usage,
 };

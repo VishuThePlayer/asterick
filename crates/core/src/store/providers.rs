@@ -94,7 +94,88 @@ pub struct TaskTotals {
     pub requests: i64,
 }
 
+/// What the ledger says about one route step, for the routing page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepLedger {
+    /// The last call it answered, for any work.
+    pub last_ok: Option<DateTime<Utc>>,
+    /// The last call it failed, for any work, and how (`rate_limited`, `timeout`, `down`, ...).
+    pub last_error: Option<(DateTime<Utc>, String)>,
+    /// Calls for this work since `since`, and how many of them failed.
+    pub calls: i64,
+    pub failures: i64,
+    /// The median time to an answer over its last 20 answered calls; `None` under 3.
+    pub latency_ms: Option<i64>,
+    /// The days of the last five on which it was turned away for being full (a 429 or a day's
+    /// cap), for the "runs dry" suggestion.
+    pub dry_days: i64,
+}
+
+/// The median of the last answered calls is only shown over this many.
+const LATENCY_MIN: usize = 3;
+
 impl Store {
+    /// One step's record: last answer, last failure, this work's calls and failures since
+    /// `since`, and its recent median latency. `task` empty counts every kind of work.
+    pub async fn step_ledger(
+        &self,
+        provider: String,
+        model: String,
+        task: String,
+        since: DateTime<Utc>,
+    ) -> Result<StepLedger, StoreError> {
+        self.call(move |conn| {
+            let last_ok = conn.query_row(
+                "SELECT MAX(at) FROM provider_calls
+                 WHERE provider = ?1 AND model = ?2 AND outcome = 'ok'",
+                params![provider, model],
+                |row| row.get(0),
+            )?;
+            let last_error = conn
+                .query_row(
+                    "SELECT at, outcome FROM provider_calls
+                     WHERE provider = ?1 AND model = ?2 AND outcome <> 'ok'
+                     ORDER BY at DESC, id DESC LIMIT 1",
+                    params![provider, model],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let (calls, failures) = conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(outcome <> 'ok'), 0) FROM provider_calls
+                 WHERE provider = ?1 AND model = ?2 AND at >= ?3 AND (?4 = '' OR task = ?4)",
+                params![provider, model, since, task],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let mut statement = conn.prepare_cached(
+                "SELECT latency_ms FROM provider_calls
+                 WHERE provider = ?1 AND model = ?2 AND outcome = 'ok'
+                 ORDER BY at DESC, id DESC LIMIT 20",
+            )?;
+            let mut latencies = statement
+                .query_map(params![provider, model], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            latencies.sort_unstable();
+            let latency_ms = (latencies.len() >= LATENCY_MIN)
+                .then(|| latencies.get(latencies.len() / 2).copied())
+                .flatten();
+            let dry_days = conn.query_row(
+                "SELECT COUNT(DISTINCT substr(at, 1, 10)) FROM provider_calls
+                 WHERE provider = ?1 AND model = ?2 AND outcome = 'rate_limited' AND at >= ?3",
+                params![provider, model, Utc::now() - TimeDelta::days(5)],
+                |row| row.get(0),
+            )?;
+            Ok(StepLedger {
+                last_ok,
+                last_error,
+                calls,
+                failures,
+                latency_ms,
+                dry_days,
+            })
+        })
+        .await
+    }
+
     /// Calls to one provider and model since `since` that reached it, for the given kinds of work
     /// (every kind when `tasks` is empty). A Relay row whose model names who served it
     /// ("claude:sonnet > claude:sonnet") counts as its step.

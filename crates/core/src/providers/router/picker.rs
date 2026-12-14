@@ -64,7 +64,7 @@ fn label(spec: &HopSpec) -> String {
 #[must_use]
 pub fn offered(configured: &[String], router: &Router) -> Vec<String> {
     let mut steps: Vec<String> = Vec::new();
-    let on_routes = router.hops().into_iter().map(|hop| spec_text(&hop_spec(hop)));
+    let on_routes = router.hops().into_iter().map(|hop| spec_text(&hop_spec(&hop)));
     for step in configured.iter().cloned().chain(on_routes) {
         if !steps.contains(&step) {
             steps.push(step);
@@ -123,7 +123,9 @@ impl Router {
             };
             share(a, b).cmp(&share(b, a))
         });
-        let why_not = if spec.provider.is_cloud() && !Purpose::Chat.may_leave(self.privacy) {
+        let why_not = if spec.provider == Provider::Glm && self.local_off() {
+            Some("the local model is off in Settings, Routing".to_owned())
+        } else if spec.provider.is_cloud() && !Purpose::Chat.may_leave(self.privacy) {
             Some("chat may not leave this machine ([providers.privacy])".to_owned())
         } else if hop.slots.is_empty() {
             Some(format!("{} has no API key", spec.provider.as_str()))

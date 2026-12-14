@@ -23,7 +23,7 @@ pub struct Key {
 
 /// The keys that are set, per provider, in the order the config lists them. A provider without
 /// one is skipped on every route.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Keys {
     pub gemini: Vec<Key>,
     pub groq: Vec<Key>,

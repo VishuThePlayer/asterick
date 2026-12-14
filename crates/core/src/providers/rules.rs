@@ -1,0 +1,530 @@
+//! The rules every route table is held to, whether it comes from `asterick.toml` at start or from
+//! the app. [`validate`] takes the whole proposed table, because one rule crosses jobs: the second
+//! reader must never be left with only the model that wrote the text.
+//!
+//! A violation blocks the write. A warning is shown and does not.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::Serialize;
+
+use super::config::{Cap, HopSpec, PrivacyConfig, Provider, RoutingError};
+use crate::model::Purpose;
+
+/// Work whose text the second reader (`check`) reads afterwards.
+pub const WRITERS: [Purpose; 4] = [
+    Purpose::Reply,
+    Purpose::Quote,
+    Purpose::Post,
+    Purpose::ShipLog,
+];
+
+/// Jobs whose route is fixed to the local model and takes no change from the app.
+pub const LOCKED: [Purpose; 2] = [Purpose::PrivateChat, Purpose::Other];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    BadStep,
+    Empty,
+    PrivateOnCloud,
+    Locked,
+    NoVision,
+    JudgeLocal,
+    NoChecker,
+    Duplicate,
+    Unknown,
+    CheckerLeads,
+    PacedOnBusyJob,
+    AllCapped,
+    OneStep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Violation {
+    pub rule: Rule,
+    pub job: Purpose,
+    pub step: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub violations: Vec<Violation>,
+    pub warnings: Vec<Violation>,
+}
+
+impl Report {
+    #[must_use]
+    pub fn passes(&self) -> bool {
+        self.violations.is_empty()
+    }
+}
+
+pub struct RuleContext<'a> {
+    pub privacy: PrivacyConfig,
+    /// The registry's step ids. `None` leaves the `Unknown` rule out (the file at start).
+    pub known: Option<&'a HashSet<String>>,
+    pub caps: &'a [Cap],
+    /// The jobs that have, or would have, an app override.
+    pub overridden: &'a [Purpose],
+}
+
+/// The job's name as the routing page shows it.
+#[must_use]
+pub fn title(job: Purpose) -> &'static str {
+    match job {
+        Purpose::Chat => "Chat",
+        Purpose::Post => "Posts",
+        Purpose::ShipLog => "Project posts",
+        Purpose::Reply => "Replies",
+        Purpose::Quote => "Quotes",
+        Purpose::Learn => "Learning",
+        Purpose::Study => "Voice study",
+        Purpose::Check => "Second reader",
+        Purpose::Judge => "Reviewer",
+        Purpose::Vision => "Pictures",
+        Purpose::Image => "Drawing",
+        Purpose::PrivateChat => "Private chat",
+        Purpose::Other => "Anything else",
+    }
+}
+
+fn route(table: &HashMap<Purpose, Vec<String>>, job: Purpose) -> &[String] {
+    table.get(&job).map_or(&[], Vec::as_slice)
+}
+
+/// Steps named twice on one route, once each, by job.
+fn duplicates(table: &HashMap<Purpose, Vec<String>>) -> Vec<(Purpose, String)> {
+    let mut found = Vec::new();
+    for job in Purpose::ALL {
+        let mut seen = HashSet::new();
+        for step in route(table, job) {
+            if !seen.insert(step.as_str()) && !found.contains(&(job, step.clone())) {
+                found.push((job, step.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// The reviewer's local step, if it has one.
+fn judge_local(table: &HashMap<Purpose, Vec<String>>) -> Option<String> {
+    route(table, Purpose::Judge)
+        .iter()
+        .find(|step| step.as_str() == "glm")
+        .cloned()
+}
+
+/// Each writer step that would leave the second reader with no other model, with the first
+/// writer route that names it. The router skips the writer's own model on `check`, so `check`
+/// minus that step must not be empty.
+fn no_checker(table: &HashMap<Purpose, Vec<String>>) -> Vec<(Purpose, String)> {
+    let check = route(table, Purpose::Check);
+    if check.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(Purpose, String)> = Vec::new();
+    for writer in WRITERS {
+        for step in route(table, writer) {
+            let left_out = check.iter().all(|reader| reader == step);
+            if left_out && !found.iter().any(|(_, seen)| seen == step) {
+                found.push((writer, step.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// The checks `asterick.toml` is held to at start beyond each step on its own: no step twice, no
+/// local reviewer, and always a second reader that is not the writer.
+pub(super) fn cross_checks(table: &HashMap<Purpose, Vec<String>>) -> Result<(), RoutingError> {
+    if let Some((task, step)) = duplicates(table).into_iter().next() {
+        return Err(RoutingError::Duplicate { task, step });
+    }
+    if let Some(step) = judge_local(table) {
+        return Err(RoutingError::JudgeLocal(step));
+    }
+    if let Some((writer, step)) = no_checker(table).into_iter().next() {
+        return Err(RoutingError::NoChecker { writer, step });
+    }
+    Ok(())
+}
+
+fn violation(rule: Rule, job: Purpose, step: Option<&str>, message: String) -> Violation {
+    Violation {
+        rule,
+        job,
+        step: step.map(str::to_owned),
+        message,
+    }
+}
+
+fn is_paced(step: &str) -> bool {
+    step.starts_with("relay:gemini-web:")
+}
+
+/// Every rule over the whole proposed table.
+#[must_use]
+#[allow(clippy::implicit_hasher, reason = "route tables are plain HashMaps")]
+pub fn validate(table: &HashMap<Purpose, Vec<String>>, ctx: &RuleContext<'_>) -> Report {
+    let mut report = Report::default();
+    let bad = &mut report.violations;
+    for job in Purpose::ALL {
+        let name = title(job);
+        let steps = route(table, job);
+        if LOCKED.contains(&job) && ctx.overridden.contains(&job) {
+            bad.push(violation(
+                Rule::Locked,
+                job,
+                None,
+                format!("{name} stays on this machine; its route is only the local model and cannot be changed here."),
+            ));
+        }
+        if steps.is_empty() {
+            bad.push(violation(
+                Rule::Empty,
+                job,
+                None,
+                format!("{name} needs at least one model."),
+            ));
+        }
+        for step in steps {
+            let Ok(spec) = step.parse::<HopSpec>() else {
+                bad.push(violation(
+                    Rule::BadStep,
+                    job,
+                    Some(step),
+                    format!("{step} is not a model step."),
+                ));
+                continue;
+            };
+            if spec.provider.is_cloud() && !job.may_leave(ctx.privacy) {
+                bad.push(violation(
+                    Rule::PrivateOnCloud,
+                    job,
+                    Some(step),
+                    format!("{name} may not leave this machine, so it cannot use {step}."),
+                ));
+            }
+            if job == Purpose::Vision && matches!(spec.provider, Provider::Glm | Provider::Groq) {
+                bad.push(violation(
+                    Rule::NoVision,
+                    job,
+                    Some(step),
+                    format!("{step} cannot read pictures."),
+                ));
+            }
+            if let Some(known) = ctx.known
+                && !known.contains(step.as_str())
+            {
+                bad.push(violation(
+                    Rule::Unknown,
+                    job,
+                    Some(step),
+                    format!("{step} is not a model Asterick knows; add it to asterick.toml first."),
+                ));
+            }
+        }
+    }
+    for (job, step) in duplicates(table) {
+        bad.push(violation(
+            Rule::Duplicate,
+            job,
+            Some(&step),
+            format!("{step} is on {} twice.", title(job)),
+        ));
+    }
+    if let Some(step) = judge_local(table) {
+        bad.push(violation(
+            Rule::JudgeLocal,
+            Purpose::Judge,
+            Some(&step),
+            "The reviewer never uses the local model: a score from a judge nobody measured is not a score.".to_owned(),
+        ));
+    }
+    for (writer, step) in no_checker(table) {
+        bad.push(violation(
+            Rule::NoChecker,
+            Purpose::Check,
+            Some(&step),
+            format!(
+                "When {step} writes {}, the second reader has no other model to read it. Add a second model to it.",
+                title(writer).to_lowercase()
+            ),
+        ));
+    }
+    warnings(table, ctx, &mut report.warnings);
+    report
+}
+
+fn warnings(
+    table: &HashMap<Purpose, Vec<String>>,
+    ctx: &RuleContext<'_>,
+    out: &mut Vec<Violation>,
+) {
+    if let Some(lead) = route(table, Purpose::Check).first() {
+        let led: Vec<&str> = WRITERS
+            .into_iter()
+            .filter(|writer| route(table, *writer).first() == Some(lead))
+            .map(title)
+            .collect();
+        if !led.is_empty() {
+            out.push(violation(
+                Rule::CheckerLeads,
+                Purpose::Check,
+                Some(lead),
+                format!(
+                    "{lead} leads the second reader and also writes first for {}; it is skipped for that work every time.",
+                    led.join(", ").to_lowercase()
+                ),
+            ));
+        }
+    }
+    for job in [Purpose::Check, Purpose::Judge] {
+        for step in route(table, job).iter().filter(|step| is_paced(step)) {
+            out.push(violation(
+                Rule::PacedOnBusyJob,
+                job,
+                Some(step),
+                format!(
+                    "{step} runs for every candidate on {} and is paced by Comma; it may slow the autopilot.",
+                    title(job).to_lowercase()
+                ),
+            ));
+        }
+    }
+    for job in Purpose::ALL {
+        let steps = route(table, job);
+        let capped = |step: &String| {
+            ctx.caps
+                .iter()
+                .any(|cap| &cap.step == step && (cap.tasks.is_empty() || cap.tasks.contains(&job)))
+        };
+        if !steps.is_empty() && steps.iter().all(capped) {
+            out.push(violation(
+                Rule::AllCapped,
+                job,
+                None,
+                format!(
+                    "Every model on {} has a cap; the route can run dry.",
+                    title(job)
+                ),
+            ));
+        }
+        if steps.len() == 1 && !LOCKED.contains(&job) {
+            out.push(violation(
+                Rule::OneStep,
+                job,
+                steps.first().map(String::as_str),
+                format!("{} has one model and nothing after it.", title(job)),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::config::RoutingConfig;
+
+    fn known() -> HashSet<String> {
+        let mut steps: HashSet<String> = RoutingConfig::default()
+            .steps()
+            .into_values()
+            .flatten()
+            .collect();
+        steps.insert("relay:gemini-web:Neon".to_owned());
+        steps.insert("relay:claude:opus".to_owned());
+        steps
+    }
+
+    fn table(changes: &[(Purpose, &[&str])]) -> HashMap<Purpose, Vec<String>> {
+        let mut table = RoutingConfig::default().steps();
+        for (job, steps) in changes {
+            table.insert(*job, steps.iter().map(|&step| step.to_owned()).collect());
+        }
+        table
+    }
+
+    fn check_with(changes: &[(Purpose, &[&str])], privacy: PrivacyConfig, caps: &[Cap]) -> Report {
+        let known = known();
+        let overridden: Vec<Purpose> = changes.iter().map(|(job, _)| *job).collect();
+        validate(
+            &table(changes),
+            &RuleContext {
+                privacy,
+                known: Some(&known),
+                caps,
+                overridden: &overridden,
+            },
+        )
+    }
+
+    fn check(changes: &[(Purpose, &[&str])]) -> Report {
+        check_with(changes, PrivacyConfig::default(), &[])
+    }
+
+    fn rules(found: &[Violation]) -> Vec<Rule> {
+        found.iter().map(|violation| violation.rule).collect()
+    }
+
+    const FLASH: &str = "gemini:gemini-3.5-flash";
+    const LITE: &str = "gemini:gemini-3.1-flash-lite";
+    const SONNET: &str = "relay:claude:sonnet";
+
+    #[test]
+    fn the_defaults_pass() {
+        assert!(check(&[]).passes(), "{:?}", check(&[]).violations);
+    }
+
+    #[test]
+    fn a_step_that_is_not_a_provider_is_refused() {
+        let report = check(&[(Purpose::Reply, &["openai:gpt", FLASH])]);
+        assert!(rules(&report.violations).contains(&Rule::BadStep));
+    }
+
+    #[test]
+    fn an_empty_route_is_refused() {
+        let report = check(&[(Purpose::Reply, &[])]);
+        assert_eq!(rules(&report.violations), [Rule::Empty]);
+    }
+
+    #[test]
+    fn a_private_job_may_not_name_a_cloud_step() {
+        for job in [Purpose::Post, Purpose::Learn, Purpose::Other] {
+            let report = check_with(&[(job, &[FLASH, "glm"])], PrivacyConfig::NONE, &[]);
+            assert!(
+                rules(&report.violations).contains(&Rule::PrivateOnCloud),
+                "{job:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_job_with_its_exception_may_name_a_cloud_step() {
+        let posts = PrivacyConfig {
+            posts_to_cloud: true,
+            ..PrivacyConfig::NONE
+        };
+        assert!(check_with(&[(Purpose::Post, &[FLASH, "glm"])], posts, &[]).passes());
+        let learning = PrivacyConfig {
+            learning_to_cloud: true,
+            ..PrivacyConfig::NONE
+        };
+        assert!(check_with(&[(Purpose::Learn, &[FLASH, "glm"])], learning, &[]).passes());
+    }
+
+    #[test]
+    fn private_chat_takes_no_override_even_one_that_says_glm() {
+        let report = check(&[(Purpose::PrivateChat, &["glm"])]);
+        assert_eq!(rules(&report.violations), [Rule::Locked]);
+    }
+
+    #[test]
+    fn other_takes_no_override() {
+        let report = check(&[(Purpose::Other, &["glm"])]);
+        assert_eq!(rules(&report.violations), [Rule::Locked]);
+    }
+
+    #[test]
+    fn vision_may_not_name_glm_or_groq() {
+        for step in ["glm", "groq:openai/gpt-oss-120b"] {
+            let report = check(&[(Purpose::Vision, &[FLASH, step])]);
+            assert!(
+                rules(&report.violations).contains(&Rule::NoVision),
+                "{step}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_judge_may_not_name_glm() {
+        let report = check(&[(Purpose::Judge, &[LITE, "glm"])]);
+        assert_eq!(rules(&report.violations), [Rule::JudgeLocal]);
+    }
+
+    #[test]
+    fn a_check_route_of_one_model_that_also_writes_is_refused() {
+        let report = check(&[(Purpose::Check, &[SONNET])]);
+        assert_eq!(rules(&report.violations), [Rule::NoChecker]);
+        assert_eq!(report.violations[0].step.as_deref(), Some(SONNET));
+    }
+
+    #[test]
+    fn a_check_route_of_one_model_that_writes_nothing_is_allowed() {
+        let report = check(&[(Purpose::Check, &["relay:claude:opus"])]);
+        assert!(report.passes(), "{:?}", report.violations);
+        assert!(rules(&report.warnings).contains(&Rule::OneStep));
+    }
+
+    #[test]
+    fn changing_a_writer_route_can_break_the_check_route() {
+        // The check route alone is fine until a writer starts using its only model.
+        let check_only: &[&str] = &["relay:claude:opus"];
+        assert!(check(&[(Purpose::Check, check_only)]).passes());
+        let posts = PrivacyConfig {
+            posts_to_cloud: true,
+            ..PrivacyConfig::default()
+        };
+        let report = check_with(
+            &[
+                (Purpose::Check, check_only),
+                (Purpose::ShipLog, &["relay:claude:opus", SONNET]),
+            ],
+            posts,
+            &[],
+        );
+        assert_eq!(rules(&report.violations), [Rule::NoChecker]);
+        assert_eq!(report.violations[0].job, Purpose::Check);
+    }
+
+    #[test]
+    fn a_step_twice_on_one_route_is_refused() {
+        let report = check(&[(Purpose::Reply, &[FLASH, LITE, FLASH])]);
+        assert_eq!(rules(&report.violations), [Rule::Duplicate]);
+    }
+
+    #[test]
+    fn a_step_the_registry_does_not_know_is_refused() {
+        let report = check(&[(Purpose::Reply, &["gemini:gemini-9-ultra", FLASH])]);
+        assert_eq!(rules(&report.violations), [Rule::Unknown]);
+    }
+
+    #[test]
+    fn a_checker_that_leads_a_writer_route_is_a_warning_not_a_refusal() {
+        let report = check(&[(Purpose::Reply, &[FLASH, SONNET])]);
+        assert!(report.passes());
+        assert!(rules(&report.warnings).contains(&Rule::CheckerLeads));
+    }
+
+    #[test]
+    fn gemini_web_on_check_or_judge_is_a_warning() {
+        let report = check(&[(Purpose::Judge, &["relay:gemini-web:Neon", LITE])]);
+        assert!(report.passes());
+        assert!(rules(&report.warnings).contains(&Rule::PacedOnBusyJob));
+    }
+
+    #[test]
+    fn a_route_whose_every_step_is_capped_is_a_warning() {
+        let caps = [Cap {
+            step: SONNET.to_owned(),
+            per_day: Some(5),
+            per_hour: None,
+            tasks: vec![Purpose::ShipLog],
+        }];
+        let report = check_with(
+            &[(Purpose::ShipLog, &[SONNET])],
+            PrivacyConfig::default(),
+            &caps,
+        );
+        assert!(rules(&report.warnings).contains(&Rule::AllCapped));
+        // A cap for other work does not hold this route.
+        let reply = check_with(
+            &[(Purpose::Reply, &[SONNET])],
+            PrivacyConfig::default(),
+            &caps,
+        );
+        assert!(!rules(&reply.warnings).contains(&Rule::AllCapped));
+    }
+}

@@ -1078,6 +1078,71 @@ export type GithubSynced = { repos: number; added: number; commits: number };
 /** Fired when the server says this browser is not signed in (a phone without a valid pairing). */
 export const LOCKED_EVENT = "asterick:locked";
 
+/** A kind of work the router routes, as the server names it. */
+export type Job = "chat" | "private_chat" | "post" | "shiplog" | "learn" | "study" | "reply" | "quote" | "vision" | "check" | "judge" | "image" | "other";
+
+/** Whether a route step can take work now; mirrors `StepState` in providers/router/status.rs. */
+export type RouteStepState =
+  | { kind: "ready" }
+  | { kind: "no_key" }
+  | { kind: "key_refused" }
+  | { kind: "cooling"; until: string }
+  | { kind: "capped"; window: "day" | "hour"; resets_at: string | null }
+  | { kind: "quota_out"; resets_at: string }
+  | { kind: "down"; why: string }
+  | { kind: "off" }
+  | { kind: "paced" };
+
+export type ModelScore = { value: number; kind: string; measured_on: string; drafts: number | null; source: string };
+
+export type RouteStep = {
+  step: string;
+  state: RouteStepState;
+  quota: { used: number; limit: number; window: "day" | "hour"; resets_at: string | null } | null;
+  last_ok: string | null;
+  last_error: { at: string; words: string } | null;
+  calls_24h: number;
+  failures_24h: number;
+  latency_ms: number | null;
+  dry_days: number;
+  skipped: { count: number; last_reason: string; last_at: string } | null;
+  /** Measured only; null is unmeasured. */
+  score: ModelScore | null;
+};
+
+export type JobRoute = {
+  job: Job;
+  source: "code_default" | "file" | "override";
+  locked: string | null;
+  may_leave: boolean;
+  steps: RouteStep[];
+  file_steps: string[];
+  serving: number | null;
+  needs_local: boolean;
+  addable: { step: string; allowed: boolean; why_not: string | null }[];
+};
+
+export type RoutingState = {
+  revision: number;
+  local_off: boolean;
+  local_up: boolean;
+  jobs: JobRoute[];
+  models: { step: string; cost: "free" | "paced" | "plan" | "local" }[];
+  boot_notes: string[];
+};
+
+export type RouteViolation = { rule: string; job: Job; step: string | null; message: string };
+export type RuleReport = { violations: RouteViolation[]; warnings: RouteViolation[] };
+export type RouteChanges = Partial<Record<Job, string[]>>;
+export type RoutingSnapshot = { overrides: RouteChanges; local_off: boolean };
+export type RouteRevision = { id: number; at: string; source: string; note: string | null; before: RoutingSnapshot; after: RoutingSnapshot };
+export type StepTest = { step: string; outcome: "answered" | "failed" | "not_called"; ms: number | null; words: string };
+export type TestRun = { job: Job; results: StepTest[] };
+export type PresetId = "no_local" | "free_first" | "best_quality" | "claude_saver";
+export type RoutePreset = { id: PresetId; title: string; line: string };
+export type PresetPreview = { changes: RouteChanges; unchanged: { job: Job; why: string }[]; violations: RouteViolation[]; local_off: boolean; stops: Job[] };
+export type RouteSuggestion = { id: string; job: Job; kind: string; title: string; evidence: { label: string; value: string }[]; changes: RouteChanges };
+
 export class ApiError extends Error {
   /** The HTTP status, when the server answered. */
   status?: number;
@@ -1311,6 +1376,22 @@ export const api = {
   login: (code: string) => post<{ ok: boolean }>("/api/auth/login", { code }),
   system: () => request<SystemSnapshot>("/api/system"),
   providerUsage: () => request<ProviderUsage>("/api/providers/usage"),
+  /** Which models do which job, changed from the app (Settings, Routing). */
+  routing: {
+    state: () => request<RoutingState>("/api/routing"),
+    check: (changes: RouteChanges) => post<RuleReport>("/api/routing/check", { changes }),
+    apply: (base: number, changes: RouteChanges, source = "manual") =>
+      request<RoutingState>("/api/routing", { method: "PUT", body: JSON.stringify({ base_revision: base, changes, source }) }),
+    reset: (job: Job, base: number) => request<RoutingState>(`/api/routing/${job}`, { method: "DELETE", body: JSON.stringify({ base_revision: base }) }),
+    setLocal: (off: boolean, base: number) => request<RoutingState>("/api/routing/local", { method: "PUT", body: JSON.stringify({ off, base_revision: base }) }),
+    test: (job: Job, steps: string[] | null, includePaced: boolean) =>
+      post<TestRun>(`/api/routing/${job}/test`, { steps: steps ?? undefined, include_paced: includePaced }),
+    history: (limit = 50) => request<RouteRevision[]>(`/api/routing/history?limit=${limit}`),
+    undo: (revision: number, base: number) => post<RoutingState>("/api/routing/undo", { revision, base_revision: base }),
+    presets: () => request<RoutePreset[]>("/api/routing/presets"),
+    preview: (id: PresetId, jobs: Job[] | "all") => post<PresetPreview>(`/api/routing/presets/${id}/preview`, { jobs }),
+    suggestions: () => request<RouteSuggestion[]>("/api/routing/suggestions"),
+  },
   skills: () => request<SkillList>("/api/skills"),
   skill: (name: string, file?: string) =>
     request<{ text: string }>(`/api/skills/${encodeURIComponent(name)}${file ? `?file=${encodeURIComponent(file)}` : ""}`),

@@ -110,6 +110,14 @@ pub enum RoutingError {
     NoVision { task: Purpose, step: String },
     #[error("the route for {0:?} is empty")]
     Empty(Purpose),
+    #[error("the judge never uses the local model, so its route may not name {0:?}")]
+    JudgeLocal(String),
+    #[error(
+        "{step:?} writes {writer:?} work and is the check route's only model, so nothing would read what it wrote"
+    )]
+    NoChecker { writer: Purpose, step: String },
+    #[error("{step:?} is on the {task:?} route twice")]
+    Duplicate { task: Purpose, step: String },
 }
 
 impl HopSpec {
@@ -439,6 +447,44 @@ impl RoutingConfig {
         )]))
     }
 
+    /// The file's route for each job that names one, the rest left out.
+    #[must_use]
+    pub fn named(&self) -> &HashMap<Purpose, Vec<String>> {
+        &self.0
+    }
+
+    /// Every job's route as text: the file's, or the code default where the file names none.
+    #[must_use]
+    pub fn steps(&self) -> HashMap<Purpose, Vec<String>> {
+        Purpose::ALL
+            .into_iter()
+            .map(|task| (task, self.route(task)))
+            .collect()
+    }
+
+    /// One job's route as text: the file's, or the code default.
+    #[must_use]
+    pub fn route(&self, task: Purpose) -> Vec<String> {
+        self.0
+            .get(&task)
+            .cloned()
+            .unwrap_or_else(|| Self::default_route(task))
+    }
+
+    /// This file with `overrides` in place of the routes it names for those jobs.
+    #[must_use]
+    pub fn overlaid(&self, overrides: &HashMap<Purpose, Vec<String>>) -> Self {
+        let mut routes = self.0.clone();
+        routes.extend(overrides.iter().map(|(task, steps)| (*task, steps.clone())));
+        Self(routes)
+    }
+
+    /// Every code default route, for seeding the models the app may pick from.
+    #[must_use]
+    pub fn code_defaults() -> HashMap<Purpose, Vec<String>> {
+        Self::default().steps()
+    }
+
     fn default_route(task: Purpose) -> Vec<String> {
         let route: &[&str] = match task {
             Purpose::Reply | Purpose::Quote => &REPLY_ROUTE,
@@ -475,14 +521,11 @@ impl RoutingConfig {
         &self,
         privacy: PrivacyConfig,
     ) -> Result<HashMap<Purpose, Vec<HopSpec>>, RoutingError> {
-        Purpose::ALL
+        let table = self.steps();
+        let resolved = Purpose::ALL
             .into_iter()
             .map(|task| {
-                let steps = self
-                    .0
-                    .get(&task)
-                    .cloned()
-                    .unwrap_or_else(|| Self::default_route(task));
+                let steps = table.get(&task).cloned().unwrap_or_default();
                 if steps.is_empty() {
                     return Err(RoutingError::Empty(task));
                 }
@@ -509,7 +552,9 @@ impl RoutingConfig {
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok((task, route))
             })
-            .collect()
+            .collect::<Result<HashMap<_, _>, RoutingError>>()?;
+        super::rules::cross_checks(&table)?;
+        Ok(resolved)
     }
 }
 
@@ -752,6 +797,44 @@ mod tests {
         assert!(parsed.chat_to_cloud);
         let off: PrivacyConfig = serde_json::from_value(json!({ "chat_to_cloud": false })).unwrap();
         assert!(!off.chat_to_cloud);
+    }
+
+    #[test]
+    fn the_file_is_held_to_the_judge_rule() {
+        let config = routing(&[(Purpose::Judge, &["gemini:gemini-3.1-flash-lite", "glm"])]);
+        assert!(matches!(config.resolve(), Err(RoutingError::JudgeLocal(_))));
+    }
+
+    #[test]
+    fn the_file_is_held_to_the_checker_rule() {
+        let config = routing(&[(Purpose::Check, &["relay:claude:sonnet"])]);
+        assert!(matches!(
+            config.resolve(),
+            Err(RoutingError::NoChecker {
+                writer: Purpose::Reply,
+                ..
+            })
+        ));
+        let twice = routing(&[(Purpose::Reply, &["glm", "glm"])]);
+        assert!(matches!(
+            twice.resolve(),
+            Err(RoutingError::Duplicate { .. })
+        ));
+    }
+
+    #[test]
+    fn an_override_replaces_the_file_route_and_only_that_job() {
+        let file = routing(&[
+            (Purpose::Reply, &["relay:claude:sonnet", "glm"]),
+            (Purpose::Quote, &["relay:claude:sonnet", "glm"]),
+        ]);
+        let overrides =
+            HashMap::from([(Purpose::Reply, vec!["gemini:gemini-3.5-flash".to_owned()])]);
+        let laid = file.overlaid(&overrides);
+        assert_eq!(laid.route(Purpose::Reply), ["gemini:gemini-3.5-flash"]);
+        assert_eq!(laid.route(Purpose::Quote), ["relay:claude:sonnet", "glm"]);
+        assert_eq!(laid.route(Purpose::Judge), JUDGE_ROUTE);
+        assert_eq!(file.route(Purpose::Reply), ["relay:claude:sonnet", "glm"]);
     }
 
     #[test]

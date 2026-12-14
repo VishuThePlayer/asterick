@@ -474,6 +474,8 @@ pub async fn cli(args: &[std::ffi::OsString]) -> anyhow::Result<()> {
     let options = cli_options(args)?;
     let config = crate::config::Config::load(&options.config)?;
     let (store, router) = connect(&config, &options.db)?;
+    // The routes the app set in that copy, and its local-model switch.
+    crate::routing::apply_saved(&store, &router, &config).await?;
     let handle = OwnHandle::from(config.x.handle.as_str());
     seed_repos(&store, &config.projects.repos).await?;
     let skills = SkillLibrary::open(vec![SkillRoot {
