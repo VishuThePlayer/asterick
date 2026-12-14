@@ -22,6 +22,7 @@ use serde::Serialize;
 use super::comma::{CommaClient, How};
 use super::config::{
     Cap, HopSpec, Limit, NeonVia, PrivacyConfig, Provider, ProvidersConfig, RelayConfig, Site,
+    ToolChannel,
 };
 use super::day;
 use super::gemini::{GeminiClient, GeminiModel, Generated};
@@ -288,6 +289,29 @@ fn hold_words(hold: &Hold, now: DateTime<Utc>) -> String {
 }
 
 /// A step that is Gemini's web chat, through Relay or straight to Comma.
+/// The log with the tool protocol in the prompt for a step on `site` (`envelope`: AI Studio's
+/// schema channel), and whether older output was shortened to fit the site's bound.
+fn with_tools_in_prompt(
+    messages: &[Message],
+    tools: &[ToolSpec],
+    site: Option<Site>,
+    envelope: bool,
+) -> (Vec<Message>, bool) {
+    let code = text_tools::code();
+    let mut rendered = if envelope {
+        text_tools::render_envelope(messages, tools, &code)
+    } else {
+        text_tools::render(messages, tools, &code)
+    };
+    let limit = match site {
+        Some(Site::GeminiWeb) => text_tools::WEB_PROMPT_CHARS,
+        Some(Site::AiStudio) => text_tools::AISTUDIO_PROMPT_CHARS,
+        None => return (rendered, false),
+    };
+    let shortened = text_tools::fit(&mut rendered, limit);
+    (rendered, shortened)
+}
+
 fn is_gemini_web(hop: &Hop) -> bool {
     matches!(hop.provider, Provider::Relay | Provider::Comma) && hop.model.starts_with("gemini-web")
 }
@@ -935,6 +959,13 @@ impl Router {
         }))
     }
 
+    /// `[aistudio] tool_channel = "schema"` on an AI Studio step: its every reply is one JSON
+    /// envelope, held to a schema built from the tool list.
+    fn envelope_on(&self, site: Option<Site>) -> bool {
+        site == Some(Site::AiStudio)
+            && self.factory.config.aistudio.tool_channel == ToolChannel::Schema
+    }
+
     async fn try_hop(&self, hop: &Hop, request: &ChatRequest<'_>) -> Result<ChatStream, Miss> {
         if let Some(reason) = self.refusal(hop, request.task, request.messages).await {
             return Err(Miss::Skipped(reason));
@@ -952,8 +983,10 @@ impl Router {
             .thinking
             .and_then(|level| hop_spec(hop).thinking_for(level));
         // A chat step whose client sends no tools gets them in the prompt. Gemini web at thinking
-        // high answers without them: a turn of slow tool steps spends its hourly allowance.
-        let answer_only = is_gemini_web(hop)
+        // high answers without them: a turn of slow tool steps spends its hourly allowance. An
+        // AI Studio step gets them at every level.
+        let site = hop_spec(hop).site();
+        let answer_only = site == Some(Site::GeminiWeb)
             && thinking.map_or_else(
                 || matches!(self.relay.gemini_thinking.trim(), "high" | "xhigh"),
                 |level| level == Thinking::High,
@@ -963,17 +996,13 @@ impl Router {
             && tool_use == ToolUse::Text
             && !request.tools.is_empty()
             && !answer_only;
+        let envelope = text && self.envelope_on(site);
+        let envelope_schema = envelope.then(|| text_tools::envelope_schema(request.tools));
+        let schema = envelope_schema.as_ref().or(request.schema);
         let rendered;
         let mut shortened = false;
         let (messages, tools): (&[Message], &[ToolSpec]) = if text {
-            rendered = {
-                let mut rendered =
-                    text_tools::render(&messages, request.tools, &text_tools::code());
-                if is_gemini_web(hop) {
-                    shortened = text_tools::fit(&mut rendered, text_tools::WEB_PROMPT_CHARS);
-                }
-                rendered
-            };
+            (rendered, shortened) = with_tools_in_prompt(&messages, request.tools, site, envelope);
             (&rendered, &[])
         } else if tool_use == ToolUse::Native || !request.task.is_chat() {
             (&messages, request.tools)
@@ -991,7 +1020,8 @@ impl Router {
                     messages,
                     tools,
                     max_tokens,
-                    json: request.json,
+                    json: request.json || envelope,
+                    schema,
                     lane: request.lane,
                     label: request.label,
                     task: request.task,
@@ -1025,7 +1055,9 @@ impl Router {
         if !request.task.is_chat() {
             return Ok(stream);
         }
-        let stream = if text {
+        let stream = if envelope {
+            text_tools::read_envelope_stream(stream, text_tools::names(request.tools))
+        } else if text {
             text_tools::read_stream(stream, text_tools::names(request.tools))
         } else {
             stream
@@ -1808,6 +1840,7 @@ mod tests {
             tools: &[],
             max_tokens: 100,
             json: false,
+            schema: None,
             lane: Lane::User,
             label: "test",
             task,
@@ -1856,6 +1889,7 @@ mod tests {
             tools: &[],
             max_tokens: 100,
             json: false,
+            schema: None,
             lane: Lane::User,
             label: "test",
             task: Purpose::Reply,
@@ -2135,6 +2169,7 @@ mod tests {
             tools: &[],
             max_tokens: 10,
             json: false,
+            schema: None,
             lane: Lane::User,
             label: "test",
             task: Purpose::Reply,
@@ -2329,6 +2364,7 @@ mod tests {
             tools: &tools,
             max_tokens: 100,
             json: false,
+            schema: None,
             lane: Lane::Interactive,
             label: "test",
             task: Purpose::Chat,
@@ -2415,6 +2451,7 @@ mod tests {
             tools: &tools,
             max_tokens: 100,
             json: false,
+            schema: None,
             lane: Lane::Interactive,
             label: "test",
             task: Purpose::Chat,
@@ -2540,6 +2577,7 @@ mod tests {
                 tools: &specs,
                 max_tokens: 100,
                 json: false,
+                schema: None,
                 lane: Lane::Interactive,
                 label: "test",
                 task: Purpose::Chat,
@@ -2615,6 +2653,7 @@ mod tests {
             tools: &[],
             max_tokens: 100,
             json: false,
+            schema: None,
             lane: Lane::Interactive,
             label: "test",
             task,
@@ -3447,6 +3486,7 @@ mod tests {
             tools: &[],
             max_tokens: 100,
             json: false,
+            schema: None,
             lane: Lane::User,
             label: "test",
             task,
@@ -3637,6 +3677,7 @@ mod tests {
             tools: &[],
             max_tokens: 10,
             json: false,
+            schema: None,
             lane: Lane::User,
             label: "test",
             task: Purpose::Chat,
@@ -3749,6 +3790,7 @@ mod tests {
             tools: &[],
             max_tokens: 100,
             json: false,
+            schema: None,
             lane: Lane::User,
             label: "test",
             task: Purpose::Check,
@@ -3807,6 +3849,7 @@ mod tests {
             tools: &[],
             max_tokens: 100,
             json: false,
+            schema: None,
             lane: Lane::Background,
             label: "test",
             task: Purpose::Check,
@@ -4019,6 +4062,7 @@ mod tests {
                 tools: &specs,
                 max_tokens: 100,
                 json: false,
+                schema: None,
                 lane: Lane::Interactive,
                 label: "test",
                 task: Purpose::Chat,
@@ -4073,6 +4117,7 @@ mod tests {
             tools: &[],
             max_tokens: 100,
             json: false,
+            schema: None,
             lane: Lane::Interactive,
             label: "test",
             task: Purpose::Chat,
@@ -4316,6 +4361,7 @@ mod tests {
                 tools: if tools { &specs } else { &[] },
                 max_tokens: 100,
                 json: false,
+                schema: None,
                 lane: Lane::Interactive,
                 label: "test",
                 task: Purpose::Chat,
@@ -4364,5 +4410,140 @@ mod tests {
         assert!(events.iter().any(|event| matches!(event, ChatEvent::TextReplace(text) if text.starts_with("Looking it up."))), "{events:?}");
         assert!(events.iter().any(|event| matches!(event, ChatEvent::ToolCall(call) if call.name == "web_search")), "{events:?}");
         assert!(!events.iter().any(|event| matches!(event, ChatEvent::TextDelta(text) | ChatEvent::TextReplace(text) if text.contains("```"))), "{events:?}");
+    }
+
+    fn web_search() -> [ToolSpec; 1] {
+        [ToolSpec {
+            name: "web_search",
+            description: "Search the web.",
+            parameters: json!({ "type": "object", "properties": {} }),
+        }]
+    }
+
+    fn sse_done(done: &Value) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_raw(format!("event: done\ndata: {done}\n\n"), "text/event-stream")
+    }
+
+    /// Plan 2.2: Gemini web at High answers without tools (its hourly allowance); an AI Studio
+    /// step at High is sent them.
+    #[tokio::test]
+    async fn an_aistudio_step_at_high_is_sent_the_tools_and_gemini_web_is_not() {
+        let server = MockServer::start().await;
+        let done = json!({ "text": "an answer", "model": "x" });
+        for route in ["/v1/aistudio/chat", "/v1/gemini/chat"] {
+            Mock::given(method("POST")).and(path(route)).respond_with(sse_done(&done)).mount(&server).await;
+        }
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let mut config = config(&server);
+        config.neon.bridge = format!("{}/v1", server.uri());
+        config.neon.via = NeonVia::Comma;
+        let local_only = RoutingConfig::from_steps(Purpose::Chat, &["glm"]).resolve_with(config.privacy).unwrap();
+        let router = router_with(&store, &glm, &config, Keys::default(), local_only);
+        let specs = web_search();
+        for (step, tools) in [("comma:aistudio:gemini-4-neon", true), ("comma:gemini-web:Neon", false)] {
+            let messages = [Message::User { content: "hi".into() }];
+            let request = ChatRequest {
+                messages: &messages,
+                tools: &specs,
+                max_tokens: 100,
+                json: false,
+                schema: None,
+                lane: Lane::Interactive,
+                label: "test",
+                task: Purpose::Chat,
+                pin: Some(step.parse().unwrap()),
+                thinking: Some(Thinking::High),
+            };
+            let events: Vec<ChatEvent> = router.chat(request).await.unwrap().try_collect().await.unwrap();
+            assert_eq!(events[0], ChatEvent::Served { model: step.into(), tools }, "{step}");
+        }
+        let sent = bodies(&server).await;
+        assert_eq!(sent.len(), 2);
+        let prompt = |body: &Value| body["messages"].to_string();
+        assert!(prompt(&sent[0]).contains("# Tools") && prompt(&sent[0]).contains("web_search"), "{}", sent[0]);
+        assert!(!prompt(&sent[1]).contains("# Tools"), "{}", sent[1]);
+        // The text channel sends no schema.
+        assert!(sent[0].get("schema").is_none());
+    }
+
+    /// `tool_channel = "schema"`: the envelope schema goes with the request, and the envelope
+    /// that comes back in `json` is read into the same calls.
+    #[tokio::test]
+    async fn the_schema_channel_sends_the_envelope_schema_and_reads_the_calls() {
+        let server = MockServer::start().await;
+        let envelope = json!({ "say": "Looking it up.", "calls": [{ "name": "web_search", "arguments": "{\"query\":\"rust\"}" }], "answer": "" });
+        let done = json!({ "text": "{\"say\": \"Looking it up.\", \"calls\": [", "json": envelope, "model": "gemini-4-neon" });
+        Mock::given(method("POST")).and(path("/v1/aistudio/chat")).respond_with(sse_done(&done)).mount(&server).await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let mut config = config(&server);
+        config.neon.bridge = format!("{}/v1", server.uri());
+        config.aistudio.tool_channel = ToolChannel::Schema;
+        let local_only = RoutingConfig::from_steps(Purpose::Chat, &["glm"]).resolve_with(config.privacy).unwrap();
+        let router = router_with(&store, &glm, &config, Keys::default(), local_only);
+        let specs = web_search();
+        let messages = [Message::User { content: "find rust".into() }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &specs,
+            max_tokens: 100,
+            json: false,
+            schema: None,
+            lane: Lane::Interactive,
+            label: "test",
+            task: Purpose::Chat,
+            pin: Some("comma:aistudio:gemini-4-neon".parse().unwrap()),
+            thinking: Some(Thinking::High),
+        };
+        let events: Vec<ChatEvent> = router.chat(request).await.unwrap().try_collect().await.unwrap();
+        assert!(events.contains(&ChatEvent::TextDelta("Looking it up.".into())), "{events:?}");
+        assert!(events.iter().any(|event| matches!(event, ChatEvent::ToolCall(call) if call.name == "web_search" && call.arguments == "{\"query\":\"rust\"}")), "{events:?}");
+        assert!(!events.iter().any(|event| matches!(event, ChatEvent::TextDelta(text) if text.contains('{'))), "{events:?}");
+        let sent = bodies(&server).await;
+        assert_eq!(sent[0]["json"], true);
+        assert_eq!(sent[0]["schema"], text_tools::envelope_schema(&specs));
+        assert!(sent[0]["messages"].to_string().contains("\\\"say\\\", \\\"calls\\\" and \\\"answer\\\""), "{}", sent[0]);
+    }
+
+    /// A reply that did not parse or fit the schema (`bad_json`) moves the route on to its next
+    /// step, which answers.
+    #[tokio::test]
+    async fn bad_json_moves_the_route_on() {
+        let server = MockServer::start().await;
+        let failed = json!({ "code": "bad_json", "message": "The reply did not fit the schema.", "sent": true });
+        Mock::given(method("POST"))
+            .and(path("/v1/aistudio/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(format!("event: error\ndata: {failed}\n\n"), "text/event-stream"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let mut config = config(&server);
+        config.neon.bridge = format!("{}/v1", server.uri());
+        let check_routes = RoutingConfig::from_steps(Purpose::Check, &["comma:aistudio:gemini-3.5-flash-lite", "glm"])
+            .resolve_with(config.privacy)
+            .unwrap();
+        let router = router_with(&store, &glm, &config, Keys::default(), check_routes);
+        let schema = json!({ "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } });
+        let messages = [Message::User { content: "check it".into() }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 100,
+            json: true,
+            schema: Some(&schema),
+            lane: Lane::Background,
+            label: "test",
+            task: Purpose::Check,
+            pin: None,
+            thinking: None,
+        };
+        let events: Vec<ChatEvent> = router.chat(request).await.unwrap().try_collect().await.unwrap();
+        assert!(events.contains(&ChatEvent::TextDelta("local".into())), "{events:?}");
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 1);
+        let sent = bodies(&server).await;
+        assert_eq!((&sent[0]["schema"], &sent[0]["json"]), (&schema, &json!(true)));
     }
 }

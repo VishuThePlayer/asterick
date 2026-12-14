@@ -11,13 +11,23 @@ use serde_json::{Value, json};
 
 use crate::model::{
     ChatEvent, ChatRequest, ChatStream, FinishReason, Image, Message, ModelClient, ModelError,
-    Usage,
+    Thinking, Usage,
 };
 
 pub struct GeminiClient {
     http: reqwest::Client,
     base_url: String,
     key: String,
+}
+
+/// How one answer is asked for: JSON or text, the JSON's fixed shape, and how hard to think.
+#[derive(Clone, Copy, Default)]
+pub struct Ask<'a> {
+    pub json: bool,
+    /// `responseSchema` (with `json`).
+    pub schema: Option<&'a Value>,
+    /// `None` is minimal, as before.
+    pub thinking: Option<Thinking>,
 }
 
 /// A finished answer.
@@ -109,7 +119,24 @@ impl GeminiClient {
         json_reply: bool,
         image: Option<&Image>,
     ) -> Result<Generated, ModelError> {
-        let body = request_body(model, messages, max_tokens, json_reply, image);
+        let ask = Ask {
+            json: json_reply,
+            ..Ask::default()
+        };
+        self.generate_with(model, messages, max_tokens, ask, image)
+            .await
+    }
+
+    /// [`Self::generate`] asked as `ask` says.
+    pub async fn generate_with(
+        &self,
+        model: &str,
+        messages: &[Message],
+        max_tokens: u32,
+        ask: Ask<'_>,
+        image: Option<&Image>,
+    ) -> Result<Generated, ModelError> {
+        let body = request_body(model, messages, max_tokens, ask, image);
         let text = self.post(model, "generateContent", &body).await?;
         let response: Response = serde_json::from_str(&text)?;
         let candidate = response.candidates.into_iter().next();
@@ -148,7 +175,7 @@ fn request_body(
     model: &str,
     messages: &[Message],
     max_tokens: u32,
-    json_reply: bool,
+    ask: Ask<'_>,
     image: Option<&Image>,
 ) -> Value {
     let system: Vec<&str> = messages
@@ -179,13 +206,22 @@ fn request_body(
         }}));
     }
     let mut config = json!({ "maxOutputTokens": max_tokens });
-    if json_reply {
+    if ask.json || ask.schema.is_some() {
         config["responseMimeType"] = json!("application/json");
     }
+    if let Some(schema) = ask.schema {
+        config["responseSchema"] = schema.clone();
+    }
     // The 3.x models think before they answer, and the thinking is counted in the output limit.
-    // Writing short posts gains nothing from it.
+    // Writing short posts gains nothing from it: minimal unless a level was asked for.
     if model.starts_with("gemini-3") {
-        config["thinkingConfig"] = json!({ "thinkingLevel": "minimal" });
+        let level = match ask.thinking {
+            None | Some(Thinking::Off) => "minimal",
+            Some(Thinking::Low) => "low",
+            Some(Thinking::Medium) => "medium",
+            Some(Thinking::High) => "high",
+        };
+        config["thinkingConfig"] = json!({ "thinkingLevel": level });
     }
     let mut body = json!({ "contents": contents, "generationConfig": config });
     if !system.is_empty() {
@@ -216,11 +252,15 @@ impl ModelClient for GeminiModel {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
         let reply = self
             .client
-            .generate(
+            .generate_with(
                 &self.model,
                 request.messages,
                 request.max_tokens,
-                request.json,
+                Ask {
+                    json: request.json,
+                    schema: request.schema,
+                    thinking: request.thinking,
+                },
                 None,
             )
             .await?;
@@ -300,6 +340,7 @@ mod tests {
             tools: &[],
             max_tokens: 50,
             json: true,
+            schema: None,
             lane: Lane::Background,
             label: "test",
             task: Purpose::Reply,
@@ -327,6 +368,56 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_schema_goes_as_the_response_schema_and_a_level_as_its_word() {
+        let server = MockServer::start().await;
+        let schema = json!({
+            "type": "object",
+            "required": ["decision"],
+            "properties": { "decision": { "type": "string", "enum": ["reply", "skip"] } }
+        });
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "responseSchema": schema,
+                    "thinkingConfig": { "thinkingLevel": "medium" }
+                }
+            })))
+            .respond_with(answer("{\"decision\":\"skip\"}"))
+            .mount(&server)
+            .await;
+        let model = GeminiModel::new(client(&server), "gemini-3.5-flash");
+        let messages = [Message::User {
+            content: "hi".into(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 50,
+            json: true,
+            schema: Some(&schema),
+            lane: Lane::Background,
+            label: "test",
+            task: Purpose::Check,
+            pin: None,
+            thinking: Some(Thinking::Medium),
+        };
+        let events: Vec<_> = model
+            .chat(request)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(events[0], ChatEvent::TextDelta("{\"decision\":\"skip\"}".into()));
+        // No schema: none is sent, and the level stays minimal.
+        let plain = request_body("gemini-3.5-flash", &messages, 50, Ask::default(), None);
+        assert!(plain["generationConfig"].get("responseSchema").is_none());
+        assert!(plain["generationConfig"].get("responseMimeType").is_none());
+        assert_eq!(plain["generationConfig"]["thinkingConfig"]["thinkingLevel"], "minimal");
     }
 
     #[tokio::test]

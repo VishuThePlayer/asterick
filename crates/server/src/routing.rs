@@ -542,6 +542,7 @@ impl RoutingService {
                 tools: &[],
                 max_tokens: TEST_TOKENS,
                 json: false,
+                schema: None,
                 lane: Lane::User,
                 label: "route test",
                 task: job,

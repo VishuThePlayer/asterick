@@ -398,7 +398,8 @@ pub enum ToolChannel {
     /// Described in the prompt and read back from fenced blocks, as for Gemini web.
     #[default]
     Text,
-    /// AI Studio's structured output (a JSON schema). Not built yet.
+    /// AI Studio's structured output: every reply is one JSON envelope (`say`, `calls`,
+    /// `answer`) held to a schema built from the tool list (`text_tools::envelope_schema`).
     Schema,
 }
 

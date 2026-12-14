@@ -444,6 +444,7 @@ mod tests {
             tools: &[],
             max_tokens: 1,
             json: false,
+            schema: None,
             lane,
             label,
             task: crate::model::Purpose::Other,

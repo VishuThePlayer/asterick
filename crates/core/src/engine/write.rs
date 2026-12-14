@@ -220,9 +220,20 @@ pub async fn complete_json<T: serde::de::DeserializeOwned>(
     messages: &[Message],
     max_tokens: u32,
 ) -> Result<T, WriteError> {
+    complete_json_shaped(model, messages, max_tokens, None).await
+}
+
+/// [`complete_json`] with the reply's fixed shape: a step that takes a schema (the Gemini API,
+/// AI Studio) is held to it, the rest are asked in the prompt as before. The parse is the same.
+pub async fn complete_json_shaped<T: serde::de::DeserializeOwned>(
+    model: &dyn ModelClient,
+    messages: &[Message],
+    max_tokens: u32,
+    schema: Option<&serde_json::Value>,
+) -> Result<T, WriteError> {
     let mut attempt = 1;
     loop {
-        let result = match model::complete(model, messages, max_tokens, true).await {
+        let result = match model::complete_shaped(model, messages, max_tokens, true, schema).await {
             Ok(reply) => parse(&reply),
             Err(CompleteError::Truncated(limit)) => {
                 Err(WriteError::Model(CompleteError::Truncated(limit)))
@@ -259,6 +270,26 @@ pub(crate) fn parse<T: serde::de::DeserializeOwned>(reply: &str) -> Result<T, Wr
         }
     }
     Err(error.map_or(WriteError::NoJson, WriteError::Shape))
+}
+
+/// Whether a job's schema keeps to the Gemini subset every schema step takes: type,
+/// properties, required, enum, items and description, and nothing else.
+#[cfg(test)]
+pub(crate) fn gemini_subset(schema: &serde_json::Value) -> bool {
+    const WORDS: [&str; 6] = ["type", "properties", "required", "enum", "items", "description"];
+    let Some(object) = schema.as_object() else {
+        return false;
+    };
+    object.iter().all(|(word, value)| {
+        WORDS.contains(&word.as_str())
+            && match word.as_str() {
+                "properties" => value
+                    .as_object()
+                    .is_some_and(|fields| fields.values().all(gemini_subset)),
+                "items" => gemini_subset(value),
+                _ => true,
+            }
+    }) && object.contains_key("type")
 }
 
 #[cfg(test)]

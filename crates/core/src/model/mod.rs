@@ -187,6 +187,11 @@ pub struct ChatRequest<'a> {
     pub max_tokens: u32,
     /// Constrain the reply to a single JSON object (`response_format: json_object`).
     pub json: bool,
+    /// The JSON reply's fixed shape, a Gemini schema (type, properties, required, enum, items,
+    /// description). The Gemini API sends it as `responseSchema`; AI Studio sets it in its
+    /// Structured outputs and the bridge checks the reply against it (`bad_json`). The rest
+    /// ignore it and keep to `json`. Meant with `json: true`.
+    pub schema: Option<&'a serde_json::Value>,
     /// Where the request queues at the GPU gate.
     pub lane: Lane,
     /// What the work is, shown to whoever waits behind it.
@@ -448,11 +453,23 @@ pub async fn complete(
     max_tokens: u32,
     json: bool,
 ) -> Result<String, CompleteError> {
+    complete_shaped(model, messages, max_tokens, json, None).await
+}
+
+/// [`complete`] with the JSON reply's fixed shape (`ChatRequest::schema`).
+pub async fn complete_shaped(
+    model: &dyn ModelClient,
+    messages: &[Message],
+    max_tokens: u32,
+    json: bool,
+    schema: Option<&serde_json::Value>,
+) -> Result<String, CompleteError> {
     let request = ChatRequest {
         messages,
         tools: &[],
         max_tokens,
         json,
+        schema,
         lane: Lane::Background,
         label: "Model work",
         task: Purpose::Other,

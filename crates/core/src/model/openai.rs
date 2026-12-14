@@ -404,6 +404,7 @@ mod tests {
             tools: &[],
             max_tokens: 64,
             json: false,
+            schema: None,
             lane: Lane::Background,
             label: "test",
             task: crate::model::Purpose::Other,

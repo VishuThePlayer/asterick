@@ -173,6 +173,7 @@ impl ModelClient for Measured<'_> {
                 tools: request.tools,
                 max_tokens: request.max_tokens,
                 json: request.json,
+                schema: request.schema,
                 lane: request.lane,
                 label: request.label,
                 task: request.task,

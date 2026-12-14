@@ -10,7 +10,6 @@ use serde::Serialize;
 
 use super::config::{
     AiStudioConfig, AiStudioVia, Cap, HopSpec, PrivacyConfig, Provider, RoutingError, Site,
-    ToolChannel,
 };
 use super::strength;
 use crate::model::Purpose;
@@ -211,9 +210,6 @@ pub fn aistudio_warnings(config: &AiStudioConfig) -> Vec<String> {
     let mut out = Vec::new();
     if config.via == AiStudioVia::GeminiWeb {
         out.push("[aistudio] via = \"gemini-web\" is not read yet: AI Studio steps still go to AI Studio.".to_owned());
-    }
-    if config.tool_channel == ToolChannel::Schema {
-        out.push("[aistudio] tool_channel = \"schema\" is not built yet: tools are described in the prompt (text).".to_owned());
     }
     if config.timeout_seconds < 50 {
         out.push(format!(
@@ -469,7 +465,7 @@ fn warnings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::config::RoutingConfig;
+    use crate::providers::config::{RoutingConfig, ToolChannel};
 
     fn known() -> HashSet<String> {
         let mut steps: HashSet<String> = RoutingConfig::default()
@@ -727,8 +723,10 @@ mod tests {
             timeout_seconds: 20,
         };
         let lines = aistudio_warnings(&bad);
-        assert_eq!(lines.len(), 5, "{lines:?}");
-        for word in ["via", "tool_channel", "timeout_seconds", "user", "root"] {
+        // The schema channel is built: it is no warning.
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("tool_channel")), "{lines:?}");
+        for word in ["via", "timeout_seconds", "user", "root"] {
             assert!(lines.iter().any(|line| line.contains(word)), "{word}: {lines:?}");
         }
         let long = AiStudioConfig { timeout_seconds: 2_000, ..AiStudioConfig::default() };

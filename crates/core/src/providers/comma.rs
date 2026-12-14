@@ -270,10 +270,12 @@ impl CommaClient {
         body
     }
 
-    /// The body for `/v1/aistudio/chat`, phase 1: plain text, stateless (the bridge flattens the
-    /// messages into one prompt in a new chat), the model always named and the level always set.
-    /// `jobs/apps/api/test/fixtures/asterick-aistudio-chat.json` holds one, posted by the
-    /// bridge's contract test.
+    /// The body for `/v1/aistudio/chat`: stateless (the bridge lifts the system message into
+    /// System instructions and flattens the rest into one prompt in a new chat), the model always
+    /// named and the level always set. A fixed JSON shape goes as `schema` with `json: true`: the
+    /// bridge sets Structured outputs, checks the reply against it, and fails `bad_json`.
+    /// `jobs/apps/api/test/fixtures/asterick-aistudio-chat.json` and `-schema.json` hold one
+    /// each, posted by the bridge's contract test.
     fn aistudio_body(&self, request: &ChatRequest<'_>, how: How, id: &str) -> Value {
         let mut body = json!({
             "client": self.client,
@@ -288,6 +290,10 @@ impl CommaClient {
         });
         if let Some(level) = self.level(request.thinking) {
             body["thinking"] = json!(level);
+        }
+        if let Some(schema) = request.schema {
+            body["json"] = json!(true);
+            body["schema"] = schema.clone();
         }
         body
     }
@@ -375,7 +381,7 @@ impl CommaClient {
 }
 
 /// Failures that are a refusal or a limit: the same request again would meet the same answer.
-const NOT_AGAIN: [&str; 21] = [
+const NOT_AGAIN: [&str; 22] = [
     "bad_args",
     "forbidden_caller",
     "site_not_allowed",
@@ -397,6 +403,8 @@ const NOT_AGAIN: [&str; 21] = [
     "chat_changed",
     "chat_gone",
     "chat_full",
+    // The reply did not parse or did not fit the schema: the route's next step is asked instead.
+    "bad_json",
 ];
 
 /// A failure Comma raised before the prompt reached Gemini that is not a refusal: worth one
@@ -476,6 +484,17 @@ fn sources_of(result: &Value) -> Vec<crate::model::Source> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The structured answer AI Studio's code viewer held (`json`, checked against the schema by the
+/// bridge), as the text it stands for. It wins over the page text, which may wrap or cut it.
+fn json_text(result: &Value) -> Option<String> {
+    match &result["json"] {
+        Value::Null => None,
+        Value::String(text) if text.trim().is_empty() => None,
+        Value::String(text) => Some(text.clone()),
+        value => Some(value.to_string()),
+    }
 }
 
 /// Waits for the first text, end or failure, dropping the progress before it: a failure before
@@ -578,7 +597,7 @@ impl<F: Fn(&str) -> String> Reader<F> {
     /// The end of an answer from the bridge's result: the rest of the text (or all of it again
     /// when it was rewritten), the notes, the pictures, then `Done`.
     fn finish(&mut self, result: &Value) -> Vec<Result<ChatEvent, ModelError>> {
-        let text = answer_text(result);
+        let text = json_text(result).unwrap_or_else(|| answer_text(result));
         let pictures: Vec<String> = result["images"]
             .as_array()
             .map(|list| {
@@ -1155,6 +1174,7 @@ mod tests {
             tools: &[],
             max_tokens: 10,
             json: false,
+            schema: None,
             lane: crate::model::Lane::Interactive,
             label: "test",
             task: crate::model::Purpose::Chat,
@@ -1246,6 +1266,7 @@ mod tests {
             tools: &[],
             max_tokens: 10,
             json: false,
+            schema: None,
             lane: crate::model::Lane::Interactive,
             label: "test",
             task: crate::model::Purpose::Chat,
@@ -1340,6 +1361,7 @@ mod tests {
             tools: &[],
             max_tokens: 10,
             json: false,
+            schema: None,
             lane: crate::model::Lane::Interactive,
             label: "test",
             task: crate::model::Purpose::Chat,
@@ -1377,6 +1399,7 @@ mod tests {
             tools: &[],
             max_tokens: 10,
             json: false,
+            schema: None,
             lane: crate::model::Lane::Interactive,
             label: "test",
             task: crate::model::Purpose::Chat,
@@ -1410,6 +1433,58 @@ mod tests {
         // Search goes only when asked.
         let searched = client.body(&chat_request(&messages, None), How { search: true, ..USER_HOW }, "x");
         assert_eq!(searched["search"], true);
+        // No schema, no `json` and no `schema` (a plain JSON job asks in the prompt).
+        assert!(body.get("json").is_none() && body.get("schema").is_none());
+    }
+
+    /// A JSON job with a fixed shape: the schema and `json: true` ride along (the second
+    /// fixture, posted by the contract test too). Gemini web never gets them.
+    #[test]
+    fn a_schema_job_s_body_is_its_contract_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../jobs/apps/api/test/fixtures/asterick-aistudio-schema.json"
+        ))
+        .unwrap();
+        let client = CommaClient::new(
+            reqwest::Client::new(),
+            &NeonConfig::default(),
+            Site::AiStudio,
+            "aistudio:gemini-3.5-flash-lite",
+        );
+        let messages = [
+            crate::model::Message::System { content: fixture["messages"][0]["content"].as_str().unwrap().into() },
+            crate::model::Message::User { content: fixture["messages"][1]["content"].as_str().unwrap().into() },
+        ];
+        let schema = fixture["schema"].clone();
+        let request = ChatRequest {
+            json: true,
+            schema: Some(&schema),
+            task: crate::model::Purpose::Check,
+            lane: crate::model::Lane::Background,
+            ..chat_request(&messages, Some(Thinking::Off))
+        };
+        let job = How { live: false, buffered: true, priority: "auto", search: false };
+        assert_eq!(client.body(&request, job, "ast-fixture-schema"), fixture);
+        let web = CommaClient::new(reqwest::Client::new(), &NeonConfig::default(), Site::GeminiWeb, "gemini-web:Neon");
+        let body = web.body(&request, job, "id");
+        assert!(body.get("schema").is_none() && body.get("json").is_none(), "{body}");
+    }
+
+    /// The done event's `json` wins over the page text; `bad_json` is a typed failure that is
+    /// never tried again in place (the route's next step gets it: the router's test).
+    #[tokio::test]
+    async fn the_json_field_wins_and_bad_json_is_not_tried_again() {
+        let done = json!({ "text": "```json\n{\"decision\": \"sk", "json": { "decision": "skip" } });
+        let events = read(vec![event("done", &done)], true).await.unwrap();
+        assert_eq!(events[0], ChatEvent::TextDelta("{\"decision\":\"skip\"}".into()));
+        let as_text = json!({ "text": "ignored", "json": "{\"a\":1}" });
+        let events = read(vec![event("done", &as_text)], true).await.unwrap();
+        assert_eq!(events[0], ChatEvent::TextDelta("{\"a\":1}".into()));
+        let failed = json!({ "code": "bad_json", "message": "The reply did not fit the schema.", "sent": false });
+        let error = read(vec![event("error", &failed)], true).await.unwrap_err();
+        let typed = error.typed().unwrap();
+        assert_eq!((typed.code.as_str(), typed.status), ("bad_json", 502));
+        assert!(!unsent(&error), "bad_json is not tried again in place");
     }
 
     #[test]

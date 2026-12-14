@@ -3,10 +3,12 @@
 //! right thing.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use super::write::{WriteError, complete_json};
+use super::write::{WriteError, complete_json, complete_json_shaped};
 use crate::model::{Message, ModelClient};
 
 const VERIFY: &str = include_str!("../../prompts/verify.md");
@@ -37,6 +39,27 @@ struct Reply {
     claims: Vec<Claim>,
 }
 
+/// The claim check's reply (`verify.md`), for a step that takes a schema.
+static CLAIMS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    json!({
+        "type": "object",
+        "required": ["claims"],
+        "properties": {
+            "claims": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["claim", "evidence"],
+                    "properties": {
+                        "claim": { "type": "string", "description": "The claim as the post makes it." },
+                        "evidence": { "type": "string", "description": "Exact words copied from the source, or empty." }
+                    }
+                }
+            }
+        }
+    })
+});
+
 /// The claim check's prompt, with the owner's rule on play and facts.
 fn verify_prompt() -> String {
     VERIFY.replace("{{LARP_RULE}}", super::write::LARP_RULE.trim_end())
@@ -57,7 +80,8 @@ pub async fn unsupported_claim(
             content: format!("SOURCE\n{source}\n\nPOST\n{post}"),
         },
     ];
-    let reply: Reply = complete_json(model, &messages, VERIFY_TOKENS).await?;
+    let reply: Reply =
+        complete_json_shaped(model, &messages, VERIFY_TOKENS, Some(&CLAIMS_SCHEMA)).await?;
     Ok(first_unsupported(&reply.claims, source))
 }
 
@@ -194,6 +218,15 @@ struct Voiced {
     text: String,
 }
 
+/// The voice pass's reply (`voice_pass.md`).
+static VOICED_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    json!({
+        "type": "object",
+        "required": ["text"],
+        "properties": { "text": { "type": "string", "description": "The rewritten reply." } }
+    })
+});
+
 /// One rewrite of `reply` to sound like him, against his own lines: same meaning and facts, his
 /// words and rhythm. Returns the reply as the model gave it back; the caller checks it again.
 pub async fn in_his_voice(
@@ -213,7 +246,8 @@ pub async fn in_his_voice(
         },
         Message::User { content: prompt },
     ];
-    let voiced: Voiced = complete_json(model, &messages, VOICE_PASS_TOKENS).await?;
+    let voiced: Voiced =
+        complete_json_shaped(model, &messages, VOICE_PASS_TOKENS, Some(&VOICED_SCHEMA)).await?;
     Ok(voiced.text.trim().to_owned())
 }
 
@@ -235,6 +269,19 @@ struct WorthAnswer {
     reason: String,
 }
 
+/// The worth step's reply (`worth.md`).
+static WORTH_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    json!({
+        "type": "object",
+        "required": ["decision", "angle", "reason"],
+        "properties": {
+            "decision": { "type": "string", "enum": ["reply", "skip"] },
+            "angle": { "type": "string", "description": "The angle in a few words, or empty." },
+            "reason": { "type": "string", "description": "One short sentence." }
+        }
+    })
+});
+
 /// The cheap decision before anything is written: reply or skip, by a model that did not write
 /// anything. Skip is the default: only an explicit "reply" with an angle counts as one.
 pub async fn worth_replying(
@@ -252,7 +299,8 @@ pub async fn worth_replying(
         },
         Message::User { content: prompt },
     ];
-    let answer: WorthAnswer = complete_json(model, &messages, WORTH_TOKENS).await?;
+    let answer: WorthAnswer =
+        complete_json_shaped(model, &messages, WORTH_TOKENS, Some(&WORTH_SCHEMA)).await?;
     let reply =
         answer.decision.trim().eq_ignore_ascii_case("reply") && !answer.angle.trim().is_empty();
     let reason = if reply {
@@ -391,6 +439,14 @@ fn flatten(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_fixed_shapes_keep_to_the_gemini_subset() {
+        for schema in [&*super::CLAIMS_SCHEMA, &*super::VOICED_SCHEMA, &*super::WORTH_SCHEMA] {
+            assert!(super::super::write::gemini_subset(schema), "{schema}");
+        }
+        assert!(!super::super::write::gemini_subset(&serde_json::json!({ "type": "object", "nullable": true })));
+    }
+
     #[test]
     fn the_claim_check_reads_the_larp_rule() {
         let prompt = super::verify_prompt();

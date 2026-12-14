@@ -1,0 +1,25 @@
+{
+  "client": "asterick",
+  "request_id": "ast-fixture-schema",
+  "messages": [
+    { "role": "system", "content": "Decide whether the post is worth a reply. JSON only." },
+    { "role": "user", "content": "POST\nWe cut our build time from 9 minutes to 40 seconds." }
+  ],
+  "mode": "text",
+  "model": "gemini-3.5-flash-lite",
+  "thinking": "off",
+  "priority": "auto",
+  "deadline_ms": 320000,
+  "stream": true,
+  "search": false,
+  "json": true,
+  "schema": {
+    "type": "object",
+    "required": ["decision", "angle", "reason"],
+    "properties": {
+      "decision": { "type": "string", "enum": ["reply", "skip"] },
+      "angle": { "type": "string", "description": "The angle in a few words, or empty." },
+      "reason": { "type": "string", "description": "One short sentence." }
+    }
+  }
+}

@@ -3,10 +3,13 @@
 //! autopilot only acts when every answer is the one it needs. Replies have the judge instead
 //! (`engine::verify::judge_replies`).
 
+use std::sync::LazyLock;
+
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use super::Check;
-use crate::engine::write::{WriteError, complete_json};
+use crate::engine::write::{WriteError, complete_json_shaped};
 use crate::model::{Message, ModelClient};
 
 const POST_PROMPT: &str = include_str!("../../prompts/autopilot_post.md");
@@ -22,6 +25,21 @@ struct PostAnswers {
     #[serde(default)]
     why: String,
 }
+
+/// The second reader's reply (`autopilot_post.md`), for a step that takes a schema. Every
+/// answer is required: a missing one would count against the draft anyway.
+static POST_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    json!({
+        "type": "object",
+        "required": ["unsupported", "would_mute", "could_embarrass", "why"],
+        "properties": {
+            "unsupported": { "type": "boolean" },
+            "would_mute": { "type": "boolean" },
+            "could_embarrass": { "type": "boolean" },
+            "why": { "type": "string", "description": "One short sentence for the first yes, or empty." }
+        }
+    })
+});
 
 fn verdict(name: &str, wanted: bool, answer: Option<bool>, question: &str, why: &str) -> Check {
     match answer {
@@ -80,7 +98,8 @@ pub async fn read_post(
             content: format!("SOURCE\n{}\n\nDRAFT\n{draft}", clip(source)),
         },
     ];
-    let answers: PostAnswers = complete_json(model, &messages, TOKENS).await?;
+    let answers: PostAnswers =
+        complete_json_shaped(model, &messages, TOKENS, Some(&POST_SCHEMA)).await?;
     Ok(vec![
         verdict(
             "reader_supported",
@@ -109,6 +128,11 @@ pub async fn read_post(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_second_reader_s_shape_keeps_to_the_gemini_subset() {
+        assert!(crate::engine::write::gemini_subset(&POST_SCHEMA));
+    }
 
     #[test]
     fn the_second_reader_reads_the_larp_rule() {

@@ -172,6 +172,8 @@ pub(super) fn status_of(code: &str) -> u16 {
         "busy" | "captcha" | "captcha_paused" | "backoff" | "comma_offline" | "bridge_down"
         | "dialog" | "tab_unresponsive" => 503,
         "timeout" | "stalled" => 504,
+        // `bad_json` among them (AI Studio's JSON did not parse or fit the schema): a bad
+        // answer, so the route moves on.
         _ => 502,
     }
 }
