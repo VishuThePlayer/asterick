@@ -109,9 +109,9 @@ export async function aiThinking(sel: AiSelectors): Promise<AiThinkingRead> {
     return [] as Element[];
   };
   const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-  const escape = () => {
-    for (const target of [document.activeElement, document.body]) target?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true } as KeyboardEventInit));
-  };
+  // Chrome drops keyCode from a KeyboardEvent's init and the cdk reads keyCode (seen live: the synthetic Escape closed
+  // nothing), so it is defined on the event; then a menu's or a select's transparent backdrop is clicked, which closes it.
+  const escape = () => { const target = document.activeElement ?? document.body; const event = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true } as KeyboardEventInit); for (const key of ['keyCode', 'which']) { try { Object.defineProperty(event, key, { get: () => 27 }); } catch { /* read-only here */ } } target?.dispatchEvent(event); const backdrop = [...document.querySelectorAll('.cdk-overlay-transparent-backdrop')].at(-1) as HTMLElement | undefined; backdrop?.click(); };
   const select = pick(sel.thinking)[0] as HTMLElement | undefined;
   if (select) {
     const shown = select.querySelector('.mat-mdc-select-value-text, .mat-select-value-text, .mat-mdc-select-min-line');
@@ -122,8 +122,9 @@ export async function aiThinking(sel: AiSelectors): Promise<AiThinkingRead> {
     for (let waited = 0; waited < 1_500 && !options.length; waited += 100) { await sleep(100); options = pick(sel['thinking-option']); }
     const levels = options.map(option => label(option)).filter(Boolean);
     escape();
-    await sleep(200);
-    const closed = !pick(sel['thinking-option']).length;
+    // The list leaves with an animation: closed once its options are gone (within a second).
+    let closed = false;
+    for (let waited = 0; waited < 1_000 && !closed; waited += 100) { await sleep(100); closed = !pick(sel['thinking-option']).length; }
     return { kind: 'levels', current, levels, closed };
   }
   const box = pick(sel['thinking-budget'])[0] as HTMLInputElement | undefined;
@@ -162,10 +163,11 @@ export async function aiSnapshot(sel: AiSelectors, open: string, openers: string
     return [] as Element[];
   };
   const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-  const escape = () => {
-    for (const target of [document.activeElement, document.body]) target?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true } as KeyboardEventInit));
-  };
-  const overlayItems = () => document.querySelectorAll('.cdk-overlay-container [role="menu"], .cdk-overlay-container [role="listbox"], .cdk-overlay-container mat-option, .cdk-overlay-container [role="dialog"]').length;
+  // Chrome drops keyCode from a KeyboardEvent's init and the cdk reads keyCode (seen live: the synthetic Escape closed
+  // nothing), so it is defined on the event; then a menu's or a select's transparent backdrop is clicked, which closes it.
+  const escape = () => { const target = document.activeElement ?? document.body; const event = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true } as KeyboardEventInit); for (const key of ['keyCode', 'which']) { try { Object.defineProperty(event, key, { get: () => 27 }); } catch { /* read-only here */ } } target?.dispatchEvent(event); const backdrop = [...document.querySelectorAll('.cdk-overlay-transparent-backdrop')].at(-1) as HTMLElement | undefined; backdrop?.click(); };
+  // A mat-select's list opens in a popover inside the select itself (seen live), the menus in the cdk overlay container.
+  const overlayItems = () => document.querySelectorAll('.cdk-overlay-container [role="menu"], .cdk-overlay-container [role="listbox"], .cdk-overlay-container mat-option, .cdk-overlay-container [role="dialog"], .mat-mdc-select-panel mat-option').length;
   let pressed = false;
   const opened = open && openers.includes(open) ? open : '';
   if (opened) {
@@ -190,15 +192,22 @@ export async function aiSnapshot(sel: AiSelectors, open: string, openers: string
   // Turns, the prompt and system boxes, prompt titles (toolbar, library rows, history), a Build chat's messages.
   const personal = [...turnCss, 'ms-chat-turn', 'ms-prompt-chunk', 'ms-thought-chunk', 'textarea', '[contenteditable]', 'ms-library-table td', '[role="row"]', 'mat-row', '.mat-mdc-row', 'ms-prompt-title', '.prompt-title', 'h1.mode-title', 'ms-system-instructions'].join(', ');
   const safeAncestor = 'button, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], mat-option';
+  // Inside a turn, kept as they are (none says what was asked or answered): the run-time pill, the "Model 2:56 AM"
+  // heading and meta, and icon names.
+  const keepInTurn = '.model-run-time-pill, .turn-action-strip-meta, .author-label, .material-symbols-outlined, mat-icon, .source-index';
   const walker = document.createTreeWalker(root, 4);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement;
     let inPersonal = false;
     try { inPersonal = !!parent?.closest(personal); } catch { inPersonal = false; }
     // Buttons keep their names (the selectors match them), except inside a turn or a library row.
-    if (inPersonal && (!parent?.closest(safeAncestor) || parent.closest('ms-chat-turn, [role="row"], mat-row, .mat-mdc-row'))) node.textContent = blank(node.textContent ?? '');
+    // A citation's number in a link ("[1]") is kept too, so the fixture shows how citations are told apart.
+    const kept = (!!parent?.closest(keepInTurn) || (/^\s*\d{1,3}\s*$/.test(node.textContent ?? '') && !!parent?.closest('a'))) && !parent?.closest('[role="row"], mat-row, .mat-mdc-row');
+    if (inPersonal && !kept && (!parent?.closest(safeAncestor) || parent.closest('ms-chat-turn, [role="row"], mat-row, .mat-mdc-row'))) node.textContent = blank(node.textContent ?? '');
     node.textContent = (node.textContent ?? '').replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, 'someone@example.com');
   }
+  // A link's query inside a turn is cut (a search chip's query is made from the prompt); the same link keeps one number.
+  const hrefs = new Map<string, number>();
   for (const el of root.querySelectorAll('*')) {
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') el.removeAttribute('value');
     // An avatar or account picture names its owner in alt and title (live 2026-12-15: the avatar's alt leaked his name).
@@ -212,10 +221,13 @@ export async function aiSnapshot(sel: AiSelectors, open: string, openers: string
       if (/^on/i.test(name)) { el.removeAttribute(name); continue; }
       if (name === 'style') { const keep = value.split(';').filter(part => /^\s*(top|height|width|display|visibility)\s*:/.test(part)).join(';'); if (keep) el.setAttribute(name, keep); else el.removeAttribute(name); continue; }
       if (name === 'src' || name === 'srcset') { el.setAttribute(name, value.startsWith('blob:') ? 'blob:https://aistudio.google.com/fixture' : value.startsWith('data:') ? 'data:image/png;base64,' : value ? 'https://lh3.googleusercontent.com/fixture=s512' : ''); continue; }
+      if (name === 'href' && /^https?:/i.test(value) && /\?/.test(value) && el.closest('ms-chat-turn')) { const seen = hrefs.get(value) ?? hrefs.size + 1; hrefs.set(value, seen); el.setAttribute(name, value.replace(/\?.*$/, `?fixture=${seen}`)); continue; }
       let next = value.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, 'someone@example.com')
         .replace(/\/prompts\/(?!new_chat\b)[A-Za-z0-9_-]{6,}/g, '/prompts/fixture')
         .replace(/\/apps\/[0-9a-f-]{36}/gi, '/apps/fixture');
-      if ((name === 'title' || name === 'aria-label') && el.closest('ms-chat-turn, [role="row"], mat-row, .mat-mdc-row, ms-prompt-title')) next = blank(next);
+      // A turn's buttons and toolbars keep their names (Edit, Copy, Open options…); any other label in a turn is blanked.
+      const control = /^(BUTTON)$/.test(el.tagName) || /^(button|toolbar|menuitem)$/.test(el.getAttribute('role') ?? '');
+      if ((name === 'title' || name === 'aria-label') && el.closest('ms-chat-turn, [role="row"], mat-row, .mat-mdc-row, ms-prompt-title') && !(control && el.closest('ms-chat-turn'))) next = blank(next);
       if (/^google account/i.test(next)) next = 'Google Account: Test User (someone@example.com)';
       if (next !== value) el.setAttribute(name, next);
     }
@@ -225,8 +237,8 @@ export async function aiSnapshot(sel: AiSelectors, open: string, openers: string
   let closed = true;
   if (pressed) {
     escape();
-    await sleep(200);
-    closed = overlayItems() === 0;
+    closed = false;
+    for (let waited = 0; waited < 1_000 && !closed; waited += 100) { await sleep(100); closed = overlayItems() === 0; }
   }
   return { html, opened, pressed, closed };
 }
@@ -234,7 +246,7 @@ export async function aiSnapshot(sel: AiSelectors, open: string, openers: string
 // ---- phase 1: driving a chat (aiAct), watching the answer (aiWatch), reading it (aiRead, aiCopyMarkdown) ----
 
 /** The controls aiAct presses: each found only through the selector table, never by free text. */
-export type AiClick = 'more-actions' | 'temp-toggle' | 'temp-continue' | 'thinking' | 'thinking-option' | 'tool-switch' | 'run' | 'delete' | 'delete-confirm' | 'settings-open';
+export type AiClick = 'more-actions' | 'temp-toggle' | 'temp-continue' | 'thinking' | 'thinking-option' | 'tool-switch' | 'run' | 'stop' | 'delete' | 'delete-confirm' | 'settings-open';
 export type AiOp =
   | { op: 'state' } | { op: 'click'; kind: AiClick; name?: string } | { op: 'point'; kind: AiClick | 'composer'; name?: string }
   | { op: 'type'; text: string } | { op: 'composer-text' } | { op: 'composer-clear' }
@@ -305,6 +317,7 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
       case 'thinking-option': return options().find(el => optionText(el).toLowerCase() === (name ?? '').toLowerCase()) ?? null;
       case 'tool-switch': return switches().find(item => item.name.toLowerCase() === (name ?? '').toLowerCase())?.el ?? null;
       case 'run': return pick('run')[0] ?? null;
+      case 'stop': return pick('stop')[0] ?? null;
       case 'delete': return pick('delete').find(el => !disabled(el)) ?? null;
       case 'delete-confirm': { const box = dialogSaying(/delete (this |the )?prompt|prompt.{0,40}(deleted|trash)|move.{0,20}trash/i); return box ? (pick('delete-confirm', box)[0] ?? null) : null; }
       case 'settings-open': return pick('settings-open')[0] ?? null;
@@ -367,7 +380,8 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
     }
     case 'menu-items': { const items = [...document.querySelectorAll('.cdk-overlay-container [role="menuitem"]')].filter(shown); return { ok: items.length > 0, text: '', names: items.map(named) }; }
     case 'dialog': return { ok: dialogs().length > 0, text: dialogText() };
-    case 'first-turn': { const turn = pick('user-turn')[0]; return { ok: !!turn, text: turn ? norm((turn as HTMLElement).innerText ?? turn.textContent) : '' }; }
+    // The prompt's own text (its chunk), without the turn's heading and action strip.
+    case 'first-turn': { const turn = pick('user-turn')[0]; const chunk = turn ? (pick('turn-text', turn)[0] ?? turn) : null; return { ok: !!turn, text: chunk ? norm((chunk as HTMLElement).innerText ?? chunk.textContent) : '' }; }
     case 'show-code': {
       const last = pick('turn').at(-1);
       const buttons = last ? pick('code-show', last) : [];
@@ -375,7 +389,7 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
       return { ok: true, text: String(buttons.length) };
     }
     case 'escape': {
-      for (const el of [document.activeElement, document.body]) el?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true } as KeyboardEventInit));
+      { const target = document.activeElement ?? document.body; const event = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true } as KeyboardEventInit); for (const key of ['keyCode', 'which']) { try { Object.defineProperty(event, key, { get: () => 27 }); } catch { /* read-only here */ } } target?.dispatchEvent(event); const backdrop = [...document.querySelectorAll('.cdk-overlay-transparent-backdrop')].at(-1) as HTMLElement | undefined; backdrop?.click(); }
       return { ok: true, text: '' };
     }
   }
@@ -417,18 +431,37 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
     }
     return { els: [] as Element[], index: -1 };
   };
+  /**
+   * The last exchange: the turns, thoughts and footers after the last user turn, in page order (querySelectorAll of a
+   * selector list keeps document order). A thinking model's thoughts are a turn of their own before the answer, and
+   * the run-time pill sits in the exchange's first model turn, so neither is looked for inside the answer turn.
+   */
+  const exchange = () => {
+    const groups = { user: pick('user-turn').els, turn: pick('turn').els, thought: pick('thought').els, footer: pick('turn-footer').els };
+    const all = new Set<Element>(Object.values(groups).flat());
+    const css = [...new Set(['user-turn', 'turn', 'thought', 'turn-footer'].flatMap(name => ((sel as Record<string, Array<{ css: string }>>)[name] ?? []).map(candidate => candidate.css)))].join(', ');
+    let ordered: Element[] = [];
+    try { ordered = [...document.querySelectorAll(css)].filter(el => all.has(el)); } catch { ordered = [...all]; }
+    const lastUser = ordered.map(el => groups.user.includes(el)).lastIndexOf(true);
+    const tail = ordered.slice(lastUser + 1);
+    return { groups, tail, has: (kind: keyof typeof groups) => tail.filter(el => groups[kind].includes(el)) };
+  };
   const sample = (): AiSample => {
     const turns = pick('turn');
+    const ex = exchange();
+    const answer = ex.has('turn').at(-1) ?? null;
     const last = turns.els.at(-1) ?? null;
-    const skip = last ? [...pick('thought', last).els, ...pick('turn-footer', last).els] : [];
+    const chrome = last ? pick('turn-chrome', last).els : [];
+    const skip = last ? [...pick('thought', last).els, ...chrome] : [];
     const chunks = last ? pick('turn-text', last).els.filter(el => !skip.some(other => other.contains(el))) : [];
     const textOf = (el: Element): string => {
       if (skip.includes(el) || el.matches('button, mat-icon, svg, script, style')) return '';
       return [...el.childNodes].map(node => (node.nodeType === 3 ? node.textContent ?? '' : node.nodeType === 1 ? textOf(node as Element) : '')).join(' ');
     };
     const text = last ? norm((chunks.length ? chunks : [last]).map(textOf).join(' ')) : '';
-    const footer = last ? norm(pick('turn-footer', last).els.map(el => el.textContent).join(' ')) : '';
-    const thought = !!last && pick('thought', last).els.length > 0;
+    const footer = norm(ex.has('footer').at(-1)?.textContent);
+    // Thinking: this exchange shows thoughts and no answer turn yet (or an answer turn that is still empty).
+    const thought = ex.has('thought').length > 0 || (!!answer && pick('thought', answer).els.length > 0);
     const composer = pick('composer').els.length > 0;
     const id = /\/prompts\/([A-Za-z0-9_-]{6,})\/?$/.exec(location.pathname)?.[1] ?? '';
     return {
@@ -436,14 +469,15 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
       composer, login: location.hostname === 'accounts.google.com' || (!composer && pick('login-link').els.length > 0),
       blocked: pick('captcha').els.length > 0 || (!composer && /unusual traffic|not a robot/i.test(document.body?.textContent ?? '')),
       stop: pick('stop').els.length > 0, run: pick('run').els.length > 0, turns: turns.els.length, userTurns: pick('user-turn').els.length,
-      text: text.slice(0, 400), textLength: text.length, thinking: thought && !text, footer,
+      text: text.slice(0, 400), textLength: text.length, thinking: thought && (!answer || !text), footer,
       notice: norm(pick('notice').els.map(el => el.textContent).join(' ')).slice(0, 300),
       dialog: norm(pick('dialog').els.map(el => el.textContent).join(' ')).slice(0, 300),
       via: turns.index === 0 ? 'primary' : turns.index > 0 ? 'fallback' : 'none',
     };
   };
   if (timeoutMs <= 0) return sample() as never;
-  const quietMs = opts.quietMs ?? 500;
+  // Stop goes when the model is done, but the page then types the text out for a second or two (seen live): 1 s of quiet.
+  const quietMs = opts.quietMs ?? 1_000;
   const bareQuietMs = opts.bareQuietMs ?? 1_500;
   const emptyMs = opts.emptyMs ?? 10_000;
   return new Promise(resolve => {
@@ -468,11 +502,12 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
       const now = sample();
       const answered = now.turns > baseline;
       const end = (reason: AiWatchReason, extra: { footerAbsent?: boolean; stage?: string } = {}) => { ended = true; finish(reason, now, extra); };
-      if (now.stop || (answered && now.thinking)) sawIndicator = true;
+      if (now.stop || now.thinking) sawIndicator = true;
       if (answered && now.textLength > 0) { sawText = true; firstTextAt ||= Date.now(); }
       if (now.login) return end('login');
       if (now.blocked) return end('blocked');
-      const stage = answered ? (now.thinking ? 'thinking' : now.textLength > 0 ? 'answering' : '') : '';
+      // The thoughts come as a turn of their own before the answer turn: thinking shows before `answered`.
+      const stage = now.thinking ? 'thinking' : answered && now.textLength > 0 ? 'answering' : '';
       if (stage && opts.stage !== undefined && stage !== opts.stage) return end('stage', { stage });
       if (now.textLength !== lastLength || now.stop) { lastLength = now.textLength; stableSince = Date.now(); }
       const quiet = Date.now() - stableSince;
@@ -515,10 +550,22 @@ export function aiRead(sel: AiSelectors): AiReading {
   const via = turns.index === 0 ? 'primary' : turns.index > 0 ? 'fallback' : 'none';
   const last = turns.els.at(-1) ?? null;
   if (!last) return { text: '', turns: 0, via, textVia: 'none', thought: false, footer: '', seconds: null, sources: [] };
-  const thoughts = pick('thought', last).els;
-  const footers = pick('turn-footer', last).els;
+  // The exchange after the last user turn, in page order: the thoughts' own turn and the run-time pill sit outside the
+  // answer turn (seen live 2026-12-15).
+  const groups = { user: pick('user-turn').els, thought: pick('thought').els, footer: pick('turn-footer').els };
+  const known = new Set<Element>([...groups.user, ...groups.thought, ...groups.footer]);
+  const listCss = [...new Set(['user-turn', 'thought', 'turn-footer'].flatMap(name => ((sel as Record<string, Array<{ css: string }>>)[name] ?? []).map(candidate => candidate.css)))].join(', ');
+  let ordered: Element[] = [];
+  try { ordered = [...document.querySelectorAll(listCss)].filter(el => known.has(el)); } catch { ordered = [...known]; }
+  const tail = ordered.slice(ordered.map(el => groups.user.includes(el)).lastIndexOf(true) + 1);
+  const thoughts = [...pick('thought', last).els, ...tail.filter(el => groups.thought.includes(el))];
+  const footers = tail.filter(el => groups.footer.includes(el));
   const holders = pick('sources', last).els;
-  const skip = new Set<Element>([...thoughts, ...footers, ...holders]);
+  const skip = new Set<Element>([...thoughts, ...footers, ...holders, ...pick('turn-chrome', last).els]);
+  // A grounded answer numbers its sources inline ("2026[1][2]", each number a link to the source's redirect, seen
+  // live): the number stays as text, the link goes (the sources list carries it).
+  const sourceUrls = new Set(holders.flatMap(holder => [...holder.querySelectorAll('a[href]')].map(link => link.getAttribute('href') ?? '')));
+  const citation = (href: string, text: string) => /^\d{1,3}$/.test(text) && (sourceUrls.has(href) || /grounding-api-redirect/.test(href));
   const walk = (node: Node, listDepth: number): string => {
     if (node.nodeType === 3) return (node.textContent ?? '').replace(/\s+/g, ' ');
     if (node.nodeType !== 1) return '';
@@ -534,7 +581,7 @@ export function aiRead(sel: AiSelectors): AiReading {
       case 'hr': return '\n\n---\n\n';
       case 'strong': case 'b': return `**${kids().trim()}**`;
       case 'em': case 'i': return `*${kids().trim()}*`;
-      case 'a': { const href = el.getAttribute('href'); const text = kids().trim(); return href && text && /^https?:/i.test(href) ? `[${text}](${href})` : text; }
+      case 'a': { const href = el.getAttribute('href'); const text = kids().trim(); return href && text && /^https?:/i.test(href) && !citation(href, text) ? `[${text}](${href})` : text; }
       case 'code': return el.closest('pre') ? (el.textContent ?? '') : `\`${el.textContent ?? ''}\``;
       case 'pre': { const code = el.querySelector('code'); const lang = /language-([\w+-]+)/.exec(code?.className ?? '')?.[1] ?? ''; return `\n\n\`\`\`${lang}\n${(code ?? el).textContent?.replace(/\n$/, '') ?? ''}\n\`\`\`\n\n`; }
       case 'ms-code-block': { const pres = [...el.querySelectorAll('pre')]; return pres.length ? pres.map(pre => walk(pre, listDepth)).join('') : kids(); }
@@ -558,8 +605,10 @@ export function aiRead(sel: AiSelectors): AiReading {
   const chunks = all.filter(el => ![...skip].some(other => other.contains(el)) && !all.some(other => other !== el && other.contains(el)));
   const raw = chunks.length ? chunks.map(chunk => walk(chunk, 0)).join('\n\n') : walk(last, 0);
   const text = raw.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  const footer = norm(footers.map(el => el.textContent).join(' '));
-  const seconds = /(\d+(?:\.\d+)?)\s?s\b/.exec(footer)?.[1];
+  const footer = norm(footers.at(-1)?.textContent);
+  // "41.2s", and for a long run perhaps "1m 5s" (UNVERIFIED): minutes counted in.
+  const time = /(?:(\d+)\s?m\s?)?(\d+(?:\.\d+)?)\s?s\b/.exec(footer) ?? /(\d+)\s?m\b/.exec(footer);
+  const seconds = time ? (time.length > 2 ? Number(time[1] ?? 0) * 60 + Number(time[2]) : Number(time[1]) * 60) : undefined;
   const seen = new Set<string>();
   const sources: AiSource[] = [];
   for (const link of holders.flatMap(holder => [...holder.querySelectorAll('a[href]')])) {
@@ -568,9 +617,10 @@ export function aiRead(sel: AiSelectors): AiReading {
     seen.add(url);
     let host = '';
     try { host = new URL(url).hostname; } catch { continue; }
-    sources.push({ title: (norm(link.getAttribute('aria-label')) || norm(link.textContent) || host).slice(0, 200), url });
+    // A source chip: span.source-index ("1") and span.source-label (the site, "wikipedia.org"), seen live.
+    sources.push({ title: (norm(link.querySelector('.source-label')?.textContent) || norm(link.getAttribute('aria-label')) || norm(link.textContent) || host).slice(0, 200), url });
   }
-  return { text, turns: turns.els.length, via, textVia: chunks.length ? 'chunks' : 'turn', thought: thoughts.length > 0, footer, seconds: seconds === undefined ? null : Number(seconds), sources };
+  return { text, turns: turns.els.length, via, textVia: chunks.length ? 'chunks' : 'turn', thought: thoughts.length > 0, footer, seconds: seconds === undefined || !Number.isFinite(seconds) ? null : Math.round(seconds * 10) / 10, sources };
 }
 
 /**
@@ -592,7 +642,7 @@ export async function aiCopyMarkdown(sel: AiSelectors): Promise<{ ok: boolean; t
     return [] as Element[];
   };
   const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-  const escape = () => { for (const el of [document.activeElement, document.body]) el?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true } as KeyboardEventInit)); };
+  const escape = () => { const target = document.activeElement ?? document.body; const event = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true } as KeyboardEventInit); for (const key of ['keyCode', 'which']) { try { Object.defineProperty(event, key, { get: () => 27 }); } catch { /* read-only here */ } } target?.dispatchEvent(event); const backdrop = [...document.querySelectorAll('.cdk-overlay-transparent-backdrop')].at(-1) as HTMLElement | undefined; backdrop?.click(); };
   const more = pick('more-actions')[0] as HTMLElement | undefined;
   if (!more) return { ok: false, text: '', reason: 'no-more-actions' };
   more.click();

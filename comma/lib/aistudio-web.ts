@@ -278,6 +278,8 @@ async function sendPrompt(tabId: number, baseline: number, prompt: string, log: 
 
 /** One in-page watch round, and how late it may come back (a hidden tab's timers run late) before it is given up. */
 export const WATCH_ROUND_MS = 15_000;
+/** How often a running watch looks for a cancel. */
+const CANCEL_POLL_MS = 250;
 const WATCH_LATE_MS = 15_000;
 type Watched = AiWatchOutcome & { stalledMs?: number };
 type WatchCtx = { tabId: number; baseline: number; totalMs: number; requestId: string; lease: Lease | null; sentAt: number; high: boolean; log: string[]; facts: FailFacts | null; seenId: (id: string) => Promise<void> };
@@ -299,7 +301,13 @@ async function watchAnswer(ctx: WatchCtx): Promise<Watched> {
     if (!await R.onSite(ctx.tabId)) throw new TabLeft();
     await R.cdp.wake(ctx.tabId).catch(() => undefined);
     const watchMs = Math.min(WATCH_ROUND_MS, Math.max(1_000, stop - Date.now()));
-    const [watched] = await R.bounded(browser.scripting.executeScript({ target: { tabId: ctx.tabId }, func: aiWatch as (...args: unknown[]) => unknown, args: [ctx.baseline, watchMs, SEL, { stage, indicatorBefore: sawIndicator }] }), watchMs + WATCH_LATE_MS, 'answer watch');
+    // A cancel (or the lane taken back) ends the wait at once, not at the end of the 15 s round (live 2026-12-15: a
+    // cancel 4 s into the answer was too late, the answer came back). The page's own watch then just runs out.
+    let poll: ReturnType<typeof setInterval> | null = null;
+    const gone = new Promise<'gone'>(resolve => { poll = setInterval(() => { try { stopIfGone(ctx.lease, ctx.requestId); } catch { resolve('gone'); } }, CANCEL_POLL_MS); });
+    const raced = await Promise.race([R.bounded(browser.scripting.executeScript({ target: { tabId: ctx.tabId }, func: aiWatch as (...args: unknown[]) => unknown, args: [ctx.baseline, watchMs, SEL, { stage, indicatorBefore: sawIndicator }] }), watchMs + WATCH_LATE_MS, 'answer watch'), gone]).finally(() => { if (poll) clearInterval(poll); });
+    if (raced === 'gone') stopIfGone(ctx.lease, ctx.requestId);
+    const [watched] = raced as unknown as Array<{ result?: unknown }>;
     const outcome = watched?.result as AiWatchOutcome | undefined;
     if (!outcome) throw new SiteError('failed', 'The page stopped answering.', { sent: true });
     sawIndicator ||= outcome.sawIndicator;
@@ -433,6 +441,11 @@ async function attempt(run: Run): Promise<Result> {
     });
   } catch (error) {
     const chat = made as Made;
+    // Cancelled while it answers: the run is stopped on the page too (its Stop), so it does not run on unseen.
+    if (error instanceof SiteError && error.code === 'cancelled' && await R.onSite(run.tabId).catch(() => false)) {
+      const stopped = await act(run.tabId, { op: 'click', kind: 'stop' }).catch(() => null);
+      log.push(stopped?.ok ? 'stop:script' : 'stop:absent');
+    }
     if (chat && !kept && args.keepChat && error instanceof SiteError) {
       await R.changeRegistry(registry => keepRecord(registry, chat.id, 'caller', Date.now()));
       kept = true;
@@ -863,16 +876,30 @@ export async function aistudioSnapshotTool(context: Context, raw: Record<string,
   const refused = aistudioArgsRefusal('aistudio_snapshot', raw);
   if (refused) return fail(new SiteError('bad_args', refused));
   const user = userOf(raw);
+  // With neither `url` nor `open` nothing is pressed or loaded, so a lane busy with a request is read as it is, without
+  // waiting for it (the in-flight page: a turn being written, Stop, the footer), with the watch's own sample.
+  if (!raw.url && !raw.open && AISTUDIO_READ_CALLERS.has(context.runId)) {
+    const lane = ([0, 1] as const).find(index => { const held = R.queue.holder(index); return !!held && held.kind === 'request' && R.laneTab[index] !== null; });
+    const tabId = lane === undefined ? null : R.laneTab[lane]!;
+    if (tabId !== null && await R.onSite(tabId)) {
+      try {
+        const [shot, now] = await Promise.all([R.inPage<AiSnapshot>(tabId, aiSnapshot, [SEL, '', [...SNAPSHOT_OPENERS]], undefined, 30_000), sample(tabId).catch(() => null)]);
+        if (shot) return ok({ html: shot.html, url: now?.url ?? '', url_kind: urlKind(now?.url ?? ''), opened: '', pressed: false, closed: true, in_flight: true, lane: lane === 0 ? 'A' : 'B', sample: now, paths: ['snapshot:in-flight'] });
+      } catch { /* read it the usual way below */ }
+    }
+  }
   return onLaneA(context, 'snapshot', 'aistudio_snapshot', user, 50_000, async (tabId, log) => {
     const url = typeof raw.url === 'string' && raw.url ? raw.url : '';
     if (url && (await browser.tabs.get(tabId)).url !== url) await go(tabId, url, log);
-    const look = await settled(tabId, read => read.url_kind !== 'new-chat' || read.controls.composer !== 'missing');
+    // Run settings (the model card, the Thinking level) draws after the prompt box: a new chat is read once both show.
+    const look = await settled(tabId, read => read.url_kind !== 'new-chat' || (read.controls.composer !== 'missing' && read.controls['model-label'] !== 'missing'));
     const open = typeof raw.open === 'string' ? raw.open : '';
     const shot = await R.inPage<AiSnapshot>(tabId, aiSnapshot, [SEL, open, [...SNAPSHOT_OPENERS]], undefined, 30_000);
     if (!shot) throw new SiteError('failed', 'The page could not be read.');
     if (open && !shot.pressed) log.push(`open:${open}:absent`);
     if (shot.pressed && !shot.closed) log.push(`open:${open}:still-open`);
-    return ok({ html: shot.html, url: look.url, url_kind: look.url_kind, opened: shot.opened, pressed: shot.pressed, closed: shot.closed, paths: log });
+    const now = await sample(tabId).catch(() => null);
+    return ok({ html: shot.html, url: look.url, url_kind: look.url_kind, opened: shot.opened, pressed: shot.pressed, closed: shot.closed, sample: now, paths: log });
   });
 }
 
@@ -901,7 +928,8 @@ export async function aistudioModels(context: Context, raw: Record<string, unkno
   const cached = (await browser.storage.local.get(MODELS_KEY))[MODELS_KEY] as ModelCache | undefined;
   if (raw.refresh !== true && cached?.models.length && cached.user === user && Date.now() - cached.at < MODELS_TTL_MS) return ok({ models: cached.models, cached: true, read_at: new Date(cached.at).toISOString() });
   const started = Date.now();
-  return onLaneA(context, 'models', 'aistudio_models', user, 15_000, async (tabId, log) => {
+  // The wait must be over the queue's MIN_LEFT_MS (30 s), else the lane is refused at once (live 2026-12-15: `timeout`).
+  return onLaneA(context, 'models', 'aistudio_models', user, 40_000, async (tabId, log) => {
     const models: AiModelRow[] = [];
     const skipped: string[] = [];
     for (const id of AI_KNOWN_MODELS) {

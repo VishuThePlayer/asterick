@@ -253,10 +253,10 @@ describe('tabs and restarts', () => {
     expect(result.paths).toContain('new-chat:warm');
   });
 
-  it('a service-worker restart in phase `sent` returns the answer from the tab, typing nothing', async () => {
+  it('a service-worker restart or an extension reload in phase `sent` returns the answer from the tab, typing nothing (the record is in storage.local)', async () => {
     const entry = await tabs.openTab('aistudio:shared:0', 'https://aistudio.google.com/u/1/prompts/new_chat?model=gemini-4-neon', 'ai studio');
     sim.preload(entry.tabId!, 'Say hello', { html: '<p>The answer from before.</p>', seconds: 5 });
-    await fake.storage.session.set({ commaAiStudioInFlight: [{ id: 'was-sent', phase: 'sent', at: Date.now(), chatId: '', owner: 'aistudio:shared:0', user: 1, probe: probeHashOf('Say hello'), tabId: entry.tabId, temp: true }] });
+    await fake.storage.local.set({ commaAiStudioInFlight: [{ id: 'was-sent', phase: 'sent', at: Date.now(), chatId: '', owner: 'aistudio:shared:0', user: 1, probe: probeHashOf('Say hello'), tabId: entry.tabId, temp: true }] });
     const { value } = await drive(web.aistudioChat(caller, { prompt: 'Say hello', request_id: 'was-sent' }));
     expect(value.ok).toBe(true);
     expect(body(value).text).toBe('The answer from before.');
@@ -266,7 +266,7 @@ describe('tabs and restarts', () => {
 
   it('after a restart, a sent request with a prompt id is read by its address; one with neither is lost, never typed', async () => {
     sim.saved.set('savedPrompt1', { id: 'savedPrompt1', user: 1, first: 'Say hello', answer: { html: '<p>Saved answer.</p>' } });
-    await fake.storage.session.set({ commaAiStudioInFlight: [
+    await fake.storage.local.set({ commaAiStudioInFlight: [
       { id: 'by-url', phase: 'sent', at: Date.now(), chatId: 'savedPrompt1', owner: 'aistudio:shared:1', user: 1, probe: probeHashOf('Say hello') },
       { id: 'gone', phase: 'sent', at: Date.now(), chatId: '', owner: 'aistudio:shared:1', user: 1, probe: probeHashOf('Say hello') },
     ] });
@@ -281,6 +281,23 @@ describe('tabs and restarts', () => {
     await web.aistudioCancel({ request_id: id });
     expect(body((await drive(running)).value).error).toBe('cancelled');
     expect(sim.sent).toEqual([]);
+  });
+
+  it('cancel while it answers: cancelled at once, and the run is stopped on the page with its Stop', async () => {
+    sim.answers = [{ html: '<p>A long answer.</p>', streamMs: 10_000 }];
+    const id = `cancel-${(ids += 1)}`;
+    const running = web.aistudioChat(caller, { prompt: 'Say hello', request_id: id });
+    const started = await drive(running, () => sim.sent.length === 1, 60_000);
+    expect(started.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await web.aistudioCancel({ request_id: id });
+    const ended = await drive(running);
+    const result = body(ended.value);
+    expect(result.error).toBe('cancelled');
+    // At once, not at the end of the 15 s watch round (live: a cancel 4 s into the answer came too late).
+    expect(ended.ms).toBeLessThan(2_000);
+    expect(sim.stopClicks).toBe(1);
+    expect(sim.sent).toHaveLength(1);
   });
 
   it('a picture request is not built yet, and a rate-limit notice is quota', async () => {

@@ -14,7 +14,7 @@
 export type Candidate = { css: string; name?: string };
 
 export const AI_CONTROLS = [
-  'composer', 'run', 'stop', 'turn', 'user-turn', 'turn-text', 'turn-footer', 'thought', 'turn-menu', 'copy-markdown',
+  'composer', 'run', 'stop', 'turn', 'user-turn', 'turn-text', 'turn-footer', 'thought', 'turn-chrome', 'turn-menu', 'copy-markdown',
   'new-chat', 'more-actions', 'temp-toggle', 'temp-marker', 'temp-continue',
   'settings-open', 'settings-close', 'model-label', 'model-picker', 'thinking', 'thinking-option', 'thinking-budget-toggle', 'thinking-budget',
   'system', 'system-box', 'system-close', 'tool-switch', 'tools-menu', 'search-chip-remove', 'schema-edit', 'schema-box', 'schema-save',
@@ -29,18 +29,30 @@ const css = (...list: string[]): Candidate[] => list.map(item => ({ css: item })
 
 export const AISTUDIO_SELECTORS: AiSelectors = {
   composer: [{ css: 'textarea', name: '^enter a prompt' }, { css: 'ms-prompt-input-wrapper textarea' }],
-  // "Run Ctrl" (the shortcut is part of its name), disabled while the prompt box is empty; "Stop" while running.
-  run: [{ css: 'button', name: '^run\\b' }, { css: 'ms-run-button button' }],
-  stop: [{ css: 'button', name: '^stop$' }],
-  // UNVERIFIED: a model turn, a user turn, the footer with the run time ("· 7.4s"), the thought panel.
-  turn: css('ms-chat-turn [data-turn-role="Model"]', 'ms-chat-turn .chat-turn-container.model', '.chat-turn-container.model'),
-  'user-turn': css('ms-chat-turn [data-turn-role="User"]', 'ms-chat-turn .chat-turn-container.user', '.chat-turn-container.user'),
-  // UNVERIFIED: the answer's own text inside a model turn (without the thought panel, the footer and the buttons).
+  // "Run Ctrl" (the shortcut is part of its name), disabled while the prompt box is empty. While running, the SAME button
+  // (ms-run-button button) reads "Stop" (a spinner icon, then "Stop"; seen live 2026-12-15), so the nameless fallback
+  // must not match it: a run button named "Stop" is not Run back.
+  run: [{ css: 'button', name: '^run\\b' }, { css: 'ms-run-button button', name: '^(?!stop\\b)' }],
+  stop: [{ css: 'button', name: '^stop$' }, { css: 'ms-run-button button', name: '^stop\\b' }],
+  // Seen live 2026-12-15 (fixture aistudio-done.html): each turn is an ms-chat-turn (.user-turn or .agent-turn) holding
+  // div[data-turn-role="User"|"Model"]. A thinking model's thoughts are an agent turn of their own BEFORE the answer
+  // (ms-chat-turn.thought-activity-host with ms-agent-activity-steps), so an answer turn is an agent turn that is not one.
+  turn: css('ms-chat-turn.agent-turn:not(.thought-activity-host)', 'ms-chat-turn:not(.thought-activity-host) [data-turn-role="Model"]', '.chat-turn-container.model:not(.activity-trace-turn)'),
+  'user-turn': css('ms-chat-turn.user-turn', 'ms-chat-turn [data-turn-role="User"]', '.chat-turn-container.user'),
+  // The answer's own text inside a turn: ms-text-chunk > .markdown-wrapper > ms-cmark-node (h2, p…).
   'turn-text': css('ms-text-chunk', 'ms-cmark-node', '.model-prompt-container', '.turn-content'),
-  'turn-footer': [{ css: 'ms-chat-turn span', name: '^·?\\s*\\d+(\\.\\d+)?\\s?s$' }, { css: '.model-run-time' }],
-  thought: [{ css: 'ms-thought-chunk' }, { css: 'mat-expansion-panel', name: '^thoughts?\\b' }],
+  // The run time is a pill in the turn-footer of the exchange's FIRST model turn (the thoughts' turn when the model
+  // thinks): a live timer while it runs ("3s", "12.3s"…), so it is not a done sign by itself; its last value is ui_seconds.
+  'turn-footer': [{ css: '.model-run-time-pill' }, { css: 'ms-chat-turn .turn-footer' }, { css: 'ms-chat-turn span', name: '^·?\\s*\\d+(\\.\\d+)?\\s?s$' }],
+  // The thoughts' turn (above), or a thought chunk inside the answer turn on a page that nests them. Last: the first
+  // seconds of a run show a plain agent turn with an empty text chunk and a role=status "Thinking…" (ms-thinking-mark),
+  // which becomes the thoughts' turn later (seen live with Pro at Low).
+  thought: [{ css: 'ms-chat-turn.thought-activity-host' }, { css: 'ms-agent-activity-steps' }, { css: 'ms-thought-chunk' }, { css: 'mat-expansion-panel', name: '^thoughts?\\b' }, { css: 'ms-chat-turn.agent-turn [role="status"]' }],
+  // A turn's furniture, never part of its text: the "Model 2:56 AM" heading, the action strips (their meta repeats the
+  // run time, "3:10 AM · 1.2s"), the footer, the "Thinking…" status.
+  'turn-chrome': css('.author-label', '.turn-action-strip', '.actions-container', '.turn-footer', '.turn-information', 'ms-chat-turn-options', '[role="status"]', 'ms-thinking-mark'),
   // UNVERIFIED: a turn's own menu, and its "Copy as Markdown" entry (probe U6).
-  'turn-menu': [{ css: 'ms-chat-turn button', name: '^(more options|open options|more actions)$' }],
+  'turn-menu': [{ css: 'ms-chat-turn-options button' }, { css: 'ms-chat-turn button', name: '^(more options|open options|more actions)$' }],
   // "Copy as Markdown" is in the prompt's More actions menu (seen live: no aria-label, its text and an icon); whether a turn
   // has its own is UNVERIFIED.
   'copy-markdown': [{ css: 'button[role="menuitem"][data-test-copy-markdown]' }, { css: 'button[role="menuitem"]', name: '^copy as markdown$' }],
@@ -49,12 +61,14 @@ export const AISTUDIO_SELECTORS: AiSelectors = {
   // Delete, Copy as Markdown, Raw Mode.
   'more-actions': [{ css: 'button', name: '^view more actions$' }],
   // Its accessible name is "Toggle temporary chat", its text "Temporary chat" (a check icon shows while it is on).
-  'temp-toggle': [{ css: 'button[role="menuitem"]', name: '^toggle temporary chat$' }, { css: 'button[role="menuitem"]', name: '^temporary chat$' }],
-  // While on, the toolbar title reads "Temporary chat Your conversation won't be saved automatically" (else
-  // "Playground"). The mode is sticky across navigations.
-  // The toolbar title is an h1.mode-title in the 2026-12-15 fixture ("Playground"); the button form is the live note.
-  'temp-marker': [{ css: 'button:not([role="menuitem"])', name: '^temporary chat\\b.*won.t be saved' }, { css: '.mode-title', name: '^temporary chat\\b' }, { css: 'button:not([role="menuitem"])', name: '^temporary chat$' }],
-  // The dialog shown when it is turned on ("Your conversations won't be saved…"): pressed only inside that dialog.
+  'temp-toggle': [{ css: 'button[role="menuitem"][data-test-incognito-toggle]' }, { css: 'button[role="menuitem"]', name: '^toggle temporary chat$' }, { css: 'button[role="menuitem"]', name: '^temporary chat$' }],
+  // Seen live 2026-12-15: while on, the toolbar's h1.mode-title ("Playground") is replaced by ms-incognito-mode-indicator
+  // (an aria-hidden "incognito" icon, span[data-test-id="main-text"] "Temporary chat", a subtitle "Your conversation
+  // won't be saved automatically"); the zero state also shows an inline .incognito-container (not a dialog). The mode is
+  // sticky across navigations. The button forms are the earlier live note, kept as fallbacks.
+  'temp-marker': [{ css: 'ms-incognito-mode-indicator' }, { css: '.mode-title', name: '^temporary chat\\b' }, { css: 'button:not([role="menuitem"])', name: '^temporary chat\\b.*won.t be saved' }],
+  // No dialog showed when it was turned on live (2026-12-15: the toggle took effect at once). Kept for a notice that may
+  // come ("Your conversations won't be saved…"): pressed only inside a dialog saying that.
   'temp-continue': [{ css: '[role="dialog"] button', name: '^continue$' }, { css: 'mat-dialog-container button', name: '^continue$' }],
   // UNVERIFIED: the button that opens a closed Run settings panel.
   'settings-open': [{ css: 'button', name: '^(run settings|open run settings|show run settings|toggle run settings)$' }],
@@ -68,7 +82,9 @@ export const AISTUDIO_SELECTORS: AiSelectors = {
   // A mat-select (role combobox) named "Thinking Level", showing "High", "Minimal"…; its options are mat-options in
   // the cdk overlay.
   thinking: [{ css: 'mat-select', name: '^thinking level' }, { css: '[role="combobox"]', name: '^thinking level' }, { css: 'ms-thinking-level-setting mat-select' }],
-  'thinking-option': css('.cdk-overlay-container mat-option', '.cdk-overlay-container [role="option"]'),
+  // Seen live 2026-12-15: the open list is a popover INSIDE the mat-select (div.cdk-overlay-popover > .cdk-overlay-pane >
+  // .mat-mdc-select-panel[role=listbox] > mat-option), not in .cdk-overlay-container as the menus are.
+  'thinking-option': css('.mat-mdc-select-panel mat-option', '.cdk-overlay-pane mat-option', '.cdk-overlay-container mat-option', '[role="listbox"] [role="option"]'),
   // UNVERIFIED: a thinking budget (a toggle and a number), which older models may show instead of a level list (probe U3).
   'thinking-budget-toggle': [{ css: 'button[role="switch"]', name: '^(thinking mode|set thinking budget|thinking budget)$' }],
   'thinking-budget': css('ms-thinking-budget-setting input[type="number"]', 'ms-thinking-budget-setting input[type="range"]', 'input[aria-label*="thinking budget" i]'),

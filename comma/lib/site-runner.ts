@@ -51,6 +51,8 @@ export const POLL_MS = 100;
 export const WATCHDOG_MS = 5_000;
 /** How often an idle lane A looks for chats still waiting to be deleted. */
 export const SWEEP_EVERY_MS = 15_000;
+/** How long an in-flight record is kept for a repeat or a recovery (it lives in storage.local, across reloads). */
+export const IN_FLIGHT_KEEP_MS = 60 * 60_000;
 
 export const ok = (value: Record<string, unknown>): Result => ({ ok: true, text: JSON.stringify(value) });
 export const fail = (error: unknown, facts: FailFacts | null = null): Result => {
@@ -323,12 +325,15 @@ export function createSiteRunner(site: SiteSpec) {
     await browser.storage.local.set({ [site.keys.registry]: next });
     return next;
   });
-  const sessionArea = () => (browser.storage as unknown as { session?: typeof browser.storage.local }).session ?? null;
-  const readInFlight = async (): Promise<StoredRequest[]> => ((await sessionArea()?.get(site.keys.inFlight))?.[site.keys.inFlight] ?? []) as StoredRequest[];
+  // storage.local, not storage.session: session storage is wiped when the extension reloads (a deploy, or the laptop's
+  // reload), and a request sent before that must still be found (read again in place, or lost_after_send), never typed
+  // twice. Records older than IN_FLIGHT_KEEP_MS are ignored (after a browser restart, say).
+  const sessionArea = () => browser.storage.local;
+  const readInFlight = async (): Promise<StoredRequest[]> => (((await sessionArea().get(site.keys.inFlight))?.[site.keys.inFlight] ?? []) as StoredRequest[]).filter(item => Date.now() - (item.at ?? 0) < IN_FLIGHT_KEEP_MS);
   /** Records a request's phase (and, from `sent` on, what a restarted worker needs to find its answer). */
   async function markInFlight(id: string, phase: StoredRequest['phase'], extra: Partial<StoredRequest> = {}) {
     const area = sessionArea();
-    if (!id || !area) return;
+    if (!id) return;
     await storageLock(async () => {
       const list = await readInFlight();
       const known = list.find(item => item.id === id);
