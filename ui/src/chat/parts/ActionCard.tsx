@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router";
 
 import { api, type ChatChoice } from "../../api";
 import { actionCard, type TypedFailure } from "./notes";
+import { useCaptchaCleared } from "./useCaptchaCleared";
 import "./permission.css";
 import "./artifact-preview.css";
 
@@ -28,7 +29,20 @@ export function ActionCard({ failure, onRetry }: Props) {
     }
   }, [picked, choice.data?.model, onRetry]);
   const card = actionCard(failure);
+  // A CAPTCHA card clears itself once the check is done; only Retry is left.
+  const cleared = useCaptchaCleared(failure.action === "captcha");
   if (!card) return null;
+  if (cleared)
+    return (
+      <p className="reply-note action-cleared" role="status">
+        The check is done; Gemini is free again.{" "}
+        {onRetry && (
+          <button type="button" className="choice-hint-switch" onClick={onRetry}>
+            Retry
+          </button>
+        )}
+      </p>
+    );
 
   const pickModel = async (model: string) => {
     if (session === null) return;

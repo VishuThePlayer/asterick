@@ -48,8 +48,11 @@ export function localTime(iso: string | null): string | null {
 /** The first sentence of Gemini's words, for a refusal. */
 export const firstSentence = (text: string | null) => (text ? (/^[\s\S]*?[.!?](?=\s|$)/.exec(text.trim())?.[0] ?? text.trim()).slice(0, 300) : null);
 
-/** What the frame shows for a failure. `startedAt` and the failure's own time give "Cancelled after 0:18". */
-export function failureView(failure: ImageFailure, startedAt: string | null = null): FailureView {
+/**
+ * What the frame shows for a failure. `startedAt` and the failure's own time give "Cancelled after 0:18". `cleared`:
+ * a CAPTCHA pause has ended, so the card offers to draw it now.
+ */
+export function failureView(failure: ImageFailure, startedAt: string | null = null, cleared = false): FailureView {
   const base = { body: null, quote: null, paused: false };
   switch (failure.code) {
     case "refused":
@@ -65,13 +68,15 @@ export function failureView(failure: ImageFailure, startedAt: string | null = nu
     }
     case "captcha":
     case "captcha_paused":
-      return {
-        ...base,
-        title: "Gemini needs you: tick the check in the Gemini tab.",
-        body: "The prompt was not sent. Once the check is done, draw it again.",
-        actions: ["open_tab", "draw_now"],
-        paused: true,
-      };
+      return cleared
+        ? { ...base, title: "The check is done. Gemini is free again.", body: "The prompt was never sent.", actions: ["draw_now"] }
+        : {
+            ...base,
+            title: "Gemini needs you: tick the check in the Gemini tab.",
+            body: "The prompt was not sent. This clears itself once the check is done.",
+            actions: ["open_tab"],
+            paused: true,
+          };
     case "timeout":
       return { ...base, title: "Still nothing after 4 minutes.", body: "Trying again uses another request.", actions: ["try_again"] };
     case "no_image":
@@ -91,6 +96,11 @@ export function failureView(failure: ImageFailure, startedAt: string | null = nu
     case "wrong_account":
       return { ...base, title: failure.message || "Edge is on a different Google account.", actions: ["open_gemini", "retry"] };
     case "cancelled": {
+      // Read back from the log, the server's own sentence says it all ("Cancelled after 0:18. This used one request.").
+      if (failure.at === null && /^Cancelled/.test(failure.message)) {
+        const [title = failure.message, ...rest] = failure.message.split(/(?<=\.)\s+/);
+        return { ...base, title, body: rest.join(" ") || null, actions: ["draw_again"] };
+      }
       const took = startedAt && failure.at ? ` after ${clock(failure.at - new Date(startedAt).getTime())}` : "";
       return { ...base, title: `Cancelled${took}.`, body: failure.sent ? "This used one request." : null, actions: ["draw_again"] };
     }

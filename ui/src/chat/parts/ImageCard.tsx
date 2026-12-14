@@ -16,6 +16,7 @@ import { ImageLightbox } from "./ImageLightbox";
 import { downloadName, variationPrompt, type ImagePart, type ImageShot } from "./imageReducer";
 import { GEMINI_APP } from "./notes";
 import { withFolder } from "./saveFlow";
+import { useCaptchaCleared } from "./useCaptchaCleared";
 import "./image-card.css";
 
 /** When each picture's reveal began, so a card redrawn mid-reveal (the run ending and the log reloading) carries on. */
@@ -159,9 +160,9 @@ function Action({ icon, label, onClick, href, download, disabled, labelled = fal
 }
 
 /** What a failure shows, inside the frame at the frame's size, with its own buttons. */
-function FailureOverlay({ part, onAction, queuedFor }: { part: ImagePart; onAction: (action: ImageAction) => void; queuedFor: string | null }) {
+function FailureOverlay({ part, onAction, queuedFor, cleared }: { part: ImagePart; onAction: (action: ImageAction) => void; queuedFor: string | null; cleared: boolean }) {
   if (!part.failure) return null;
-  const view = failureView(part.failure, part.startedAt);
+  const view = failureView(part.failure, part.startedAt, cleared);
   const label = (action: ImageAction) => (action === "try_at" ? `Try at ${localTime(part.failure?.retryAt ?? null) ?? "then"}` : ACTION_LABELS[action]);
   return (
     <motion.div className="img-overlay" role="alert" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3, delay: 0.15 }}>
@@ -204,7 +205,7 @@ export function ImageCard({ part: given }: { part: Part }) {
   const own = history?.index ?? 0;
   const [picked, setPicked] = useState<number | null>(null);
   const shownIndex = Math.min(picked ?? own, versions.length - 1);
-  const part = versions[shownIndex] ?? (given.kind === "image" ? given : null);
+  let part = versions[shownIndex] ?? (given.kind === "image" ? given : null);
   const [active, setActive] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -220,18 +221,25 @@ export function ImageCard({ part: given }: { part: Part }) {
   const opener = useRef<HTMLElement | null>(null);
   if (given.kind === "image" && given.status === "running") sawRunning.current = true;
 
+  const captcha = part?.status === "failed" && (part.failure?.code === "captcha" || part.failure?.code === "captcha_paused");
+  const cleared = useCaptchaCleared(captcha);
   const listed = useQuery({ queryKey: ["chat-images", session], queryFn: () => api.chatImages(session as number), enabled: session !== null && part?.status === "done", retry: false, staleTime: 30_000 });
 
   // A quota with a time to try again at: queued once, while this chat stays open.
+  // The card redraws often: the timer is armed once per queue, with the latest card and chat read when it fires.
+  const latest = useRef({ part, draw: shared.draw });
+  latest.current = { part, draw: shared.draw };
+  const retryAt = part?.failure?.retryAt ?? null;
   useEffect(() => {
-    if (!queuedFor || !part?.failure?.retryAt) return;
-    const wait = Math.max(0, new Date(part.failure.retryAt).getTime() - Date.now());
+    if (!queuedFor || !retryAt) return;
+    const wait = Math.max(0, new Date(retryAt).getTime() - Date.now());
     const timer = window.setTimeout(() => {
       setQueuedFor(null);
-      shared.draw(askOf(part));
+      const { part: queued, draw: redraw } = latest.current;
+      if (queued) redraw(askOf(queued));
     }, wait);
     return () => window.clearTimeout(timer);
-  }, [queuedFor, part, shared]);
+  }, [queuedFor, retryAt]);
 
   useEffect(() => {
     if (given.kind === "image" && given.status !== "running") setCancelling(false);
@@ -242,7 +250,16 @@ export function ImageCard({ part: given }: { part: Part }) {
 
   const known = listed.isSuccess ? new Set(listed.data.map((row) => row.id)) : null;
   const gone = (id: string) => deleted.includes(id) || (known !== null && !known.has(id));
-  const shots = part.images.filter((shot) => !gone(shot.imageId));
+  // A picture from an answer is stored by id alone: its size and prompt come from the chat's picture list.
+  const rows = new Map((listed.data ?? []).map((row) => [row.id, row]));
+  const shots = part.images
+    .filter((shot) => !gone(shot.imageId))
+    .map((shot) => {
+      const row = rows.get(shot.imageId);
+      return row && (!shot.width || !shot.height) ? { ...shot, width: row.width, height: row.height } : shot;
+    });
+  const firstRow = rows.get(part.images[0]?.imageId ?? "");
+  if (part.source === "answer" && firstRow && (!part.prompt || part.aspect === "1:1")) part = { ...part, prompt: part.prompt || firstRow.prompt, aspect: firstRow.aspect || part.aspect };
   const removed = part.images.length - shots.length;
   const current = shots[Math.min(active, shots.length - 1)];
   const models = new Map((listed.data ?? []).map((row) => [row.id, row.model]));
@@ -316,12 +333,12 @@ export function ImageCard({ part: given }: { part: Part }) {
 
   const extra = part.count === 1 && shots.length > 1;
   const live = sawRunning.current;
-  const failedState = part.failure && failureView(part.failure).paused ? "paused" : "failed";
+  const failedState = part.failure && failureView(part.failure, null, cleared).paused ? "paused" : "failed";
 
   return (
     <section className="image-card" aria-label={`Picture: ${part.prompt}`}>
       <p className="image-card-prompt" title={part.prompt}>
-        {part.prompt}
+        {part.prompt || (part.source === "answer" ? "Drawn by Gemini in this answer" : "")}
       </p>
       {part.fromImage && <p className="image-card-parent">Edited from {part.fromImage}</p>}
       {part.status === "running" && session !== null && (
@@ -336,7 +353,7 @@ export function ImageCard({ part: given }: { part: Part }) {
       )}
       {part.status === "failed" && (
         <ImageFrame prompt={part.prompt} aspect={part.aspect} stage={part.stage} state={failedState} label={`Picture not made: ${part.prompt}`}>
-          <FailureOverlay part={part} onAction={onAction} queuedFor={queuedFor} />
+          <FailureOverlay part={part} onAction={onAction} queuedFor={queuedFor} cleared={cleared} />
         </ImageFrame>
       )}
       {part.status === "done" && session !== null && (

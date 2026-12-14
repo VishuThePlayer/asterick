@@ -1,5 +1,5 @@
 import type { AgentEvent, BatchFile, BuildMode, Message, PermissionChoice, ReplyMeta, ToolSource } from "../api";
-import { IMAGE_TOOL, imageFromStored, type ImagePart } from "./parts/imageReducer.ts";
+import { IMAGE_TOOL, imageFromStored, imagesFromAnswer, type ImagePart } from "./parts/imageReducer.ts";
 import { noteParts, type NotePart } from "./parts/notes.ts";
 import { PLAN_TOOL, type PlanPart } from "./parts/plan.ts";
 import { PART_REDUCERS } from "./parts/reducers.ts";
@@ -161,7 +161,12 @@ export function toTurns(messages: Message[]): Turn[] {
     }
   }
   // A reply's notes go under its words, once, from the meta that ended it.
-  for (const turn of turns) if (turn.role === "assistant" && turn.reply?.notes?.length) turn.parts.push(...noteParts(turn.reply.notes));
+  // Pictures drawn inside an answer come back from the reply's ids, after its words and before its notes.
+  for (const turn of turns) {
+    if (turn.role !== "assistant") continue;
+    if (turn.reply?.images?.length) turn.parts.push(imagesFromAnswer(turn.reply.images, turn.at));
+    if (turn.reply?.notes?.length) turn.parts.push(...noteParts(turn.reply.notes));
+  }
   return turns;
 }
 

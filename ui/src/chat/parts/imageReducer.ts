@@ -154,7 +154,8 @@ export function imageFromStored(callId: string, args: string | null, result: str
   if (result === undefined) return { ...part, failure: failureOf({ code: "failed", message: "This picture was interrupted before it finished." }, null) };
   let parsed: Record<string, unknown> = {};
   try {
-    parsed = JSON.parse(result) as Record<string, unknown>;
+    // A failed call's result is "error: " and then the error as JSON.
+    parsed = JSON.parse(result.replace(/^error:\s*/, "")) as Record<string, unknown>;
   } catch {
     // A plain-text result is an error line ("error: ...").
     return { ...part, failure: failureOf({ code: "failed", message: result.replace(/^error:\s*/, "") }, null) };
@@ -169,6 +170,42 @@ export function imageFromStored(callId: string, args: string | null, result: str
   });
   if (!images.length) return { ...part, failure: failureOf({ code: "no_image", message: "Gemini made no picture." }, null) };
   return { ...part, status: "done", images, missing };
+}
+
+/** Pictures Gemini drew inside a normal answer, rebuilt from the reply's stored ids; their sizes and prompt come from the picture list. */
+export function imagesFromAnswer(ids: string[], at: string | null): ImagePart {
+  return {
+    kind: "image",
+    id: `answer-${ids[0] ?? "none"}`,
+    eventId: `answer-${ids[0] ?? "none"}`,
+    prompt: "",
+    aspect: "1:1",
+    count: ids.length,
+    status: "done",
+    stage: "saving",
+    stageAt: null,
+    ahead: null,
+    startedAt: at,
+    typicalMs: null,
+    images: ids.map((imageId) => ({ imageId, width: 0, height: 0, tiny: null })),
+    missing: [],
+    failure: null,
+    fromImage: null,
+    versionOf: null,
+    source: "answer",
+  };
+}
+
+/** A picture still developing when its stream ended: Stop, or the connection closed. */
+export function endRunning(parts: Part[], stopped: boolean, now: number): Part[] {
+  return parts.map((part) => {
+    if (part.kind !== "image" || part.status !== "running") return part;
+    const took = part.startedAt ? ` after ${clock(now - new Date(part.startedAt).getTime())}` : "";
+    const failure = stopped
+      ? failureOf({ code: "cancelled", message: `Cancelled${took}.`, sent: STAGES.indexOf(part.stage) >= STAGES.indexOf("drawing") }, now)
+      : failureOf({ code: "failed", message: "The connection closed before the picture arrived." }, now);
+    return { ...part, status: "failed", failure };
+  });
 }
 
 /** Every finished picture in the parts, in order: the lightbox walks them with Left and Right. */

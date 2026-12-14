@@ -15,8 +15,10 @@ export type ReplyMeta = {
   truncated?: boolean;
   /** The quiet lines under the reply: thinking not set, model downgraded, output shortened. */
   notes?: ReplyNote[];
-  /** The build mode the server used: an artifact (complete files, nothing written) or files (the tools). */
+  /** The build mode the server used: an artifact (complete files, nothing written) or files (the tools); absent when it was not a build ask. */
   build?: BuildMode;
+  /** Pictures Gemini drew inside this answer, by id; their rows come from the chat's picture list. */
+  images?: string[];
 };
 
 /** A quiet line under a reply, as the server's `note` event or a stored reply's meta carries it. */
@@ -53,6 +55,8 @@ export type ChatImage = {
 /** What the Image chip and the card's actions ask for. */
 export type ImageAsk = { prompt: string; aspect?: string; count?: number; from_image?: string; reference_images?: string[]; version_of?: string };
 /** `GET /api/neon/health`: what Comma found of Gemini's page. */
+/** `GET /api/neon/status`: whether Gemini web is paused for a CAPTCHA he has to tick. */
+export type NeonStatus = { paused: boolean; since?: string | null; message?: string | null };
 export type NeonHealth = { ok: boolean; missing: string[]; drift: { note: string; count: number }[]; checked_at: string | null; error?: string | null };
 
 export type Message =
@@ -1197,6 +1201,7 @@ export const api = {
   chatImages: (session: number) => request<ChatImage[]>(`/api/sessions/${session}/images`),
   deleteImage: (session: number, image: string) => request<null>(`/api/sessions/${session}/images/${encodeURIComponent(image)}`, { method: "DELETE" }),
   neonHealth: () => request<NeonHealth>("/api/neon/health"),
+  neonStatus: () => request<NeonStatus>("/api/neon/status"),
   /** Takes a chat Gemini kept for "Open in Gemini" off the kept list (and out of Gemini). */
   forgetKept: (chat: string) => request<null>(`/api/neon/kept/${encodeURIComponent(chat)}`, { method: "DELETE" }),
   chatModels: () => request<ChatModel[]>("/api/chat/models"),

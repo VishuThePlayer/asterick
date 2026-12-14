@@ -93,7 +93,9 @@ test("each failure code has its own sentence and buttons", () => {
   assert.match(failureView(failure("quota", { retryAt: "2026-12-14T18:40:00Z" })).title, /limit is reached until/);
   assert.deepEqual(failureView(failure("quota", { retryAt: "2026-12-14T18:40:00Z" })).actions, ["try_at", "dismiss"]);
   const captcha = failureView(failure("captcha"));
-  assert.ok(captcha.paused && captcha.actions.includes("draw_now") && captcha.actions.includes("open_tab"));
+  assert.ok(captcha.paused && captcha.actions.includes("open_tab") && !captcha.actions.includes("draw_now"));
+  const cleared = failureView(failure("captcha"), null, true);
+  assert.ok(!cleared.paused && cleared.actions.includes("draw_now"));
   assert.equal(failureView(failure("timeout")).title, "Still nothing after 4 minutes.");
   assert.equal(failureView(failure("no_image", { detail: "Which fox?" })).quote, "Which fox?");
   assert.deepEqual(failureView(failure("image_unreadable", { chatUrl: "https://gemini.google.com/u/1/app/x" })).actions, ["open_gemini", "try_again"]);
@@ -114,4 +116,38 @@ test("Regenerate makes the next version of the first card", async () => {
   assert.deepEqual(versions.get("c")?.versions.map((part) => part.id), ["a", "b", "c"]);
   assert.equal(versions.get("c")?.index, 2);
   assert.equal(versions.get("d")?.versions.length, 1);
+});
+
+test("a failed call's stored result is read after its error prefix; a stored cancel keeps the server's sentence", async () => {
+  const { imageFromStored: stored } = await import("../src/chat/parts/imageReducer.ts");
+  const refused = stored("c1", JSON.stringify({ prompt: "p" }), 'error: {"error":{"code":"refused","message":"no","detail":"I will not draw that."}}', null);
+  assert.equal(refused.failure?.code, "refused");
+  assert.equal(refused.failure?.detail, "I will not draw that.");
+  const cancelled = stored("c2", JSON.stringify({ prompt: "p" }), 'error: {"error":{"code":"cancelled","message":"Cancelled after 0:18. This used one request."}}', null);
+  const view = failureView(cancelled.failure!);
+  assert.equal(view.title, "Cancelled after 0:18.");
+  assert.equal(view.body, "This used one request.");
+});
+
+test("Stop mid-draw says how long it ran; pictures from an answer come back from the reply's ids", async () => {
+  const { endRunning } = await import("../src/chat/parts/imageReducer.ts");
+  const parts = fold([started, { type: "image_stage", id: "ev1", stage: "drawing", at: "2026-12-14T10:00:03Z" }]);
+  const ended = endRunning(parts, true, new Date("2026-12-14T10:00:18Z").getTime());
+  assert.ok(ended[0]?.kind === "image" && ended[0].status === "failed");
+  assert.equal(failureView(ended[0].failure!, ended[0].startedAt).title, "Cancelled after 0:18.");
+  assert.equal(failureView(ended[0].failure!, ended[0].startedAt).body, "This used one request.");
+  const lost = endRunning(parts, false, Date.now());
+  assert.ok(lost[0]?.kind === "image" && lost[0].failure?.code === "failed");
+  const live = fold([{ type: "image_started", id: "answer-ab12", call_id: "", prompt: "", aspect: "1:1", count: 1, started_at: "2026-12-14T10:00:00Z", source: "answer" }]);
+  assert.ok(live[0]?.kind === "image" && live[0].id === "answer-ab12" && live[0].source === "answer");
+  const turns = toTurns([
+    { role: "user", content: "draw a fox and tell me about it" },
+    { role: "assistant", content: "Here it is.", tool_calls: [], reply: { model: "relay:gemini-web:Neon", tools: false, seconds: 9, images: ["img_7", "img_8"], notes: [{ code: "queued", text: "Waited." }] } },
+  ] as never);
+  const reply = turns[1];
+  assert.ok(reply?.role === "assistant");
+  assert.deepEqual(reply.parts.map((part) => part.kind), ["text", "image", "note"]);
+  const card = reply.parts[1];
+  assert.ok(card?.kind === "image" && card.source === "answer" && card.status === "done");
+  assert.deepEqual(card.images.map((shot) => shot.imageId), ["img_7", "img_8"]);
 });

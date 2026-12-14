@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api, continueReply, generateImage, saveArtifact, saveImage, sendMessage, watchRun, type AgentEvent, type ChatChoice, type ImageAsk } from "../api";
+import { endRunning } from "./parts/imageReducer";
 import { failureOfEvent, type TypedFailure } from "./parts/notes";
 import { applyEvent, type Part, type ReplyStats, type Served } from "./turns";
 
@@ -59,6 +60,8 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   const [live, setLive] = useState<Record<number, Live>>({});
   const [stats, setStats] = useState<Record<number, ReplyStats>>({});
   const aborts = useRef(new Map<number, AbortController>());
+  /** Sessions he pressed Stop on: a picture still developing when the stream ends was cancelled, not lost. */
+  const stopped = useRef(new Set<number>());
 
   const update = useCallback((session: number, change: (run: Live) => Live) => {
     setLive((runs) => (runs[session] ? { ...runs, [session]: change(runs[session]) } : runs));
@@ -110,6 +113,9 @@ export function RunsProvider({ children }: { children: ReactNode }) {
         if (!controller.signal.aborted) update(session, (run) => ({ ...run, error: error instanceof Error ? error.message : String(error) }));
       } finally {
         aborts.current.delete(session);
+        // The stream closes on Stop with no image_failed: a picture left developing says what happened.
+        const wasStopped = stopped.current.delete(session);
+        update(session, (run) => ({ ...run, parts: endRunning(run.parts, wasStopped, Date.now()) }));
         // Nothing was running where this page looked, so nothing changed.
         if (shown) {
           // The server log is the source of truth; tools may also have changed drafts and the feed.
@@ -149,6 +155,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   // An older server stopped a run only when its stream was dropped.
   const stop = useCallback((session: number) => {
     const controller = aborts.current.get(session);
+    if (controller) stopped.current.add(session);
     api.stopRun(session).then(
       ({ stopped }) => stopped || controller?.abort(),
       () => controller?.abort(),
