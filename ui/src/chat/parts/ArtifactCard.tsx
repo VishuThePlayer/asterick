@@ -76,7 +76,7 @@ export function ArtifactCard({ artifact, at = null, model = null }: Props) {
     try {
       await withFolder(
         session,
-        () => save(session, shown.files.map((item) => ({ path: item.path, content: item.code }))),
+        () => save(session, shown.files.map((item) => ({ path: item.path, content: item.code })), shown.partial),
         (waiting) => setNote(waiting ? "Pick a working folder; the files are saved as soon as you do." : null),
       );
     } catch (error) {

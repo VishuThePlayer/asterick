@@ -1364,8 +1364,9 @@ export const imageUrl = (session: number, image: string, size?: "preview" | "tin
 
 /** Carries on the session's last reply where the output limit cut it off, yielding its events. */
 /** Save to folder: an artifact's files written through write_file, streamed like a reply (its permission questions show). */
-export async function* saveArtifact(session: number, files: { path: string; content: string }[], signal: AbortSignal): AsyncGenerator<AgentEvent> {
-  yield* agentEvents(`/api/sessions/${session}/artifacts/save`, { files }, signal);
+export async function* saveArtifact(session: number, files: { path: string; content: string }[], signal: AbortSignal, incomplete = false): AsyncGenerator<AgentEvent> {
+  // An artifact read only in part says so on the permission card.
+  yield* agentEvents(`/api/sessions/${session}/artifacts/save`, { files, ...(incomplete ? { incomplete } : {}) }, signal);
 }
 
 export async function* continueReply(session: number, signal: AbortSignal): AsyncGenerator<AgentEvent> {

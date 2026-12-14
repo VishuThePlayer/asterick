@@ -40,7 +40,7 @@ type RunsValue = {
   /** Carries on the last reply where the output limit cut it off. */
   resume: (session: number) => Promise<void>;
   /** Writes an artifact's files into the chat's working folder, through write_file and its permissions. */
-  save: (session: number, files: { path: string; content: string }[]) => Promise<void>;
+  save: (session: number, files: { path: string; content: string }[], incomplete?: boolean) => Promise<void>;
   stop: (session: number) => void;
   /** Watches the run in flight on a session this page did not start, if there is one. */
   attach: (session: number) => Promise<void>;
@@ -142,7 +142,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   const draw = useCallback((session: number, ask: ImageAsk) => run(session, ask.prompt, (signal) => generateImage(session, ask, signal), false, ask), [run]);
   const savePicture = useCallback((session: number, image: string, name?: string) => run(session, null, (signal) => saveImage(session, image, name, signal)), [run]);
   const resume = useCallback((session: number) => run(session, null, (signal) => continueReply(session, signal)), [run]);
-  const save = useCallback((session: number, files: { path: string; content: string }[]) => run(session, null, (signal) => saveArtifact(session, files, signal)), [run]);
+  const save = useCallback((session: number, files: { path: string; content: string }[], incomplete = false) => run(session, null, (signal) => saveArtifact(session, files, signal, incomplete)), [run]);
   const attach = useCallback(
     async (session: number) => {
       if (aborts.current.has(session)) return;
