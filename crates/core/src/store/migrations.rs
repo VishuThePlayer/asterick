@@ -49,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0044_chat_mode.sql"),
     include_str!("../../migrations/0045_routing.sql"),
     include_str!("../../migrations/0046_chat_images_build.sql"),
+    include_str!("../../migrations/0047_neon_direct.sql"),
 ];
 
 /// What had to be copied before migrating: nothing, or where the copy went.
@@ -642,5 +643,125 @@ mod tests {
             .unwrap();
         assert_eq!(version, 37, "nothing was migrated");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0047 on a database at 0046 with Relay's Gemini web steps saved everywhere.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one migration, every table it touches")]
+    fn neon_goes_direct_once_and_a_second_run_changes_nothing() {
+        use std::fmt::Write as _;
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        for (index, sql) in MIGRATIONS[..46].iter().enumerate() {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", index + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute_batch(
+            r#"INSERT INTO route_overrides (task, steps) VALUES
+                 ('reply', '["relay:claude:sonnet","relay:gemini-web:Neon","glm"]'),
+                 ('chat', '["comma:gemini-web:Neon","relay:gemini-web:Neon","glm"]'),
+                 ('image', '["relay:gemini-web"]'),
+                 ('judge', '["gemini:gemini-3.5-flash"]');
+               INSERT INTO sessions (id, created_at, model) VALUES (1, 'now', 'relay:gemini-web:Neon'), (2, 'now', 'relay:claude:sonnet');
+               INSERT INTO chat_caps (step, per_day, per_hour) VALUES ('relay:gemini-web:Neon', 10, 3);
+               INSERT INTO model_scores (step, kind, score, drafts, measured_on, source)
+                 VALUES ('relay:gemini-web:Neon', 'reply', 5.92, 3, '2026-12-13', 'bake-off');"#,
+        )
+        .unwrap();
+        apply(&mut conn).unwrap();
+        let steps = |task: &str| -> String {
+            conn.query_row(
+                "SELECT steps FROM route_overrides WHERE task = ?1",
+                [task],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            steps("reply"),
+            r#"["relay:claude:sonnet","comma:gemini-web:Neon","glm"]"#
+        );
+        assert_eq!(
+            steps("chat"),
+            r#"["comma:gemini-web:Neon","glm"]"#,
+            "one copy, where it first was"
+        );
+        assert_eq!(steps("image"), r#"["comma:gemini-web"]"#);
+        assert_eq!(steps("judge"), r#"["gemini:gemini-3.5-flash"]"#);
+        let (source, before, after): (String, String, String) = conn
+            .query_row(
+                "SELECT source, before, after FROM route_revisions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(source, "migration:neon-direct");
+        let before: serde_json::Value = serde_json::from_str(&before).unwrap();
+        let after: serde_json::Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(before["overrides"]["reply"][1], "relay:gemini-web:Neon");
+        assert_eq!(after["overrides"]["reply"][1], "comma:gemini-web:Neon");
+        assert_eq!(after["local_off"], false);
+        let at: chrono::DateTime<chrono::Utc> = conn
+            .query_row("SELECT at FROM route_revisions", [], |row| row.get(0))
+            .unwrap();
+        assert!(at.timestamp() > 0);
+        let pins: Vec<String> = conn
+            .prepare("SELECT model FROM sessions ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(pins, ["comma:gemini-web:Neon", "relay:claude:sonnet"]);
+        let cap: (i64, i64) = conn
+            .query_row(
+                "SELECT per_day, per_hour FROM chat_caps WHERE step = 'comma:gemini-web:Neon'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cap, (10, 3));
+        let score: f64 = conn
+            .query_row(
+                "SELECT score FROM model_scores WHERE step = 'comma:gemini-web:Neon'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!((score - 5.92).abs() < 1e-9);
+        // Again: nothing to rewrite, no second revision, no second copy.
+        let dump = |conn: &Connection| -> String {
+            let mut out = String::new();
+            for table in [
+                "route_overrides",
+                "route_revisions",
+                "sessions",
+                "chat_caps",
+                "model_scores",
+            ] {
+                let count: i64 = conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                let _ = write!(out, "{table}={count};");
+            }
+            for task in ["reply", "chat", "image", "judge"] {
+                let steps: String = conn
+                    .query_row(
+                        "SELECT steps FROM route_overrides WHERE task = ?1",
+                        [task],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                out.push_str(&steps);
+            }
+            out
+        };
+        let once = dump(&conn);
+        conn.execute_batch(MIGRATIONS[46]).unwrap();
+        assert_eq!(dump(&conn), once);
     }
 }
