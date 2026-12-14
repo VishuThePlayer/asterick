@@ -177,7 +177,19 @@ export async function readOutput(client: string, name: string, dataDir = DATA_DI
   try { return { bytes: await readFile(join(geminiDir(client, dataDir), name)), type }; } catch { return null; }
 }
 
-export type GeminiToolReply = { ok: boolean; result?: Record<string, unknown>; error?: { code: string; message: string } };
+/** A failure carries its code and words, and when known: when to try again, the kept chat's link, and Gemini's own words. */
+export type GeminiToolError = { code: string; message: string; retry_at?: string; chat_url?: string; detail?: string };
+export type GeminiToolReply = { ok: boolean; result?: Record<string, unknown>; error?: GeminiToolError };
+
+export const COMMA_OFFLINE = "Comma is not connected. Open Edge (the Comma side panel), then Retry.";
+
+/** A bridge failure that is not the extension's JSON (no socket, a socket that dropped, the bridge's own timeout) as a code. */
+export function bridgeFailure(text: string): GeminiToolError {
+  if (/comma_offline|not connected/i.test(text)) return { code: "comma_offline", message: COMMA_OFFLINE };
+  if (/extension disconnected|connection was replaced/i.test(text)) return { code: "comma_offline", message: "Comma disconnected during the request (Edge closed, or the extension restarted). Retry to ask again." };
+  if (/timed out after/i.test(text)) return { code: "timeout", message: text };
+  return { code: "failed", message: text };
+}
 
 /** The extension's answer as one shape: `result` (with `images` as saved paths) or `error {code, message}`. */
 export async function shapeReply(client: string, output: { text: string; isError?: boolean; ok?: boolean; images?: string[] }, dataDir = DATA_DIR): Promise<GeminiToolReply> {
@@ -185,11 +197,31 @@ export async function shapeReply(client: string, output: { text: string; isError
   let parsed: Record<string, unknown> | null = null;
   try { parsed = JSON.parse(output.text) as Record<string, unknown>; } catch { parsed = null; }
   if (failed) {
-    const code = typeof parsed?.error === "string" ? parsed.error : "failed";
-    const message = typeof parsed?.message === "string" ? parsed.message : output.text;
-    return { ok: false, error: { code, message } };
+    if (typeof parsed?.error !== "string") return { ok: false, error: bridgeFailure(output.text) };
+    const error: GeminiToolError = { code: parsed.error, message: typeof parsed.message === "string" ? parsed.message : output.text };
+    // The extras pass through unchanged, so Relay and Asterick can offer "Try at 6:40", "Open in Gemini" or quote Gemini.
+    for (const key of ["retry_at", "chat_url", "detail"] as const) if (typeof parsed[key] === "string" && parsed[key]) error[key] = parsed[key] as string;
+    return { ok: false, error };
   }
   if (!parsed) return { ok: false, error: { code: "failed", message: "The browser sent an answer that is not JSON." } };
   const images = output.images?.length ? await saveOutputs(client, output.images, dataDir) : [];
   return { ok: true, result: { ...parsed, images } };
+}
+
+/** The latest stage of each running gemini_web request, by the caller's request_id, for GET /v1/comma/gemini-progress/:id. */
+export type GeminiProgress = { request_id: string; stage: string; at: string; ahead?: number | undefined; running?: number | undefined };
+export class ProgressBoard {
+  private entries = new Map<string, { value: GeminiProgress; seen: number }>();
+  constructor(private readonly keep = 200, private readonly ttlMs = 30 * 60_000, private readonly now: () => number = Date.now) {}
+  set(value: GeminiProgress) {
+    this.entries.delete(value.request_id);
+    this.entries.set(value.request_id, { value, seen: this.now() });
+    while (this.entries.size > this.keep) { const oldest = this.entries.keys().next().value; if (oldest === undefined) break; this.entries.delete(oldest); }
+  }
+  get(id: string): GeminiProgress | null {
+    const entry = this.entries.get(id);
+    if (!entry) return null;
+    if (this.now() - entry.seen > this.ttlMs) { this.entries.delete(id); return null; }
+    return entry.value;
+  }
 }

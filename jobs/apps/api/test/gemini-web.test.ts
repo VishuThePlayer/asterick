@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { Services } from '../src/services.js';
 import type { ExtensionBridge } from '../src/bridge.js';
-import { capsFromEnv, GeminiStatus, geminiDefaults, isNotAttempted, RequestCaps } from '../src/gemini-web.js';
+import { bridgeFailure, capsFromEnv, COMMA_OFFLINE, GeminiStatus, geminiDefaults, isNotAttempted, ProgressBoard, RequestCaps, shapeReply } from '../src/gemini-web.js';
+import { ExtensionBridge as Bridge } from '../src/bridge.js';
 import { CredentialVault } from '../src/vault.js';
 import { JsonStore } from '../src/store.js';
 import { SettingsStore } from '../src/settings.js';
@@ -123,5 +124,62 @@ describe('gemini routes', () => {
     const status = await (await app.request('/v1/comma/gemini-status')).json() as { paused: boolean; message: string };
     expect(status.paused).toBe(true);
     expect(status.message).toContain('tick the check');
+  });
+});
+
+describe('gemini failures and progress', () => {
+  it('passes retry_at, chat_url and detail through, and nothing else', async () => {
+    const text = JSON.stringify({ error: 'quota', message: 'Limit reached', retry_at: '2026-12-14T13:10:00.000Z', chat_url: 'https://gemini.google.com/u/1/app/a', detail: 'You reached your limit.', other: 'x' });
+    expect(await shapeReply('relay', { text, isError: true })).toEqual({ ok: false, error: { code: 'quota', message: 'Limit reached', retry_at: '2026-12-14T13:10:00.000Z', chat_url: 'https://gemini.google.com/u/1/app/a', detail: 'You reached your limit.' } });
+  });
+  it('names a missing or dropped Comma, and the bridge timeout, by code', async () => {
+    const offline = await new Bridge().call('caller:relay', 'gemini_web', {});
+    expect(await shapeReply('relay', offline)).toEqual({ ok: false, error: { code: 'comma_offline', message: COMMA_OFFLINE } });
+    expect(COMMA_OFFLINE).toContain('Edge');
+    expect(bridgeFailure('Extension disconnected.').code).toBe('comma_offline');
+    expect(bridgeFailure('Browser tool "gemini_web" timed out after 250s.').code).toBe('timeout');
+    expect(bridgeFailure('something else')).toEqual({ code: 'failed', message: 'something else' });
+  });
+  it('keeps the latest stage per request, bounded and expiring', () => {
+    let now = 0;
+    const board = new ProgressBoard(2, 1_000, () => now);
+    board.set({ request_id: 'a', stage: 'queued', at: 't0', ahead: 1 });
+    board.set({ request_id: 'a', stage: 'sent', at: 't1' });
+    expect(board.get('a')).toEqual({ request_id: 'a', stage: 'sent', at: 't1' });
+    board.set({ request_id: 'b', stage: 'opening', at: 't' });
+    board.set({ request_id: 'c', stage: 'opening', at: 't' });
+    expect(board.get('a')).toBeNull();
+    now = 2_000;
+    expect(board.get('c')).toBeNull();
+  });
+  it('takes progress messages from the extension, and serves them by id', async () => {
+    const bridge = new Bridge();
+    bridge.handleMessage(JSON.stringify({ kind: 'progress', request_id: 'ast-1', stage: 'drawing', at: '2026-12-14T12:00:00.000Z' }));
+    bridge.handleMessage(JSON.stringify({ kind: 'progress', request_id: '', stage: 'x', at: 'y' }));
+    expect(bridge.progress.get('ast-1')).toMatchObject({ stage: 'drawing' });
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-gemini-'));
+    const services = new Services(new JsonStore(join(dir, 'store.json')), new SettingsStore(dir, {}), new CredentialVault(dir), bridge, new RunManager(), () => undefined);
+    const app = createApp(services);
+    const found = await app.request('/v1/comma/gemini-progress/ast-1');
+    expect(found.status).toBe(200);
+    expect(await found.json()).toEqual({ request_id: 'ast-1', stage: 'drawing', at: '2026-12-14T12:00:00.000Z' });
+    expect((await app.request('/v1/comma/gemini-progress/unknown')).status).toBe(404);
+  });
+  it('routes gemini_health and gemini_forget for Asterick and Relay only, uncounted, and shows drift in the status', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-gemini-'));
+    const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+    const status = { paused: false, selector_drift: [{ note: 'stream-indicator:absent', count: 3 }], health: { missing: ['send'] } };
+    const bridge = { connected: true, call: async (_run: string, tool: string, args: Record<string, unknown>) => { calls.push({ tool, args }); return { text: JSON.stringify(tool === 'gemini_status' ? status : { ok: true }) }; } } as unknown as ExtensionBridge;
+    const services = new Services(new JsonStore(join(dir, 'store.json')), new SettingsStore(dir, {}), new CredentialVault(dir), bridge, new RunManager(), () => undefined);
+    const app = createApp(services);
+    const call = (tool: string, client: string, args: Record<string, unknown> = {}) => app.request('/v1/comma/call', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify({ tool, client, args }) });
+    expect((await call('gemini_health', 'someone')).status).toBe(403);
+    expect(((await (await call('gemini_health', 'asterick', { refresh: true })).json()) as { ok: boolean }).ok).toBe(true);
+    expect(((await (await call('gemini_forget', 'relay', { chat_id: 'abc', extra: 1 })).json()) as { ok: boolean }).ok).toBe(true);
+    expect(calls.map(item => item.tool)).toEqual(['gemini_health', 'gemini_forget']);
+    expect(calls[0]!.args).toMatchObject({ refresh: true, user: 1 });
+    expect(calls[1]!.args).toEqual({ chat_id: 'abc' });
+    const shown = await (await app.request('/v1/comma/gemini-status')).json() as { selector_drift: unknown; health: unknown };
+    expect(shown).toMatchObject({ selector_drift: status.selector_drift, health: status.health });
   });
 });

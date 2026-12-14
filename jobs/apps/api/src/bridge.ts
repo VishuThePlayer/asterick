@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { BridgeResponseSchema, type BrowserToolName } from '@asterick/shared';
+import { BridgeProgressSchema, BridgeResponseSchema, type BrowserToolName } from '@asterick/shared';
+import { ProgressBoard } from './gemini-web.js';
 import type { ToolOutput } from '@asterick/ai';
 
 type Socket = { send(data: string): void; close(code?: number, reason?: string): void };
@@ -16,6 +17,8 @@ export class ExtensionBridge {
   /** Run titles, sent along so the extension can label each run's tab. */
   private runTitles = new Map<string, string>();
   clientInfo: { client: string; version: string; connectedAt: string } | null = null;
+  /** The stages Comma reports for running gemini_web requests. */
+  readonly progress = new ProgressBoard();
 
   get connected() { return this.socket !== null; }
 
@@ -43,6 +46,8 @@ export class ExtensionBridge {
   handleMessage(raw: string) {
     let json: unknown;
     try { json = JSON.parse(raw); } catch { return; }
+    const progress = BridgeProgressSchema.safeParse(json);
+    if (progress.success) { const { kind: _kind, ...value } = progress.data; this.progress.set(value); return; }
     const parsed = BridgeResponseSchema.safeParse(json);
     if (!parsed.success) return;
     const item = this.pending.get(parsed.data.id);
@@ -53,7 +58,7 @@ export class ExtensionBridge {
   }
 
   call(runId: string, tool: BrowserToolName, args: Record<string, unknown>, timeoutMs = 45_000): Promise<ToolOutput> {
-    if (!this.socket) return Promise.resolve({ text: 'Comma is not connected (comma_offline). Open Edge with the Comma side panel, then try again.', isError: true });
+    if (!this.socket) return Promise.resolve({ text: 'Comma is not connected (comma_offline). Open Edge (the Comma side panel), then Retry.', isError: true });
     const id = randomUUID();
     return new Promise(resolve => {
       const timer = setTimeout(() => { this.pending.delete(id); resolve({ text: `Browser tool "${tool}" timed out after ${timeoutMs / 1000}s.`, isError: true }); }, timeoutMs);

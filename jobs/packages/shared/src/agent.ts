@@ -43,6 +43,12 @@ export const BrowserToolNameSchema = z.enum([
   'gemini_status',
   /** Cancel a running gemini_web request by its request_id (its watch stops; nothing new is typed). */
   'gemini_cancel',
+  /** Which selector of each Gemini control matches on an idle tab (reads only; types and sends nothing). */
+  'gemini_health',
+  /** Take a chat kept for "Open in Gemini" off the kept list and delete it. */
+  'gemini_forget',
+  /** The Gemini tab as a fixture, personal parts blanked (a dev tool for selector drift). */
+  'gemini_snapshot',
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 
@@ -69,6 +75,17 @@ export const BridgeResponseSchema = z.object({
   images: z.array(z.string()).optional(),
 });
 export type BridgeResponse = z.infer<typeof BridgeResponseSchema>;
+
+/** Extension -> server, while a gemini_web request runs: its current stage, keyed by the caller's request_id. */
+export const BridgeProgressSchema = z.object({
+  kind: z.literal('progress'),
+  request_id: z.string().min(1).max(80),
+  stage: z.string().min(1).max(40),
+  at: z.string(),
+  ahead: z.number().int().min(0).optional(),
+  running: z.number().int().min(0).optional(),
+});
+export type BridgeProgress = z.infer<typeof BridgeProgressSchema>;
 
 export const BridgeHelloSchema = z.object({ kind: z.literal('hello'), client: z.string(), version: z.string() });
 

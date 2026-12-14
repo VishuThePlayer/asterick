@@ -57,6 +57,8 @@ export function createApp(services: Services) {
   // Gemini web pacing and the CAPTCHA pause the bridge last heard of (per app, so tests do not share them).
   const geminiCaps = capsFromEnv();
   const geminiStatus = new GeminiStatus();
+  /** What Comma last said about the page itself: degraded notes in a row, and its last health read. */
+  const geminiPage: { drift: unknown[]; health: unknown } = { drift: [], health: null };
 
   app.use(
     "*",
@@ -258,6 +260,13 @@ export function createApp(services: Services) {
       const output = await services.bridge.call(`caller:${client}`, "gemini_cancel", { request_id: body.args?.request_id }, 10_000);
       return context.json(await shapeReply(client, output));
     }
+    // Read-only checks of the Gemini page, and taking a kept chat off the list: not counted against the caps.
+    if (body.tool === "gemini_health" || body.tool === "gemini_forget" || body.tool === "gemini_snapshot") {
+      if (!GEMINI_CLIENTS.has(client)) return context.json({ error: "gemini_web is only for Asterick and Relay." }, 403);
+      const args = body.tool === "gemini_forget" ? { chat_id: body.args?.chat_id } : body.tool === "gemini_snapshot" ? {} : { ...geminiDefaults(), ...(body.args ?? {}) };
+      const output = await services.bridge.call(`caller:${client}`, body.tool, args, 60_000);
+      return context.json(await shapeReply(client, output));
+    }
     if (body.tool === "gemini_web" || body.tool === "gemini_models") {
       if (!GEMINI_CLIENTS.has(client)) return context.json({ error: "gemini_web is only for Asterick and Relay." }, 403);
       const given = { ...(body.args ?? {}) };
@@ -330,9 +339,20 @@ export function createApp(services: Services) {
   app.get("/v1/comma/gemini-status", async (context) => {
     try {
       const live = await services.bridge.call("caller:asterick", "gemini_status", {}, 4_000);
-      if (!live.isError) geminiStatus.adopt(JSON.parse(live.text) as { paused?: boolean; since?: string; message?: string });
+      if (!live.isError) {
+        const word = JSON.parse(live.text) as { paused?: boolean; since?: string; message?: string; selector_drift?: unknown; health?: unknown };
+        geminiStatus.adopt(word);
+        // Notes seen in three requests in a row (the page changed), and the last read of which selectors match.
+        if (Array.isArray(word.selector_drift)) geminiPage.drift = word.selector_drift;
+        if (word.health && typeof word.health === "object") geminiPage.health = word.health;
+      }
     } catch { /* the extension is not connected: the last known state stands */ }
-    return context.json({ ...geminiStatus.snapshot(), caps: Object.fromEntries([...GEMINI_CLIENTS].map((client) => [client, geminiCaps.usage(client)])) });
+    return context.json({ ...geminiStatus.snapshot(), selector_drift: geminiPage.drift, health: geminiPage.health, caps: Object.fromEntries([...GEMINI_CLIENTS].map((client) => [client, geminiCaps.usage(client)])) });
+  });
+  // The latest stage of a running gemini_web request (queued, opening, typing, sent, drawing, picture-seen, fetching).
+  app.get("/v1/comma/gemini-progress/:id", (context) => {
+    const progress = services.bridge.progress?.get(context.req.param("id")) ?? null;
+    return progress ? context.json(progress) : context.json({ error: "No progress is known for that request." }, 404);
   });
   // Pictures Gemini made, for Relay (and anyone else who may call gemini_web).
   app.get("/v1/comma/gemini-files/:client/:name", async (context) => {
