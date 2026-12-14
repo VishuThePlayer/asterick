@@ -84,6 +84,9 @@ export function useServerEvents() {
           const notice = event as unknown as RunNotice;
           if (notice.running) runStarts.forEach((listener) => listener(notice.session));
           else void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+        } else if (event.type === "routing_changed") {
+          // Another tab, the phone's show session or an undo changed the routes: every view of them reloads.
+          for (const queryKey of [["routing"], ["routing-suggestions"], ["routing-history"], ["provider-usage"], ["chat-models"]]) void queryClient.invalidateQueries({ queryKey });
         } else if (event.type === "learning") {
           for (const queryKey of [["learning-sync"], ["rules"]]) void queryClient.invalidateQueries({ queryKey });
         } else {

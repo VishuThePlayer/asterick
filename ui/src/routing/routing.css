@@ -1,0 +1,128 @@
+/* Routing: each job a ladder. A rail runs down the left with the position on it; the step that takes the work holds the one filled
+   marker, and the rail above it is drawn faint. Shapes carry the state, the existing tones only agree with them. */
+.routing { gap: var(--s-4); }
+.routing-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.routing-controls { display: flex; align-items: center; gap: var(--s-3); }
+.local-switch { display: inline-flex; align-items: center; }
+.route-link { color: var(--text); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.route-link:hover { text-decoration-color: currentColor; }
+
+/* Presets: a quiet row of words, not pills; the one previewed is underlined. */
+.route-presets { display: grid; gap: var(--s-3); }
+.route-presets-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); font: var(--t-caption); }
+.route-presets-label { color: var(--text-3); }
+.route-preset { height: 28px; color: var(--text-2); font: var(--t-caption); font-weight: 500; border-bottom: 1.5px solid transparent; transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
+.route-preset:hover { color: var(--text); }
+.route-preset[aria-pressed="true"] { color: var(--text); border-bottom-color: currentColor; }
+.route-scope { display: inline-flex; align-items: center; gap: var(--s-2); margin-left: auto; color: var(--text-3); }
+.route-scope select { height: 28px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); color: var(--text); font: var(--t-caption); }
+.route-preview { display: grid; gap: var(--s-2); padding: var(--s-3) var(--s-4); border-left: 2px solid var(--text); background: var(--surface); border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.route-preview-title { font: var(--t-ui); font-weight: 500; }
+.route-preview-list { display: grid; gap: var(--s-2); font: var(--t-caption); color: var(--text-2); }
+.route-preview-list strong { color: var(--text); font-weight: 500; }
+.route-preview-steps { display: block; color: var(--text-3); overflow-wrap: anywhere; }
+.route-preview-left { color: var(--text-3); }
+
+/* Suggestions: a sentence, then the numbers it used. */
+.route-suggestions { display: grid; gap: var(--s-2); }
+.route-suggestions-count { display: inline-flex; align-items: center; gap: 4px; width: fit-content; color: var(--text-2); font: var(--t-caption); font-weight: 500; }
+.route-suggestions-count svg { width: 14px; height: 14px; transition: rotate var(--dur-fast) var(--ease-out); }
+.route-suggestions-count svg[data-open] { rotate: 90deg; }
+.route-suggestions ul { display: grid; gap: var(--s-2); }
+.route-suggestion { display: grid; gap: var(--s-2); padding: var(--s-3) 0 var(--s-3) var(--s-4); border-left: 2px solid var(--attention); }
+.route-suggestion p { font: var(--t-ui); }
+.route-suggestion dl { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); font: var(--t-meta); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.route-suggestion dl div { display: flex; gap: 6px; }
+.route-suggestion dd { color: var(--text-2); }
+
+/* A job. */
+.route-cards { display: grid; gap: var(--s-6); margin-top: var(--s-2); }
+.route-card { display: grid; gap: var(--s-2); padding-top: var(--s-4); border-top: 1px solid var(--line); }
+.route-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s-2); }
+.route-head h3 { font: var(--t-ui); font-size: 15px; font-weight: 600; }
+.route-source { color: var(--text-3); font: var(--t-meta); }
+.route-source[data-source="override"] { color: var(--text); }
+.route-source[data-source="override"]::before { content: ""; display: inline-block; width: 5px; height: 5px; margin-right: 6px; border-radius: 50%; background: currentColor; vertical-align: 2px; }
+.route-line { color: var(--text-2); font: var(--t-caption); }
+.route-file { color: var(--text-3); font: var(--t-meta); overflow-wrap: anywhere; }
+
+.ladder { display: grid; margin: var(--s-1) 0 0; padding: 0; list-style: none; }
+.rung { position: relative; display: grid; grid-template-columns: 38px minmax(0, 1fr) auto auto; align-items: center; column-gap: var(--s-3); min-height: 50px; padding: 5px 0; border-radius: var(--r-sm); background: var(--bg); outline: none; }
+.rung:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
+.rung-rail { position: relative; align-self: stretch; display: grid; grid-template-columns: 16px 18px; align-items: center; justify-items: center; column-gap: 4px; }
+.rung-number { color: var(--text-3); font: var(--t-meta); font-variant-numeric: tabular-nums; }
+.rung-dot { position: relative; display: grid; place-items: center; width: 18px; height: 100%; }
+/* The rail, drawn in each row so a dragged row carries its piece. */
+.rung-dot::before { content: ""; position: absolute; left: 50%; top: -5px; bottom: -5px; width: 1px; translate: -0.5px 0; background: var(--line); }
+.rung:first-child .rung-dot::before { top: 50%; }
+.rung:last-child .rung-dot::before { bottom: 50%; }
+.rung:only-child .rung-dot::before { display: none; }
+/* Above the step that takes the work, the rail is a faint dotted line: the work does not land there. */
+.rung[data-above] .rung-dot::before { background: repeating-linear-gradient(to bottom, var(--line) 0 2px, transparent 2px 5px); }
+.rung[data-above] .rung-body, .rung[data-above] .rung-score { opacity: 0.62; }
+.rung-mark { position: relative; z-index: 1; overflow: visible; color: var(--text-3); fill: var(--bg); stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+.rung-mark[data-mark="filled"] { color: var(--accent); fill: currentColor; stroke: none; }
+.rung-mark[data-tone="attention"] { color: var(--attention); }
+.rung-mark[data-tone="danger"] { color: var(--danger); }
+.rung-serving { position: absolute; z-index: 0; top: calc(50% - 10px); left: -1px; width: 20px; height: 20px; border-radius: 50%; background: var(--accent-soft); }
+.rung-body { display: grid; gap: 1px; min-width: 0; }
+.rung-name { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s-2); font: var(--t-ui); font-weight: 500; }
+.rung-id { color: var(--text-3); font: var(--t-code); font-size: 11px; overflow-wrap: anywhere; }
+.rung-why { color: var(--text-2); font: var(--t-caption); }
+.rung[data-serving] .rung-why { color: var(--text); }
+.rung-why[data-tone="attention"] { color: var(--attention); }
+.rung-why[data-tone="danger"] { color: var(--danger); }
+.rung-skipped { display: block; color: var(--text-3); font: var(--t-meta); }
+.rung-score { min-width: 5.5rem; color: var(--text); font: var(--t-caption); font-variant-numeric: tabular-nums; text-align: right; }
+.rung-score[data-unmeasured] { color: var(--text-3); }
+.rung-tools { display: flex; gap: 2px; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.rung:hover .rung-tools, .rung:focus-within .rung-tools { opacity: 1; }
+.rung-tool { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-sm); color: var(--text-3); transition: background-color var(--dur-fast), color var(--dur-fast); }
+.rung-tool:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.rung-tool:disabled { opacity: 0.35; }
+.rung-tool svg { width: 15px; height: 15px; }
+.rung-handle { cursor: grab; touch-action: none; }
+.rung-handle:active { cursor: grabbing; }
+/* Up and down are for touch and for anyone who would rather not drag; the keyboard has Alt+Up and Alt+Down. */
+@media (hover: hover) and (pointer: fine) { .rung-step { display: none; } }
+@media (hover: none) { .rung-tools { opacity: 1; } .rung-handle { display: none; } }
+
+.route-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); margin-left: 30px; }
+.route-bar { display: grid; gap: var(--s-2); padding: var(--s-3) 0 0 42px; }
+.route-bar-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-2); }
+.route-diff { margin-right: auto; color: var(--text-2); font: var(--t-caption); font-variant-numeric: tabular-nums; }
+.route-error { color: var(--danger); font: var(--t-caption); }
+.route-warning { color: var(--attention); font: var(--t-caption); }
+.route-stale { color: var(--attention); font: var(--t-caption); }
+.route-test { display: grid; gap: var(--s-2); margin-left: 42px; padding: var(--s-3) var(--s-4); background: var(--surface); border-radius: var(--r-sm); }
+.route-test-line { color: var(--text-2); font: var(--t-caption); }
+.route-check { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; color: var(--text-2); font: var(--t-caption); }
+
+.route-picker { width: min(24rem, calc(100vw - 24px)); }
+.route-picker ul { display: grid; padding: 4px; }
+.route-picker button { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; padding: 6px 10px; border-radius: var(--r-sm); text-align: left; }
+.route-picker button:hover:not(:disabled) { background: var(--hover); }
+.route-picker button:disabled { cursor: not-allowed; }
+.route-picker button:disabled .route-picker-name, .route-picker button:disabled code { opacity: 0.5; }
+.route-picker-name { font: var(--t-ui); font-weight: 500; }
+.route-picker code { color: var(--text-3); font: var(--t-code); font-size: 11px; }
+.route-picker-why { color: var(--text-3); font: var(--t-meta); }
+
+.route-locked-list { display: grid; gap: var(--s-2); padding-bottom: var(--s-2); }
+.route-locked-list > div { display: grid; grid-template-columns: 9rem minmax(0, 1fr); column-gap: var(--s-3); font: var(--t-caption); }
+.route-locked-list dt { font-weight: 500; }
+.route-locked-list dd { color: var(--text-2); }
+
+.route-history { display: grid; }
+.route-history li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s-3); padding: var(--s-3) 0; border-bottom: 1px solid var(--line); }
+.route-history-what { font: var(--t-ui); font-weight: 500; }
+.route-history-detail { color: var(--text-2); font: var(--t-caption); }
+.route-history-note { color: var(--text-3); font: var(--t-meta); }
+
+@media (max-width: 560px) {
+  .rung { grid-template-columns: 38px minmax(0, 1fr) auto; }
+  .rung-score { grid-column: 2; grid-row: 2; min-width: 0; text-align: left; font: var(--t-meta); }
+  .route-actions, .route-bar { margin-left: 0; padding-left: 0; }
+  .route-test { margin-left: 0; }
+  .route-scope { margin-left: 0; }
+}
