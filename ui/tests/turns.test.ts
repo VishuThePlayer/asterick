@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Message } from "../src/api.ts";
-import { expectedBefore, QUIET_MS, settledMessages, shownRun, statsOf, toTurns, waitFor, type Part } from "../src/chat/turns.ts";
+import { applyEvent, expectedBefore, QUIET_MS, settledMessages, shownRun, statsOf, toTurns, waitFor, type Part } from "../src/chat/turns.ts";
 
 const at = "2026-12-13T10:00:00Z";
 const question: Message = { role: "user", content: "what is new?", created_at: at };
@@ -112,4 +112,20 @@ test("the wait line is gone under a finished drawing", () => {
   const picture = { kind: "image", status: "done" } as unknown as Part;
   assert.equal(waitFor([picture], QUIET_MS + 1, true), null);
   assert.equal(waitFor([picture], QUIET_MS + 1), "writing");
+});
+
+test("a call held on his answer waits, then runs, and keeps the server's own time", () => {
+  let parts: Part[] = applyEvent([], { type: "tool_started", id: "c1", name: "run_command", arguments: "{}" });
+  parts = applyEvent(parts, { type: "permission_asked", id: "p1", tool: "run_command", summary: "Run npm install?", detail: "", choices: ["once", "deny"], warning: null });
+  const waiting = parts.find((part) => part.kind === "tool");
+  assert.ok(waiting?.kind === "tool" && waiting.waitingSince);
+  // Four minutes later he allows it.
+  parts = applyEvent(parts, { type: "permission_settled", id: "p1", choice: "once", label: "Allowed once" });
+  const running = parts.find((part) => part.kind === "tool");
+  assert.ok(running?.kind === "tool" && !running.waitingSince && running.state === "running");
+  parts = applyEvent(parts, { type: "tool_finished", id: "c1", ok: true, output: "exit 0 in 3.4 s", ms: 3400 });
+  const done = parts.find((part) => part.kind === "tool");
+  assert.ok(done?.kind === "tool");
+  assert.equal(done.ms, 3400);
+  assert.equal(done.state, "done");
 });

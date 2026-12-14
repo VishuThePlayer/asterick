@@ -59,11 +59,7 @@ enum Settled {
 
 async fn settle(ctx: &ToolCtx, dir: &Path, given: &str) -> Result<Settled, ToolError> {
     let path = canon(dir, given).map_err(|error| refused(format!("{given}: {error}")))?;
-    match ctx
-        .gate
-        .settle(ctx, Action::Read { path: path.clone() })
-        .await
-    {
+    match ctx.settle(Action::Read { path: path.clone() }).await {
         Ok(permit) => Ok(Settled::Allowed(permit, path)),
         Err(Refused::Rule(why)) => Err(refused(format!("{given}: {why}"))),
         Err(no) => Ok(Settled::Denied(ToolOutput {

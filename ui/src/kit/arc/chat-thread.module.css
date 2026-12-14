@@ -1,6 +1,7 @@
 /* Arc's Chat Thread (MIT): the scrolling half, on our tokens. The scroller also carries the app's .scroll (its gutter and thin bar). */
 .viewport { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
-.scroller { position: relative; overflow-x: hidden; overscroll-behavior: contain; }
+/* No scroll anchoring: the thread decides where it stands, so a layout change never moves it behind his back. */
+.scroller { position: relative; overflow-x: hidden; overscroll-behavior: contain; overflow-anchor: none; }
 /* The content springs up from where it was when the thread grows; the clip keeps that travel out of the scroll range. */
 .track { overflow: clip; }
 .content { will-change: transform; }
@@ -21,3 +22,6 @@
 .pill > .pillIcon { display: inline-grid; place-items: center; color: var(--text-2); }
 .pill:active { scale: 0.97; }
 .pill:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* Something above or below waits for him: the one amber, on the pill's own face. */
+.pillAttention { background: var(--attention-soft); color: var(--attention); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--attention) 40%, transparent), var(--shadow-popover); }
+.pillAttention > .pillIcon { color: var(--attention); }

@@ -15,8 +15,10 @@ export type ToolPart = {
   state: ToolState;
   output: string | null;
   sources: ToolSource[];
-  /** When a live call began; unknown for calls rebuilt from the stored log. */
+  /** When a live call began; unknown for calls rebuilt from the stored log. Reset when his answer lets it run. */
   startedAt: string | null;
+  /** While it waits on a question to him: since when. The wait is not the call's time. */
+  waitingSince?: string | null;
   /** How long the call took, in ms; known only for calls this page watched. */
   ms: number | null;
 };
@@ -53,7 +55,7 @@ export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | 
 export type Served = { model: string; tools: boolean; build?: BuildMode };
 
 /** How a reply went: measured by this page for a live run, or read back from the stored log. */
-export type ReplyStats = { tokensPerSecond: number | null; seconds: number; served: Served | null };
+export type ReplyStats = { tokensPerSecond: number | null; seconds: number; served: Served | null; modelSeconds?: number | null };
 
 export type Turn =
   /** `unanswered`: no reply was stored after it (the run was stopped or failed). */
@@ -69,7 +71,7 @@ export type Turn =
 /** A stored reply's footer, in the shape the live one has. */
 export function statsOf(reply: ReplyMeta | null): ReplyStats | undefined {
   if (!reply) return undefined;
-  return { tokensPerSecond: reply.tokens_per_second ?? null, seconds: reply.seconds, served: { model: reply.model, tools: reply.tools, ...(reply.build ? { build: reply.build } : {}) } };
+  return { tokensPerSecond: reply.tokens_per_second ?? null, seconds: reply.seconds, ...(reply.model_seconds != null ? { modelSeconds: reply.model_seconds } : {}), served: { model: reply.model, tools: reply.tools, ...(reply.build ? { build: reply.build } : {}) } };
 }
 
 /** A run in flight, as far as deciding what to show of it goes. */
@@ -203,6 +205,21 @@ export function toTurns(messages: Message[]): Turn[] {
   return turns;
 }
 
+/**
+ * A question to him stops the running call's clock: it waits from the ask, and its own time starts when he
+ * answers. The call is the newest one still running, as the permission card's own `callId` is.
+ */
+function waitingOf(parts: Part[], event: AgentEvent): Part[] {
+  if (event.type !== "permission_asked" && event.type !== "permission_settled") return parts;
+  let index = parts.length - 1;
+  while (index >= 0 && !(parts[index]?.kind === "tool" && (parts[index] as ToolPart).state === "running")) index -= 1;
+  const call = parts[index];
+  if (call?.kind !== "tool") return parts;
+  const now = new Date().toISOString();
+  const changed: ToolPart = event.type === "permission_asked" ? { ...call, waitingSince: now } : call.waitingSince ? { ...call, waitingSince: null, startedAt: now } : call;
+  return changed === call ? parts : parts.map((part, at) => (at === index ? changed : part));
+}
+
 /** Folds one streamed event into the reply so far. */
 export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
   switch (event.type) {
@@ -216,7 +233,7 @@ export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
     case "text_replace":
       return replaceText(dropProgress(parts), event.replaced, event.text);
     case "progress":
-      return withProgress(parts, event.stage, event.ahead ?? null);
+      return withProgress(parts, event.stage, event.ahead ?? null, event.until ?? null);
     case "tool_started":
       // A picture's call is drawn by its image events as a card, not as a tool row.
       if (event.name === IMAGE_TOOL) return parts;
@@ -248,16 +265,17 @@ export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
         const stored = imageFromStored(card.id, JSON.stringify({ prompt: card.prompt, aspect: card.aspect, count: card.count }), event.output, card.startedAt);
         return parts.map((part, at) => (at === image ? { ...stored, eventId: card.eventId, fromImage: card.fromImage, versionOf: card.versionOf, source: card.source, typicalMs: card.typicalMs, images: stored.images.length ? stored.images : card.images } : part));
       }
-      const ms = settled.startedAt ? Math.max(Date.now() - new Date(settled.startedAt).getTime(), 0) : null;
+      // The server's own measure leaves out any wait for him; an older server's is measured here.
+      const ms = event.ms ?? (settled.startedAt ? Math.max(Date.now() - new Date(settled.startedAt).getTime(), 0) : null);
       if (ms !== null && event.id) watched.set(event.id, ms);
       return parts.map((part, at) =>
         at === index && part.kind === "tool"
-          ? { ...part, state: event.ok === false ? "failed" : "done", output: event.output ?? null, sources: event.sources ?? [], ms }
+          ? { ...part, state: event.ok === false ? "failed" : "done", output: event.output ?? null, sources: event.sources ?? [], ms, waitingSince: null }
           : part,
       );
     }
     default:
       // The kinds later levels add fold their own events.
-      return PART_REDUCERS.reduce((folded, reduce) => reduce(folded, event), parts);
+      return PART_REDUCERS.reduce((folded, reduce) => reduce(folded, event), waitingOf(parts, event));
   }
 }

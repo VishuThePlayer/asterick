@@ -20,6 +20,7 @@ mod x_status;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -108,6 +109,9 @@ pub struct ToolCtx {
     pub gate: Arc<dyn Gate>,
     /// Said on the permission card, written by the server (an artifact saved incomplete).
     pub warning: Option<String>,
+    /// How long this call has waited on the gate, in ms: the time he took to answer is not
+    /// the tool's own, so its card and its `ms` leave it out.
+    pub waited: Arc<AtomicU64>,
 }
 
 impl ToolCtx {
@@ -129,8 +133,21 @@ impl ToolCtx {
             events,
             gate: Arc::new(crate::chat::Closed::default()),
             warning: None,
+            waited: Arc::default(),
         };
         (ctx, receiver)
+    }
+
+    /// Asks the gate, and counts the time spent there (a question to him) as waiting.
+    pub async fn settle(
+        &self,
+        action: crate::chat::Action,
+    ) -> Result<crate::chat::Permit, crate::chat::Refused> {
+        let asked = std::time::Instant::now();
+        let settled = self.gate.settle(self, action).await;
+        let ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.waited.fetch_add(ms, Ordering::Relaxed);
+        settled
     }
 }
 
@@ -387,5 +404,30 @@ mod tests {
         );
         ctx.mode = Mode::Ask;
         assert!(registry.dispatch_in(&ctx, &call("save", "{}")).await.ok);
+    }
+
+    /// A gate that takes its time, as he does when asked.
+    struct Slow;
+
+    #[async_trait]
+    impl Gate for Slow {
+        async fn settle(
+            &self,
+            _: &ToolCtx,
+            _: crate::chat::Action,
+        ) -> Result<crate::chat::Permit, crate::chat::Refused> {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            Err(crate::chat::Refused::Denied)
+        }
+    }
+
+    #[tokio::test]
+    async fn time_spent_at_the_gate_is_counted_as_waiting() {
+        let (mut ctx, _events) = ToolCtx::for_test(None);
+        ctx.gate = Arc::new(Slow);
+        let action = crate::chat::Action::Command { line: "ls".into() };
+        assert!(ctx.settle(action.clone()).await.is_err());
+        assert!(ctx.settle(action).await.is_err());
+        assert!(ctx.waited.load(Ordering::Relaxed) >= 80);
     }
 }

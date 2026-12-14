@@ -112,6 +112,10 @@ pub enum AgentEvent {
         ok: bool,
         output: String,
         sources: Vec<Source>,
+        /// The tool's own time, without any wait for his answer to a permission question.
+        /// None for a call that was not run.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ms: Option<u64>,
     },
     /// The reply stopped at the output limit with its continues used up; the UI offers
     /// Continue. Sent just before `finished`.
@@ -283,28 +287,31 @@ impl Route {
     }
 
     /// What the Build chip comes to for a request whose last words from him are `asked`. A
-    /// picked mode always holds. Auto decides only for a request to build something: Artifact
-    /// with no working folder (unless it must run something, which needs the folder), at Neon
-    /// High (no tools there), or for a self-contained thing to look at ("make me a landing
-    /// page"); otherwise Files. Anything else is `None`: no build.
+    /// picked mode always holds. On Auto, a question is never a build, nor is anything that does
+    /// not ask for something to be made. A build is an Artifact at Neon High (no tools there);
+    /// with a folder set it is Files, unless he asks only to see it; with no folder it is Files
+    /// when it must run something (which raises the Pick a folder card), else an Artifact.
     fn build_for(&self, asked: &str) -> Option<Build> {
         match self.build {
             Build::Auto => {
-                // "improve the project", "code it": a change to the folder he picked is Files.
-                let project = self.setup.workdir.is_some() && claims::changes_project(asked);
-                let building =
-                    project || claims::self_contained(asked) || claims::asks_for_action(asked);
-                if !building {
-                    None
-                } else if project && !self.neon_high() {
-                    Some(Build::Files)
-                } else if (self.setup.workdir.is_none() && !claims::needs_hands(asked))
-                    || self.neon_high()
+                let building = claims::changes_project(asked)
                     || claims::self_contained(asked)
-                {
+                    || claims::asks_for_action(asked)
+                    || claims::wants_to_see(asked);
+                if claims::is_question(asked) || !building {
+                    None
+                } else if self.neon_high() {
                     Some(Build::Artifact)
-                } else {
+                } else if self.setup.workdir.is_some() {
+                    Some(if claims::only_show(asked) {
+                        Build::Artifact
+                    } else {
+                        Build::Files
+                    })
+                } else if claims::needs_hands(asked) {
                     Some(Build::Files)
+                } else {
+                    Some(Build::Artifact)
                 }
             }
             picked => Some(picked),
@@ -375,6 +382,10 @@ struct Generated {
     started: Instant,
     /// Seconds already spent on the reply before this run, when it is continued.
     earlier: u32,
+    /// The models' own time: each step from its request to its last word, with no tool and
+    /// no wait for him in it. `earlier_model` is what a continued reply had already.
+    model: std::time::Duration,
+    earlier_model: u32,
     /// How often each call (name and arguments) was asked for in this turn.
     asked: HashMap<(String, String), u32>,
     /// Calls he refused in this turn.
@@ -401,6 +412,8 @@ impl Generated {
             served: None,
             started: Instant::now(),
             earlier: 0,
+            model: std::time::Duration::ZERO,
+            earlier_model: 0,
             asked: HashMap::new(),
             denied: 0,
             called: 0,
@@ -440,6 +453,10 @@ impl Generated {
             model,
             tools,
             seconds: self.earlier.saturating_add(seconds),
+            model_seconds: Some(
+                self.earlier_model
+                    .saturating_add(u32::try_from(self.model.as_secs()).unwrap_or(u32::MAX)),
+            ),
             tokens_per_second: self.tokens_per_second(),
             truncated,
             notes: self
@@ -563,6 +580,7 @@ impl Agent {
         }
         if let Some(reply) = &last.reply {
             generated.earlier = reply.seconds;
+            generated.earlier_model = reply.model_seconds.unwrap_or(reply.seconds);
             generated.served = Some((reply.model.clone(), reply.tools));
             // Said again, so the live footer names the model before any reload.
             let served = AgentEvent::Served {
@@ -708,6 +726,7 @@ impl Agent {
             events: events.clone(),
             gate: Arc::clone(&self.gate),
             warning,
+            waited: Arc::default(),
         };
         let results = write_batch(&ctx, &self.undo, writes).await;
         for (call, result) in calls.into_iter().zip(results) {
@@ -732,6 +751,7 @@ impl Agent {
                     ok,
                     output: text,
                     sources: Vec::new(),
+                    ms: None,
                 },
             )
             .await?;
@@ -891,7 +911,8 @@ impl Agent {
         let calls = one_draw(calls, drawn.is_some());
 
         if calls.is_empty() {
-            let (text, retry) = self.check_claims(text, events, generated).await?;
+            let asked = last_user(&log).unwrap_or_default();
+            let (text, retry) = self.check_claims(text, asked, events, generated).await?;
             if retry {
                 // Kept with its warning, so the retry (and he) can see what was claimed.
                 let reply = Message::Assistant {
@@ -925,14 +946,19 @@ impl Agent {
 
     /// A reply in a turn that ran no tool, yet says it made a file, ran a command or started a
     /// server, gets a visible warning. When the model had the tools it is asked once more, in
-    /// the same turn, to do it with them: true then.
+    /// the same turn, to do it with them: true then. Only a turn he asked to make, change or run
+    /// something in (`asked`) is checked: an answer to a question is never warned about.
     async fn check_claims(
         &self,
         mut text: String,
+        asked: &str,
         events: &mpsc::Sender<AgentEvent>,
         generated: &mut Generated,
     ) -> Result<(String, bool), AgentError> {
-        if generated.called > 0 || !claims::claims_action(&text) {
+        let wanted_action = generated.build.is_some()
+            || claims::asks_to_do(asked)
+            || (claims::needs_hands(asked) && !claims::is_question(asked));
+        if generated.called > 0 || !wanted_action || !claims::claims_action(&text) {
             return Ok((text, false));
         }
         let had_tools = generated.served.as_ref().is_some_and(|(_, tools)| *tools);
@@ -969,6 +995,10 @@ impl Agent {
                 },
             )
             .await?;
+            let begun = Instant::now();
+            let waited = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            // Only a call that was dispatched has a time of its own.
+            let mut ran = false;
             let Dispatched { ok, output } = if ended {
                 // Every call still gets a result, which the model's next request needs.
                 refused(NOT_RUN)
@@ -984,13 +1014,21 @@ impl Agent {
                     events: events.clone(),
                     gate: Arc::clone(&self.gate),
                     warning: None,
+                    waited: Arc::clone(&waited),
                 };
                 if route.task == Purpose::PrivateChat && call.name == GENERATE_IMAGE {
                     refused(LOCKED_NO_PICTURES)
                 } else {
+                    ran = true;
                     self.tools.dispatch_in(&ctx, &call).await
                 }
             };
+            let ms = ran.then(|| {
+                tool_ms(
+                    begun.elapsed(),
+                    waited.load(std::sync::atomic::Ordering::Relaxed),
+                )
+            });
             if output.denied {
                 generated.denied += 1;
             }
@@ -1000,6 +1038,7 @@ impl Agent {
                 ok,
                 output: output.text.clone(),
                 sources: output.sources.clone(),
+                ms,
             };
             let result = Message::Tool {
                 tool_call_id: call.id,
@@ -1102,7 +1141,8 @@ impl Agent {
             pin: route.pin.clone(),
             thinking: route.thinking,
         };
-        let mut stream = self.model.chat(request).await?;
+        // The model's time runs from the request (left to right: the clock is read first).
+        let (asked_at, mut stream) = (Instant::now(), self.model.chat(request).await?);
         if let Some((session, pending)) = pending
             && let Some(user) = pending.take()
         {
@@ -1161,6 +1201,7 @@ impl Agent {
         // Release the model before running tools: a tool that writes with the model itself
         // (draft_story) would otherwise wait forever on the one-generation-at-a-time gate.
         drop(stream);
+        generated.model += asked_at.elapsed();
         Ok(Response {
             text,
             calls,
@@ -1168,6 +1209,13 @@ impl Agent {
             pictures,
         })
     }
+}
+
+/// A call's own time in ms: from dispatch to its result, less what it spent waiting on the gate.
+fn tool_ms(elapsed: std::time::Duration, waited_ms: u64) -> u64 {
+    u64::try_from(elapsed.as_millis())
+        .unwrap_or(u64::MAX)
+        .saturating_sub(waited_ms)
 }
 
 /// His last message in `log`.
@@ -1387,6 +1435,20 @@ mod tests {
         (agent, session)
     }
 
+    #[test]
+    fn a_call_s_time_leaves_out_his_answer_and_the_reply_keeps_the_model_s_own_time() {
+        // Four minutes waiting on the question, 3.4 s of command.
+        let elapsed = std::time::Duration::from_millis(240_000 + 3_400);
+        assert_eq!(tool_ms(elapsed, 240_000), 3_400);
+        assert_eq!(tool_ms(std::time::Duration::from_millis(5), 9), 0);
+        let mut generated = Generated::new();
+        generated.served = Some(("relay:gemini-web:Neon".into(), true));
+        generated.model = std::time::Duration::from_secs(41);
+        generated.earlier_model = 2;
+        let meta = generated.meta(false).unwrap();
+        assert_eq!(meta.model_seconds, Some(43));
+    }
+
     async fn collect(
         agent: &Agent,
         session: SessionId,
@@ -1417,8 +1479,14 @@ mod tests {
         ])
         .await;
 
-        let (result, events) = collect(&agent, session).await;
+        let (result, mut events) = collect(&agent, session).await;
         result.unwrap();
+        // The call's own time is measured; it ran, so it has one.
+        for event in &mut events {
+            if let AgentEvent::ToolFinished { ms, .. } = event {
+                assert!(ms.take().is_some(), "a run call has its time");
+            }
+        }
         assert_eq!(
             events,
             vec![
@@ -1432,6 +1500,7 @@ mod tests {
                     ok: true,
                     output: "12:00".into(),
                     sources: Vec::new(),
+                    ms: None,
                 },
                 AgentEvent::TextDelta {
                     text: "It is 12:00.".into()
@@ -2133,11 +2202,29 @@ mod tests {
             ..Route::of(&ChatChoice::default())
         };
         assert_eq!(route.build_for("fix the failing test in my project"), Some(Build::Files));
-        assert_eq!(route.build_for("make me a landing page"), Some(Build::Artifact));
+        // A folder means "work here": a page is written into it.
+        assert_eq!(route.build_for("make me a landing page"), Some(Build::Files));
+        assert_eq!(route.build_for("create a tiny vite + vanilla js page with an animated gradient title"), Some(Build::Files));
+        assert_eq!(route.build_for("show me a mock-up of a pricing card"), Some(Build::Artifact));
         assert_eq!(route.build_for("what time is it?"), None);
+        assert_eq!(route.build_for("explain how to create a file in Python"), None);
         // Session 26: with a folder, "improve the project" is Files even though it names a page.
         assert_eq!(route.build_for("hey can u improve the project, a three js landing page hero"), Some(Build::Files));
         assert_eq!(route.build_for("code it"), Some(Build::Files));
+        // No folder: a page to look at is an artifact; one that must run needs the folder.
+        let bare = Route { build: Build::Auto, ..Route::of(&ChatChoice::default()) };
+        assert_eq!(bare.build_for("make me a landing page"), Some(Build::Artifact));
+        assert_eq!(bare.build_for("scaffold a vite app and run it"), Some(Build::Files));
+        // Neon High has no tools, folder or not.
+        let neon = ChatChoice { model: "comma:gemini-web:Neon".into(), thinking: "high".into(), ..ChatChoice::default() };
+        let high = Route {
+            build: Build::Auto,
+            setup: ChatSetup { workdir: Some(std::env::temp_dir()), ..ChatSetup::default() },
+            ..Route::of(&neon)
+        };
+        assert!(high.neon_high());
+        assert_eq!(high.build_for("create a tiny vite + vanilla js page with an animated gradient title"), Some(Build::Artifact));
+        assert_eq!(high.build_switch().0, BUILD_HIGH_CODE);
     }
 
     fn served_said(text: &str) -> Vec<ChatEvent> {
@@ -2153,6 +2240,16 @@ mod tests {
             events.push(event);
         }
         events
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_question_is_never_warned_about() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        let mut first = said(CLAIM);
+        first.insert(0, served_with(true));
+        agent.model = asked(vec![first]);
+        let events = events_of(&agent, session, "explain how a vite config works").await;
+        assert_eq!(warned(&events), 0);
     }
 
     async fn stored_notes(agent: &Agent, session: SessionId) -> Vec<String> {

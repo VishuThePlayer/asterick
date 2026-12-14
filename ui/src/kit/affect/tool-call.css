@@ -69,6 +69,10 @@
 .ui-tclc[data-status="error"] > .ui-tclc__head .ui-tclc__status { color: var(--danger); }
 .ui-tclc__status > svg { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .ui-tclc__mark { display: grid; place-items: center; flex: none; width: 12px; height: 12px; }
+/* Held for him: amber, still. The wait is his, so nothing pulses at him. */
+.ui-tclc[data-status="waiting"] > .ui-tclc__head .ui-tclc__status { color: var(--attention); }
+.ui-tclc__wait-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--attention); }
+.ui-tclc__wait { font: var(--t-meta); }
 /* Done: a tick that draws itself once. */
 .ui-tclc__ok path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: ui-tclc-draw var(--dur-enter) var(--ease-out) 120ms forwards; }
 

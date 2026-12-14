@@ -10,7 +10,9 @@
  * followed only while a reply is arriving or the log has just loaded, so opening a detail at the bottom does not
  * push the line he clicked away; the pill is a floating surface with a shadow and no border; the unread count is
  * a word ("New reply"), since at most one reply arrives at a time; a thread that is still being written is
- * marked busy, so a screen reader reads the reply once it is whole.
+ * marked busy, so a screen reader reads the reply once it is whole; following is his intent (follow.ts): only his
+ * own input turns it off, never a scroll the layout caused, and a part that needs him is brought into view or
+ * turns the pill amber.
  */
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion } from "motion/react";
 import type { Transition } from "motion/react";
@@ -18,6 +20,7 @@ import { ArrowDown } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
+import { FOLLOW_START, follow, springsFor, type FollowEvent } from "./follow";
 import { motionTokens } from "./motion-tokens";
 import styles from "./chat-thread.module.css";
 
@@ -30,6 +33,8 @@ const physical = (visualDuration: number, bounce: number): Transition => {
 const SETTLE = physical(0.44, 0);
 const STICK_DISTANCE = 48;
 const FAR_DISTANCE = 180;
+/** Keys that scroll the thread when the focus is not in a field. */
+const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
 /** After the log loads, late growth (fonts, a table laying out) is still followed for this long. */
 const SETTLE_MS = 1200;
 
@@ -73,16 +78,28 @@ export interface ThreadScrollerProps {
   label?: string;
   newLabel?: string;
   latestLabel?: string;
+  /**
+   * The id of the part that needs him now (a waiting permission), drawn with `data-attention="<id>"`. While
+   * following it is brought into view; while he reads elsewhere the pill turns amber instead.
+   */
+  attention?: string | null;
   children: ReactNode;
 }
 
 /** The scrolling log, pinned to its newest line, with a pill back to it. */
-export function ThreadScroller({ thread, count, mine, following, label = "Conversation", newLabel = "New reply", latestLabel = "Jump to latest", children }: ThreadScrollerProps) {
+export function ThreadScroller({ thread, count, mine, following, label = "Conversation", newLabel = "New reply", latestLabel = "Jump to latest", attention = null, children }: ThreadScrollerProps) {
   const reduced = !!useReducedMotion();
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const y = useMotionValue(0);
-  const stick = useRef(true);
+  // Following is his intent: only his own input turns it off (follow.ts).
+  const intent = useRef(FOLLOW_START);
+  const [needsYou, setNeedsYou] = useState(false);
+  const dispatch = useCallback((event: FollowEvent) => {
+    const next = follow(intent.current, event);
+    intent.current = next.state;
+    return next.effect;
+  }, []);
   const lastHeight = useRef(0);
   const settleUntil = useRef(0);
   const live = useRef({ reduced, following, count });
@@ -97,17 +114,45 @@ export function ThreadScroller({ thread, count, mine, following, label = "Conver
     const scroller = scrollRef.current;
     if (!scroller) return;
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    stick.current = distance < STICK_DISTANCE;
-    setAtBottom(stick.current);
+    dispatch({ type: "scroll", at: performance.now(), distance });
+    const end = distance < STICK_DISTANCE;
+    setAtBottom(end);
     setFar(distance > FAR_DISTANCE);
-    if (stick.current) setSeen(live.current.count);
-  }, []);
+    if (end) setSeen(live.current.count);
+  }, [dispatch]);
+
+  // His own input: the wheel, a touch, a scrolling key, a drag of the scrollbar.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const input = () => dispatch({ type: "input", at: performance.now() });
+    const key = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (SCROLL_KEYS.has(event.key)) input();
+    };
+    // A press on the scroller itself, not on its content, is on the scrollbar.
+    const down = (event: PointerEvent) => event.target === scroller && dispatch({ type: "drag", down: true, at: performance.now() });
+    const up = () => intent.current.dragging && dispatch({ type: "drag", down: false, at: performance.now() });
+    scroller.addEventListener("wheel", input, { passive: true });
+    scroller.addEventListener("touchmove", input, { passive: true });
+    scroller.addEventListener("pointerdown", down);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("keydown", key);
+    return () => {
+      scroller.removeEventListener("wheel", input);
+      scroller.removeEventListener("touchmove", input);
+      scroller.removeEventListener("pointerdown", down);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("keydown", key);
+    };
+  }, [dispatch]);
 
   // A thread opens at its end, and so does its log when it arrives.
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller) return;
-    stick.current = true;
+    intent.current = FOLLOW_START;
     settleUntil.current = performance.now() + SETTLE_MS;
     scroller.scrollTop = scroller.scrollHeight;
     setAtBottom(true);
@@ -125,11 +170,11 @@ export function ThreadScroller({ thread, count, mine, following, label = "Conver
       const height = content.offsetHeight;
       const delta = height - lastHeight.current;
       lastHeight.current = height;
-      if (!stick.current) return;
+      if (!intent.current.following) return;
       // Growth he caused himself (opening a call's detail) is not followed: the line he clicked stays put.
       if (!live.current.following && performance.now() > settleUntil.current) return read();
       scroller.scrollTop = scroller.scrollHeight;
-      if (delta > 0 && delta < scroller.clientHeight && !live.current.reduced && live.current.following) {
+      if (springsFor(delta, scroller.clientHeight) && !live.current.reduced && live.current.following) {
         y.jump(y.get() + delta);
         animate(y, 0, SETTLE);
       }
@@ -142,26 +187,49 @@ export function ThreadScroller({ thread, count, mine, following, label = "Conver
   const known = useRef({ count, mine });
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    if (mine > known.current.mine) stick.current = true;
+    if (mine > known.current.mine) dispatch({ type: "send" });
     if (count !== known.current.count) settleUntil.current = performance.now() + SETTLE_MS;
     known.current = { count, mine };
-    if (scroller && stick.current) {
+    if (scroller && intent.current.following) {
       scroller.scrollTop = scroller.scrollHeight;
       setAtBottom(true);
       setFar(false);
       setSeen(count);
     }
-  }, [count, mine]);
+  }, [count, mine, dispatch]);
+
+  // A part that needs him: in view while he follows, else the pill says so. Read after layout, so it has its place.
+  useEffect(() => {
+    if (attention === null) {
+      setNeedsYou(false);
+      return;
+    }
+    const effect = dispatch({ type: "attention" });
+    if (effect === "needs-you") {
+      setNeedsYou(true);
+      return;
+    }
+    const frame = requestAnimationFrame(() => reveal(attention));
+    return () => cancelAnimationFrame(frame);
+    // `reveal` reads only refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attention, dispatch]);
+
+  function reveal(id: string) {
+    const target = scrollRef.current?.querySelector(`[data-attention="${CSS.escape(id)}"]`);
+    target?.scrollIntoView({ block: "center", behavior: live.current.reduced ? "auto" : "smooth" });
+  }
 
   const scrollToBottom = useCallback((smooth = true) => {
     const scroller = scrollRef.current;
     if (!scroller) return;
-    stick.current = true;
+    dispatch({ type: "pill" });
     scroller.scrollTo({ top: scroller.scrollHeight, behavior: smooth && !live.current.reduced ? "smooth" : "auto" });
-  }, []);
+  }, [dispatch]);
 
   const unread = atBottom ? 0 : Math.max(count - seen, 0);
-  const pill = !atBottom && (unread > 0 || far);
+  const pill = needsYou || (!atBottom && (unread > 0 || far));
+  const pillWord = needsYou ? "needs" : unread > 0 ? "new" : "latest";
 
   return (
     <div className={styles.viewport}>
@@ -177,8 +245,13 @@ export function ThreadScroller({ thread, count, mine, following, label = "Conver
           <motion.button
             key="pill"
             type="button"
-            className={styles.pill}
-            onClick={() => scrollToBottom()}
+            className={needsYou ? `${styles.pill} ${styles.pillAttention}` : styles.pill}
+            onClick={() => {
+              if (needsYou && attention !== null) {
+                setNeedsYou(false);
+                reveal(attention);
+              } else scrollToBottom();
+            }}
             layout={!reduced}
             style={{ borderRadius: 16 }}
             initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.94 }}
@@ -192,14 +265,14 @@ export function ThreadScroller({ thread, count, mine, following, label = "Conver
             </motion.span>
             <AnimatePresence initial={false} mode="popLayout">
               <motion.span
-                key={unread > 0 ? "new" : "latest"}
+                key={pillWord}
                 layout={reduced ? false : "position"}
                 initial={{ opacity: 0, filter: `blur(${blur.subtle}px)` }}
                 animate={{ opacity: 1, filter: "blur(0px)" }}
                 exit={{ opacity: 0, filter: `blur(${blur.subtle}px)` }}
                 transition={{ duration: duration.fast }}
               >
-                {unread > 0 ? newLabel : latestLabel}
+                {pillWord === "needs" ? "Needs you" : pillWord === "new" ? newLabel : latestLabel}
               </motion.span>
             </AnimatePresence>
           </motion.button>

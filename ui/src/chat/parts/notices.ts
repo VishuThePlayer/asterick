@@ -22,6 +22,44 @@ export function folderCardState(part: { missing?: string }, workdir: { workdir: 
   return { text: part.missing ?? "No working folder is set, so nothing can be made or run on your PC yet.", done: false };
 }
 
+/**
+ * The name of a new folder for this chat: its title in lower case, letters, digits and dashes, at most 40
+ * characters; "chat-<id>" when the title gives nothing. The server adds "-2" when the name is taken.
+ */
+export function folderSlug(title: string | null, session: number): string {
+  const slug = (title ?? "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  return slug || `chat-${session}`;
+}
+
+const WRITERS = new Set(["write_file", "edit_file", "write_bytes"]);
+
+/**
+ * What Build on Auto came to, said in the footer: "wrote 4 files", "artifact, nothing saved". Null when the reply was
+ * no build, or a Files build that wrote nothing.
+ */
+export function buildWords(build: string | undefined, parts: readonly { kind: string; name?: string; state?: string; arguments?: string | null }[]): string | null {
+  if (build === "artifact") return "artifact, nothing saved";
+  if (build !== "files") return null;
+  const paths = new Set<string>();
+  for (const part of parts) {
+    if (part.kind !== "tool" || !part.name || !WRITERS.has(part.name) || part.state !== "done") continue;
+    try {
+      const path = (JSON.parse(part.arguments ?? "{}") as { path?: unknown }).path;
+      paths.add(typeof path === "string" ? path : `${paths.size}`);
+    } catch {
+      paths.add(`${paths.size}`);
+    }
+  }
+  if (paths.size === 0) return null;
+  return paths.size === 1 ? "wrote 1 file" : `wrote ${paths.size} files`;
+}
+
 /** Route steps that answer without tools at thinking High (Gemini web: a slow tool turn spends its hourly allowance). */
 const NO_TOOLS_ON_HIGH = /^(relay|comma):gemini-web(:|$)/;
 

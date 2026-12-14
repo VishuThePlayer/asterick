@@ -2,7 +2,8 @@ import type { Part, PermissionPart } from "../turns";
 import type { PartReducer } from "./index";
 
 /** The tool call a question belongs to, so an applied edit can be undone. */
-export type Asked = PermissionPart & { callId?: string };
+/** The tool call a question belongs to, so an applied edit can be undone; `askedAt`, for the wait clock. */
+export type Asked = PermissionPart & { callId?: string; askedAt?: string };
 
 /** `permission_asked` adds a card; `permission_settled` folds it. A settled line with no card is an edit that went ahead on its own. */
 export const permissionReducer: PartReducer = (parts, event) => {
@@ -19,6 +20,7 @@ export const permissionReducer: PartReducer = (parts, event) => {
       files: event.files ?? null,
       settled: null,
       callId: running?.kind === "tool" ? running.id : undefined,
+      askedAt: new Date().toISOString(),
     };
     return [...parts, card as Part];
   }

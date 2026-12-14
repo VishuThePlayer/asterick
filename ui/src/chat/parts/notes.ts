@@ -31,6 +31,8 @@ export function noteParts(notes: ReplyNote[] | undefined): Part[] {
 
 /** The note whose line offers a one-tap switch of the Build chip to Files. */
 export const BUILD_SWITCH = "build_switch";
+/** The same at Neon High, which has no tools: the way out is thinking Low. */
+export const BUILD_SWITCH_HIGH = "build_switch_high";
 
 /** A failure with the server's code and what it asks him to do. */
 export type TypedFailure = { message: string; code: string | null; action: FailureAction | null; retryAt: string | null; choices: string[] };
@@ -50,7 +52,16 @@ export type CardButton =
   | { kind: "retry"; label: string }
   | { kind: "model"; label: string; model: string };
 
-export type ActionCard = { title: string; body: string | null; buttons: CardButton[]; banner: boolean };
+/**
+ * `countdown`: when it may be tried again, drawn as a live clock; with `autoRetry` the card sends the question once by
+ * itself at zero, and offers no Retry before then.
+ */
+export type ActionCard = { title: string; body: string | null; buttons: CardButton[]; banner: boolean; countdown?: string; autoRetry?: boolean };
+
+/** The step "Try on Sonnet" switches the chat to. */
+export const SONNET = "relay:claude:sonnet";
+/** A cooldown this short is waited out by the card itself; a longer one is a limit, said with its clock time. */
+const SHORT_WAIT_MS = 10 * 60_000;
 
 /** "6:40 pm" from an ISO time; null when there is none. */
 function clockOf(iso: string | null): string | null {
@@ -63,7 +74,7 @@ function clockOf(iso: string | null): string | null {
 export const neonStep = (name: string) => `comma:gemini-web:${name}`;
 
 /** The card for a typed failure; null for a plain error, which stays one line. */
-export function actionCard(failure: TypedFailure): ActionCard | null {
+export function actionCard(failure: TypedFailure, now = Date.now()): ActionCard | null {
   const retry: CardButton = { kind: "retry", label: "Retry" };
   switch (failure.action) {
     case "sign_in":
@@ -85,7 +96,25 @@ export function actionCard(failure: TypedFailure): ActionCard | null {
     }
     case "wait": {
       const at = clockOf(failure.retryAt);
+      const left = failure.retryAt ? new Date(failure.retryAt).getTime() - now : NaN;
+      // Gemini failed a moment ago: count down, try once by itself at zero, or go to Sonnet now.
+      if (failure.code === "backoff" && failure.retryAt && left > 0 && left < SHORT_WAIT_MS)
+        return { title: "Gemini cools down", body: "It failed a moment ago. Trying again by itself.", buttons: [{ kind: "model", label: "Try now on Sonnet", model: SONNET }], banner: false, countdown: failure.retryAt, autoRetry: true };
+      // An hourly or daily limit: until when, and the other models that can answer meanwhile.
+      if (at && ["hourly_cap", "daily_cap", "quota"].includes(failure.code ?? ""))
+        return {
+          title: `Neon is at its limit until ${at}.`,
+          body: null,
+          buttons: [{ kind: "model", label: "Use Hydrogen for this chat", model: neonStep("Hydrogen") }, { kind: "model", label: "Use Sonnet for this chat", model: SONNET }, retry],
+          banner: false,
+          countdown: failure.retryAt ?? undefined,
+        };
       return { title: failure.message, body: at ? `It can try again at ${at}.` : null, buttons: [retry], banner: false };
+    }
+    case "wait_or_switch": {
+      // Gemini stood still: nothing is lost, and another model can take the same question.
+      const next = failure.choices.find((step) => step !== "") ?? SONNET;
+      return { title: failure.message, body: "Nothing was lost; your message is kept.", buttons: [{ kind: "retry", label: "Try again" }, { kind: "model", label: `Try on ${next === SONNET ? "Sonnet" : next}`, model: next }], banner: false };
     }
     case "allow_site":
       return { title: failure.message, body: "Allow gemini.google.com in Comma's site list, then Retry.", buttons: [retry], banner: false };

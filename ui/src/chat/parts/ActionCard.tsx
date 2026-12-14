@@ -1,8 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import { api, type ChatChoice } from "../../api";
+import { useNow } from "../../jobs/hooks";
+import { modelName } from "../../modelNames";
+import { Remaining } from "../ChatWait";
 import { actionCard, type TypedFailure } from "./notes";
 import { useCaptchaCleared } from "./useCaptchaCleared";
 import "./permission.css";
@@ -28,7 +31,17 @@ export function ActionCard({ failure, onRetry }: Props) {
       onRetry?.();
     }
   }, [picked, choice.data?.model, onRetry]);
-  const card = actionCard(failure);
+  // The card is read once, when the failure came: its countdown runs from there.
+  const [card] = useState(() => actionCard(failure));
+  const now = useNow();
+  const due = card?.countdown ? new Date(card.countdown).getTime() <= now : false;
+  // At zero the card asks once by itself; the question is not stored twice (the server answers it where it stands).
+  const fired = useRef(false);
+  useEffect(() => {
+    if (!card?.autoRetry || !due || fired.current || !onRetry) return;
+    fired.current = true;
+    onRetry();
+  }, [card?.autoRetry, due, onRetry]);
   // A CAPTCHA card clears itself once the check is done; only Retry is left.
   const cleared = useCaptchaCleared(failure.action === "captcha");
   if (!card) return null;
@@ -58,7 +71,14 @@ export function ActionCard({ failure, onRetry }: Props) {
 
   return (
     <section className={card.banner ? "permission-card action-card banner" : "permission-card action-card"} role="alert" aria-label="What to do">
-      <div className="permission-head">{card.title}</div>
+      <div className="permission-head">
+        <span>{card.title}</span>
+        {card.countdown && !due && (
+          <span className="permission-clock action-clock">
+            <Remaining until={card.countdown} />
+          </span>
+        )}
+      </div>
       {card.body && <p className="action-body">{card.body}</p>}
       {card.buttons.length > 0 && (
         <div className="permission-actions">
@@ -80,7 +100,7 @@ export function ActionCard({ failure, onRetry }: Props) {
                 </button>
               )
             ) : (
-              <button key={index} type="button" disabled={picked !== null} onClick={() => void pickModel(button.model)}>
+              <button key={index} type="button" disabled={picked !== null} title={modelName(button.model)} onClick={() => void pickModel(button.model)}>
                 {button.label}
               </button>
             ),

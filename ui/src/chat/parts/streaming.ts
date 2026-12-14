@@ -3,14 +3,20 @@
 import type { Part } from "../turns";
 
 /** Where a Gemini web request is before its first word. Live only: never stored, dropped once text comes. */
-export type ProgressPart = { kind: "progress"; stage: string; ahead: number | null };
+export type ProgressPart = { kind: "progress"; stage: string; ahead: number | null; since?: string; until?: string | null };
 
 /** The parts without the status line. */
 export const dropProgress = (parts: Part[]): Part[] => (parts.some((part) => part.kind === "progress") ? parts.filter((part) => part.kind !== "progress") : parts);
 
-/** The newest stage replaces the last one, at the end. */
-export function withProgress(parts: Part[], stage: string, ahead: number | null): Part[] {
-  return [...dropProgress(parts), { kind: "progress", stage, ahead }];
+/** Stages that are Gemini answering (or thinking), after the send: their clock counts from the send. */
+const AFTER_SEND = new Set(["sent", "answering", "thinking"]);
+
+/** The newest stage replaces the last one, at the end. `since` is when that stage began (the send, after it), for its clock. */
+export function withProgress(parts: Part[], stage: string, ahead: number | null, until: string | null = null, now = new Date().toISOString()): Part[] {
+  const last = parts.at(-1);
+  const same = last?.kind === "progress" && (last.stage === stage || (AFTER_SEND.has(last.stage) && AFTER_SEND.has(stage)));
+  const since = same && last.since ? last.since : now;
+  return [...dropProgress(parts), { kind: "progress", stage, ahead, since, until }];
 }
 
 /**
@@ -32,10 +38,30 @@ const STAGES: Record<string, string> = {
   typing: "Typing",
   sent: "Sent",
   answering: "Answering",
+  thinking: "Thinking",
+  cooldown: "Gemini cools down",
   drawing: "Drawing",
   "picture-seen": "Picture made",
   fetching: "Fetching",
 };
+
+/** After this long with no word, the line says Gemini is slow. */
+export const SLOW_MS = 30_000;
+
+export type StageLine = { words: string; since: string | null; until: string | null; slow: boolean };
+
+/**
+ * The stage line for the request in flight, with what its clock counts: up from the stage's start, or down to a
+ * cooldown's end. `slow` once Gemini has said nothing for SLOW_MS after the send. Null when there is none.
+ */
+export function stageLine(parts: Part[], now: number): StageLine | null {
+  const last = parts.at(-1);
+  if (last?.kind !== "progress") return null;
+  const words = progressLine(parts) ?? last.stage;
+  const since = last.since ?? null;
+  const slow = AFTER_SEND.has(last.stage) && since !== null && now - new Date(since).getTime() >= SLOW_MS;
+  return { words: slow ? "Gemini is slow" : words, since, until: last.stage === "cooldown" ? (last.until ?? null) : null, slow };
+}
 
 /** The status line for the request in flight, or null when there is none (or its text has begun). */
 export function progressLine(parts: Part[]): string | null {

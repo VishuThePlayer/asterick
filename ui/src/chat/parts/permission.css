@@ -1,8 +1,25 @@
 .permission-card { margin: var(--s-2) 0; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
-.permission-card.waiting { animation: permission-pulse 1.2s var(--ease-out) 1; }
-@keyframes permission-pulse { 0% { box-shadow: 0 0 0 0 var(--focus); } 100% { box-shadow: 0 0 0 8px transparent; } }
-@media (prefers-reduced-motion: reduce) { .permission-card.waiting { animation: none; } }
-.permission-head { color: var(--text); font: var(--t-ui); overflow-wrap: anywhere; }
+/* Waiting for him: an amber rule on the left edge, still. Amber means "needs you" and nothing else. */
+.permission-card.waiting { box-shadow: inset 2px 0 0 var(--attention); }
+.permission-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); color: var(--text); font: var(--t-ui); overflow-wrap: anywhere; }
+.permission-clock { flex: none; color: var(--attention); font: var(--t-meta); font-variant-numeric: tabular-nums; }
+
+/* The approval dock: the waiting question above the composer, in the notice slot, 40 px and amber-ruled. */
+.approval-dock { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); min-height: 40px; padding: 0 var(--s-1) 0 var(--s-3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); box-shadow: inset 2px 0 0 var(--attention); animation: approval-dock-in var(--dur-enter) var(--ease-out) backwards; }
+@keyframes approval-dock-in { from { opacity: 0; translate: 0 4px; } }
+@media (prefers-reduced-motion: reduce) { .approval-dock { animation-name: approval-dock-fade; } @keyframes approval-dock-fade { from { opacity: 0; } } }
+.approval-dock-question { flex: 1; min-width: 0; overflow: hidden; color: var(--text); font: var(--t-caption); text-overflow: ellipsis; white-space: nowrap; }
+.approval-dock-clock { flex: none; color: var(--attention); font: var(--t-meta); font-variant-numeric: tabular-nums; }
+.approval-dock-actions { display: flex; flex: none; gap: var(--s-1); }
+.approval-dock-actions button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--text); font: var(--t-caption); }
+.approval-dock-actions button.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.approval-dock-actions button.ghost { border-color: transparent; color: var(--text-2); }
+.approval-dock-actions button:hover:not(:disabled) { background: var(--hover); }
+.approval-dock-actions button.primary:hover:not(:disabled) { background: var(--ink); opacity: 0.9; }
+.approval-dock-actions button:disabled { opacity: 0.6; }
+.approval-dock-actions kbd { font: 400 11px/14px var(--mono); opacity: 0.62; }
+.approval-dock-error { flex-basis: 100%; padding-bottom: var(--s-1); color: var(--danger); font: var(--t-caption); }
+@media (max-width: 720px) { .approval-dock-actions kbd { display: none; } }
 .permission-warning { margin-top: var(--s-1); color: var(--danger); font: var(--t-caption); }
 .permission-detail { margin-top: var(--s-2); font: var(--t-code); font-family: var(--mono); color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
 .permission-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); align-items: center; }

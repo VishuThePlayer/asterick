@@ -20,7 +20,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/chat/models", get(models))
         .route("/api/chat/caps", get(caps).put(set_cap))
-        .route("/api/chat/folders", get(folders))
+        .route("/api/chat/folders", get(folders).post(create_folder))
         .route("/api/sessions/{id}/choice", get(choice).put(set_choice))
         .route("/api/sessions/{id}/workdir", get(workdir).put(set_workdir))
         .route("/api/sessions/{id}/commands/{call}/stop", post(stop_command))
@@ -196,6 +196,60 @@ fn own_data(state: &AppState) -> &[PathKey] {
 pub struct FoldersQuery {
     /// The folder to list; `[projects] clone_root` when absent.
     pub under: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NewFolder {
+    pub name: String,
+}
+
+/// The longest name a new folder may have.
+const NEW_FOLDER_MAX: usize = 40;
+
+/// Makes one new folder directly under the clone root, for the no-folder card's Create: `name`
+/// is lower case letters, digits and dashes, at most 40 characters; `-2`, `-3` is added when it
+/// is taken. Never a nested path, a dot or a separator, and it must pass the same checks as a
+/// picked folder once it exists (or it is removed again).
+async fn create_folder(
+    State(state): State<AppState>,
+    Json(body): Json<NewFolder>,
+) -> Result<Json<Folder>, ApiError> {
+    let root = state.clone_root.as_path().to_path_buf();
+    let own = own_data(&state).to_vec();
+    let made = tokio::task::spawn_blocking(move || new_folder(&root, &body.name, &own))
+        .await
+        .map_err(|error| invalid(format!("making the folder failed: {error}")))??;
+    Ok(Json(made))
+}
+
+fn new_folder(root: &std::path::Path, name: &str, own: &[PathKey]) -> Result<Folder, ApiError> {
+    let name = name.trim();
+    let shaped = !name.is_empty()
+        && name.len() <= NEW_FOLDER_MAX
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !shaped {
+        return Err(invalid(format!(
+            "{name:?}: a new folder's name is lower case letters, digits and dashes, at most {NEW_FOLDER_MAX} characters"
+        )));
+    }
+    let free = (1..100)
+        .map(|n| if n == 1 { name.to_owned() } else { format!("{name}-{n}") })
+        .find(|candidate| !root.join(candidate).exists())
+        .ok_or_else(|| invalid(format!("{name:?} and its numbered names are all taken")))?;
+    let path = root.join(&free);
+    std::fs::create_dir(&path).map_err(|error| invalid(format!("{free}: {error}")))?;
+    let text = path.display().to_string();
+    if let Err(refused) = checked_folder(root, &text, own) {
+        let _ = std::fs::remove_dir(&path);
+        return Err(refused);
+    }
+    Ok(Folder {
+        name: free,
+        path: text,
+    })
 }
 
 /// One level of the folder browser.
@@ -379,6 +433,24 @@ mod tests {
             .map(|f| f.name)
             .collect();
         assert_eq!(names, ["project"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_makes_one_folder_under_the_root_and_numbers_a_taken_name() {
+        let root = scratch("create");
+        let made = new_folder(&root, "vite-gradient", &[]).unwrap();
+        assert_eq!(made.name, "vite-gradient");
+        assert!(root.join("vite-gradient").is_dir());
+        assert_eq!(new_folder(&root, "vite-gradient", &[]).unwrap().name, "vite-gradient-2");
+        let long = "a".repeat(41);
+        for refused in ["a/b", "a\\b", "..", ".git", "Has-Caps", "", "-lead", long.as_str()] {
+            assert!(new_folder(&root, refused, &[]).is_err(), "{refused:?}");
+        }
+        // A protected place is refused and not left behind.
+        let own = [key_of(&root.join("data")).unwrap()];
+        assert!(new_folder(&root, "data", &own).is_err());
+        assert!(!root.join("data").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

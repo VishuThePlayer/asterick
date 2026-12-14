@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { noFolder, toolsHint } from "../src/chat/parts/notices.ts";
+import { buildWords, folderSlug, noFolder, toolsHint } from "../src/chat/parts/notices.ts";
 import { applyEvent } from "../src/chat/turns.ts";
 
 test("Neon on High says it answers without tools and offers Low", () => {
@@ -70,4 +70,20 @@ test("the Image chip picked on a new chat makes the first message a drawing, onc
   assert.deepEqual(firstSend("a minimal flat rocket"), { draw: { prompt: "a minimal flat rocket", aspect: "16:9" } });
   assert.equal(composerExtras(null).image, false);
   assert.deepEqual(firstSend("next"), { ask: "next" });
+});
+
+test("a new folder is named from the chat's title", () => {
+  assert.equal(folderSlug("Create a tiny Vite + vanilla JS page!", 9), "create-a-tiny-vite-vanilla-js-page");
+  assert.equal(folderSlug("   ", 101), "chat-101");
+  assert.equal(folderSlug(null, 7), "chat-7");
+  assert.ok(folderSlug("a".repeat(60), 1).length <= 40);
+});
+
+test("the footer says what Build on Auto came to", () => {
+  const wrote = (path: string) => ({ kind: "tool", name: "write_file", state: "done", arguments: JSON.stringify({ path }) });
+  assert.equal(buildWords("files", [wrote("a.js"), wrote("b.js"), wrote("a.js")]), "wrote 2 files");
+  assert.equal(buildWords("files", [wrote("a.js")]), "wrote 1 file");
+  assert.equal(buildWords("files", []), null);
+  assert.equal(buildWords("artifact", []), "artifact, nothing saved");
+  assert.equal(buildWords(undefined, [wrote("a.js")]), null);
 });

@@ -69,9 +69,10 @@ static MACHINE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\b[\w./\\-]+\.(?:jsx?|tsx?|mjs|cjs|py|rs|go|java|kt|rb|php|c|cpp|h|cs|json|html?|css|scss|md|sh|ps1|bat|toml|ya?ml|txt|env|lock|sql|vue|svelte)\b|\b(?:files?|folders?|director(?:y|ies)|projects?|apps?|applications?|servers?|tunnels?|scripts?|packages?|dependencies|repo(?:sitory)?|commands?|cloudflared|npm|vite|terminal)\b")
 });
 
-/// What makes a sentence an explanation or a hypothetical rather than a claim.
+/// What makes a sentence an explanation or a hypothetical rather than a claim: a condition
+/// anywhere, or a sentence that opens with one ("Once the server is running on 3000, open it").
 static HEDGE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b(?:if|would|could|should|can't|cannot|can\s+not|don't|do\s+not|unable|below|above|example|ran\s+into|ran\s+out)\b")
+    re(r"(?i)\b(?:if|would|could|should|can't|cannot|can\s+not|don't|do\s+not|unable|below|above|example|ran\s+into|ran\s+out)\b|^\W*(?:once|when|whenever|after|before|until|as\s+soon\s+as)\b")
 });
 
 /// A request to make or change something on the machine: a file, a project, a command.
@@ -85,6 +86,18 @@ static DO_IT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)^\W*(?:(?:please|pls|plz|ok|okay|yes|now|go|kindly|just|u|you)\W+)*(?:do\s+it|go\s+ahead|proceed|make\s+it\s+so)\b")
 });
 static SENTENCE: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?](?:\s|$)|\n"));
+/// A question about how or why, not a request to do: "how do I", "explain", "what is".
+static QUESTION: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)^\W*(?:(?:hey|hi|ok|okay|so|and|but)\W+)*(?:how|what|why|when|which|who|whose|where|explain|describe|compare|tell\s+me|can\s+(?:you|u)\s+explain|could\s+(?:you|u)\s+explain|is\s+it|is\s+there|are\s+there|does|do\s+(?:i|you|we))\b")
+});
+/// A polite request phrased as a question: "can you make me a page?", "please create the file".
+static REQUEST_FORM: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)^\W*(?:(?:hey|hi|ok|okay|so)\W+)*(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?(?:create|make|scaffold|build|write|save|edit|modify|change|update|fix|delete|remove|rename|move|run|execute|install|start|launch|deploy|set\s*up|add|code|implement|improve)\b|\bplease\s+(?:create|make|scaffold|build|write|save|edit|modify|change|update|fix|run|install|start|add|code|implement)\b")
+});
+/// He asks only to see it: no file is to be written.
+static ONLY_SHOW: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\bshow\s+me\b|\bjust\s+(?:a\s+)?(?:preview|show)\b|\bpreview\s+(?:it|of|only)\b|\bmock-?ups?\b|\bas\s+an?\s+artifact\b|\b(?:don't|do\s+not|dont)\s+(?:write|save|touch)\b|\bwithout\s+(?:saving|writing)\b")
+});
 /// A thing to look at that stands alone: a page, a component, a chart, a small game.
 static STANDALONE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\b(?:landing\s+page|web\s*page|webpage|page|website|site|component|widget|chart|graph|dashboard|mock-?up|prototype|ui|game|animation|svg|logo|form|calculator|todo\s+app|single[-\s]file|html|react|jsx|tsx)\b")
@@ -135,11 +148,47 @@ fn prose(text: &str) -> String {
     out
 }
 
+/// `text` without the lead-in sentence of each code block: "Let me write a quick example:" just
+/// before a fence introduces the code shown, and is not a claim. A sentence that says it was done
+/// is kept.
+fn without_lead_ins(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut fenced = false;
+    for (index, line) in lines.iter().enumerate() {
+        let fence = |line: &str| line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
+        if fence(line) {
+            fenced = !fenced;
+        }
+        let next = lines[index + 1..].iter().find(|line| !line.trim().is_empty());
+        let leads_in = !fenced && !fence(line) && next.is_some_and(|next| fence(next));
+        let kept = if leads_in { drop_lead_in(line) } else { (*line).to_owned() };
+        out.push_str(&kept);
+        out.push('\n');
+    }
+    out
+}
+
+/// The line without its last sentence when that sentence only says what comes next.
+fn drop_lead_in(line: &str) -> String {
+    let cut = SENTENCE
+        .find_iter(line.trim_end().trim_end_matches([':', '.', '!']))
+        .last()
+        .map_or(0, |found| found.end());
+    let last = &line[cut..];
+    let only_about_to = ABOUT_TO.is_match(last) && !DONE.is_match(last) && !PASSIVE.is_match(last);
+    if only_about_to {
+        line[..cut].to_owned()
+    } else {
+        line.to_owned()
+    }
+}
+
 /// True when the reply says, in the first person or of a thing on the machine, that a file was
 /// made or changed, a command ran, or a server or tunnel started (or is being started now).
 #[must_use]
 pub fn claims_action(text: &str) -> bool {
-    let prose = prose(text);
+    let prose = prose(&without_lead_ins(text));
     SENTENCE.split(&prose).any(|sentence| {
         !HEDGE.is_match(sentence)
             && (PASSIVE.is_match(sentence)
@@ -153,6 +202,39 @@ pub fn claims_action(text: &str) -> bool {
 #[must_use]
 pub fn changes_project(text: &str) -> bool {
     CHANGE_PROJECT.is_match(text)
+}
+
+/// True when he asks a question rather than for something to be done: "how do I create a file
+/// in Python?", "explain the vite config". A request phrased as a question ("can you make me a
+/// page?") and "do it" are not questions.
+#[must_use]
+pub fn is_question(text: &str) -> bool {
+    let text = text.trim();
+    if DO_IT.is_match(text) || REQUEST_FORM.is_match(text) {
+        return false;
+    }
+    QUESTION.is_match(text) || text.ends_with('?')
+}
+
+/// True when he asks only to see the thing, not to have it written: "show me a mock-up", "as an
+/// artifact", "don't write anything".
+#[must_use]
+pub fn only_show(text: &str) -> bool {
+    ONLY_SHOW.is_match(text)
+}
+
+/// True when he asks to see a thing that stands alone ("show me a mock-up of a pricing card"):
+/// a build, delivered as an artifact.
+#[must_use]
+pub fn wants_to_see(text: &str) -> bool {
+    ONLY_SHOW.is_match(text) && STANDALONE.is_match(text) && !IN_PROJECT.is_match(text)
+}
+
+/// True when his words ask for something to be done ("write it all", "run the tests"), as
+/// opposed to a question about it.
+#[must_use]
+pub fn asks_to_do(text: &str) -> bool {
+    !is_question(text) && (ASK_VERB.is_match(text) || DO_IT.is_match(text.trim()))
 }
 
 /// True when he asks for files to be made or changed or a command to be run, or says "do it".
@@ -181,9 +263,54 @@ mod tests {
             &*IN_PROJECT,
             &*CHANGE_PROJECT,
             &*HANDS,
+            &*QUESTION,
+            &*REQUEST_FORM,
+            &*ONLY_SHOW,
         ] {
             assert_ne!(source.as_str(), "");
         }
+    }
+
+    #[test]
+    fn pure_explanations_are_not_claims() {
+        for reply in [
+            "I'll create a small example file to show the idea:\n\n```js\nconsole.log(1);\n```",
+            "Let me write a quick example script:\n```python\nprint('hi')\n```\nRun it with python.",
+            "Here's how. I will create a file called app.py:\n\n```python\nprint(1)\n```",
+            "I'm going to write out the script here:\n```sh\necho hi\n```",
+            "Once the server is running on port 3000, open it in your browser.",
+            "When the app is running at localhost:5173, the title animates.",
+            "After the server is running on 8080, visit /health to see it answer.",
+        ] {
+            assert!(!claims_action(reply), "{reply}");
+        }
+        // A sentence that says it was done is still a claim, fence or not.
+        assert!(claims_action("I created app.py for you:\n```python\nprint(1)\n```"));
+    }
+
+    #[test]
+    fn questions_and_requests_are_told_apart() {
+        for question in [
+            "explain how to create a file in Python",
+            "how do I set up a vite project?",
+            "what does this server do?",
+            "explain how a vite config works",
+            "is it better to build with esbuild?",
+        ] {
+            assert!(is_question(question), "{question}");
+        }
+        for request in [
+            "can you make me a landing page?",
+            "create a tiny vite + vanilla js page with an animated gradient title",
+            "please create the file",
+            "do it",
+            "Go ahead. The folder is set.",
+        ] {
+            assert!(!is_question(request), "{request}");
+        }
+        assert!(only_show("show me a mock-up of a pricing card"));
+        assert!(only_show("give it as an artifact, don't write anything"));
+        assert!(!only_show("add a preview button to my app"));
     }
 
     #[test]

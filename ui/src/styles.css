@@ -156,6 +156,17 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 /* The thread and its composer; the side pane, when there is one, sits to its right. */
 .chat-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .side-pane { flex: 0 0 min(40%, 560px); min-height: 0; overflow: auto; border-left: 1px solid var(--line); }
+/* The terminal as a sheet: under 1400 px it lies over the thread's right edge, so the thread never re-wraps. */
+.chat-page { position: relative; }
+.side-pane-close { display: none; }
+@media (max-width: 1399px) {
+  .side-pane-sheet { position: absolute; z-index: 8; inset: 0 0 0 auto; width: min(440px, 92%); background: var(--bg); box-shadow: var(--shadow-dialog); border-left: 0; animation: side-sheet-in var(--dur-panel) var(--ease-out) backwards; }
+  .side-pane-close { display: grid; place-items: center; position: absolute; top: var(--s-2); right: var(--s-2); z-index: 1; width: 28px; height: 28px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font: 400 18px/1 var(--sans); cursor: pointer; }
+  .side-pane-close:hover { background: var(--hover); }
+}
+@media (min-width: 1400px) { .side-pane-sheet { flex: 0 0 440px; } }
+@keyframes side-sheet-in { from { translate: 24px 0; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .side-pane-sheet { animation: none; } }
 /* The thread: the reading column and its rhythm. A question and its reply are 24 apart; the next question starts
    16 under the reply's line of actions, so an exchange ends 48 above the next; two questions in a row close up. */
 .thread { width: 100%; max-width: var(--col); margin: 0 auto; padding: var(--s-6) var(--s-4); }

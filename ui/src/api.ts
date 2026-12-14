@@ -10,6 +10,8 @@ export type ReplyMeta = {
   model: string;
   tools: boolean;
   seconds: number;
+  /** The models' own time, without tools or his answers to questions; absent on older replies. */
+  model_seconds?: number | null;
   tokens_per_second?: number | null;
   /** Cut off at the output limit with its continues used up: Continue picks it up. */
   truncated?: boolean;
@@ -29,7 +31,8 @@ export type BuildChoice = "auto" | "artifact" | "files";
 export type BuildMode = "artifact" | "files";
 
 /** What a typed failure asks him to do, from Relay's error body. */
-export type FailureAction = "sign_in" | "captcha" | "allow_site" | "start_comma" | "start_relay" | "pick_model" | "wait";
+/** `wait_or_switch`: Gemini stood still; try again or another model (named in `choices`). */
+export type FailureAction = "sign_in" | "captcha" | "allow_site" | "start_comma" | "start_relay" | "pick_model" | "wait" | "wait_or_switch";
 
 /** One file of a batch the permission card lists (Save to folder asks once for all of them). */
 export type BatchFile = { path: string; exists: boolean; added: number; removed: number; diff: string; binary?: boolean; bytes?: number };
@@ -79,10 +82,12 @@ export type AgentEvent =
   /** Gemini web's final answer did not start with what was streamed: `replaced` (the end of the reply's text) becomes `text`. */
   | { type: "text_replace"; replaced: string; text: string }
   /** Where a Gemini web request is before its text: queued (with `ahead`), opening, typing, sent, answering. */
-  | { type: "progress"; stage: string; ahead?: number | null }
+  /** `until`: for `cooldown`, when the server tries again by itself. */
+  | { type: "progress"; stage: string; ahead?: number | null; until?: string | null }
   // Older servers send only the name; newer ones add the call id, arguments, output and sources.
   | { type: "tool_started"; name: string; id?: string; arguments?: string }
-  | { type: "tool_finished"; name?: string; id?: string; ok?: boolean; output?: string; sources?: ToolSource[] }
+  /** `ms` is the tool's own time, without any wait for his answer to a permission question. */
+  | { type: "tool_finished"; name?: string; id?: string; ok?: boolean; output?: string; sources?: ToolSource[]; ms?: number }
   /** The reply stopped at the output limit after its continues; sent just before `finished`. */
   | { type: "truncated" }
   /** He asked for files or commands and the chat has no working folder: offer Pick a folder. */
@@ -1310,6 +1315,8 @@ export const api = {
   setChatChoice: (session: number, change: Partial<ChatChoice>) =>
     request<ChatChoice>(`/api/sessions/${session}/choice`, { method: "PUT", body: JSON.stringify(change) }),
   /** Sets the folder a chat's file tools read; the server checks it is under the clone root. */
+  /** Makes one new folder directly under the clone root: `name` is lower case, digits and dashes; `-2` is added when taken. */
+  createFolder: (name: string) => post<{ name: string; path: string }>("/api/chat/folders", { name }),
   setChatWorkdir: (session: number, workdir: string | null) =>
     request<unknown>(`/api/sessions/${session}/workdir`, { method: "PUT", body: JSON.stringify({ workdir }) }),
   drafts: () => request<Draft[]>("/api/drafts"),

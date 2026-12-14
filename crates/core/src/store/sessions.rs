@@ -239,6 +239,10 @@ pub struct ReplyMeta {
     pub tools: bool,
     /// From the question to the last word.
     pub seconds: u32,
+    /// The models' own share of it: each step from request to last word, without tools or
+    /// his answers to permission questions. None on replies stored before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_per_second: Option<u32>,
     /// It stopped at the output limit with its continues used up; Continue picks it up.

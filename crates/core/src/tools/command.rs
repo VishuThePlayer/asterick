@@ -124,7 +124,7 @@ impl Tool for RunCommand {
         let action = Action::Command {
             line: command.clone(),
         };
-        let permit = match ctx.gate.settle(ctx, action).await {
+        let permit = match ctx.settle(action).await {
             Ok(permit) => permit,
             // Refused by a rule (a protected command, Plan mode): it counts as a no, so a model
             // that keeps trying ends its turn.

@@ -2,13 +2,15 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router";
 
 import { request, type BatchFile, type PermissionChoice } from "../../api";
+import { Elapsed } from "../../jobs/Elapsed";
+import { usePermissionAnswer, type PermissionScope } from "./usePermissionAnswer";
 import type { Part } from "../turns";
 import { DiffView, diffCounts } from "./DiffView";
 import type { Asked } from "./permissionReducer.ts";
 import "./permission.css";
 import "./artifact-preview.css";
 
-const EDITS = new Set(["edit_file", "write_file", "write_bytes"]);
+export const EDITS = new Set(["edit_file", "write_file", "write_bytes"]);
 
 const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
@@ -33,7 +35,7 @@ function BatchFiles({ files }: { files: BatchFile[] }) {
   );
 }
 
-const NAMES: Record<PermissionChoice, string> = {
+export const NAMES: Record<PermissionChoice, string> = {
   once: "Allow once",
   hour: "Allow for 1 hour",
   two_hours: "Allow for 2 hours",
@@ -41,14 +43,13 @@ const NAMES: Record<PermissionChoice, string> = {
   deny: "Deny",
 };
 
-
-type Scope = "file" | "folder" | "workdir";
+type Scope = PermissionScope;
 
 /** A question from a tool: the diff or the path, and a button for each answer the server offered. */
 export function PermissionCard({ part }: { part: Part }) {
   const { id: sessionId } = useParams();
-  const [sent, setSent] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const session = sessionId && /^\d+$/.test(sessionId) ? Number(sessionId) : null;
+  const { answer: send, sent, error } = usePermissionAnswer(session, part.kind === "permission" ? part.id : "");
   const [more, setMore] = useState(false);
   const [scope, setScope] = useState<Scope>("folder");
   const [undone, setUndone] = useState<string | null>(null);
@@ -68,23 +69,7 @@ export function PermissionCard({ part }: { part: Part }) {
   const card = part as Asked;
   const batch = card.files && card.files.length > 0 ? card.files : null;
   const isEdit = EDITS.has(card.tool) || batch !== null;
-  const session = sessionId && /^\d+$/.test(sessionId) ? Number(sessionId) : null;
-
-  async function answer(choice: PermissionChoice) {
-    if (session === null) return;
-    setSent(true);
-    setError(null);
-    try {
-      await request(`/api/sessions/${session}/permissions/${encodeURIComponent(card.id)}`, {
-        method: "POST",
-        body: JSON.stringify({ choice, scope }),
-      });
-    } catch (failure) {
-      // The server stays the truth: the card folds only when it says the question settled.
-      setError(failure instanceof Error ? failure.message : String(failure));
-      setSent(false);
-    }
-  }
+  const answer = (choice: PermissionChoice) => send(choice, scope);
 
   async function undo() {
     if (session === null || !card.callId) return;
@@ -123,10 +108,17 @@ export function PermissionCard({ part }: { part: Part }) {
       : { added: 0, removed: 0 };
 
   return (
-    <section className="permission-card waiting" aria-label="Asterick asks first">
+    <section className="permission-card waiting" aria-label="Asterick asks first" data-attention={card.id}>
       <div className="permission-head">
-        {card.summary}
-        {isEdit && ` (+${added} -${removed})`}
+        <span>
+          {card.summary}
+          {isEdit && ` (+${added} -${removed})`}
+        </span>
+        {card.askedAt && (
+          <span className="permission-clock">
+            waiting <Elapsed from={card.askedAt} />
+          </span>
+        )}
       </div>
       {card.warning && <p className="permission-warning">{batch ? card.warning : `Asks every time: ${card.warning}`}</p>}
       {batch ? <BatchFiles files={batch} /> : isEdit ? <DiffView diff={card.detail} /> : <p className="permission-detail">{card.detail}</p>}

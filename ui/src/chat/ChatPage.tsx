@@ -17,6 +17,7 @@ import { ChipRow } from "./chips/ChipRow";
 import { composerExtras, firstSend, setComposerExtras } from "./composerState";
 import { queuedCards, requestId } from "./drawQueue";
 import { artifactHistory, artifactsIn, type Artifact } from "./parts/artifact";
+import { ApprovalDock, waitingPermission } from "./parts/ApprovalDock";
 import { DriftBanner } from "./parts/DriftBanner";
 import { imageVersions, shotsIn, type ImagePart } from "./parts/imageReducer";
 import { AUTO_CHOICE } from "./ChoiceChips";
@@ -25,7 +26,7 @@ import { openPlan } from "./parts/plan";
 import { PlanContext } from "./parts/PlanCard";
 import { nameSession, useRuns } from "./runs";
 import { SidePane } from "./SidePane";
-import { hasCommands, TerminalPane } from "./TerminalPane";
+import { hasCommands, newestCommandId, TerminalPane } from "./TerminalPane";
 import { AssistantReply, TurnView, UserBubble, type LiveProps } from "./TurnView";
 import { shownRun, statsOf, type Part, type Turn } from "./turns";
 import { useSessionChat } from "./useSessionChat";
@@ -211,6 +212,7 @@ export function ChatPage() {
   const lastReply = run ? -1 : turns.map((turn) => turn.role).lastIndexOf("assistant");
   const asked = turns.slice(0, Math.max(lastReply, 0)).filter((turn) => turn.role === "user").at(-1);
   const said = turns.filter((turn) => turn.role === "user").length;
+  const newestReply = lastReply >= 0 ? turns[lastReply] : undefined;
   // A reply that was a drawing from the Image chip is drawn again; any other is asked again.
   const againFor = (turn: (typeof turns)[number], text: string) => {
     const picture = turn.role === "assistant" ? turn.parts.find((part): part is ImagePart => part.kind === "image" && part.source === "chip") : undefined;
@@ -239,18 +241,29 @@ export function ChatPage() {
       images: imageVersions(pictures),
       running,
       ask: (text: string) => chat.send(text, { model: choice.model, thinking: choice.thinking }),
+      newest: newestReply?.role === "assistant" && asked?.role === "user" ? { parts: newestReply.parts, again: (thinking) => chat.send(asked.text, { model: choice.model, thinking: thinking ?? choice.thinking }) } : null,
       draw: (request) => chat.draw(request),
       openPane: setPane,
     };
     // `chat` is rebuilt each render; its functions only close over the session and the runs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [everyPart, session, running, choice.model, choice.thinking]);
+  }, [everyPart, session, running, choice.model, choice.thinking, newestReply, asked]);
+  // The question waiting for him, if any: the thread brings it into view or marks the pill, and the dock asks it too.
+  const asking = running ? waitingPermission(run?.parts) : null;
+  const showAsking = () => {
+    if (!asking) return;
+    document.querySelector(`[data-attention="${CSS.escape(asking.id)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
+  // The terminal opens on the first output, never on a question; under 1400 px it is a sheet he can close.
+  const [paneShut, setPaneShut] = useState<string | null>(null);
+  const terminal = !pane && hasCommands(turns, run ?? null);
+  const newestCommand = terminal ? newestCommandId(turns, run ?? null) : null;
   const drift = everyPart.flatMap((part) => (part.kind === "note" && part.code === "selector_drift" ? [part.text] : [])).at(-1) ?? null;
 
   return (
     <div className="chat-page">
       <div className="chat-main">
-        <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (shown?.user != null ? 1 : 0)} following={running}>
+        <ThreadScroller thread={session} count={turns.length + (run ? 2 : 0)} mine={said + (shown?.user != null ? 1 : 0)} following={running} attention={asking?.id ?? null}>
           <ChatSharedContext.Provider value={shared}>
           <PlanContext.Provider value={plans}>
             <Conversation className="thread">
@@ -268,7 +281,9 @@ export function ChatPage() {
                 const newDay = day !== null && (!before || dayKey(new Date(before)) !== dayKey(day));
                 const newest = index === lastReply;
                 // The footer measured on this page while it is open, else the one stored with the reply.
-                const stats = turn.role === "assistant" ? ((newest ? chat.stats : undefined) ?? statsOf(turn.reply)) : undefined;
+                // The model's own time is only known from the stored reply, so it joins the measured footer.
+                const stored = turn.role === "assistant" ? statsOf(turn.reply) : undefined;
+                const stats = turn.role === "assistant" ? (newest && chat.stats ? { ...chat.stats, modelSeconds: stored?.modelSeconds ?? null } : stored) : undefined;
                 const cut = newest && turn.role === "assistant" && turn.reply?.truncated === true;
                 // Keyed by place: the live run's turns take the keys its stored turns will have, so the hand-over keeps them.
                 return (
@@ -312,7 +327,11 @@ export function ChatPage() {
         <div className="dock-fade">
           {session !== null && <DriftBanner model={choice.model} noted={drift} />}
           <div className="composer-notice composer-notice-dock">
-            <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
+            {asking ? (
+              <ApprovalDock key={asking.id} session={session} card={asking} onShow={showAsking} />
+            ) : (
+              <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
+            )}
           </div>
           <Composer
             running={running}
@@ -325,13 +344,13 @@ export function ChatPage() {
           />
         </div>
       </div>
-      <SidePane>
+      <SidePane sheet={!pane} onClose={pane ? undefined : () => setPaneShut(newestCommand)}>
         {pane && (
           <ChatSharedContext.Provider value={shared}>
             <PanePreview key={pane.title} artifact={pane} onClose={() => setPane(null)} />
           </ChatSharedContext.Provider>
         )}
-        {!pane && hasCommands(turns, run ?? null) && <TerminalPane session={session} turns={turns} run={run ?? null} />}
+        {terminal && paneShut !== newestCommand && <TerminalPane session={session} turns={turns} run={run ?? null} />}
       </SidePane>
     </div>
   );

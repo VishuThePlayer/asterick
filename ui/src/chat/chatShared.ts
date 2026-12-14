@@ -2,7 +2,8 @@
 // message or a drawing request, and the side pane. Provided by the chat page; cards outside it get the empty value.
 import { createContext, useContext } from "react";
 
-import type { ImageAsk } from "../api";
+import type { ImageAsk, Thinking } from "../api";
+import type { Part } from "./turns";
 import type { Artifact, ArtifactVersions } from "./parts/artifact";
 import type { ImagePart, ImageShot, ImageVersions } from "./parts/imageReducer";
 
@@ -15,6 +16,8 @@ export type ChatShared = {
   /** A reply is being written: actions that start a run wait. */
   running: boolean;
   ask: (text: string) => void;
+  /** The newest reply's parts and a way to ask its question again (with another thinking level); null while a run is in flight. */
+  newest: { parts: Part[]; again: (thinking?: Thinking) => void } | null;
   draw: (ask: ImageAsk) => void;
   /** Shows an artifact's preview in the side pane; null closes it. */
   openPane: (artifact: Artifact | null) => void;
@@ -27,6 +30,7 @@ export const EMPTY_SHARED: ChatShared = {
   images: new Map(),
   running: false,
   ask: () => undefined,
+  newest: null,
   draw: () => undefined,
   openPane: () => undefined,
 };

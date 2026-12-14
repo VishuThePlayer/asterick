@@ -123,11 +123,12 @@ function toolCard(tool: ToolPart): ReactElement {
           </>
         ) : undefined
       }
-      status={tool.state === "running" ? "running" : failed ? "error" : "success"}
+      status={tool.state === "running" ? (tool.waitingSince ? "waiting" : "running") : failed ? "error" : "success"}
       error={unanswered ? "Nothing came back: the reply stopped before this step finished." : (label.failed ?? "This step did not work, so this answer does not use it.")}
       errorLabel={unanswered ? "No result" : "Failed"}
       startedAt={tool.startedAt ? new Date(tool.startedAt).getTime() : undefined}
       duration={tool.ms ?? undefined}
+      waitingSince={tool.waitingSince ? new Date(tool.waitingSince).getTime() : undefined}
     >
       {sources > 0 && (
         <div className="ui-tclc__section">

@@ -38,3 +38,15 @@ test("Comma's timings are kept with the reply, never drawn", () => {
   assert.deepEqual(noteReducer([], { type: "note", code: "timings", text: "total 900 ms" }), []);
   assert.deepEqual(noteParts([{ code: "timings", text: "total 900 ms" }, { code: "queued", text: "waited" }]), [{ kind: "note", code: "queued", text: "waited" }]);
 });
+
+test("the stage line counts from the send, says Gemini is slow after 30 s, and counts a cooldown down", async () => {
+  const { stageLine, withProgress } = await import("../src/chat/parts/streaming.ts");
+  const sent = withProgress([], "sent", null, null, "2026-12-14T18:00:00Z");
+  // Answering after Sent keeps the clock of the send.
+  const answering = withProgress(sent, "answering", null, null, "2026-12-14T18:00:01Z");
+  const at = (iso: string) => Date.parse(iso);
+  assert.deepEqual(stageLine(answering, at("2026-12-14T18:00:10Z")), { words: "Answering", since: "2026-12-14T18:00:00Z", until: null, slow: false });
+  assert.equal(stageLine(answering, at("2026-12-14T18:00:31Z"))?.words, "Gemini is slow");
+  const cooling = withProgress([], "cooldown", null, "2026-12-14T18:00:41Z", "2026-12-14T18:00:00Z");
+  assert.equal(stageLine(cooling, at("2026-12-14T18:00:05Z"))?.until, "2026-12-14T18:00:41Z");
+});

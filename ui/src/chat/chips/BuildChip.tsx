@@ -10,7 +10,7 @@ const ROWS: { value: BuildChoice; label: string; line: string }[] = [
   {
     value: "auto",
     label: "Auto",
-    line: "Artifact when there is no working folder, at thinking High, or for a self-contained page or component; Files otherwise.",
+    line: "Files when a folder is set; an artifact card when there is none, or when you ask to only see it. Neon on High always gives an artifact.",
   },
   {
     value: "artifact",

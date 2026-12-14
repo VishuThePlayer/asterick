@@ -53,3 +53,28 @@ test("the Build note stays a line (it carries the Switch to Files action) and fo
   assert.deepEqual(parts.map((part) => part.kind), ["no_folder", "note"]);
   assert.equal((parts[1] as { code: string }).code, "build_switch");
 });
+
+test("a cooldown counts down and tries once by itself; a limit names its time and the models that can answer", () => {
+  const plain = { message: "Gemini failed a moment ago.", code: "backoff", action: "wait" as const, retryAt: null, choices: [] };
+  const now = Date.parse("2026-12-14T18:00:00Z");
+  const cool = actionCard({ ...plain, retryAt: "2026-12-14T18:00:41Z" }, now);
+  assert.equal(cool?.title, "Gemini cools down");
+  assert.equal(cool?.countdown, "2026-12-14T18:00:41Z");
+  assert.equal(cool?.autoRetry, true);
+  // No Retry before zero; Sonnet now is the way out.
+  assert.deepEqual(cool?.buttons.map((button) => button.kind), ["model"]);
+  // With no time to count to it is the plain card.
+  const bare = actionCard(plain, now);
+  assert.equal(bare?.countdown, undefined);
+  assert.deepEqual(bare?.buttons.map((button) => button.kind), ["retry"]);
+  const limit = actionCard({ ...plain, code: "hourly_cap", message: "Neon's hourly cap is used.", retryAt: "2026-12-14T18:40:00Z" }, now);
+  assert.match(limit?.title ?? "", /^Neon is at its limit until /);
+  assert.deepEqual(limit?.buttons.flatMap((button) => (button.kind === "model" ? [button.model] : [])), ["comma:gemini-web:Hydrogen", "relay:claude:sonnet"]);
+});
+
+test("a stall offers Try again and the next model on the route", () => {
+  const stalled = { message: "Gemini did not start answering.", code: "stalled", action: "wait_or_switch" as const, retryAt: null, choices: ["relay:claude:sonnet"] };
+  const card = actionCard(stalled);
+  assert.equal(card?.body, "Nothing was lost; your message is kept.");
+  assert.deepEqual(card?.buttons.map((button) => button.label), ["Try again", "Try on Sonnet"]);
+});

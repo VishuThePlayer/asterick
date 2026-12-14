@@ -13,12 +13,12 @@ import { useNow } from "../jobs/hooks";
 import { ChatWait } from "./ChatWait";
 import type { ReplyStats, Served } from "./runs";
 import { PART_VIEWS } from "./parts";
-import { servedText } from "./parts/notices";
+import { buildWords, servedText } from "./parts/notices";
 import { splitArtifacts } from "./parts/artifact";
 import { ArtifactCard } from "./parts/ArtifactCard";
 import { ActionCard } from "./parts/ActionCard";
 import { actionCard, type TypedFailure } from "./parts/notes";
-import { progressLine } from "./parts/streaming";
+import { stageLine } from "./parts/streaming";
 import { ToolCalls } from "./ToolRow";
 import { waitFor, type Part, type ToolPart, type Turn } from "./turns";
 import { modelName } from "../modelNames";
@@ -119,9 +119,9 @@ export function AssistantReply({ parts, at, pending = false, error, failure = nu
               {stats && (
                 <span>
                   {stats.served && `${servedLabel(stats.served)} · `}
-                  {stats.served?.build === "artifact" && <span className="served-build">artifact mode · </span>}
+                  {buildWords(stats.served?.build, parts) && <span className="served-build">{buildWords(stats.served?.build, parts)} · </span>}
                   {plausibleRate(stats.tokensPerSecond) && `${stats.tokensPerSecond} tok/s · `}
-                  {stats.seconds} s
+                  {footerSeconds(stats)}
                 </span>
               )}
             </>
@@ -197,6 +197,17 @@ function RetryOn({ onAgain, served }: { onAgain: () => void; served: string | nu
   );
 }
 
+/** The model's own time when it is known and differs, with the whole wait on hover: "41 s", not "494 s". */
+function footerSeconds(stats: ReplyStats) {
+  const own = stats.modelSeconds;
+  if (own == null || own >= stats.seconds) return `${stats.seconds} s`;
+  return (
+    <span className="served-seconds" title={`${stats.seconds} s in all, with tools and waiting for you`}>
+      {own} s
+    </span>
+  );
+}
+
 /** A rate over this is a timing that went wrong, as replies stored before the server checked it can carry. */
 const MAX_RATE = 2000;
 
@@ -252,7 +263,7 @@ function Working({ parts, since, drawing }: { parts: Part[]; since?: string; dra
   const now = useNow();
   const wait = waitFor(parts, since ? now - new Date(since).getTime() : 0, drawing);
   if (wait === null) return null;
-  return <ChatWait since={wait === "writing" ? since : undefined} stage={progressLine(parts)} />;
+  return <ChatWait since={wait === "writing" ? since : undefined} stage={stageLine(parts, now)} />;
 }
 
 /** What only a reply in flight has: drawn by the same view as a stored turn, so the end of a run is a prop change. */

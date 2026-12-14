@@ -22,7 +22,8 @@ import { Children, isValidElement, useEffect, useId, useLayoutEffect, useRef, us
 import { TextSwap } from "../transitions/TextSwap";
 import "./tool-call.css";
 
-export type ToolCallStatus = "running" | "success" | "error";
+/** `waiting`: the call asked him something and is held until he answers; its clock is the wait's. */
+export type ToolCallStatus = "running" | "waiting" | "success" | "error";
 
 export type ToolCallCardProps = {
   /** What the call does, in words: "Searched the web". */
@@ -46,6 +47,8 @@ export type ToolCallCardProps = {
   startedAt?: number;
   /** Final duration in ms; otherwise measured while the card shows "running". */
   duration?: number;
+  /** While "waiting": since when (ms since epoch). */
+  waitingSince?: number;
   defaultOpen?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -85,6 +88,7 @@ export function ToolCallCard({
   errorLabel = "Failed",
   startedAt,
   duration,
+  waitingSince,
   defaultOpen = false,
   open: openProp,
   onOpenChange,
@@ -117,10 +121,11 @@ export function ToolCallCard({
     }
   }
 
-  const measured = useStopwatch(status === "running", startedAt);
-  const ms = status === "running" ? (measured ?? 0) : (duration ?? measured);
+  const waiting = status === "waiting";
+  const measured = useStopwatch(status === "running" || waiting, waiting ? waitingSince : startedAt);
+  const ms = status === "running" || waiting ? (measured ?? 0) : (duration ?? measured);
 
-  const announce = status === "running" ? name : status === "success" ? `${name}, done` : `${name}, ${errorLabel.toLowerCase()}${error ? `: ${error}` : ""}`;
+  const announce = waiting ? `${name}, waiting for you` : status === "running" ? name : status === "success" ? `${name}, done` : `${name}, ${errorLabel.toLowerCase()}${error ? `: ${error}` : ""}`;
 
   return (
     <div className={["ui-tclc", className].filter(Boolean).join(" ")} data-status={status} data-open={open || undefined}>
@@ -152,9 +157,11 @@ export function ToolCallCard({
         {(status !== "success" || ms != null) && (
           <span className="ui-tclc__status" key={status}>
             {status === "running" && <RunningDot />}
+            {waiting && <WaitMark />}
             {status === "success" && <DoneTick />}
             {status === "error" && <ErrorIcon />}
-            <span className="ui-tclc__time">{status === "error" ? errorLabel : ms != null ? formatMs(ms, status === "running") : null}</span>
+            {waiting && <span className="ui-tclc__wait">Waiting for you</span>}
+            <span className="ui-tclc__time">{status === "error" ? errorLabel : ms != null ? formatMs(ms, status === "running" || waiting) : null}</span>
           </span>
         )}
         <Chevron />
@@ -199,17 +206,17 @@ export function ToolCallGroup({ children, label, duration, defaultOpen = false, 
   const calls = Children.toArray(children)
     .filter(isValidElement)
     .map((card) => (card as ReactElement<Partial<ToolCallCardProps>>).props);
-  const current = calls.filter((call) => call.status === "running").at(-1);
+  const current = calls.filter((call) => call.status === "running" || call.status === "waiting").at(-1);
   const running = current !== undefined;
   const failed = calls.filter((call) => call.status === "error").length;
 
   // While a call runs: the calls that are over, plus the one in flight counted from the earliest start known.
   // After: the given total, or the sum when every card knows its own duration.
   const since = calls.reduce<number | undefined>(
-    (min, call) => (call.status === "running" && call.startedAt != null && (min == null || call.startedAt < min) ? call.startedAt : min),
+    (min, call) => ((call.status === "running" || call.status === "waiting") && call.startedAt != null && (min == null || call.startedAt < min) ? call.startedAt : min),
     undefined,
   );
-  const finished = calls.reduce((total, call) => total + (call.status === "running" ? 0 : (call.duration ?? 0)), 0);
+  const finished = calls.reduce((total, call) => total + (call.status === "running" || call.status === "waiting" ? 0 : (call.duration ?? 0)), 0);
   const measured = useStopwatch(running, since);
   const sum = calls.length && calls.every((call) => call.duration != null) ? finished : null;
   const ms = running ? finished + (measured ?? 0) : (duration ?? sum);
@@ -355,6 +362,15 @@ function RunningDot() {
   return (
     <span className="ui-tclc__mark" aria-hidden="true">
       <span className="status-dot status-running" />
+    </span>
+  );
+}
+
+/** Held for him: a still amber dot, the one colour that means "needs you". */
+function WaitMark() {
+  return (
+    <span className="ui-tclc__mark" aria-hidden="true">
+      <span className="ui-tclc__wait-dot" />
     </span>
   );
 }

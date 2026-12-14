@@ -165,7 +165,7 @@ async fn apply(ctx: &ToolCtx, undo: &Path, change: Change) -> Result<ToolOutput,
         diff: change.diff.clone(),
         before: change.before.as_deref().map(fs::hash),
     };
-    let permit = match ctx.gate.settle(ctx, action).await {
+    let permit = match ctx.settle(action).await {
         Ok(permit) => permit,
         Err(Refused::Rule(why)) => return Err(refused(format!("{}: {why}", change.shown))),
         Err(no) => {
@@ -256,7 +256,7 @@ pub async fn write_batch(ctx: &ToolCtx, undo: &Path, files: Vec<BatchWrite>) -> 
     let permit = if batch.is_empty() {
         None
     } else {
-        Some(ctx.gate.settle(ctx, Action::WriteBatch { files: batch }).await)
+        Some(ctx.settle(Action::WriteBatch { files: batch }).await)
     };
     let mut results = Vec::with_capacity(files.len());
     for (file, plan) in files.into_iter().zip(planned) {
