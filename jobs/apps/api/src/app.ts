@@ -18,7 +18,7 @@ import { DATA_DIR } from "./paths.js";
 import { GEMINI_CLIENTS, GEMINI_STATUS_PASSTHROUGH, GeminiStatus, geminiTimeout, capsFromEnv, geminiDefaults, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
 import { DeltaFeed, parseChatBody, PING_MS, runGeminiWeb, runSiteChat, SeenIds, withBridgeTime, type ChatRequest, type GeminiDeps, type SiteDeps } from "./gemini-chat.js";
 import {
-  AISTUDIO_CHAT_PASSED, AISTUDIO_STATUS_PASSTHROUGH, aistudioArgs, aistudioCapsFromEnv, aistudioLaterRefusal, aistudioRefusal, aistudioSite, aistudioTimeout, isAistudioTool,
+  AISTUDIO_CHAT_PASSED, AISTUDIO_FOLDER, AISTUDIO_STATUS_PASSTHROUGH, aistudioArgs, aistudioCapsFromEnv, aistudioLaterRefusal, aistudioRefusal, aistudioSite, aistudioTimeout, isAistudioTool,
 } from "./aistudio.js";
 import type { GeminiToolReply } from "./gemini-web.js";
 import { RunManager } from "./runs.js";
@@ -310,6 +310,11 @@ export function createApp(services: Services) {
       const refused = aistudioRefusal(client, body.tool);
       if (refused) return context.json(refused.body, refused.status);
       const args = aistudioArgs(body.tool, body.args);
+      // Input pictures (file paths, URLs, data URLs) become files under DATA_DIR/aistudio/<client>/in/ first.
+      if (body.tool === "aistudio_chat" && args.images !== undefined) {
+        try { args.images = await resolveImages(client, args.images, DATA_DIR, fetch, AISTUDIO_FOLDER); }
+        catch (error) { return context.json({ ok: false, error: { code: "bad_args", message: errorText(error) } }, 400); }
+      }
       if (body.tool === "aistudio_chat") return context.json(await runSiteChat(aistudioDeps, aistudio, client, args, geminiTimeout(args.deadline_ms)));
       const output = await services.bridge.call(`caller:${client}`, body.tool, args, aistudioTimeout(body.tool));
       return context.json(await shapeReply(client, output));
@@ -429,7 +434,8 @@ export function createApp(services: Services) {
   });
   // AI Studio's chat for Asterick and Relay (docs/design/aistudio-swap-plan.md 6.2): the contract of /v1/gemini/chat.
   // Phase 2: the system messages go to System instructions, a schema to Structured outputs (checked here, bad_json);
-  // conversations and pictures are refused as not built (never silently dropped).
+  // Phase 3: mode "image" takes the picture fields and input pictures (saved under aistudio/<client>/); conversations
+  // are refused as not built, and picture fields on a text request are refused (never silently dropped).
   app.post("/v1/aistudio/chat", async (context) => {
     const startedAt = Date.now();
     const decoded = decodeUtf8Json(await context.req.arrayBuffer());
@@ -438,8 +444,14 @@ export function createApp(services: Services) {
     if ("status" in parsed) return context.json({ ok: false, error: parsed.error }, parsed.status);
     const later = aistudioLaterRefusal(decoded.value, parsed.images);
     if (later) return context.json({ ok: false, error: { code: "bad_args", message: later } }, 400);
+    // A picture's inputs (plan 3 item 3) as files Comma attaches; none is sent as no field at all.
+    const args = { ...parsed.args };
+    if (parsed.images.length) {
+      try { args.images = await resolveImages(parsed.client, parsed.images, DATA_DIR, fetch, AISTUDIO_FOLDER); }
+      catch (error) { return context.json({ ok: false, error: { code: "bad_args", message: errorText(error) } }, 400); }
+    }
     const counted = aistudioIds.first(parsed.requestId);
-    return chatReply(context, parsed, () => runSiteChat(aistudioDeps, aistudio, parsed.client, parsed.args, parsed.waitMs, counted).then((reply) => withBridgeTime(reply, startedAt)), "aistudio_cancel", "AI Studio");
+    return chatReply(context, parsed, () => runSiteChat(aistudioDeps, aistudio, parsed.client, args, parsed.waitMs, counted).then((reply) => withBridgeTime(reply, startedAt)), "aistudio_cancel", "AI Studio");
   });
   // Stops a running /v1/aistudio/chat (or aistudio_chat) request by its id.
   app.post("/v1/aistudio/cancel", async (context) => {
@@ -503,6 +515,12 @@ export function createApp(services: Services) {
   app.get("/v1/comma/gemini-progress/:id", (context) => {
     const progress = services.bridge.progress?.get(context.req.param("id")) ?? null;
     return progress ? context.json(progress) : context.json({ error: "No progress is known for that request." }, 404);
+  });
+  // Pictures AI Studio made (plan 3 item 6), as the gemini-files route: only plain names inside the client's folder.
+  app.get("/v1/comma/aistudio-files/:client/:name", async (context) => {
+    const file = await readOutput(context.req.param("client"), context.req.param("name"), DATA_DIR, AISTUDIO_FOLDER);
+    if (!file) return context.json({ error: "No such file." }, 404);
+    return new Response(new Uint8Array(file.bytes), { headers: { "content-type": file.type } });
   });
   // Pictures Gemini made, for Relay (and anyone else who may call gemini_web).
   app.get("/v1/comma/gemini-files/:client/:name", async (context) => {

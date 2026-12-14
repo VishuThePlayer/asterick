@@ -71,6 +71,10 @@ export const STALL_START_MS = 60_000;
 export const STALL_START_THINKING_MS = 150_000;
 /** Words seen, then no growth this long with nothing streaming: what there is is the answer. */
 export const STALL_GROWTH_MS = 45_000;
+/** A picture request: no drawing mark and no picture this long after the send is `no_image` (Gemini web and AI Studio). */
+export const PICTURE_START_MS = 45_000;
+/** A picture request: the drawing mark gone and still no picture after this long is `no_image`. */
+export const PICTURE_GONE_MS = 15_000;
 /** A prompt this long goes in with one CDP insert: the page script and its read-back wait cost more than they save. */
 export const CDP_TYPE_FROM = 4_000;
 

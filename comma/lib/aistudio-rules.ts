@@ -16,6 +16,8 @@ export const aiOwner = (slot: number) => `aistudio:shared:${slot}`;
 
 /** The model used when a request names none. */
 export const AI_DEFAULT_MODEL = 'gemini-4-neon';
+/** The model a picture request runs on when it names none (plan 3 item 1; then gemini-3.1-flash-image when it is out). */
+export const AI_IMAGE_MODEL = 'gemini-nano-banana-3';
 /** The ids aistudio_models reads (the API ids; a URL with an unknown id silently opens Neon, so each is read back). */
 export const AI_KNOWN_MODELS: readonly string[] = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-pro-latest', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-nano-banana-3', 'gemini-3.1-flash-image'];
 export const MODEL_ID = /^[a-z0-9][a-z0-9.-]{1,60}$/;
@@ -179,7 +181,7 @@ export function mapThinking(asked: AiThinking, control: readonly string[] | Budg
 
 // ---- phase 1: aistudio_chat's own rules ----
 
-/** The parsed arguments of aistudio_chat (text mode; phase 2 adds `system` and `schema`). */
+/** The parsed arguments of aistudio_chat. */
 export type AiChatArgs = {
   prompt: string; model: string; thinking: AiThinking; search: boolean; keepChat: boolean; user: number;
   requestId: string; deadlineMs: number; priority: string; mode: 'text' | 'image';
@@ -187,33 +189,105 @@ export type AiChatArgs = {
   system: string;
   /** A JSON schema for Structured outputs (2.5); null switches Structured outputs off. */
   schema: Record<string, unknown> | null;
+  /** Input pictures (absolute paths the bridge made), attached through the file input (plan 3 item 3). */
+  images: string[];
+  /** Picture settings (mode image): the ratio asked ('' for Auto), the resolution and the background as asked or their defaults. */
+  aspect: string; resolution: '1K' | '2K'; background: 'auto' | 'opaque' | 'transparent';
 };
 /** The level asked when the caller names none: set on every request all the same (2.2 rule 2), never the page's. */
 export const AI_DEFAULT_THINKING: AiThinking = 'medium';
-/** Arguments that phase 1 does not build yet: refused (`not_built`) rather than silently ignored. */
-export const AI_CHAT_LATER: readonly string[] = ['chat_id', 'images', 'aspect_ratio', 'resolution', 'background'];
+/** Arguments not built yet: refused (`not_built`) rather than silently ignored. */
+export const AI_CHAT_LATER: readonly string[] = ['chat_id'];
+/** Arguments that only a picture request takes: refused in text mode (they would change nothing, unseen). */
+export const AI_PICTURE_ARGS: readonly string[] = ['images', 'aspect_ratio', 'resolution', 'background'];
 /** The arguments of aistudio_chat, or a refusal (the code and the words). */
 export function parseAiChatArgs(raw: Record<string, unknown>): AiChatArgs | { code: 'bad_args' | 'not_built'; message: string } {
   const refused = aistudioArgsRefusal('aistudio_chat', raw);
   if (refused) return { code: 'bad_args', message: refused };
-  if (raw.mode === 'image') return { code: 'not_built', message: 'aistudio_chat mode "image" is not built yet (AI Studio phase 3).' };
-  const later = AI_CHAT_LATER.filter(name => raw[name] !== undefined && raw[name] !== '' && !(Array.isArray(raw[name]) && !(raw[name] as unknown[]).length));
-  if (later.length) return { code: 'not_built', message: `aistudio_chat does not take ${later.join(', ')} yet (AI Studio phase 2b and 3).` };
+  const given = (name: string) => raw[name] !== undefined && raw[name] !== '' && !(Array.isArray(raw[name]) && !(raw[name] as unknown[]).length);
+  const later = AI_CHAT_LATER.filter(given);
+  if (later.length) return { code: 'not_built', message: `aistudio_chat does not take ${later.join(', ')} yet (AI Studio phase 2b).` };
+  const image = raw.mode === 'image';
+  const pictureOnly = AI_PICTURE_ARGS.filter(given);
+  if (!image && pictureOnly.length) return { code: 'bad_args', message: `${pictureOnly.join(', ')} ${pictureOnly.length === 1 ? 'is' : 'are'} for mode "image" only.` };
+  if (image && raw.schema !== undefined) return { code: 'bad_args', message: 'schema is for text answers, not for mode "image".' };
   return {
-    prompt: (raw.prompt as string).trim(), model: typeof raw.model === 'string' && raw.model ? raw.model : AI_DEFAULT_MODEL,
+    prompt: (raw.prompt as string).trim(), model: typeof raw.model === 'string' && raw.model ? raw.model : image ? AI_IMAGE_MODEL : AI_DEFAULT_MODEL,
     thinking: (typeof raw.thinking === 'string' && raw.thinking ? raw.thinking : AI_DEFAULT_THINKING) as AiThinking,
-    search: raw.search === true, keepChat: raw.keep_chat === true,
+    // A picture request never searches (plan 3 item 2: Search and Image search off).
+    search: raw.search === true && !image, keepChat: raw.keep_chat === true,
     user: typeof raw.user === 'number' ? raw.user : 1, requestId: typeof raw.request_id === 'string' ? raw.request_id : '',
-    deadlineMs: typeof raw.deadline_ms === 'number' ? raw.deadline_ms : 0, priority: typeof raw.priority === 'string' ? raw.priority : '', mode: 'text',
+    deadlineMs: typeof raw.deadline_ms === 'number' ? raw.deadline_ms : 0, priority: typeof raw.priority === 'string' ? raw.priority : '', mode: image ? 'image' : 'text',
     system: typeof raw.system === 'string' ? raw.system.trim() : '',
     schema: raw.schema && typeof raw.schema === 'object' && !Array.isArray(raw.schema) ? raw.schema as Record<string, unknown> : null,
+    images: Array.isArray(raw.images) ? (raw.images as string[]).slice() : [],
+    aspect: typeof raw.aspect_ratio === 'string' ? raw.aspect_ratio : '',
+    resolution: raw.resolution === '2K' ? '2K' : '1K',
+    background: raw.background === 'opaque' || raw.background === 'transparent' ? raw.background : 'auto',
   };
 }
+
+// ---- phase 3: the picture settings, the size check ----
+
+/** A ratio in an option's words ("16:9", "Landscape (16:9)", "16 : 9"), as width over height; null when it names none. */
+export function ratioOf(text: string): number | null {
+  const found = /(\d+(?:\.\d+)?)\s*[:x×]\s*(\d+(?:\.\d+)?)/i.exec(text);
+  if (!found) return null;
+  const width = Number(found[1]);
+  const height = Number(found[2]);
+  return width > 0 && height > 0 ? width / height : null;
+}
+export const isAutoOption = (text: string) => /^\s*auto\b/i.test(text);
+/**
+ * The Aspect ratio option for an asked ratio, from the options the page offers (plan 3 item 2): the same ratio, else the
+ * nearest one (by the log of the ratio, so 16:9 and 9:16 are as far from 1:1), `nearest` set. Nothing asked: Auto when
+ * offered. Null when no option names a ratio.
+ */
+export function matchAspect(asked: string, offered: readonly string[]): { label: string; nearest: boolean } | null {
+  if (!asked) { const auto = offered.find(isAutoOption); return auto ? { label: auto, nearest: false } : null; }
+  const want = ratioOf(asked);
+  const ratios = offered.map(label => ({ label, ratio: isAutoOption(label) ? null : ratioOf(label) })).filter((item): item is { label: string; ratio: number } => item.ratio !== null);
+  if (want === null || !ratios.length) return null;
+  const distance = (ratio: number) => Math.abs(Math.log(ratio) - Math.log(want));
+  const best = ratios.reduce((a, b) => (distance(b.ratio) < distance(a.ratio) ? b : a));
+  return { label: best.label, nearest: distance(best.ratio) > 1e-6 };
+}
+/** The resolution a request may have: 2K only on Nano Banana 3 (plan 3 item 2); any other asks 1K, noted. */
+export const resolutionFor = (asked: '1K' | '2K', model: string): { want: '1K' | '2K'; noted: string } =>
+  asked === '2K' && model !== AI_IMAGE_MODEL ? { want: '1K', noted: 'resolution:2K->1K' } : { want: asked, noted: '' };
+const kOf = (text: string) => { const found = /(\d+(?:\.\d+)?)\s*k\b/i.exec(text); return found ? Number(found[1]) : null; };
+/** The Resolution option for 1K or 2K: the one that names it, else the next one up, else the largest (`nearest`). */
+export function matchResolution(want: '1K' | '2K', offered: readonly string[]): { label: string; nearest: boolean } | null {
+  const size = want === '2K' ? 2 : 1;
+  const known = offered.map(label => ({ label, k: kOf(label) })).filter((item): item is { label: string; k: number } => item.k !== null).sort((a, b) => a.k - b.k);
+  if (!known.length) return null;
+  const exact = known.find(item => item.k === size);
+  if (exact) return { label: exact.label, nearest: false };
+  return { label: (known.find(item => item.k > size) ?? known.at(-1)!).label, nearest: true };
+}
+/** Two settings' words say the same: the same text (case and spaces aside), the same ratio, or the same K. */
+export function sameSetting(a: string, b: string): boolean {
+  const plain = (text: string) => text.replace(/\s+/g, '').toLowerCase();
+  if (plain(a) === plain(b)) return true;
+  if (isAutoOption(a) || isAutoOption(b)) return isAutoOption(a) && isAutoOption(b);
+  const ra = ratioOf(a);
+  const rb = ratioOf(b);
+  if (ra !== null && rb !== null) return Math.abs(ra - rb) < 1e-6;
+  const ka = kOf(a);
+  return ka !== null && ka === kOf(b);
+}
+/** The long side a picture of this resolution has at least; a smaller one is a preview (plan 3 item 5). */
+export const longSideFor = (resolution: '1K' | '2K') => (resolution === '2K' ? 2_048 : 1_024);
+export const isPreview = (size: readonly [number, number], resolution: '1K' | '2K') => Math.max(size[0], size[1]) < longSideFor(resolution);
+/** The saved path in a download report (downloads.ts: "Downloaded <path> (<bytes> bytes)"), or ''. */
+export const downloadedPath = (report: string) => /^Downloaded (.+) \((\d+) bytes\)$/m.exec(report)?.[1] ?? '';
 
 // ---- phase 2: System instructions, Structured outputs, the JSON read ----
 
 /** The schema as the dialog gets it: indented JSON, the caller's key order kept (propertyOrdering means it). */
 export const schemaText = (schema: Record<string, unknown>) => JSON.stringify(schema, null, 2);
+/** The schema asked for in words, after the prompt, when it is not set in the dialog (`schema:in-prompt`). */
+export const schemaInPrompt = (schema: Record<string, unknown>) => `Answer with one JSON object that matches this JSON schema, and nothing else:\n\n${schemaText(schema)}`;
 /** FNV-1a of the schema's text: the dialog is opened only when this differs from what was last saved on that tab (2.4). */
 export function schemaHash(schema: Record<string, unknown>): string {
   let hash = 0x811c9dc5;
@@ -257,10 +331,11 @@ export function firstJson(text: string): unknown {
 }
 
 /** Notes that say the page may have changed: three requests in a row with one shows as drift in aistudio_status. */
-export const AI_DEGRADED_NOTES: ReadonlySet<string> = new Set(['system:in-prompt', 'json:unread', 'footer:absent', 'response:fallback-selector', 'temp:unavailable', 'temp:leaked', 'copy:mismatch', 'thinking:absent', 'thinking:not-applied', 'search:absent', 'answer:stalled']);
+export const AI_DEGRADED_NOTES: ReadonlySet<string> = new Set(['system:in-prompt', 'json:unread', 'footer:absent', 'response:fallback-selector', 'temp:unavailable', 'temp:leaked', 'copy:mismatch', 'thinking:absent', 'thinking:not-applied', 'search:absent', 'answer:stalled',
+  'aspect:not-applied', 'resolution:not-applied', 'background:not-applied', 'output:not-applied', 'attach:unconfirmed', 'picture:small']);
 
 /** The tools a request switches off when they are on (2.6, the settleTools rule): every one but Search, which is set per request. */
-export const AI_OFF_TOOLS: readonly RegExp[] = [/^code execution$/i, /^browse the url context$/i, /^grounding with google maps$/i, /^function calling$/i];
+export const AI_OFF_TOOLS: readonly RegExp[] = [/^code execution$/i, /^browse the url context$/i, /^grounding with google maps$/i, /^function calling$/i, /^image search$/i];
 export const AI_SEARCH_SWITCH = /^grounding with google search$/i;
 /** Structured outputs: on with a schema, off without one (2.5), set on every request like Search. */
 export const AI_STRUCTURED_SWITCH = /^structured outputs?$/i;

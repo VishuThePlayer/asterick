@@ -18,7 +18,8 @@ export const AI_CONTROLS = [
   'new-chat', 'more-actions', 'temp-toggle', 'temp-marker', 'temp-continue',
   'settings-open', 'settings-close', 'model-label', 'model-picker', 'thinking', 'thinking-option', 'thinking-budget-toggle', 'thinking-budget',
   'system', 'system-box', 'system-close', 'system-entry', 'tool-switch', 'tools-menu', 'search-chip-remove', 'schema-edit', 'schema-box', 'schema-save',
-  'code-show', 'code-copy', 'json-code', 'sources', 'picture', 'picture-pending', 'upload', 'image-aspect', 'image-resolution', 'image-background', 'image-search',
+  'code-show', 'code-copy', 'json-code', 'sources', 'picture', 'picture-pending', 'picture-download', 'upload', 'file-input', 'attachment',
+  'image-aspect', 'image-resolution', 'select-option', 'image-background', 'image-output', 'image-search',
   'notice', 'dialog', 'login-link', 'captcha', 'account', 'delete', 'delete-confirm',
   'build-box', 'build-followup', 'build-send', 'build-stop', 'build-edited', 'build-footer', 'build-files', 'view-changes', 'view-code', 'export-menu', 'export-zip',
 ] as const;
@@ -111,18 +112,33 @@ export const AISTUDIO_SELECTORS: AiSelectors = {
   'schema-save': [{ css: 'button', name: '^save the current schema' }, { css: 'mat-dialog-container button', name: '^save$' }],
   'code-show': [{ css: 'button', name: '^show code$' }],
   // UNVERIFIED: a code block's copy icon.
-  'code-copy': [{ css: 'ms-code-block button', name: '^copy( code| to clipboard)?$' }, { css: 'button', name: '^copy code$' }, { css: 'button', name: '^content_copy$' }],
+  // A code block's copy is named "Copy code to clipboard" (fixture aistudio-done-list.html).
+  'code-copy': [{ css: 'ms-code-block button', name: '^copy( code)?( to clipboard)?$' }, { css: 'button', name: '^copy code$' }, { css: 'button', name: '^content_copy$' }],
   // A structured answer's code viewer (UNVERIFIED: the explorer saw "a code viewer", its JSON missing from page text).
   'json-code': css('ms-code-block pre code', 'ms-code-block pre', 'ms-code-block code', 'pre code', 'pre', '.code-block code'),
-  // UNVERIFIED: the numbered citations, a picture in a turn, a picture still being drawn.
+  // UNVERIFIED: the numbered citations.
   sources: css('ms-grounding-sources', 'ms-search-entry-point', '.grounding-sources', '[class*="citation-sources"]'),
-  picture: css('ms-image-chunk img', 'ms-chat-turn img[src^="blob:"]', 'ms-chat-turn img[src^="data:"]'),
-  'picture-pending': css('ms-image-chunk', '[class*="image-loading"]'),
-  upload: [{ css: 'button', name: '^insert images, videos, audio, or files$' }],
-  // Image models' Run settings (Nano Banana 3, seen 2026-12-15): three mat-selects and the Image search switch (phase 3).
-  'image-aspect': [{ css: 'mat-select', name: '^aspect ratio$' }],
-  'image-resolution': [{ css: 'mat-select', name: '^resolution$' }],
-  'image-background': [{ css: 'mat-select', name: '^background$' }],
+  // UNVERIFIED (phase 3, no picture turn captured yet): a picture in a turn, a picture still being drawn, and the turn's
+  // Download. The page scripts look for them only in the exchange's answer turns, outside the thoughts (a thinking image
+  // model may draw drafts there).
+  picture: css('ms-image-chunk img', 'ms-chat-turn img[src^="blob:"]', 'ms-chat-turn img[src^="data:image"]', 'ms-chat-turn img[src*="googleusercontent.com"]'),
+  'picture-pending': css('ms-image-chunk', '[class*="image-loading"]', '[class*="image-placeholder"]'),
+  'picture-download': [{ css: 'ms-image-chunk button', name: '^download\\b' }, { css: 'ms-chat-turn button', name: '^download( image)?$' }, { css: 'ms-chat-turn a[download]' }],
+  // "Insert images, videos, audio, or files" on chat models, "Insert images, videos, or files" on Nano Banana 3 (fixtures).
+  upload: [{ css: 'button', name: '^insert images, videos,( audio,)? or files$' }],
+  // Read only (CDP DOM.setFileInputFiles fills it): input.file-input[data-test-upload-file-input], in every fixture.
+  'file-input': css('input[type="file"][data-test-upload-file-input]', 'ms-prompt-input-wrapper input[type="file"]', 'input[type="file"]'),
+  // UNVERIFIED: a file waiting in the prompt box before the send.
+  attachment: css('ms-prompt-input-wrapper ms-image-chunk', 'ms-prompt-input-wrapper img', 'ms-prompt-input-wrapper [class*="file-chip"]', 'ms-prompt-input-wrapper [class*="media-chip"]'),
+  // Image models' Run settings (Nano Banana 3, fixture aistudio-image-settings.html of 2026-12-14): Aspect ratio and
+  // Resolution are mat-selects; Background and Output format are radio groups (ms-button-toggle, button[role=radio]
+  // with aria-checked and data-value auto / opaque / transparent); Image search is a switch under Search.
+  'image-aspect': [{ css: 'mat-select', name: '^aspect ratio$' }, { css: '[data-test-id="aspectRatioContainer"] mat-select' }],
+  'image-resolution': [{ css: 'mat-select', name: '^resolution$' }, { css: '[data-test-id="imageResolutionContainer"] mat-select' }],
+  // An open mat-select's options: a popover inside the select, as the Thinking list (UNVERIFIED for the image selects).
+  'select-option': css('.mat-mdc-select-panel mat-option', '.cdk-overlay-pane mat-option', '[role="listbox"] [role="option"]'),
+  'image-background': css('ms-button-toggle[data-test-id="imageBackgroundToggle"] button[role="radio"]', '[role="radiogroup"][aria-label="Background"] button[role="radio"]'),
+  'image-output': [{ css: '[mattooltip^="Output format"] button[role="radio"]', name: '^images\\b' }, { css: 'ms-button-toggle:not(.background-toggle) button[role="radio"]', name: '^images\\b' }],
   'image-search': [{ css: 'button[role="switch"]', name: '^image search$' }],
   // UNVERIFIED for AI Studio: kept as in gemini-selectors.ts.
   notice: css('[role="alert"]', 'mat-snack-bar-container', '.mat-mdc-snack-bar-container', 'ms-callout[severity="error"]'),
@@ -160,6 +176,8 @@ export const AI_IDLE_CONTROLS: readonly AiControl[] = ['composer', 'run', 'new-c
  * The controls aistudio_snapshot may press to reveal a portaled menu or panel before it reads the page (then Escape).
  * Each one only opens something; none runs, saves or sends.
  */
+// Not yet 'image-aspect' and 'image-resolution' (read-only openers of the picture selects, phase 3): the list is in
+// known-args.json (aistudio_values.open), so adding them means regenerating Relay's copy too (scripts/known-args.mjs).
 export const SNAPSHOT_OPENERS = ['more-actions', 'thinking', 'model-picker', 'tools-menu', 'turn-menu', 'export-menu', 'system'] as const;
 export type SnapshotOpener = (typeof SNAPSHOT_OPENERS)[number];
 /** The only controls whose patterns may name a delete: the cleanup registry's, for prompts Comma made. */
@@ -171,4 +189,5 @@ export const AI_CONTROL_WORDS: Partial<Record<AiControl, string>> = {
   'more-actions': 'the More actions button', 'model-label': 'the model in Run settings', thinking: 'the Thinking level',
   system: 'System instructions', 'system-box': 'the System instructions field', 'tool-switch': 'the tool switches',
   'schema-edit': 'the Edit JSON schema button', 'schema-box': 'the JSON schema box', 'schema-save': 'the schema\'s Save button', sources: 'the sources list', picture: 'the picture',
+  'picture-download': 'the picture\'s Download button', 'file-input': 'the file input', 'image-aspect': 'the Aspect ratio setting', 'image-resolution': 'the Resolution setting',
 };

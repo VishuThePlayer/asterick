@@ -39,10 +39,8 @@ export type GeminiErrorExtra = SiteErrorExtra;
 export const GeminiError = SiteError as new (code: GeminiCode, message: string, extra?: GeminiErrorExtra) => SiteError<GeminiCode>;
 export type GeminiError = SiteError<GeminiCode>;
 
-/** A picture request: no drawing mark and no picture this long after the send is `no_image`. */
-export const PICTURE_START_MS = 45_000;
-/** A picture request: the drawing mark gone and still no picture after this long is `no_image`. */
-export const PICTURE_GONE_MS = 15_000;
+/** The picture watch's two times (site-rules.ts, shared with AI Studio). */
+export { PICTURE_GONE_MS, PICTURE_START_MS } from './site-rules';
 
 /** How long the answer may be watched: the default for the mode, or what the deadline leaves after setup and the margin. */
 export function watchBudget(mode: GeminiMode, deadlineAt: number, now: number): number {

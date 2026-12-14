@@ -247,14 +247,16 @@ export async function aiSnapshot(sel: AiSelectors, open: string, openers: string
 
 /** The controls aiAct presses: each found only through the selector table, never by free text. */
 export type AiClick = 'more-actions' | 'temp-toggle' | 'temp-continue' | 'thinking' | 'thinking-option' | 'tool-switch' | 'run' | 'stop' | 'delete' | 'delete-confirm' | 'settings-open'
-  | 'system' | 'system-close' | 'schema-edit' | 'schema-save';
+  | 'system' | 'system-close' | 'schema-edit' | 'schema-save'
+  | 'image-aspect' | 'image-resolution' | 'select-option' | 'image-background' | 'image-output' | 'picture-download' | 'upload';
 /** The text boxes Comma types into: the prompt, System instructions (2.3) and the JSON schema dialog (2.5). */
 export type AiBox = 'composer' | 'system-box' | 'schema-box';
 export type AiOp =
   | { op: 'state' } | { op: 'click'; kind: AiClick; name?: string } | { op: 'point'; kind: AiClick | AiBox; name?: string }
   | { op: 'type'; text: string } | { op: 'composer-text' } | { op: 'composer-clear' }
   | { op: 'fill'; box: AiBox; text: string } | { op: 'box-text'; box: AiBox } | { op: 'box-clear'; box: AiBox } | { op: 'system-entry' }
-  | { op: 'thinking-options' } | { op: 'menu-items' } | { op: 'dialog' } | { op: 'first-turn' } | { op: 'escape' } | { op: 'show-code' };
+  | { op: 'thinking-options' } | { op: 'menu-items' } | { op: 'dialog' } | { op: 'first-turn' } | { op: 'escape' } | { op: 'show-code' }
+  | { op: 'select-options' } | { op: 'image-settings' } | { op: 'attached' } | { op: 'picture-point' };
 export type AiSwitch = { name: string; checked: boolean; disabled: boolean };
 /** What a new-chat page shows, read in one call before anything is set. */
 export type AiState = {
@@ -266,7 +268,11 @@ export type AiState = {
   dialog: string; locked: boolean; login: boolean; blocked: boolean;
   turns: number; userTurns: number; account: string; missing: string[];
 };
-export type AiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; selected?: string; state?: AiState };
+/** A radio group of Run settings (Background, Output format): the checked one's value (data-value, else its words) and label, and every option. */
+export type AiRadios = { value: string; label: string; values: string[]; labels: string[] };
+/** An image model's Run settings as shown: a select's shown text, a radio group; null when the page has no such control. */
+export type AiImageSettings = { aspect: string | null; resolution: string | null; background: AiRadios | null; output: AiRadios | null };
+export type AiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; selected?: string; state?: AiState; image?: AiImageSettings; count?: number };
 
 /**
  * One small action on an AI Studio page. `click` presses from script; `point` says where a real click would land. The
@@ -304,6 +310,31 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
   };
   const optionText = (el: Element) => norm(el.querySelector('.mdc-list-item__primary-text')?.textContent ?? label(el));
   const options = () => pick('thinking-option');
+  // Picture settings (phase 3): a select's shown text, a radio's words (span.toggle-label) and value (data-value).
+  const selectShown = (el: Element) => norm(el.querySelector('.mat-mdc-select-min-line, .mat-mdc-select-value-text, .mat-select-value-text')?.textContent ?? label(el));
+  const radioLabel = (el: Element) => norm(el.querySelector('.toggle-label')?.textContent) || label(el);
+  const radioValue = (el: Element) => norm(el.getAttribute('data-value')) || radioLabel(el);
+  const radios = (kind: string): AiRadios | null => {
+    const list = pick(kind);
+    if (!list.length) return null;
+    const on = list.find(el => el.getAttribute('aria-checked') === 'true');
+    return { value: on ? radioValue(on) : '', label: on ? radioLabel(on) : '', values: list.map(radioValue), labels: list.map(radioLabel) };
+  };
+  /** The exchange's last answer turn (after the last user turn), or null. */
+  const lastAnswer = () => {
+    const users = pick('user-turn');
+    const answers = pick('turn');
+    const last = answers.at(-1) ?? null;
+    const user = users.at(-1);
+    if (!last || !user) return last;
+    return user.compareDocumentPosition && (user.compareDocumentPosition(last) & 4) === 0 ? null : last;
+  };
+  const answerPictures = () => {
+    const turn = lastAnswer();
+    if (!turn) return [] as Element[];
+    const thoughts = pick('thought', turn);
+    return pick('picture', turn).filter(el => !thoughts.some(other => other.contains(el)));
+  };
   const switches = (): Array<AiSwitch & { el: Element }> => pick('tool-switch').map(el => ({ el, name: named(el), checked: el.getAttribute('aria-checked') === 'true', disabled: disabled(el) }));
   const modelOf = () => {
     const card = pick('model-label')[0];
@@ -340,6 +371,12 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
       case 'delete': return pick('delete').find(el => !disabled(el)) ?? null;
       case 'delete-confirm': { const box = dialogSaying(/delete (this |the )?prompt|prompt.{0,40}(deleted|trash)|move.{0,20}trash/i); return box ? (pick('delete-confirm', box)[0] ?? null) : null; }
       case 'settings-open': return pick('settings-open')[0] ?? null;
+      case 'image-aspect': case 'image-resolution': { const select = pick(kind)[0]; return select ? (select.querySelector('.mat-mdc-select-trigger, .mat-select-trigger') ?? select) : null; }
+      case 'select-option': return pick('select-option').find(el => optionText(el).toLowerCase() === (name ?? '').toLowerCase()) ?? null;
+      case 'image-background': case 'image-output': return pick(kind).find(el => radioValue(el).toLowerCase() === (name ?? '').toLowerCase() || radioLabel(el).toLowerCase() === (name ?? '').toLowerCase()) ?? null;
+      // The answer's own Download, never one in the thoughts or in an earlier turn.
+      case 'picture-download': { const turn = lastAnswer(); if (!turn) return null; const thoughts = pick('thought', turn); return pick('picture-download', turn).find(el => !thoughts.some(other => other.contains(el))) ?? null; }
+      case 'upload': return pick('upload')[0] ?? null;
       default: return null;
     }
   };
@@ -365,6 +402,16 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
       const box = boxOf(action.op === 'fill' ? action.box : 'composer');
       if (!box) return { ok: false, text: `no ${action.op === 'fill' ? action.box : 'composer'}` };
       fill(box, action.text);
+      // A dialog's editor may take its text on change or blur (the schema dialog kept its example without them, live
+      // 2026-12-15): both are sent, with the page's own event classes.
+      if (action.op === 'fill' && action.box !== 'composer') {
+        try {
+          const view = (box.ownerDocument?.defaultView ?? window) as unknown as { Event: typeof Event; FocusEvent?: typeof FocusEvent };
+          const keys = (view as unknown as { KeyboardEvent?: typeof KeyboardEvent }).KeyboardEvent ?? view.Event;
+          box.dispatchEvent(new keys('keyup', { bubbles: true, key: 'End', code: 'End' } as KeyboardEventInit));
+          box.dispatchEvent(new view.Event('change', { bubbles: true }));
+        } catch { /* a page without these events: the input event was sent */ }
+      }
       return { ok: true, text: 'value' };
     }
     case 'composer-text': return { ok: true, text: composer()?.value ?? '' };
@@ -399,6 +446,26 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
       const picked = found.find(el => el.getAttribute('aria-selected') === 'true');
       return { ok: found.length > 0, text: thinkingNow(), names: found.map(optionText), selected: picked ? optionText(picked) : '' };
     }
+    // An open mat-select's options (Aspect ratio, Resolution), read as the Thinking list is.
+    case 'select-options': {
+      const found = pick('select-option');
+      const picked = found.find(el => el.getAttribute('aria-selected') === 'true');
+      return { ok: found.length > 0, text: picked ? optionText(picked) : '', names: found.map(optionText), selected: picked ? optionText(picked) : '' };
+    }
+    case 'image-settings': {
+      const shownOf = (kind: string) => { const select = pick(kind)[0]; return select ? selectShown(select) : null; };
+      const image: AiImageSettings = { aspect: shownOf('image-aspect'), resolution: shownOf('image-resolution'), background: radios('image-background'), output: radios('image-output') };
+      return { ok: true, text: '', image };
+    }
+    case 'attached': { const count = pick('attachment').length; return { ok: count > 0, text: String(count), count }; }
+    // Where the answer's picture is, so a real pointer can rest on it (a Download that shows only on hover).
+    case 'picture-point': {
+      const el = answerPictures().at(-1) as HTMLElement | undefined;
+      if (!el) return { ok: false, text: 'no picture' };
+      el.scrollIntoView?.({ block: 'center' });
+      const r = el.getBoundingClientRect();
+      return { ok: true, text: 'found', x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    }
     case 'menu-items': { const items = [...document.querySelectorAll('.cdk-overlay-container [role="menuitem"]')].filter(shown); return { ok: items.length > 0, text: '', names: items.map(named) }; }
     case 'dialog': return { ok: dialogs().length > 0, text: dialogText() };
     // The prompt's own text (its chunk), without the turn's heading and action strip.
@@ -422,10 +489,20 @@ export type AiSample = {
   stop: boolean; run: boolean; turns: number; userTurns: number;
   text: string; textLength: number; thinking: boolean; footer: string; notice: string; dialog: string;
   via: 'primary' | 'fallback' | 'none';
+  /** Pictures in the exchange's answer turns (not the thoughts' drafts), and a picture frame still waiting for its picture. */
+  pictures: number; picturePending: boolean;
 };
-export type AiWatchReason = 'done' | 'timeout' | 'notice' | 'login' | 'blocked' | 'empty' | 'stage';
-export type AiWatchOutcome = { reason: AiWatchReason; sample: AiSample; sawIndicator: boolean; sawText: boolean; firstTextAt: number; footerAbsent: boolean; stage: string };
-export type AiWatchOptions = { quietMs?: number; bareQuietMs?: number; emptyMs?: number; indicatorBefore?: boolean; stage?: string };
+export type AiWatchReason = 'done' | 'timeout' | 'notice' | 'login' | 'blocked' | 'empty' | 'stage' | 'no_picture' | 'words';
+/** `markAt`: when a picture request last showed a drawing mark (Stop, thinking, a picture frame), 0 for never. */
+export type AiWatchOutcome = { reason: AiWatchReason; sample: AiSample; sawIndicator: boolean; sawText: boolean; firstTextAt: number; footerAbsent: boolean; stage: string; markAt: number };
+/**
+ * `picture`: a picture request (plan 3 item 4), sent at `since`: done once a picture shows in the answer, Stop gone and
+ * nothing pending, quiet for `quietMs`; no drawing mark and no picture `startMs` after the send, or the mark gone
+ * `goneMs` with no picture, is `no_picture`; words and no picture, quiet `goneMs`, is `words`. `markBefore` carries
+ * the last mark of an earlier round.
+ */
+export type AiPictureWatch = { since: number; markBefore: number; startMs: number; goneMs: number };
+export type AiWatchOptions = { quietMs?: number; bareQuietMs?: number; emptyMs?: number; indicatorBefore?: boolean; stage?: string; picture?: AiPictureWatch };
 
 /**
  * Without `timeoutMs` (0): what the page shows now. With it: resolves when the answer after `baseline` model turns is
@@ -485,15 +562,27 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
     const thought = ex.has('thought').length > 0 || (!!answer && pick('thought', answer).els.length > 0);
     const composer = pick('composer').els.length > 0;
     const id = /\/prompts\/([A-Za-z0-9_-]{6,})\/?$/.exec(location.pathname)?.[1] ?? '';
+    // Pictures in the exchange's answer turns, outside their thoughts (a thinking image model may draw drafts there).
+    let pictures = 0;
+    let picturePending = false;
+    for (const turn of ex.has('turn')) {
+      const thoughts = pick('thought', turn).els;
+      const outside = (el: Element) => !thoughts.some(other => other.contains(el));
+      pictures += pick('picture', turn).els.filter(el => outside(el) && !((el as HTMLImageElement).naturalWidth > 0 && (el as HTMLImageElement).naturalWidth < 64)).length;
+      picturePending ||= pick('picture-pending', turn).els.some(el => outside(el) && !el.querySelector('img'));
+    }
+    // A picture answer has no text: its frame or its picture ends the thinking as text does.
+    const thinkingNow = thought && (!answer || (!text && pictures === 0 && !picturePending));
     return {
       url: location.href, promptId: id === 'new_chat' ? '' : id,
       composer, login: location.hostname === 'accounts.google.com' || (!composer && pick('login-link').els.length > 0),
       blocked: pick('captcha').els.length > 0 || (!composer && /unusual traffic|not a robot/i.test(document.body?.textContent ?? '')),
       stop: pick('stop').els.length > 0, run: pick('run').els.length > 0, turns: turns.els.length, userTurns: pick('user-turn').els.length,
-      text: text.slice(0, 400), textLength: text.length, thinking: thought && (!answer || !text), footer,
+      text: text.slice(0, 400), textLength: text.length, thinking: thinkingNow, footer,
       notice: norm(pick('notice').els.map(el => el.textContent).join(' ')).slice(0, 300),
       dialog: norm(pick('dialog').els.map(el => el.textContent).join(' ')).slice(0, 300),
       via: turns.index === 0 ? 'primary' : turns.index > 0 ? 'fallback' : 'none',
+      pictures, picturePending,
     };
   };
   if (timeoutMs <= 0) return sample() as never;
@@ -510,11 +599,14 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
     let sawIndicator = opts.indicatorBefore === true;
     let sawText = false;
     let firstTextAt = 0;
+    const picture = opts.picture;
+    let markAt = picture?.markBefore ?? 0;
+    let lastPictures = -1;
     const finish = (reason: AiWatchReason, now: AiSample, extra: { footerAbsent?: boolean; stage?: string } = {}) => {
       observer?.disconnect();
       if (timer) clearTimeout(timer);
       timer = null;
-      resolve({ reason, sample: now, sawIndicator, sawText, firstTextAt, footerAbsent: extra.footerAbsent === true, stage: extra.stage ?? '' });
+      resolve({ reason, sample: now, sawIndicator, sawText, firstTextAt, footerAbsent: extra.footerAbsent === true, stage: extra.stage ?? '', markAt });
     };
     let ended = false;
     const check = () => {
@@ -527,12 +619,22 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
       if (answered && now.textLength > 0) { sawText = true; firstTextAt ||= Date.now(); }
       if (now.login) return end('login');
       if (now.blocked) return end('blocked');
+      // A picture request: the picture stall rule (plan 3 item 4), as Gemini web's.
+      // Stop shows through the whole run here (it is the Run button), so a thinking mark with Run back is a stale one.
+      const drawing = now.picturePending || now.stop || (now.thinking && !now.run);
+      if (picture && drawing) markAt = Date.now();
+      if (picture && now.pictures === 0 && !drawing && (markAt ? Date.now() - markAt >= picture.goneMs : Date.now() - picture.since >= picture.startMs)) return end('no_picture');
       // The thoughts come as a turn of their own before the answer turn: thinking shows before `answered`.
-      const stage = now.thinking ? 'thinking' : answered && now.textLength > 0 ? 'answering' : '';
+      const stage = now.thinking ? 'thinking' : picture ? (now.stop || now.picturePending ? 'drawing' : '') : answered && now.textLength > 0 ? 'answering' : '';
       if (stage && opts.stage !== undefined && stage !== opts.stage) return end('stage', { stage });
-      if (now.textLength !== lastLength || now.stop) { lastLength = now.textLength; stableSince = Date.now(); }
+      if (now.textLength !== lastLength || now.stop || now.pictures !== lastPictures || now.picturePending) { lastLength = now.textLength; lastPictures = now.pictures; stableSince = Date.now(); }
       const quiet = Date.now() - stableSince;
-      if (answered && !now.stop && now.run) {
+      if (picture) {
+        if (answered && !now.stop && now.run && !now.picturePending) {
+          if (now.pictures > 0 && quiet >= quietMs) return end('done');
+          if (now.pictures === 0 && now.textLength > 0 && quiet >= Math.max(quietMs, picture.goneMs)) return end('words');
+        }
+      } else if (answered && !now.stop && now.run) {
         if (now.textLength > 0 && now.footer && quiet >= quietMs) return end('done');
         if (now.textLength > 0 && !now.footer && sawIndicator && quiet >= bareQuietMs) return end('done', { footerAbsent: true });
         if (!now.textLength && !now.thinking && (now.footer || sawIndicator) && quiet >= emptyMs) return end(now.notice ? 'notice' : 'empty');
@@ -774,5 +876,113 @@ export async function aiJson(sel: AiSelectors): Promise<AiJsonRead> {
   }
   const chunks = pick('turn-text', turn).filter(el => !inThought(el));
   const text = (blocks[0]?.textContent ?? '').trim() || chunks.map(el => (el as HTMLElement).innerText ?? el.textContent ?? '').join('\n').trim();
-  return { text, via: text ? 'text' : 'none', reason: copy ? 'copy-failed' : 'no-copy' };
+  // What the turn held, for the path log: how many blocks and how long, and its custom elements (the viewer's own name).
+  const tags = [...new Set([...turn.querySelectorAll('*')].map(el => el.tagName.toLowerCase()).filter(tag => tag.startsWith('ms-')))].slice(0, 8).join('+');
+  const seen = `blocks=${blocks.length};len=${blocks.slice(0, 3).map(block => (block.textContent ?? '').length).join('/')};text=${text.length};copy=${copy ? named(copy).slice(0, 30).replace(/[^a-z ]/gi, '') : 'none'};tags=${tags}`;
+  return { text, via: text ? 'text' : 'none', reason: `${copy ? 'copy-failed' : 'no-copy'};${seen}` };
+}
+
+// ---- phase 3: the picture (aiPictures finds it, aiFetchPictures reads its bytes in the page) ----
+
+/** The answer's pictures: their addresses and sizes as drawn, whether a frame still waits, and the thoughts' drafts left out. */
+export type AiPictures = { srcs: string[]; sizes: Array<[number, number]>; pending: boolean; drafts: number; download: boolean };
+
+/**
+ * The pictures of the last exchange's answer turns (after the last user turn), outside their thoughts: a thinking image
+ * model may draw drafts in its thoughts, and an input picture sits in the user turn. Tiny images (icons) are left out.
+ * Reads only.
+ */
+export function aiPictures(sel: AiSelectors): AiPictures {
+  const srcs: string[] = [];
+  const sizes: Array<[number, number]> = [];
+  let pending = false;
+  let drafts = 0;
+  let download = false;
+  const norm = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const label = (el: Element) => { const clone = el.cloneNode(true) as Element; clone.querySelectorAll('mat-icon, .mat-icon, .material-symbols-outlined, .material-icons, svg').forEach(icon => icon.remove()); return norm(clone.textContent); };
+  const named = (el: Element) => norm(el.getAttribute('aria-label')) || label(el);
+  const pick = (name: string, root: ParentNode = document) => {
+    for (const candidate of (sel as Record<string, Array<{ css: string; name?: string }>>)[name] ?? []) {
+      let found: Element[] = [];
+      try { found = [...root.querySelectorAll(candidate.css)]; } catch { continue; }
+      if (candidate.name) { const test = new RegExp(candidate.name, 'i'); found = found.filter(el => test.test(named(el))); }
+      if (found.length) return found;
+    }
+    return [] as Element[];
+  };
+  const users = pick('user-turn');
+  const turns = pick('turn');
+  const thoughtTurns = pick('thought');
+  const known = new Set<Element>([...users, ...turns, ...thoughtTurns]);
+  const css = [...new Set(['user-turn', 'turn', 'thought'].flatMap(name => ((sel as Record<string, Array<{ css: string }>>)[name] ?? []).map(candidate => candidate.css)))].join(', ');
+  let ordered: Element[] = [];
+  try { ordered = [...document.querySelectorAll(css)].filter(el => known.has(el)); } catch { ordered = [...known]; }
+  const tail = ordered.slice(ordered.map(el => users.includes(el)).lastIndexOf(true) + 1);
+  const answers = tail.filter(el => turns.includes(el));
+  // The exchange's thoughts (a turn of their own): their pictures are drafts, counted and never read.
+  for (const thought of tail.filter(el => thoughtTurns.includes(el) && !answers.some(turn => turn.contains(el)))) drafts += pick('picture', thought).length;
+  for (const turn of answers) {
+    const thoughts = pick('thought', turn);
+    const inThought = (el: Element) => thoughts.some(other => other.contains(el));
+    for (const img of pick('picture', turn) as HTMLImageElement[]) {
+      if (inThought(img)) { drafts += 1; continue; }
+      const src = img.currentSrc || img.getAttribute('src') || '';
+      const size: [number, number] = [img.naturalWidth || Number(img.getAttribute('width')) || 0, img.naturalHeight || Number(img.getAttribute('height')) || 0];
+      if (!src || srcs.includes(src) || (img.naturalWidth > 0 && img.naturalWidth < 64)) continue;
+      srcs.push(src);
+      sizes.push(size);
+    }
+    pending ||= pick('picture-pending', turn).some(el => !inThought(el) && !el.querySelector('img'));
+    download ||= pick('picture-download', turn).some(el => !inThought(el));
+  }
+  return { srcs, sizes, pending, drafts, download };
+}
+
+/**
+ * Reads pictures with the page's own session (blob:, data: and googleusercontent addresses) as data URLs, with their
+ * real width and height, as geminiFetchImages does; a picture that cannot be fetched is drawn from its own img into a
+ * canvas (a PNG). Says why each one that could not be read failed.
+ */
+export async function aiFetchPictures(srcs: string[]): Promise<{ images: string[]; sizes: Array<[number, number]>; failed: number; reasons: string[] }> {
+  const toData = async (blob: Blob) => {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = '';
+    for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+    return `data:${blob.type || 'image/png'};base64,${btoa(binary)}`;
+  };
+  const sizeOf = async (blob: Blob): Promise<[number, number]> => {
+    try { const bitmap = await createImageBitmap(blob); const size: [number, number] = [bitmap.width, bitmap.height]; bitmap.close(); return size; } catch { return [0, 0]; }
+  };
+  const images: string[] = [];
+  const sizes: Array<[number, number]> = [];
+  const reasons: string[] = [];
+  let failed = 0;
+  for (const src of srcs) {
+    let reason = '';
+    try {
+      const response = await fetch(src, { credentials: 'include' });
+      if (!response.ok) reason = `http ${response.status}`;
+      else {
+        const blob = await response.blob();
+        if (!blob.type.startsWith('image/')) reason = `not a picture (${blob.type || 'no type'})`;
+        else if (blob.size < 1_000) reason = `too small (${blob.size} bytes)`;
+        else { images.push(await toData(blob)); sizes.push(await sizeOf(blob)); continue; }
+      }
+    } catch (error) { reason = `fetch failed (${String(error).slice(0, 80)})`; }
+    const img = [...document.querySelectorAll('img')].find(el => (el as HTMLImageElement).currentSrc === src || el.getAttribute('src') === src) as HTMLImageElement | undefined;
+    if (img?.complete && img.naturalWidth > 0) {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext('2d')!.drawImage(img, 0, 0);
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (blob && blob.size >= 1_000) { images.push(await toData(blob)); sizes.push([img.naturalWidth, img.naturalHeight]); continue; }
+        reason += '; the canvas copy was empty';
+      } catch (error) { reason += `; no canvas copy (${String(error).slice(0, 60)})`; }
+    }
+    failed += 1;
+    reasons.push(reason || 'unread');
+  }
+  return { images, sizes, failed, reasons };
 }

@@ -84,6 +84,59 @@ export async function trustedClick(tabId: number, x: number, y: number) {
   await send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
 }
 
+/** A real pointer resting at CSS-pixel viewport coordinates (a control that shows only on hover). */
+export async function trustedHover(tabId: number, x: number, y: number) {
+  await ensureAttached(tabId);
+  await send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+}
+
+/** How a site's page takes files: its file input (by CSS, first match wins), or the control that opens its own chooser. */
+export type FileSteps = {
+  /** CSS of the page's file input, tried in order. */
+  selectors: string[];
+  /** Attaches the debugger first (a site's bounded version; default prepareTrustedInput). */
+  prepare?: () => Promise<unknown>;
+  /** Reveals an input that is not in the page yet (a menu), then lets it draw. */
+  openMenu?: () => Promise<unknown>;
+  /** Clicks the control that opens the page's own file chooser (intercepted: no dialog shows). */
+  openChooser?: () => Promise<unknown>;
+  /** How long the intercepted chooser may take to open. */
+  chooserMs?: number;
+};
+
+/**
+ * Puts files (absolute paths) into a page over CDP `DOM.setFileInputFiles`: no dialog, and no bytes over the socket.
+ * The page's file input, else the one `openMenu` reveals, else the page's own file chooser opened by `openChooser` and
+ * answered in place. Says how ('input' or 'chooser'), or null when the page offered neither.
+ */
+export async function setInputFiles(tabId: number, files: string[], steps: FileSteps): Promise<'input' | 'chooser' | null> {
+  await (steps.prepare ? steps.prepare() : prepareTrustedInput(tabId));
+  const command = <T>(method: string, params: Record<string, unknown>) => chrome.debugger.sendCommand({ tabId }, method, params) as Promise<T>;
+  const findInput = async () => {
+    const doc = await command<{ root: { nodeId: number } }>('DOM.getDocument', { depth: 0 });
+    for (const selector of steps.selectors) {
+      const nodeId = (await command<{ nodeId: number }>('DOM.querySelector', { nodeId: doc.root.nodeId, selector })).nodeId;
+      if (nodeId) return nodeId;
+    }
+    return 0;
+  };
+  let nodeId = await findInput();
+  if (!nodeId && steps.openMenu) { await steps.openMenu(); nodeId = await findInput(); }
+  if (nodeId) { await command('DOM.setFileInputFiles', { nodeId, files }); return 'input'; }
+  if (!steps.openChooser) return null;
+  let backendNodeId = 0;
+  const onEvent = (source: chrome.debugger.Debuggee, method: string, params?: object) => { if (source.tabId === tabId && method === 'Page.fileChooserOpened') backendNodeId = (params as { backendNodeId?: number }).backendNodeId ?? 0; };
+  chrome.debugger.onEvent.addListener(onEvent);
+  try {
+    await command('Page.setInterceptFileChooserDialog', { enabled: true });
+    await steps.openChooser();
+    for (const stop = Date.now() + (steps.chooserMs ?? 4_000); !backendNodeId && Date.now() < stop;) await new Promise(resolve => setTimeout(resolve, 150));
+    if (!backendNodeId) return null;
+    await command('DOM.setFileInputFiles', { backendNodeId, files });
+    return 'chooser';
+  } finally { chrome.debugger.onEvent.removeListener(onEvent); await command('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined); }
+}
+
 /** Real text input into the focused element (fires the events frameworks expect). */
 export async function trustedType(tabId: number, text: string) {
   await ensureAttached(tabId);

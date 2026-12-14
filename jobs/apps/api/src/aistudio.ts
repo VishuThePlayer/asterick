@@ -1,9 +1,14 @@
 // The bridge's side of Comma's aistudio_* tools (docs/design/aistudio-swap-plan.md 2.9, 6.1, 6.2). Phase 0: the three
 // read-only tools (health, snapshot, models). Phase 1: aistudio_chat (text), cancel, status, forget and reset, with
-// AI Studio's own caps. The build tools answer not_built until phase 5.
+// AI Studio's own caps. Phase 3: pictures (their fields, the files saved and served, a download moved out of
+// Downloads). The build tools answer not_built until phase 5.
+import { copyFile, mkdir, stat, unlink } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { BrowserToolName } from "@asterick/shared";
 import { readEnv } from "./env.js";
-import { GEMINI_CLIENTS, isNotAttempted, RequestCaps, type GeminiToolReply } from "./gemini-web.js";
+import { DATA_DIR } from "./paths.js";
+import { GEMINI_CLIENTS, isNotAttempted, MAX_IMAGE_BYTES, PICTURE_TYPES, pictureStamp, RequestCaps, shapeReply, siteDir, type GeminiToolReply } from "./gemini-web.js";
 import type { CapCounter, ChatSite } from "./gemini-chat.js";
 import { jsonIn, schemaMismatch } from "./schema-check.js";
 
@@ -22,7 +27,7 @@ const TOOL_ARGS: Record<string, readonly string[]> = {
   aistudio_health: ["refresh", "user"],
   aistudio_models: ["refresh", "user"],
   aistudio_snapshot: ["url", "open"],
-  aistudio_chat: ["prompt", "system", "model", "thinking", "mode", "search", "schema", "keep_chat", "user", "request_id", "deadline_ms", "priority"],
+  aistudio_chat: ["prompt", "system", "model", "thinking", "mode", "images", "search", "schema", "keep_chat", "aspect_ratio", "resolution", "background", "user", "request_id", "deadline_ms", "priority"],
   aistudio_cancel: ["request_id"],
   aistudio_status: [],
   aistudio_forget: ["chat_id"],
@@ -56,20 +61,75 @@ export const aistudioTimeout = (tool: string) => (tool === "aistudio_models" ? 1
  * system messages (and a `system` field) are lifted out of the prompt by parseChatBody (2.3). `json` is not passed (Comma does not
  * take it): with a schema the schema says it all; with none, the prompt asks for JSON and Asterick reads it, as today.
  */
-export const AISTUDIO_CHAT_PASSED: readonly string[] = ["mode", "model", "thinking", "search", "schema", "keep_chat", "priority"];
+export const AISTUDIO_CHAT_PASSED: readonly string[] = ["mode", "model", "thinking", "search", "schema", "keep_chat", "aspect_ratio", "resolution", "background", "priority"];
 /**
- * Body fields of 6.2 not built yet (phase 2b and 3). They are refused (`bad_args`), not ignored: a conversation or a
- * picture setting dropped silently would change the answer without anyone knowing.
+ * Body fields of 6.2 not built yet (phase 2b). They are refused (`bad_args`), not ignored: a conversation dropped
+ * silently would change the answer without anyone knowing.
  */
-export const AISTUDIO_CHAT_LATER: readonly string[] = ["conversation", "aspect_ratio", "resolution", "background"];
-/** Why a chat body asks for something not built yet, or null; also a `schema` or `json` of the wrong kind. */
+export const AISTUDIO_CHAT_LATER: readonly string[] = ["conversation"];
+/** Body fields only a picture request (`mode: "image"`, phase 3) takes; refused on a text request for the same reason. */
+export const AISTUDIO_PICTURE_FIELDS: readonly string[] = ["aspect_ratio", "resolution", "background"];
+/** Why a chat body asks for something not built yet, or null; also a `schema` or `json` of the wrong kind, and picture fields on a text request. */
 export function aistudioLaterRefusal(body: unknown, images: unknown[]): string | null {
   const given = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
   if (given.schema !== undefined && given.schema !== null && (typeof given.schema !== "object" || Array.isArray(given.schema))) return "schema must be a JSON schema object.";
   if (given.json !== undefined && given.json !== null && typeof given.json !== "boolean") return "json must be true or false.";
   const later = AISTUDIO_CHAT_LATER.filter((key) => given[key] !== undefined && given[key] !== null);
-  if (images.length) later.push("images");
-  return later.length ? `${later.join(", ")} ${later.length === 1 ? "is" : "are"} not built yet for AI Studio (phase 2b and 3).` : null;
+  if (later.length) return `${later.join(", ")} ${later.length === 1 ? "is" : "are"} not built yet for AI Studio (phase 2b).`;
+  if (given.mode === "image") return given.schema !== undefined && given.schema !== null ? "schema is for text answers, not for mode \"image\"." : null;
+  const picture = AISTUDIO_PICTURE_FIELDS.filter((key) => given[key] !== undefined && given[key] !== null);
+  if (images.length) picture.push("images");
+  return picture.length ? `${picture.join(", ")} ${picture.length === 1 ? "is" : "are"} for mode "image" only.` : null;
+}
+
+// ---- pictures (plan 3 items 5, 6): saved under DATA_DIR/aistudio/<client>/, served by /v1/comma/aistudio-files ----
+export const AISTUDIO_FOLDER = "aistudio" as const;
+export const aistudioDir = (client: string, dataDir = DATA_DIR) => siteDir(AISTUDIO_FOLDER, client, dataDir);
+/** The browser's Downloads folder, where a picture's own Download lands (ASTERICK_AISTUDIO_DOWNLOADS_DIR, else ~/Downloads). */
+export const aistudioDownloadsDir = (env: Record<string, string | undefined> = process.env) => resolve(readEnv("AISTUDIO_DOWNLOADS_DIR", env) ?? join(homedir(), "Downloads"));
+/** `child` is a file somewhere under `parent` (case aside on Windows). */
+const isInside = (parent: string, child: string) => {
+  const rel = relative(process.platform === "win32" ? parent.toLowerCase() : parent, process.platform === "win32" ? child.toLowerCase() : child);
+  return !!rel && !rel.startsWith("..") && !isAbsolute(rel);
+};
+/**
+ * A picture Comma took through the answer's Download (plan 3 item 5), moved out of Downloads into the client's
+ * folder. Only a picture file (png, jpg, webp, gif) under the Downloads folder, 1 byte to MAX_IMAGE_BYTES, is moved;
+ * anything else is refused, never touched. Returns the new path.
+ */
+export async function moveDownload(client: string, path: string, dataDir = DATA_DIR, downloadsDir = aistudioDownloadsDir()): Promise<string> {
+  const from = resolve(path);
+  const type = PICTURE_TYPES[extname(from).toLowerCase()];
+  if (!isAbsolute(path) || !type) throw new Error(`"${basename(path).slice(0, 80)}" is not a picture file.`);
+  if (!isInside(resolve(downloadsDir), from)) throw new Error(`"${basename(path).slice(0, 80)}" is not in the Downloads folder.`);
+  const info = await stat(from).catch(() => null);
+  if (!info?.isFile() || info.size === 0 || info.size > MAX_IMAGE_BYTES) throw new Error(`"${basename(path).slice(0, 80)}" is not a readable picture of at most ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`);
+  const dir = aistudioDir(client, dataDir);
+  await mkdir(dir, { recursive: true });
+  const to = join(dir, `${pictureStamp()}-download${extname(from).toLowerCase()}`);
+  await copyFile(from, to);
+  await unlink(from).catch(() => undefined);
+  return to;
+}
+
+/**
+ * Comma's aistudio_chat reply as one shape (shapeReply): pictures read in the page saved under DATA_DIR/aistudio/<client>/,
+ * and a picture that came as a download (`downloads`) moved there too; `images` lists them all. A picture request whose
+ * every picture failed to move is `image_unreadable` (sent: it ran, so it counts).
+ */
+export async function aistudioShape(client: string, output: { text: string; isError?: boolean; ok?: boolean; images?: string[] }, dataDir = DATA_DIR, downloadsDir = aistudioDownloadsDir()): Promise<GeminiToolReply> {
+  const reply = await shapeReply(client, output, dataDir, AISTUDIO_FOLDER);
+  if (!reply.ok || !reply.result) return reply;
+  const { downloads, ...result } = reply.result;
+  const files = Array.isArray(downloads) ? downloads.filter((item): item is string => typeof item === "string" && !!item) : [];
+  if (!files.length) return downloads === undefined ? reply : { ok: true, result };
+  const images = Array.isArray(result.images) ? [...(result.images as string[])] : [];
+  const failed: string[] = [];
+  for (const file of files) {
+    try { images.push(await moveDownload(client, file, dataDir, downloadsDir)); } catch (error) { failed.push(error instanceof Error ? error.message : String(error)); }
+  }
+  if (!images.length) return { ok: false, error: { code: "image_unreadable", message: `AI Studio drew the picture and Comma downloaded it, but the bridge could not take the file: ${failed.join("; ")}`, sent: true } };
+  return { ok: true, result: { ...result, images, ...(failed.length ? { download_failures: failed } : {}) } };
 }
 
 /**
@@ -84,7 +144,13 @@ export function checkStructured(args: Record<string, unknown>, reply: GeminiTool
   const given = result.json;
   const value = given !== undefined && given !== null && typeof given === "object" ? given : typeof given === "string" ? jsonIn(given) : jsonIn(typeof result.text === "string" ? result.text : "");
   const timings = result.timings && typeof result.timings === "object" && !Array.isArray(result.timings) ? { timings: result.timings as Record<string, number | string> } : {};
-  const bad = (message: string): GeminiToolReply => ({ ok: false, error: { code: "bad_json", message, sent: true, ...timings } });
+  // What was read, so a bad_json can be told apart (a wrapped object, a cut text, prose) without asking Comma again.
+  const strings = (list: unknown) => (Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : []);
+  const paths = strings(result.paths);
+  const notes = strings(result.notes);
+  const head = (typeof result.text === "string" ? result.text : "").slice(0, 300);
+  const detail = JSON.stringify({ text: head, notes, paths: paths.slice(-40) });
+  const bad = (message: string): GeminiToolReply => ({ ok: false, error: { code: "bad_json", message, sent: true, detail, ...(paths.length ? { paths } : {}), ...timings } });
   if (value === undefined) return bad("AI Studio's structured answer was not JSON.");
   const why = schemaMismatch(value, schema);
   if (why) return bad(`AI Studio's structured answer did not fit the schema: ${why}.`);
@@ -161,6 +227,7 @@ export const aistudioSite = (caps: AistudioCaps): ChatSite => ({
   counter: (_client, args) => caps.counter(args),
   notAttempted: aistudioNotAttempted,
   check: checkStructured,
+  shape: (client, output) => aistudioShape(client, output),
 });
 
 /** Fields of Comma's aistudio_status passed on by GET /v1/comma/aistudio-status as they are. */

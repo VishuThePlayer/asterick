@@ -6,26 +6,29 @@ import {
 } from './aistudio-page';
 import {
   AI_DEFAULT_MODEL, AI_DEGRADED_NOTES, AI_KNOWN_MODELS, AI_OFF_TOOLS, AI_SEARCH_SWITCH, AI_STRUCTURED_SWITCH, AI_SYSTEM_NEW_ENTRY, AI_SYSTEM_PLACEHOLDER, AISTUDIO_CALLERS, AISTUDIO_HOST, AISTUDIO_READ_CALLERS, aiOwner, aiUrl, aistudioArgsRefusal,
-  classifyAiNotice, firstJson, isAiStudioUrl, LEVEL_ORDER, mapThinking, markdownTail, newChatUrl, parseAiChatArgs, promptIdOf, schemaHash, schemaText, systemSame, toolSlug, urlKind, type AiChatArgs,
+  classifyAiNotice, firstJson, isAiStudioUrl, LEVEL_ORDER, mapThinking, markdownTail, newChatUrl, parseAiChatArgs, promptIdOf, schemaHash, schemaInPrompt, systemSame, toolSlug, urlKind, type AiChatArgs,
 } from './aistudio-rules';
 import { AI_CONTROL_WORDS, AI_IDLE_CONTROLS, AI_REQUIRED_CONTROLS, AISTUDIO_SELECTORS, SNAPSHOT_OPENERS, type AiControl } from './aistudio-selectors';
 import {
   afterDeleted, afterDeleteFailed, cleanupSummary, deletable, deleteDrift, dueFor, keepChat as keepRecord, markDone, noteLive, probeHashOf, probeMatches, requeue,
   type ChatRecord, type DeleteStep, type Registry,
 } from './chat-registry';
+import { attachImages, readPicture, settleImage, type ImageDriver, type PictureRead } from './aistudio-image';
+import { trustedHover } from './cdp';
 import { reportProgress } from './gemini-progress';
 import { classOf, type Lease } from './lane-queue';
 import { raise } from './requests';
 import { createSiteRunner, fail, ok, sleep, until, type Result, type StoredRequest } from './site-runner';
 import {
-  CDP_TYPE_FROM, composerHolds, DEADLINE_MARGIN_MS, DriftTracker, healthDue, HEALTH_EVERY_MS, interruptedVerdict, newFacts, onAccount, RequestLog, SiteError, squeeze, stallOf, Timings, typeWaitMs,
+  CDP_TYPE_FROM, composerHolds, DEADLINE_MARGIN_MS, DriftTracker, healthDue, HEALTH_EVERY_MS, interruptedVerdict, newFacts, onAccount, PICTURE_GONE_MS, PICTURE_START_MS, RequestLog, SiteError, squeeze, stallOf, Timings, typeWaitMs,
   type FailFacts, type TypeVia,
 } from './site-rules';
 
 /**
  * The aistudio_* tools (docs/design/aistudio-swap-plan.md 1.1 to 1.3, 2.1 to 2.9, 6.1). Phase 0: aistudio_health,
  * aistudio_snapshot and aistudio_models (they read). Phase 1: aistudio_chat in text mode, aistudio_cancel, _status,
- * _forget and _reset. Two lanes (A resident, B on demand), each one tab owned `aistudio:shared:<lane>`, sharing
+ * _forget and _reset. Phase 3: mode image (aistudio-image.ts: the picture settings, input pictures, the picture read
+ * and its Download). Two lanes (A resident, B on demand), each one tab owned `aistudio:shared:<lane>`, sharing
  * Gemini's place in the tab budget (TabKind 'gemini'); the lane machinery is site-runner.ts. A one-shot request runs in
  * Temporary chat (nothing saved); with Temporary chat not confirmed, or `keep_chat`, the saved prompt enters the chat
  * registry and is deleted after the answer was returned (a kept one after 7 days). Every page step is in
@@ -104,8 +107,19 @@ async function gate(context: Context, owner: string, user: number, callers: Read
 }
 
 // ---- config: Temporary chat for one-shot requests (on unless turned off) ----
-export type AiStudioConfig = { temp: 'off' | 'auto' };
-const readConfig = async (): Promise<AiStudioConfig> => ({ temp: 'auto', ...((await browser.storage.local.get(CONFIG_KEY))[CONFIG_KEY] as Partial<AiStudioConfig> | undefined) });
+/**
+ * `system`: where System instructions go. 'prompt' (the default) puts them in front of the prompt, as the stateless
+ * flattening does. 'field' types them into the System instructions field; live 2026-12-15 every typing there made a
+ * saved "Untitled" instruction in his picker (kept in the browser's local storage), so it is off unless turned on.
+ */
+/**
+ * `schema`: how a JSON schema is applied. 'prompt' (the default) leaves Structured outputs off and asks for one JSON
+ * object matching the schema in the prompt (`schema:in-prompt`); 'dialog' sets it in the Structured outputs dialog,
+ * which live 2026-12-15 never kept Comma's text (it saved its own example), and falls back to the prompt when the
+ * schema cannot be set and read back.
+ */
+export type AiStudioConfig = { temp: 'off' | 'auto'; system: 'prompt' | 'field'; schema: 'prompt' | 'dialog' };
+const readConfig = async (): Promise<AiStudioConfig> => ({ temp: 'auto', system: 'prompt', schema: 'prompt', ...((await browser.storage.local.get(CONFIG_KEY))[CONFIG_KEY] as Partial<AiStudioConfig> | undefined) });
 
 // ---- the steps of one request ----
 /** Lane A's tab parked on a new chat (prewarm): the address it was left on, and when. */
@@ -240,19 +254,23 @@ async function settleTools(tabId: number, search: boolean, structured: boolean, 
  * Sets a text box (System instructions, the JSON schema) and reads it back: from the page (the value and an input
  * event), else over CDP (a click, Ctrl+A, one Input.insertText, or Backspace to empty it). True once it holds `text`.
  */
-async function fillBox(tabId: number, box: AiBox, text: string, same: (shown: string) => boolean, log: string[]): Promise<boolean> {
+async function fillBox(tabId: number, box: AiBox, text: string, same: (shown: string) => boolean, log: string[], cdpFirst = false): Promise<boolean> {
   const tag = box === 'schema-box' ? 'schema' : 'system';
   const holds = async () => { const read = await act(tabId, { op: 'box-text', box }); return read.ok && same(read.text); };
-  const filled = await act(tabId, { op: 'fill', box, text });
-  if (filled.ok && await until(holds, Boolean, 600, 50)) { log.push(`${tag}:script`); return true; }
+  const filled = cdpFirst ? null : await act(tabId, { op: 'fill', box, text });
+  if (filled?.ok && await until(holds, Boolean, 600, 50)) { log.push(`${tag}:script`); return true; }
   const point = await act(tabId, { op: 'point', kind: box });
   if (!point.ok || point.x === undefined || point.y === undefined) { log.push(`${tag}:failed`); return false; }
   await R.cdp.prepare(tabId);
   await R.cdp.click(tabId, point.x, point.y);
+  // The box focused from the page too (a dialog may keep focus on its Save button), then all of it replaced.
+  await act(tabId, { op: 'box-clear', box }).catch(() => undefined);
   await R.cdp.key(tabId, 'ctrl+a');
   if (text) await R.cdp.type(tabId, text); else await R.cdp.key(tabId, 'Backspace');
-  const done = await until(holds, Boolean, typeWaitMs(text.length), 50);
-  log.push(`${tag}:${done ? 'cdp' : 'failed'}`);
+  // A throttled tab takes its time over a trusted insert (live: about 2.6 ms a character), so the box gets more than the prompt does.
+  const done = await until(holds, Boolean, Math.min(30_000, Math.max(typeWaitMs(text.length), 2_000 + text.length * 10)), 100);
+  if (!done) { const read = await act(tabId, { op: 'box-text', box }).catch(() => null); log.push(`${tag}:failed(len=${read?.text.length ?? -1}/${text.length},at=${point.x}x${point.y})`); }
+  else log.push(`${tag}:cdp`);
   return done;
 }
 
@@ -269,11 +287,24 @@ async function settleSchema(tabId: number, schema: Record<string, unknown>, wasO
   const want = JSON.stringify(schema);
   const same = (shown: string) => { try { return JSON.stringify(JSON.parse(shown)) === want; } catch { return false; } };
   if (same((await act(tabId, { op: 'box-text', box: 'schema-box' })).text)) log.push('schema:box-same');
-  else if (!await fillBox(tabId, 'schema-box', schemaText(schema), same, log)) { await escape(tabId); throw driftError('schema-box'); }
+  // Live 2026-12-15 one run's answer came wrapped in the dialog's example schema (`{"response": string}`) after the box
+  // was set from the page: so the saved schema is read back below before anything is typed.
+  else if (!await fillBox(tabId, 'schema-box', JSON.stringify(schema), same, log, true)) log.push('schema:typed-unseen');
   if (!await press(tabId, 'schema-save', undefined, async () => !(await open()), log)) {
+    // The dialog's own words (its error line) say why.
+    const said = (await act(tabId, { op: 'dialog' }).catch(() => null))?.text.replace(/^.*?API documentation for examples\.?/i, '').trim() ?? '';
     await escape(tabId);
-    throw new SiteError('bad_schema', 'AI Studio did not take the schema (Save stayed disabled, or the dialog stayed open). Nothing was typed.', { detail: 'schema-save' });
+    throw new SiteError('bad_schema', `AI Studio did not take the schema (Save stayed disabled, or the dialog stayed open). Nothing was typed.${said ? ` It says: ${said.slice(0, 240)}` : ''}`, { detail: 'schema-save' });
   }
+  // Read back: the dialog opened again must hold the schema (else nothing is typed: a run on the wrong schema is a lost prompt).
+  if (!await press(tabId, 'schema-edit', undefined, open, log)) throw driftError('schema-edit');
+  const shown = (await act(tabId, { op: 'box-text', box: 'schema-box' })).text;
+  const kept = same(shown);
+  if (!kept) log.push(`schema:readback(len=${shown.length},head=${toolSlug(shown.slice(0, 40))})`);
+  await escape(tabId);
+  if (!await until(async () => !(await open()), Boolean, 1_500)) { await R.cdp.key(tabId, 'Escape').catch(() => undefined); await until(async () => !(await open()), Boolean, 1_500); }
+  if (!kept) throw new SiteError('bad_schema', 'AI Studio did not keep the schema (the dialog, opened again, holds another one). Nothing was typed.', { detail: 'schema-readback' });
+  log.push('schema:kept');
   schemaOnTab.set(tabId, hash);
 }
 
@@ -291,9 +322,15 @@ async function closeSystem(tabId: number, log: string[]) {
  * was (it may keep text across new chats). The card's placeholder subtitle says it is empty without opening it. Only a
  * field whose saved-instruction picker shows "Create new instruction" (or the entry Comma itself left) is typed into:
  * an instruction of his is never edited. True when the field holds it; false when the text must go in the prompt
- * (`system:in-prompt`). A field holding text Comma cannot clear fails before typing.
+ * (`system:in-prompt`). A field holding text Comma cannot clear fails before typing. With `use` 'prompt' (the default,
+ * see AiStudioConfig) nothing is typed there: the field is only checked empty, and the text goes in the prompt.
  */
-async function settleSystem(tabId: number, want: string, now: AiState, log: string[], notes: string[]): Promise<boolean> {
+async function settleSystem(tabId: number, asked: string, now: AiState, log: string[], notes: string[], use: AiStudioConfig['system'] = 'field'): Promise<boolean> {
+  if (asked && use === 'prompt') {
+    log.push('system:prompt');
+    return (await settleSystem(tabId, '', now, log, notes)) && false;
+  }
+  const want = asked;
   if (!want && now.systemCard !== null && AI_SYSTEM_PLACEHOLDER.test(now.systemCard)) { log.push('system:empty'); return true; }
   const giveUp = async (why: string): Promise<boolean> => {
     await closeSystem(tabId, log);
@@ -312,7 +349,8 @@ async function settleSystem(tabId: number, want: string, now: AiState, log: stri
     if (!await fillBox(tabId, 'system-box', want, shown => systemSame(shown, want), log)) return giveUp('not-set');
   }
   const after = (await act(tabId, { op: 'system-entry' })).text;
-  if (after && after !== entry) log.push('system:entry-changed');
+  // What the picker shows after Comma's typing (an entry it made, never one of his): its name says whether a saved instruction was created.
+  if (after && after !== entry) log.push(`system:entry-changed:${toolSlug(after).slice(0, 40)}`);
   if (after) systemEntryOnTab.set(tabId, after);
   await closeSystem(tabId, log);
   log.push(want ? 'system:set' : 'system:cleared');
@@ -326,9 +364,11 @@ async function settleSystem(tabId: number, want: string, now: AiState, log: stri
  */
 async function typePrompt(tabId: number, prompt: string, log: string[], facts: FailFacts): Promise<TypeVia> {
   const shows = async () => { const text = (await act(tabId, { op: 'composer-text' })).text; facts.composerChars = text.length; return composerHolds(text, prompt); };
-  if (prompt.length <= CDP_TYPE_FROM) {
+  // A real textarea: the page's value is set at once at any length (CDP_TYPE_FROM is Gemini's contenteditable rule; live
+  // 2026-12-15 a 5,000-character prompt took 13 s over CDP here), so the script goes first always.
+  {
     const typed = await act(tabId, { op: 'type', text: prompt });
-    if (typed.ok && await until(shows, Boolean, 600, 50)) { log.push('type:script'); return 'script'; }
+    if (typed.ok && await until(shows, Boolean, Math.min(3_000, 600 + Math.round(prompt.length / 50)), 50)) { log.push('type:script'); return 'script'; }
   }
   const wait = typeWaitMs(prompt.length);
   facts.typeVia = 'cdp';
@@ -389,7 +429,8 @@ export const WATCH_ROUND_MS = 15_000;
 const CANCEL_POLL_MS = 250;
 const WATCH_LATE_MS = 15_000;
 type Watched = AiWatchOutcome & { stalledMs?: number };
-type WatchCtx = { tabId: number; baseline: number; totalMs: number; requestId: string; lease: Lease | null; sentAt: number; high: boolean; log: string[]; facts: FailFacts | null; seenId: (id: string) => Promise<void> };
+/** `picture`: a picture request (plan 3 item 4): the picture stall rule (PICTURE_START_MS, PICTURE_GONE_MS) instead of the text one. */
+type WatchCtx = { tabId: number; baseline: number; totalMs: number; requestId: string; lease: Lease | null; sentAt: number; high: boolean; log: string[]; facts: FailFacts | null; seenId: (id: string) => Promise<void>; picture?: boolean };
 /**
  * Waits for the answer in short in-page watches (aiWatch: a MutationObserver raced against this worker's own timer),
  * reporting `thinking` and `answering` as they show. Before every round the tab must still be on the site (1.2).
@@ -402,6 +443,7 @@ async function watchAnswer(ctx: WatchCtx): Promise<Watched> {
   let stage = '';
   let length = 0;
   let grewAt = Date.now();
+  let markAt = 0;
   for (;;) {
     if (await R.pause.isPaused() && (await sample(ctx.tabId).catch(() => null))?.blocked !== false) throw R.pausedError();
     stopIfGone(ctx.lease, ctx.requestId);
@@ -412,7 +454,7 @@ async function watchAnswer(ctx: WatchCtx): Promise<Watched> {
     // cancel 4 s into the answer was too late, the answer came back). The page's own watch then just runs out.
     let poll: ReturnType<typeof setInterval> | null = null;
     const gone = new Promise<'gone'>(resolve => { poll = setInterval(() => { try { stopIfGone(ctx.lease, ctx.requestId); } catch { resolve('gone'); } }, CANCEL_POLL_MS); });
-    const raced = await Promise.race([R.bounded(browser.scripting.executeScript({ target: { tabId: ctx.tabId }, func: aiWatch as (...args: unknown[]) => unknown, args: [ctx.baseline, watchMs, SEL, { stage, indicatorBefore: sawIndicator }] }), watchMs + WATCH_LATE_MS, 'answer watch'), gone]).finally(() => { if (poll) clearInterval(poll); });
+    const raced = await Promise.race([R.bounded(browser.scripting.executeScript({ target: { tabId: ctx.tabId }, func: aiWatch as (...args: unknown[]) => unknown, args: [ctx.baseline, watchMs, SEL, { stage, indicatorBefore: sawIndicator, ...(ctx.picture ? { picture: { since: ctx.sentAt, markBefore: markAt, startMs: PICTURE_START_MS, goneMs: PICTURE_GONE_MS } } : {}) }] }), watchMs + WATCH_LATE_MS, 'answer watch'), gone]).finally(() => { if (poll) clearInterval(poll); });
     if (raced === 'gone') stopIfGone(ctx.lease, ctx.requestId);
     const [watched] = raced as unknown as Array<{ result?: unknown }>;
     const outcome = watched?.result as AiWatchOutcome | undefined;
@@ -420,15 +462,17 @@ async function watchAnswer(ctx: WatchCtx): Promise<Watched> {
     sawIndicator ||= outcome.sawIndicator;
     sawText ||= outcome.sawText;
     firstTextAt ||= outcome.firstTextAt;
+    markAt = Math.max(markAt, outcome.markAt ?? 0);
     if (ctx.facts) { ctx.facts.streaming = outcome.sample.stop; ctx.facts.thinking = outcome.sample.thinking; }
     if (outcome.sample.promptId) await ctx.seenId(outcome.sample.promptId);
     if (outcome.sample.textLength > length) { length = outcome.sample.textLength; grewAt = Date.now(); }
     if (outcome.reason === 'stage') {
       stage = outcome.stage;
-      reportProgress(ctx.requestId, stage === 'thinking' ? 'thinking' : 'answering');
+      reportProgress(ctx.requestId, stage === 'thinking' ? 'thinking' : stage === 'drawing' ? 'drawing' : 'answering');
       if (Date.now() < stop) continue;
     }
-    const still = outcome.reason === 'timeout' || outcome.reason === 'stage' ? stallOf({ sentAt: ctx.sentAt, now: Date.now(), high: ctx.high, sawText, lastGrowthAt: grewAt, streaming: outcome.sample.stop, thinking: outcome.sample.thinking, sawIndicator }) : null;
+    // A picture has its own stall rule, run in the page (aiWatch `picture`).
+    const still = (outcome.reason === 'timeout' || outcome.reason === 'stage') && !ctx.picture ? stallOf({ sentAt: ctx.sentAt, now: Date.now(), high: ctx.high, sawText, lastGrowthAt: grewAt, streaming: outcome.sample.stop, thinking: outcome.sample.thinking, sawIndicator }) : null;
     if (still === 'no_start') { ctx.log.push('answer:stalled'); throw new SiteError('stalled', 'AI Studio did not start answering.', { sent: true }); }
     if (still === 'no_growth') { ctx.log.push('answer:stalled'); return { ...outcome, reason: 'done', sawIndicator, sawText, firstTextAt, stalledMs: Date.now() - grewAt }; }
     if ((outcome.reason !== 'timeout' && outcome.reason !== 'stage') || Date.now() >= stop) return { ...outcome, sawIndicator, sawText, firstTextAt };
@@ -454,7 +498,14 @@ async function readAnswer(tabId: number, log: string[], notes: string[], copy = 
   return { ...reading, text: tail };
 }
 
-type Steps = 'queued' | 'open' | 'settings' | 'schema' | 'system' | 'type' | 'send' | 'answer' | 'read';
+type Steps = 'queued' | 'open' | 'settings' | 'image' | 'schema' | 'system' | 'attach' | 'type' | 'send' | 'answer' | 'read';
+
+/** The page steps aistudio-image.ts may take on a tab (plan 3): this file's act and press, the bounded page call, and CDP. */
+const driver = (tabId: number): ImageDriver => ({
+  tabId, act: op => act(tabId, op), press: (kind, name, worked, log) => press(tabId, kind, name, worked, log), escape: () => escape(tabId),
+  inPage: (func, args, ms) => R.inPage(tabId, func, args, undefined, ms),
+  cdp: { prepare: () => R.cdp.prepare(tabId), click: (x, y) => R.cdp.click(tabId, x, y), hover: (x, y) => R.bounded(trustedHover(tabId, x, y), 10_000, 'hover') },
+});
 
 /**
  * A structured answer's JSON (2.5): the code viewer's DOM text, else its copy icon through the wrapped copy (aiJson),
@@ -493,14 +544,37 @@ async function attempt(run: Run): Promise<Result> {
   const temp = await settleTemporary(run.tabId, !args.keepChat && config.temp !== 'off', now, log, notes);
   const thinking = await settleThinking(run.tabId, args.thinking, log, notes);
   const structuredWasOn = now.switches.find(item => AI_STRUCTURED_SWITCH.test(item.name))?.checked === true;
-  const searchApplied = await settleTools(run.tabId, args.search, !!args.schema, log, notes);
+  let schemaVia: 'dialog' | 'prompt' | '' = !args.schema ? '' : config.schema === 'dialog' ? 'dialog' : 'prompt';
+  let searchApplied = await settleTools(run.tabId, args.search, schemaVia === 'dialog', log, notes);
   timings.lap('settings');
-  if (args.schema) { stopIfGone(lease, args.requestId); await settleSchema(run.tabId, args.schema, structuredWasOn, log); timings.lap('schema'); }
+  // A picture request (plan 3 item 2): its settings, each read back. An image model without a Thinking control is not drift.
+  if (args.mode === 'image' && notes.includes('thinking:absent')) { notes.splice(notes.indexOf('thinking:absent'), 1); log.push('thinking:none'); }
+  const image = args.mode === 'image' ? await settleImage(driver(run.tabId), args, log, notes) : null;
+  if (image) timings.lap('image');
   stopIfGone(lease, args.requestId);
-  const systemInField = await settleSystem(run.tabId, args.system, await state(run.tabId), log, notes);
+  const systemInField = await settleSystem(run.tabId, args.system, await state(run.tabId), log, notes, config.system);
   timings.lap('system');
-  // System instructions that could not be set go in front of the prompt, as the stateless flattening does.
-  const prompt = args.system && !systemInField ? `${args.system}\n\n${args.prompt}` : args.prompt;
+  if (args.schema && schemaVia === 'dialog') {
+    stopIfGone(lease, args.requestId);
+    try { await settleSchema(run.tabId, args.schema, structuredWasOn, log); } catch (error) {
+      // A schema the dialog will not set and confirm does not fail the job: Structured outputs off, the schema in the prompt.
+      if (!(error instanceof SiteError) || (error.code !== 'bad_schema' && error.code !== 'selector_drift')) throw error;
+      log.push(`schema:dialog-failed(${error.code})`);
+      await escape(run.tabId);
+      schemaVia = 'prompt';
+      searchApplied = await settleTools(run.tabId, args.search, false, log, notes);
+    }
+    timings.lap('schema');
+  }
+  if (schemaVia === 'prompt') notes.push('schema:in-prompt');
+  // System instructions that could not be set go in front of the prompt, as the stateless flattening does; a schema
+  // not in the dialog goes after it, and the answer's first JSON object is read (the bridge checks it).
+  const withSystem = args.system && !systemInField ? `${args.system}\n\n${args.prompt}` : args.prompt;
+  const asked = args.schema && schemaVia === 'prompt' ? `${withSystem}\n\n${schemaInPrompt(args.schema)}` : withSystem;
+  // A page with no Aspect ratio control is asked in words (as Gemini web is).
+  const prompt = image?.aspectInPrompt ? `${asked}\n\nAspect ratio ${args.aspect}.` : asked;
+  // Input pictures (plan 3 item 3), before anything is typed.
+  if (args.images.length) { stopIfGone(lease, args.requestId); await attachImages(driver(run.tabId), args.images, log); timings.lap('attach'); }
   now = await state(run.tabId);
   stopIfGone(lease, args.requestId);
   if (!await R.onSite(run.tabId)) throw new TabLeft();
@@ -537,7 +611,7 @@ async function attempt(run: Run): Promise<Result> {
   let kept = false;
   try {
     const budget = Math.max(30_000, (run.deadlineAt || Date.now() + 240_000) - Date.now() - DEADLINE_MARGIN_MS);
-    const outcome = await watchAnswer({ tabId: run.tabId, baseline: now.turns, totalMs: budget, requestId: args.requestId, lease, sentAt, high: args.thinking === 'high', log, facts, seenId: register });
+    const outcome = await watchAnswer({ tabId: run.tabId, baseline: now.turns, totalMs: budget, requestId: args.requestId, lease, sentAt, high: args.thinking === 'high', log, facts, seenId: register, picture: args.mode === 'image' });
     facts.stage = 'reading';
     if (outcome.stalledMs) timings.stalled(outcome.stalledMs);
     timings.lap('answer');
@@ -552,29 +626,68 @@ async function attempt(run: Run): Promise<Result> {
       throw new SiteError('empty', 'AI Studio answered with nothing.', { sent: true });
     }
     if (outcome.footerAbsent) notes.push('footer:absent');
-    const answer = await readAnswer(run.tabId, log, notes, !args.schema);
+    const answer = await readAnswer(run.tabId, log, notes, (!args.schema || schemaVia === 'prompt') && args.mode !== 'image');
     const structured = args.schema ? await readJson(run.tabId, answer, log, notes) : null;
     const refusal = classifyAiNotice(outcome.sample.notice, answer.text);
-    if (refusal) throw new SiteError(refusal.code, refusal.message, { sent: true, ...(refusal.retryAt ? { retryAt: refusal.retryAt } : {}) });
-    if (!answer.text && !structured) throw new SiteError('empty', 'AI Studio answered with nothing.', { sent: true });
+    const refused = (found: NonNullable<typeof refusal>) => new SiteError(found.code, found.message, { sent: true, ...(found.retryAt ? { retryAt: found.retryAt } : {}) });
+    /** The prompt id, waited for up to CHAT_ID_MS after the send (a kept chat needs it at once). */
+    const idSoon = async () => (await until(() => sample(run.tabId).catch(() => null), read => !!read?.promptId, Math.max(0, sentAt + CHAT_ID_MS - Date.now()), 300).catch(() => null))?.promptId ?? '';
+    // A picture request (plan 3 items 4, 5, 9): the picture read in the page, or through its Download, or why there is none.
+    let picture: Extract<PictureRead, { ok: true }> | null = null;
+    if (args.mode === 'image') {
+      if (outcome.reason === 'no_picture' || outcome.reason === 'words') log.push(outcome.reason === 'words' ? 'picture:words' : outcome.markAt ? 'picture:mark-gone' : 'picture:no-mark');
+      if (outcome.sample.pictures > 0) reportProgress(args.requestId, 'picture-seen');
+      reportProgress(args.requestId, 'fetching');
+      const read = await readPicture(driver(run.tabId), image?.resolutionWanted ?? args.resolution, log, notes);
+      if (!read.ok && read.none) {
+        if (refusal) throw refused(refusal);
+        // Nothing said and nothing drawn: the picture is most likely in elements Comma does not know (the page changed).
+        if (!answer.text.trim() && !outcome.sample.notice) { log.push('picture:none-seen'); throw driftError('picture'); }
+        throw new SiteError('no_image', outcome.reason === 'words' ? 'AI Studio answered in words instead of drawing.' : 'AI Studio made no picture.', { sent: true, detail: answer.text || outcome.sample.notice });
+      }
+      if (!read.ok) {
+        // Drawn but not read: a saved chat is kept 7 days so the picture can be opened (1.3); a Temporary chat has nothing to keep.
+        if (!temp && !made) await register(await idSoon());
+        const chat = made as Made;
+        if (chat) {
+          await R.changeRegistry(registry => keepRecord(registry, chat.id, 'image', Date.now()));
+          kept = true;
+          throw new SiteError('image_unreadable', `AI Studio drew the picture, but Comma could not read it: ${read.reason}. The chat is kept 7 days: open it in AI Studio.`, { sent: true, chatUrl: chatUrlOf(chat.user, chat.id), detail: read.reason });
+        }
+        log.push('picture:unread-temporary');
+        throw new SiteError('image_unreadable', `AI Studio drew the picture, but Comma could not read it: ${read.reason}. It ran in Temporary chat, so there is no chat to keep or open again; ask again.`, { sent: true, detail: read.reason });
+      }
+      picture = read;
+    }
+    if (refusal && !picture) throw refused(refusal);
+    if (!answer.text && !structured && !picture) throw new SiteError('empty', 'AI Studio answered with nothing.', { sent: true });
     timings.lap('read');
     // A kept chat needs its id now; any other may get it after the answer is returned (the cleanup waits for it).
-    if (args.keepChat && !made) await register((await until(() => sample(run.tabId).catch(() => null), read => !!read?.promptId, Math.max(0, sentAt + CHAT_ID_MS - Date.now()), 300).catch(() => null))?.promptId ?? '');
+    if (args.keepChat && !made) await register(await idSoon());
     const chat = made as Made;
     let chatId = '';
     let chatUrl = '';
     if (chat && args.keepChat) { await R.changeRegistry(registry => keepRecord(registry, chat.id, 'caller', Date.now())); kept = true; chatId = chat.id; chatUrl = chatUrlOf(chat.user, chat.id); }
     const late = !temp && !chat;
     if (late) lateIds.set(run.tabId, { user: args.user, owner: run.owner, requestId: args.requestId, probeHash, until: sentAt + CHAT_ID_MS });
-    return ok({
+    const result = ok({
       text: structured ? structured.text : answer.text, ...(structured ? { json: structured.json } : {}), sources: answer.sources, model: args.model, model_label: now.model.label,
       thinking_asked: thinking.asked, thinking_applied: thinking.applied, search_applied: searchApplied,
-      system_applied: !args.system ? 'none' : systemInField ? 'field' : 'in-prompt', schema_applied: !!args.schema,
+      system_applied: !args.system ? 'none' : systemInField ? 'field' : 'in-prompt', schema_applied: !!args.schema, ...(schemaVia ? { schema_via: schemaVia } : {}),
       ui_seconds: answer.seconds, finish: outcome.stalledMs ? 'stalled' : 'stop', chat_id: chatId, chat_url: chatUrl,
       temporary: temp && !chat, chat_cleanup: temp && !chat ? 'temporary' : kept ? 'kept' : chat || late ? 'after' : 'none',
       account: args.user, request_id: args.requestId, queued_ms: run.queuedMs, page_loads: log.filter(item => item.startsWith('load:')).length,
+      // The picture: how it was read and its real size (0 when it came as a file), the settings as asked and as shown.
+      // Its bytes ride beside the text (`images`, data URLs) or, after a Download, as a file in `downloads` the bridge moves.
+      ...(picture ? {
+        picture: { via: picture.via, width: picture.size[0], height: picture.size[1], count: picture.count, ...(picture.preview ? { preview: picture.preview } : {}) },
+        ...(picture.size[0] ? { sizes: [picture.size] } : {}), downloads: picture.downloads,
+        aspect_asked: args.aspect, aspect_applied: image?.aspect ?? '', resolution_asked: args.resolution, resolution_applied: image?.resolution ?? '',
+        background_asked: args.background, background_applied: image?.background ?? '', output_applied: image?.output ?? '',
+      } : {}),
       notes: notesOf(log, notes), paths: log, timings: timings.report(),
     });
+    return picture?.images.length ? { ...result, images: picture.images } : result;
   } catch (error) {
     const chat = made as Made;
     // Cancelled while it answers: the run is stopped on the page too (its Stop), so it does not run on unseen.
@@ -608,6 +721,8 @@ async function attempt(run: Run): Promise<Result> {
  * prompt opened by its address. Nothing is typed. With neither, it is lost.
  */
 async function recoverInTab(tabId: number, entry: StoredRequest, log: string[], notes: string[], args: Partial<AiChatArgs> = {}): Promise<Result> {
+  // A picture is not read again after a restart (its frame and Download are not watched here): it is lost, never redrawn.
+  if (args.mode === 'image') throw lostError();
   const user = entry.user ?? args.user ?? 1;
   const url = (await browser.tabs.get(tabId)).url ?? '';
   const inPlace = entry.chatId ? promptIdOf(url) === entry.chatId : urlKind(url) === 'new-chat' && entry.tabId === tabId;
@@ -646,7 +761,7 @@ const notesOf = (log: string[], notes: string[]) => [...new Set([...notes, ...lo
 const requestHoldMs = (deadlineAt: number, arrived: number) => Math.max(30_000, (deadlineAt || arrived + 240_000) - Date.now()) + 20_000;
 
 /**
- * `aistudio_chat` (6.1), text mode: one AI Studio run on a lane, the result stored before cleanup starts and returned
+ * `aistudio_chat` (6.1), text or one picture: one AI Studio run on a lane, the result stored before cleanup starts and returned
  * before the first delete click. A repeat of a request id is answered from its first run; one sent before a restart is
  * read again where it is (never typed twice).
  */
@@ -738,8 +853,9 @@ async function chatOnce(context: Context, args: AiChatArgs, deadlineAt: number, 
       result = await attempt(run);
     }
     R.backoff.succeeded(path);
-    // The result is stored before any cleanup starts, and returned before the first delete click.
-    await R.markInFlight(args.requestId, 'done', { result });
+    // The result is stored before any cleanup starts, and returned before the first delete click (a picture's bytes are
+    // not: up to 20 MB does not belong in session storage; a repeat in this worker's life is answered from memory).
+    await R.markInFlight(args.requestId, 'done', { result: result.images ? { ok: result.ok, text: result.text } : result });
     debt = true;
     return result;
   } catch (error) {

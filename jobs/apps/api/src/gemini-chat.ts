@@ -149,6 +149,8 @@ export type ChatSite = {
   notAttempted(reply: GeminiToolReply): boolean;
   /** The site's own check of a reply (AI Studio: the JSON against the schema, `bad_json`), given the call's arguments. */
   check?(args: Record<string, unknown>, reply: GeminiToolReply): GeminiToolReply;
+  /** The extension's answer as one shape, its pictures saved in the site's folder (default shapeReply: Gemini web's). */
+  shape?(client: string, output: ToolOutput): Promise<GeminiToolReply>;
 };
 
 /** Gemini web as a chat site: its own caps instance (one count for every client), partials as suffixes. */
@@ -175,7 +177,7 @@ export async function runSiteChat(deps: SiteDeps, site: ChatSite, client: string
   const output = await deps.bridge.call(`caller:${client}`, site.tool, args, waitMs);
   // The bridge gave up waiting: the caller has hung up, so Comma stops the request and frees its lane at once.
   if (isBridgeTimeout(output)) void deps.bridge.call(`caller:${client}`, site.cancel, { request_id: args.request_id }, 10_000).catch(() => undefined);
-  const shaped = await shapeReply(client, output);
+  const shaped = site.shape ? await site.shape(client, output) : await shapeReply(client, output);
   const reply = site.check ? site.check(args, shaped) : shaped;
   if (counted && site.notAttempted(reply)) counter.refund();
   deps.status.observe(reply);

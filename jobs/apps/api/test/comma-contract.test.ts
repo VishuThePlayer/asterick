@@ -186,6 +186,8 @@ const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'aster
 const fixture = existsSync(FIXTURE) ? JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, unknown> : null;
 const SCHEMA_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'asterick-aistudio-schema.json');
 const schemaFixture = existsSync(SCHEMA_FIXTURE) ? JSON.parse(readFileSync(SCHEMA_FIXTURE, 'utf8')) as Record<string, unknown> : null;
+const IMAGE_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'asterick-aistudio-image.json');
+const imageFixture = existsSync(IMAGE_FIXTURE) ? JSON.parse(readFileSync(IMAGE_FIXTURE, 'utf8')) as Record<string, unknown> : null;
 
 describe('the bridge sends Comma only aistudio calls it takes (phase 1)', () => {
   /** Every aistudio call the bridge makes, from /v1/comma/call and the AI Studio routes, as Asterick and Relay send them. */
@@ -204,13 +206,15 @@ describe('the bridge sends Comma only aistudio calls it takes (phase 1)', () => 
       await call(client, 'aistudio_reset');
     }
     // 2. The chat route with Asterick's body (messages, stream, search, thinking off and medium), the auto client's picture
-    // body (Comma answers not_built), and Relay's legacy prompt body; the cancel, status and reset routes.
+    // body, and Relay's legacy prompt body; the cancel, status and reset routes.
     await (await post('/v1/aistudio/chat', { client: 'asterick', request_id: 'ast-a1', messages: [{ role: 'system', content: 'Be brief.' }, { role: 'user', content: [{ type: 'text', text: 'hi' }] }], mode: 'text', model: 'gemini-4-neon', thinking: 'medium', search: true, keep_chat: false, priority: 'user', deadline_ms: 150_000, stream: true })).text();
     await post('/v1/aistudio/chat', { client: 'asterick', request_id: 'ast-a2', messages: [{ role: 'user', content: 'hi' }], model: 'gemini-3.5-flash-lite', thinking: 'off', search: false, stream: false });
     await post('/v1/aistudio/chat', { client: 'asterick-auto', request_id: 'ast-a3', prompt: 'a fox', mode: 'image', priority: 'auto' });
     await post('/v1/aistudio/chat', { client: 'relay', stream: false, keep_chat: false, priority: 'background', request_id: 'rly-a1', prompt: 'hi', mode: 'text', model: 'gemini-4-hydrogen', thinking: 'low', images: [], deadline_ms: 100_000 });
     if (fixture) await (await post('/v1/aistudio/chat', fixture)).text();
     if (schemaFixture) await (await post('/v1/aistudio/chat', schemaFixture)).text();
+    if (imageFixture) await (await post('/v1/aistudio/chat', imageFixture)).text();
+    await post('/v1/aistudio/chat', { client: 'relay', request_id: 'rly-p1', prompt: 'a fox', mode: 'image', aspect_ratio: '4:5', resolution: '2K', background: 'opaque', stream: false });
     await post('/v1/aistudio/cancel', { client: 'relay', request_id: 'rly-a1' });
     await app.request('/v1/comma/aistudio-status');
     await app.request('/v1/comma/aistudio-reset', { method: 'POST', headers: { 'x-asterick': '1' } });
@@ -231,7 +235,7 @@ describe('the bridge sends Comma only aistudio calls it takes (phase 1)', () => 
     expect(calls.find(item => item.tool === 'aistudio_reset' && item.runId === 'system')).toBeTruthy();
   });
 
-  it('conversation and pictures are refused (not built), never silently dropped, and never reach Comma; so is a schema that is not an object', async () => {
+  it('conversation (not built) and picture fields on a text request are refused, never silently dropped, and never reach Comma; so is a schema that is not an object', async () => {
     const { calls, app } = await aistudioApp();
     for (const extra of [{ conversation: 'c1' }, { images: ['https://example.com/a.png'] }, { aspect_ratio: '1:1' }, { schema: 'object' }, { schema: [1] }, { json: 'yes' }, { system: 5 }]) {
       const reply = await app.request('/v1/aistudio/chat', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify({ client: 'asterick', request_id: 'ast-x', prompt: 'hi', ...extra }) });
@@ -262,6 +266,24 @@ describe('the bridge sends Comma only aistudio calls it takes (phase 1)', () => 
     expect(sent!.args.request_id).toBe(fixture!.request_id);
     for (const key of ['model', 'thinking', 'search', 'mode', 'priority']) if (fixture![key] !== undefined) expect(sent!.args[key], key).toEqual(fixture![key]);
     expect(sent!.args).toMatchObject({ system: 'Answer in one short sentence.', prompt: 'What is the capital of France?' });
+  });
+
+  it.skipIf(!imageFixture)('4. Asterick\'s picture fixture (asterick-aistudio-image.json) is taken whole: the picture settings reach Comma and pass its checks', async () => {
+    const answer = { text: JSON.stringify({ text: '', picture: { via: 'fetch', width: 1376, height: 768, count: 1 }, aspect_applied: '16:9', resolution_applied: '1K', background_applied: 'transparent' }) };
+    const { calls, app } = await aistudioApp(tool => (tool === 'aistudio_chat' ? answer : { text: '{}' }));
+    const reply = await app.request('/v1/aistudio/chat', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify(imageFixture) });
+    expect(reply.status).toBe(200);
+    const text = await reply.text();
+    const sent = calls.find(item => item.tool === 'aistudio_chat')!;
+    expect(unknownArgs('aistudio_chat', sent.args)).toBeNull();
+    expect(aistudioArgsRefusal('aistudio_chat', sent.args)).toBeNull();
+    expect(sent.args.request_id).toBe(imageFixture!.request_id);
+    for (const key of ['mode', 'model', 'aspect_ratio', 'resolution', 'background', 'priority']) expect(sent.args[key], key).toEqual(imageFixture![key]);
+    expect(sent.args).toMatchObject({ prompt: imageFixture!.prompt, deadline_ms: (imageFixture!.deadline_ms as number) - 10_000, user: 1 });
+    // No input pictures: no `images` field at all.
+    expect(sent.args).not.toHaveProperty('images');
+    const done = /event: done\ndata: (.*)\n/.exec(text)?.[1];
+    expect(JSON.parse(done!)).toMatchObject({ picture: { via: 'fetch' }, images: [] });
   });
 
   it.skipIf(!schemaFixture)('4. Asterick\'s schema fixture (asterick-aistudio-schema.json): the schema reaches Comma whole, `json` does not, the system is lifted', async () => {

@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 import { closeWhenDone, markBusy, openTab, releaseGeminiLeases, reuseTab, sweepOrphans, tabBudget } from './agent-tabs';
 import { canActOn } from './allowed-sites';
-import { prepareTrustedInput as cdpPrepare, trustedClick as cdpClick, trustedKey as cdpKey, trustedType as cdpType, wakePage as cdpWake } from './cdp';
+import { prepareTrustedInput as cdpPrepare, setInputFiles, trustedClick as cdpClick, trustedKey as cdpKey, trustedType as cdpType, wakePage as cdpWake } from './cdp';
 import { raise } from './requests';
 import { serial } from './serial';
 import { geminiAct, geminiCanvas, geminiCanvasCopy, geminiCanvasModels, geminiCanvasScroll, geminiFetchImages, geminiHealth, geminiRead, geminiSnapshot, geminiWatch, type ClickKind, type GeminiActResult, type GeminiCanvas, type GeminiPrepared, type GeminiHealth, type GeminiReading, type GeminiSample, type WatchOutcome } from './gemini-page';
@@ -608,29 +608,13 @@ async function pickImageTool(tabId: number, log: string[]): Promise<boolean> {
 
 // ---- attachments ----
 async function attachFiles(tabId: number, files: string[], log: string[]) {
-  await prepareTrustedInput(tabId);
-  const send = <T>(method: string, params: Record<string, unknown>) => chrome.debugger.sendCommand({ tabId }, method, params) as Promise<T>;
-  const findInput = async () => {
-    const doc = await send<{ root: { nodeId: number } }>('DOM.getDocument', { depth: 0 });
-    return (await send<{ nodeId: number }>('DOM.querySelector', { nodeId: doc.root.nodeId, selector: 'input[type="file"]' })).nodeId;
-  };
-  let nodeId = await findInput();
-  if (!nodeId) { await act(tabId, { op: 'click', kind: 'upload-menu' }); await sleep(600); nodeId = await findInput(); }
-  if (nodeId) await send('DOM.setFileInputFiles', { nodeId, files });
-  else {
-    // No input in the page: let the page open its own file dialog, and answer it with the files.
-    let backendNodeId = 0;
-    const onEvent = (source: chrome.debugger.Debuggee, method: string, params?: object) => { if (source.tabId === tabId && method === 'Page.fileChooserOpened') backendNodeId = (params as { backendNodeId?: number }).backendNodeId ?? 0; };
-    chrome.debugger.onEvent.addListener(onEvent);
-    try {
-      await send('Page.setInterceptFileChooserDialog', { enabled: true });
-      const point = await act(tabId, { op: 'point', kind: 'upload-item' });
-      if (point.ok && point.x !== undefined && point.y !== undefined) await trustedClick(tabId, point.x, point.y);
-      await until(async () => backendNodeId, Boolean, 4_000, 150);
-      if (!backendNodeId) throw new GeminiError('upload_failed', 'Gemini offered no file input or upload dialog.');
-      await send('DOM.setFileInputFiles', { backendNodeId, files });
-    } finally { chrome.debugger.onEvent.removeListener(onEvent); await send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined); }
-  }
+  // The CDP part is shared with AI Studio (cdp.ts setInputFiles): the input, else the upload menu, else the page's own dialog.
+  const how = await setInputFiles(tabId, files, {
+    selectors: ['input[type="file"]'], prepare: () => prepareTrustedInput(tabId),
+    openMenu: async () => { await act(tabId, { op: 'click', kind: 'upload-menu' }); await sleep(600); },
+    openChooser: async () => { const point = await act(tabId, { op: 'point', kind: 'upload-item' }); if (point.ok && point.x !== undefined && point.y !== undefined) await trustedClick(tabId, point.x, point.y); },
+  });
+  if (!how) throw new GeminiError('upload_failed', 'Gemini offered no file input or upload dialog.');
   log.push('attach:setFileInputFiles');
   const seen = await until(() => sample(tabId), value => value.attached >= files.length, 30_000, 500);
   if (seen.attached < files.length) log.push('attach:unconfirmed');

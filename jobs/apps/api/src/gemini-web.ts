@@ -23,11 +23,17 @@ export const GEMINI_DEFAULT_POOL = 2;
 export const GEMINI_DEFAULT_MODEL = "Auto";
 export const GEMINI_HOURLY_CAP = 20;
 export const GEMINI_DAILY_CAP = 40;
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** The largest picture the bridge takes in (an input) or hands on: Rust's own limit (providers/image.rs), so a 2K transparent PNG is not refused half way. Shared by Gemini web and AI Studio. */
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 const EXTENSIONS: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif" };
 
-export const geminiDir = (client: string, dataDir = DATA_DIR) => join(dataDir, "gemini-web", client);
+/** Where a site's pictures live: DATA_DIR/<folder>/<client>/ (Gemini web's `gemini-web`, AI Studio's `aistudio`). */
+export type PictureFolder = "gemini-web" | "aistudio";
+export const siteDir = (folder: PictureFolder, client: string, dataDir = DATA_DIR) => join(dataDir, folder, client);
+export const geminiDir = (client: string, dataDir = DATA_DIR) => siteDir("gemini-web", client, dataDir);
+export const PICTURE_TYPES: Readonly<Record<string, string>> = TYPES;
+export const pictureStamp = () => stamp();
 
 const stamp = () => `${new Date().toISOString().replace(/[:.]/g, "-")}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -131,9 +137,9 @@ export class GeminiStatus {
 }
 
 /** Writes the bytes of one input image under <client>/in/ and returns the absolute path. */
-async function saveInput(client: string, bytes: Buffer, mime: string, dataDir: string): Promise<string> {
+async function saveInput(client: string, bytes: Buffer, mime: string, dataDir: string, folder: PictureFolder): Promise<string> {
   if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) throw new Error(`An image must be 1 byte to ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`);
-  const dir = join(geminiDir(client, dataDir), "in");
+  const dir = join(siteDir(folder, client, dataDir), "in");
   await mkdir(dir, { recursive: true });
   const path = join(dir, `${stamp()}${EXTENSIONS[mime] ?? ".png"}`);
   await writeFile(path, bytes);
@@ -141,18 +147,18 @@ async function saveInput(client: string, bytes: Buffer, mime: string, dataDir: s
 }
 
 /** Every image as an absolute file path: a local image file is used where it is, anything else is saved first. */
-export async function resolveImages(client: string, images: unknown, dataDir = DATA_DIR, fetcher: typeof fetch = fetch): Promise<string[]> {
+export async function resolveImages(client: string, images: unknown, dataDir = DATA_DIR, fetcher: typeof fetch = fetch, folder: PictureFolder = "gemini-web"): Promise<string[]> {
   if (images === undefined) return [];
   if (!Array.isArray(images) || images.some((item) => typeof item !== "string" || !item)) throw new Error("images must be a list of file paths or URLs.");
   const paths: string[] = [];
   for (const item of images as string[]) {
     const data = /^data:(image\/[a-z+.-]+);base64,(.*)$/is.exec(item);
-    if (data) { paths.push(await saveInput(client, Buffer.from(data[2]!, "base64"), data[1]!.toLowerCase(), dataDir)); continue; }
+    if (data) { paths.push(await saveInput(client, Buffer.from(data[2]!, "base64"), data[1]!.toLowerCase(), dataDir, folder)); continue; }
     if (/^https?:\/\//i.test(item)) {
       const response = await fetcher(item);
       const mime = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       if (!response.ok || !EXTENSIONS[mime]) throw new Error(`Could not fetch an image from ${item.slice(0, 80)}.`);
-      paths.push(await saveInput(client, Buffer.from(await response.arrayBuffer()), mime, dataDir));
+      paths.push(await saveInput(client, Buffer.from(await response.arrayBuffer()), mime, dataDir, folder));
       continue;
     }
     if (!isAbsolute(item) || !TYPES[extname(item).toLowerCase()]) throw new Error(`"${item.slice(0, 80)}" is not an absolute path to a png, jpg, webp or gif.`);
@@ -163,9 +169,9 @@ export async function resolveImages(client: string, images: unknown, dataDir = D
   return paths;
 }
 
-/** Saves the data-URL pictures Gemini made and returns their paths. */
-export async function saveOutputs(client: string, images: string[], dataDir = DATA_DIR): Promise<string[]> {
-  const dir = geminiDir(client, dataDir);
+/** Saves the data-URL pictures the site made and returns their paths. */
+export async function saveOutputs(client: string, images: string[], dataDir = DATA_DIR, folder: PictureFolder = "gemini-web"): Promise<string[]> {
+  const dir = siteDir(folder, client, dataDir);
   await mkdir(dir, { recursive: true });
   const base = stamp();
   return Promise.all(images.map(async (image, index) => {
@@ -176,12 +182,12 @@ export async function saveOutputs(client: string, images: string[], dataDir = DA
   }));
 }
 
-/** The file for GET /v1/comma/gemini-files/<client>/<name>, or null. Only plain names inside the client's folder. */
-export async function readOutput(client: string, name: string, dataDir = DATA_DIR): Promise<{ bytes: Buffer; type: string } | null> {
+/** The file for GET /v1/comma/gemini-files/<client>/<name> (and aistudio-files), or null. Only plain names inside the client's folder. */
+export async function readOutput(client: string, name: string, dataDir = DATA_DIR, folder: PictureFolder = "gemini-web"): Promise<{ bytes: Buffer; type: string } | null> {
   if (!/^[a-z0-9-]{1,40}$/.test(client) || name !== basename(name) || !/^[\w.-]+$/.test(name)) return null;
   const type = TYPES[extname(name).toLowerCase()];
   if (!type) return null;
-  try { return { bytes: await readFile(join(geminiDir(client, dataDir), name)), type }; } catch { return null; }
+  try { return { bytes: await readFile(join(siteDir(folder, client, dataDir), name)), type }; } catch { return null; }
 }
 
 /**
@@ -211,7 +217,7 @@ export function bridgeFailure(text: string): GeminiToolError {
 }
 
 /** The extension's answer as one shape: `result` (with `images` as saved paths) or `error {code, message}`. */
-export async function shapeReply(client: string, output: { text: string; isError?: boolean; ok?: boolean; images?: string[] }, dataDir = DATA_DIR): Promise<GeminiToolReply> {
+export async function shapeReply(client: string, output: { text: string; isError?: boolean; ok?: boolean; images?: string[] }, dataDir = DATA_DIR, folder: PictureFolder = "gemini-web"): Promise<GeminiToolReply> {
   const failed = output.isError === true || output.ok === false;
   let parsed: Record<string, unknown> | null = null;
   try { parsed = JSON.parse(output.text) as Record<string, unknown>; } catch { parsed = null; }
@@ -230,7 +236,7 @@ export async function shapeReply(client: string, output: { text: string; isError
     return { ok: false, error };
   }
   if (!parsed) return { ok: false, error: { code: "failed", message: "The browser sent an answer that is not JSON." } };
-  const images = output.images?.length ? await saveOutputs(client, output.images, dataDir) : [];
+  const images = output.images?.length ? await saveOutputs(client, output.images, dataDir, folder) : [];
   return { ok: true, result: { ...parsed, images } };
 }
 

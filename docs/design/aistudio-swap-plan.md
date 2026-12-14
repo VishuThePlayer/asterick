@@ -249,6 +249,14 @@ Two facts make B more plausible than it first looks: tool turns are already **bu
 3. **B becomes the default only if** it has fewer bad calls than A *and* a 60-line code file survives a `write_file` call inside the JSON string byte for byte *and* it is not slower by more than 2 s a step. The ledger already holds A's bad-block rate on Gemini web steps: read it first, since a rate near zero means B has nothing to win.
 4. **C is not built.** Revisit only if both A and B prove unreliable at High.
 
+**Measured in phase 2 (2026-12-15, Neon, Temporary chats, 7 prompts):**
+
+- **A (text protocol):** 0 bad calls in 4 steps, at off and at high. A 60-line `write_file` came back byte for byte (2,360 B).
+- **B (schema):** no working run. AI Studio's schema dialog would not take Comma's text: set from the page, Save kept its own example; with a `change` event, Save refused; through CDP, the box stayed empty. The answer came wrapped as `{"response": "<envelope>"}`.
+- **Decision:** A stays the default. B stays behind `tool_channel = "schema"`, unused until the dialog can be driven.
+- **JSON jobs** do not depend on the dialog either: by default the schema is put in the prompt (note `schema:in-prompt`), with Structured outputs off, and the bridge validates the JSON (`bad_json`). The dialog path waits behind `commaAiStudioConfig.schema = 'dialog'`.
+- **2.3 conversations: not built.** Typing costs 0.06–0.4 s a step, since the page script types prompts of any length. The real cost outside the model is a cold or unresponsive background tab (open takes 18–42 s, against 0.4 s warm), plus 3–12 s of done detection on top of `ui_seconds`. Phase 7 works on those two.
+
 The envelope for B:
 
 ```json
@@ -722,6 +730,23 @@ All of these are answered by looking, with no run:
 | U8 | Do run settings (thinking, Search, schema) carry over to the next new chat on the same tab? | 2.7 |
 | U9 | Which aspect ratios and resolutions do the two picture models list? Is the `img` in a turn full size? | 3 |
 | U10 | Is the export menu in `.cdk-overlay-container`, and what are its item names? | 4.1 |
+
+**Answers (2026-12-15, by snapshot and live runs; fixtures under `comma/lib/fixtures/aistudio-*.html`):**
+
+| # | Answer |
+| --- | --- |
+| U1 | **Yes.** "View more actions" -> menu item "Toggle temporary chat". The marker is `ms-incognito-mode-indicator` ("Temporary chat · Your conversation won't be saved automatically"). It persists across navigations in the same tab. Every live run so far was Temporary and none reached the library |
+| U2 | "Delete prompt" is in the same "View more actions" menu, on a saved prompt. The confirm dialog is still unseen: no run has left a prompt to delete |
+| U3 | **A level list everywhere**, as `mat-option`s inside the `mat-select` popover (not the overlay container). Neon and Hydrogen: Low, Medium, High, Extra High (no Minimal, so off goes to Low with a note). Flash-Lite: Minimal, Low, Medium, High. No budget control seen |
+| U4 | The Run settings card "System instructions" opens a side panel with a textarea. Its text does **not** carry into the next new chat, and no saved instruction was left behind. The text is put in front of the prompt by default (`system:in-prompt`); the field is one flag away |
+| U5 | Open: the schema dialog could not be driven (2.4) |
+| U6 | "Copy as Markdown" exists, as a **prompt-level** item in "View more actions" (not per turn). It is read through the wrapped copy and used only when its tail matches the DOM read |
+| U7 | `[contenteditable="plaintext-only"][aria-label="What do you want to build today?"]` |
+| U8 | System text and Structured outputs reset on every new chat in the same tab; thinking and the switches are set on every request anyway |
+| U9 | Nano Banana 3: "Aspect ratio" and "Resolution" are selects; "Background" and "Output format" are radio groups; there is an "Image search" switch. The option lists and the turn's `img` are read in phase 3 |
+| U10 | Phase 5 |
+
+Also seen live: Run and Stop are one button whose label changes; a thinking model's thoughts are their own turn before the answer; the run time is a ticking pill (`ui_seconds`); answers stream (3.8 Flash grew from 45 to 3,823 characters over about 6 s); list items sit in `ms-cmark-node` wrappers (`ol > ms-cmark-node > li`).
 
 Settled only by a live test, in the phase named: whether long answers stream (phase 1); the UI's real limits (never fully; learned in use); whether a build survives its tab on purpose (phase 5); typing time for a 60,000-character prompt (phase 2).
 

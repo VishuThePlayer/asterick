@@ -104,6 +104,17 @@ describe('structured answers (2.5)', () => {
     expect(text).toMatch(/event: error\ndata: .*"code":"bad_json".*\$\.reason is required/);
     expect((await caps()).all!.hour).toBe(3);
   });
+  it('a bad_json carries the head of the text, the notes and the paths', async () => {
+    const wrapped = `{"response": "${'x'.repeat(400)}"}`;
+    const { chat } = await setup(async () => answer(wrapped, { notes: ['temp:on', 'schema:in-prompt'], paths: ['lane:A', 'json:text'] }));
+    const reply = await (await chat(base({ schema: SCHEMA }))).json() as { error: { code: string; detail: string; paths: string[] } };
+    expect(reply.error.code).toBe('bad_json');
+    const detail = JSON.parse(reply.error.detail) as { text: string; notes: string[]; paths: string[] };
+    expect(detail.text).toBe(wrapped.slice(0, 300));
+    expect(detail.notes).toEqual(['temp:on', 'schema:in-prompt']);
+    expect(detail.paths).toEqual(['lane:A', 'json:text']);
+    expect(reply.error.paths).toEqual(['lane:A', 'json:text']);
+  });
   it('without a schema nothing is checked, even with json: true (the prompt asks, Asterick reads it as today)', async () => {
     const { chat } = await setup(async () => answer('not json'));
     expect(await (await chat(base({ json: true }))).json()).toMatchObject({ ok: true, result: { text: 'not json' } });

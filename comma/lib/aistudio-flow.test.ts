@@ -300,8 +300,9 @@ describe('tabs and restarts', () => {
     expect(sim.sent).toHaveLength(1);
   });
 
-  it('a picture request is not built yet, and a rate-limit notice is quota', async () => {
-    expect(body(await web.aistudioChat(caller, { prompt: 'a fox', mode: 'image' })).error).toBe('not_built');
+  it('picture settings outside mode image are refused (aistudio-image.test.ts has pictures), and a rate-limit notice is quota', async () => {
+    expect(body(await web.aistudioChat(caller, { prompt: 'a fox', aspect_ratio: '1:1' })).error).toBe('bad_args');
+    expect(body(await web.aistudioChat(caller, { prompt: 'a fox', mode: 'image', schema: { type: 'object' } })).error).toBe('bad_args');
     sim.answers = [{ html: '', notice: 'You exceeded your current quota. Try again in 20 minutes.' }];
     const result = body((await drive(ask())).value);
     expect(result).toMatchObject({ error: 'quota', sent: true });
@@ -309,7 +310,20 @@ describe('tabs and restarts', () => {
   });
 });
 
-describe('phase 2: System instructions (2.3)', () => {
+describe('phase 2: System instructions (2.3), by default', () => {
+  it('puts the system text in front of the prompt and types nothing in the field (it would make a saved instruction)', async () => {
+    const result = body((await drive(ask({ system: 'Tool protocol.' }))).value);
+    expect(sim.sent).toEqual(['Tool protocol.\n\nSay hello']);
+    expect(sim.atSend[0]!.system).toBe('');
+    expect(sim.systemOpens).toBe(0);
+    expect(result).toMatchObject({ system_applied: 'in-prompt' });
+    expect(result.paths).toContain('system:prompt');
+    expect(result.notes).not.toContain('system:in-prompt');
+  });
+});
+
+describe('phase 2: System instructions (2.3), in the field (config system: field)', () => {
+  beforeEach(async () => { await fake.storage.local.set({ commaAiStudioConfig: { system: 'field' } }); });
   it('puts the system text in the field, not in the prompt, and closes the panel before typing', async () => {
     const result = body((await drive(ask({ system: 'You are terse.\nUse tools.' }))).value);
     expect(sim.sent).toEqual(['Say hello']);
@@ -350,7 +364,28 @@ describe('phase 2: System instructions (2.3)', () => {
 });
 
 const SCHEMA = { type: 'object', required: ['decision'], propertyOrdering: ['decision'], properties: { decision: { type: 'string', enum: ['reply', 'skip'] } } };
-describe('phase 2: Structured outputs and the JSON read (2.5)', () => {
+describe('phase 2: a schema, by default in the prompt (2.5)', () => {
+  it('leaves Structured outputs off, asks for the JSON in the prompt, and reads the first JSON object of the answer', async () => {
+    sim.startSwitches = { 'Structured outputs': true };
+    sim.answers = [{ html: '<pre><code class="language-json">{"decision": "reply"}</code></pre>', markdown: '```json\n{"decision": "reply"}\n```' }];
+    const result = body((await drive(ask({ schema: SCHEMA, system: 'Judge the post.' }))).value);
+    expect(sim.schemaOpens).toBe(0);
+    expect(sim.atSend[0]!.switches['Structured outputs']).toBe(false);
+    expect(sim.sent[0]).toBe(`Judge the post.\n\nSay hello\n\nAnswer with one JSON object that matches this JSON schema, and nothing else:\n\n${JSON.stringify(SCHEMA, null, 2)}`);
+    expect(result).toMatchObject({ json: { decision: 'reply' }, schema_applied: true, schema_via: 'prompt' });
+    expect(result.notes).toContain('schema:in-prompt');
+  });
+  it('an answer with no JSON comes back as text, noted json:unread (the bridge answers bad_json)', async () => {
+    sim.answers = [{ html: '<p>I would reply.</p>' }];
+    const result = body((await drive(ask({ schema: SCHEMA }))).value);
+    expect(result.text).toBe('I would reply.');
+    expect(result).not.toHaveProperty('json');
+    expect(result.notes).toEqual(expect.arrayContaining(['schema:in-prompt', 'json:unread']));
+  });
+});
+
+describe('phase 2: Structured outputs and the JSON read (2.5), in the dialog (config schema: dialog)', () => {
+  beforeEach(async () => { await fake.storage.local.set({ commaAiStudioConfig: { schema: 'dialog' } }); });
   it('switches Structured outputs on, saves the schema in its dialog, and returns the viewer\'s JSON as `json` and `text`', async () => {
     sim.answers = [{ html: '', json: '{\n  "decision": "skip"\n}' }];
     const { value } = await drive(ask({ schema: SCHEMA, model: 'gemini-3.5-flash-lite', thinking: 'off' }));
@@ -359,7 +394,7 @@ describe('phase 2: Structured outputs and the JSON read (2.5)', () => {
     expect(sim.atSend[0]!.switches).toMatchObject({ 'Structured outputs': true, 'Grounding with Google Search': false });
     expect(JSON.parse(sim.atSend[0]!.schema)).toEqual(SCHEMA);
     expect(result).toMatchObject({ json: { decision: 'skip' }, text: '{\n  "decision": "skip"\n}', schema_applied: true });
-    expect(result.paths).toEqual(expect.arrayContaining(['structured:on', 'schema:script', 'json:dom']));
+    expect(result.paths).toEqual(expect.arrayContaining(['structured:on', 'schema:cdp', 'schema:kept', 'json:dom']));
     expect(result.paths).not.toContain('read:copy');
     expect(sim.clipboardWrites).toEqual([]);
   });
@@ -370,13 +405,14 @@ describe('phase 2: Structured outputs and the JSON read (2.5)', () => {
     await drive(ask({ schema: SCHEMA }));
     await lanesIdle();
     const second = body((await drive(ask({ schema: SCHEMA }))).value);
-    expect(sim.schemaOpens).toBe(1);
+    // Opened to type it and once more to read it back; not at all the second time.
+    expect(sim.schemaOpens).toBe(2);
     expect(second.paths).toContain('schema:same');
     expect(second.json).toEqual({ decision: 'reply' });
     // Another schema is typed again; a page that reset its settings is typed again too.
     await lanesIdle();
     await drive(ask({ schema: { ...SCHEMA, required: [] } }));
-    expect(sim.schemaOpens).toBe(2);
+    expect(sim.schemaOpens).toBe(4);
   });
 
   it('a request with no schema switches Structured outputs off', async () => {
@@ -393,12 +429,17 @@ describe('phase 2: Structured outputs and the JSON read (2.5)', () => {
     expect(sim.clipboardWrites).toEqual([]);
   });
 
-  it('a schema the dialog will not save is bad_schema, before anything is typed', async () => {
+  it('a schema the dialog will not save does not fail the job: Structured outputs off, the schema in the prompt', async () => {
     sim.schemaSaveDisabled = true;
+    sim.answers = [{ html: '<p>{"decision": "skip"}</p>' }];
     const { value } = await drive(ask({ schema: SCHEMA }));
-    expect(value.ok).toBe(false);
-    expect(body(value)).toMatchObject({ error: 'bad_schema', sent: false });
-    expect(sim.sent).toEqual([]);
+    const result = body(value);
+    expect(value.ok).toBe(true);
+    expect(sim.atSend[0]!.switches['Structured outputs']).toBe(false);
+    expect(sim.sent[0]).toContain('Answer with one JSON object that matches this JSON schema, and nothing else:');
+    expect(result).toMatchObject({ json: { decision: 'skip' }, schema_via: 'prompt' });
+    expect(result.paths).toContain('schema:dialog-failed(bad_schema)');
+    expect(result.notes).toContain('schema:in-prompt');
   });
 
   it('an answer with no JSON comes back as text, noted json:unread (the bridge answers bad_json)', async () => {
@@ -407,5 +448,6 @@ describe('phase 2: Structured outputs and the JSON read (2.5)', () => {
     expect(result.text).toBe('I would skip it.');
     expect(result).not.toHaveProperty('json');
     expect(result.notes).toContain('json:unread');
+    expect(result.notes).not.toContain('schema:in-prompt');
   });
 });
