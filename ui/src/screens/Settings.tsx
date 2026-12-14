@@ -5,6 +5,7 @@ import { NeverMention } from "../components/NeverMention";
 import { ScrollPage } from "../components/ScrollPage";
 import { WorkspaceHeader } from "../shell/WorkspaceHeader";
 import { Selection } from "../kit/arc/Selection";
+import { RoutingPage } from "../routing/RoutingPage";
 import "./settings.css";
 import { ModelControls } from "./ModelControls";
 import { PhoneAccess } from "./PhoneAccess";
@@ -13,6 +14,7 @@ import { System } from "./System";
 
 const SECTIONS = [
   { hash: "", label: "Providers" },
+  { hash: "#routing", label: "Routing" },
   { hash: "#system", label: "System" },
   { hash: "#phone", label: "Phone access" },
   { hash: "#never-mention", label: "Never mention" },
@@ -40,7 +42,9 @@ export function Settings() {
             ))}
           </nav>
           <div className="settings-body">
-            {current === "#never-mention" ? (
+            {current === "#routing" ? (
+              <RoutingPage />
+            ) : current === "#never-mention" ? (
               <NeverMention />
             ) : current === "#phone" ? (
               <section className="settings-part">
@@ -66,8 +70,12 @@ export function Settings() {
                   <p className="quiet">
                     The free cloud models (Gemini, Groq, OpenRouter) may learn from what they see, so they only get public posts, web pages and images. Claude runs through Relay and counts as cloud too.
                   </p>
-                  <p className="quiet settings-foot" title="GEMINI_API_KEY, GROQ_API_KEY and OPENROUTER_API_KEY; routes and limits in asterick.toml">
-                    Keys live in your environment variables; routes and limits in the settings file.
+                  <p className="quiet settings-foot" title="GEMINI_API_KEY, GROQ_API_KEY and OPENROUTER_API_KEY; limits in asterick.toml">
+                    Keys live in your environment variables and limits in the settings file. Which model does which job is in{" "}
+                    <Link to={{ hash: "#routing" }} className="route-link">
+                      Routing
+                    </Link>
+                    .
                   </p>
                 </section>
                 <Providers />

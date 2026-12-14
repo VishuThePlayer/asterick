@@ -7,10 +7,11 @@
 //! alone when the provider refuses it (see [`super::keys`]).
 
 mod picker;
+mod status;
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -36,6 +37,7 @@ use crate::store::{
 use crate::trace;
 
 pub use picker::{ChatModel, ToolUse};
+pub use status::{Quota, Skipped, StepError, StepState, StepStatus};
 
 /// After a 429 a model is left alone this long, whatever the counters say.
 const RATE_LIMIT_COOLDOWN: TimeDelta = TimeDelta::seconds(60);
@@ -44,6 +46,8 @@ const NO_KEY: &str = "no key is ready";
 /// The least output a cloud chat step is given when a per-minute token limit is tight.
 const MIN_CHAT_OUTPUT: u32 = 1_024;
 const DESCRIBE_TOKENS: u32 = 400;
+/// Why the local model was passed over while the app's switch has it off.
+pub const LOCAL_OFF: &str = "the local model is off";
 
 pub struct Setup<'a> {
     pub http: reqwest::Client,
@@ -89,10 +93,111 @@ pub struct Router {
     parallel: usize,
     /// The output budget of a chat step on a cloud model.
     chat_output: u32,
-    routes: HashMap<Purpose, Vec<Arc<Hop>>>,
+    /// The routes in force. Each call clones the `Arc` once and walks that snapshot to its end.
+    table: RwLock<Arc<RouteTable>>,
+    /// Every model that may be routed to or pinned, built once each and kept across swaps. Not
+    /// derived from the routes, so a model taken off its last route stays pinnable.
+    registry: Mutex<HashMap<(Provider, String), Arc<Hop>>>,
+    factory: HopFactory,
     book: Mutex<KeyBook>,
+    /// How often each step was passed over for each job since start, and why.
+    skips: Mutex<HashMap<(Purpose, String), Skipped>>,
     /// Every key that is set, by provider and variable name.
     keys: Vec<(Provider, String)>,
+}
+
+/// The routes in force, as one value: swapped whole, never edited.
+pub struct RouteTable {
+    /// The `route_revisions` row it came from; 0 is the file alone.
+    pub revision: i64,
+    /// The app's switch: the local model is left out of every route.
+    pub local_off: bool,
+    /// The hops each job tries, already without the local model when it is off.
+    routes: HashMap<Purpose, Arc<[Arc<Hop>]>>,
+    /// The steps as stored, the local model included, for the status page.
+    listed: HashMap<Purpose, Vec<HopSpec>>,
+}
+
+impl RouteTable {
+    fn route(&self, task: Purpose) -> &[Arc<Hop>] {
+        self.routes.get(&task).map_or(&[], |hops| hops)
+    }
+
+    /// The job's steps as stored, the local model included even while it is off.
+    #[must_use]
+    pub fn listed(&self, task: Purpose) -> &[HopSpec] {
+        self.listed.get(&task).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What a hop is built from: the clients and settings the router was started with.
+struct HopFactory {
+    http: reqwest::Client,
+    local: Arc<dyn ModelClient>,
+    local_name: String,
+    config: ProvidersConfig,
+    keys: Keys,
+}
+
+impl HopFactory {
+    /// The registry's key for a step: the local model goes by its own name.
+    fn key(&self, spec: &HopSpec) -> (Provider, String) {
+        let model = if spec.provider == Provider::Glm {
+            self.local_name.clone()
+        } else {
+            spec.model.clone()
+        };
+        (spec.provider, model)
+    }
+
+    fn build(&self, spec: &HopSpec) -> Hop {
+        let (provider, model) = self.key(spec);
+        let config = &self.config;
+        let cloud = config.cloud(provider);
+        let relay = (provider == Provider::Relay).then(|| {
+            Arc::new(
+                RelayClient::new(
+                    self.http.clone(),
+                    &config.relay.base_url,
+                    &config.relay.caller,
+                    &model,
+                )
+                .with_thinking(&config.relay.gemini_thinking),
+            )
+        });
+        let base_url = cloud.map_or("", |cloud| cloud.base_url.as_str());
+        let keyless = |client: Arc<dyn ModelClient>| {
+            vec![Slot {
+                key: String::new(),
+                client,
+                gemini: None,
+            }]
+        };
+        let slots = match provider {
+            Provider::Glm => keyless(self.local.clone()),
+            Provider::Relay => relay.iter().flat_map(|r| keyless(r.clone())).collect(),
+            provider => self
+                .keys
+                .of(provider)
+                .iter()
+                .map(|key| key_slot(&self.http, provider, base_url, &model, key))
+                .collect(),
+        };
+        Hop {
+            provider,
+            limit: cloud
+                .and_then(|cloud| cloud.limits.get(&model))
+                .copied()
+                .unwrap_or_default(),
+            timeout: match provider {
+                Provider::Relay => Some(Duration::from_secs(config.relay.timeout_seconds)),
+                _ => cloud.map(|cloud| Duration::from_secs(cloud.timeout_seconds)),
+            },
+            model,
+            slots,
+            relay,
+        }
+    }
 }
 
 /// Why a hop did not produce an answer.
@@ -251,69 +356,7 @@ impl Router {
             routes,
             keys,
         } = setup;
-        let mut made: HashMap<(Provider, String), Arc<Hop>> = HashMap::new();
-        let mut hop_for = |spec: &HopSpec| -> Arc<Hop> {
-            let model = if spec.provider == Provider::Glm {
-                local_name.clone()
-            } else {
-                spec.model.clone()
-            };
-            let hop = made
-                .entry((spec.provider, model.clone()))
-                .or_insert_with(|| {
-                    let cloud = config.cloud(spec.provider);
-                    let relay = (spec.provider == Provider::Relay).then(|| {
-                        Arc::new(
-                            RelayClient::new(
-                                http.clone(),
-                                &config.relay.base_url,
-                                &config.relay.caller,
-                                &model,
-                            )
-                            .with_thinking(&config.relay.gemini_thinking),
-                        )
-                    });
-                    let base_url = cloud.map_or("", |cloud| cloud.base_url.as_str());
-                    let keyless = |client: Arc<dyn ModelClient>| {
-                        vec![Slot {
-                            key: String::new(),
-                            client,
-                            gemini: None,
-                        }]
-                    };
-                    let slots = match spec.provider {
-                        Provider::Glm => keyless(local.clone()),
-                        Provider::Relay => relay.iter().flat_map(|r| keyless(r.clone())).collect(),
-                        provider => keys
-                            .of(provider)
-                            .iter()
-                            .map(|key| key_slot(&http, provider, base_url, &model, key))
-                            .collect(),
-                    };
-                    Arc::new(Hop {
-                        provider: spec.provider,
-                        limit: cloud
-                            .and_then(|cloud| cloud.limits.get(&model))
-                            .copied()
-                            .unwrap_or_default(),
-                        timeout: match spec.provider {
-                            Provider::Relay => {
-                                Some(Duration::from_secs(config.relay.timeout_seconds))
-                            }
-                            _ => cloud.map(|cloud| Duration::from_secs(cloud.timeout_seconds)),
-                        },
-                        model: model.clone(),
-                        slots,
-                        relay,
-                    })
-                });
-            Arc::clone(hop)
-        };
-        let routes = routes
-            .iter()
-            .map(|(task, specs)| (*task, specs.iter().map(&mut hop_for).collect()))
-            .collect();
-        let keys = [Provider::Gemini, Provider::Groq, Provider::OpenRouter]
+        let key_names = [Provider::Gemini, Provider::Groq, Provider::OpenRouter]
             .into_iter()
             .flat_map(|provider| {
                 keys.of(provider)
@@ -321,18 +364,100 @@ impl Router {
                     .map(move |key| (provider, key.env.clone()))
             })
             .collect();
-        Self {
+        let router = Self {
             store,
-            http,
+            http: http.clone(),
             relay: config.relay.clone(),
             caps: config.caps.clone(),
             privacy: config.privacy,
             parallel: config.parallel.max(1),
             chat_output: config.chat_output.max(1),
-            routes,
+            table: RwLock::new(Arc::new(RouteTable {
+                revision: 0,
+                local_off: false,
+                routes: HashMap::new(),
+                listed: HashMap::new(),
+            })),
+            registry: Mutex::new(HashMap::new()),
+            factory: HopFactory {
+                http,
+                local,
+                local_name,
+                config: config.clone(),
+                keys,
+            },
             book: Mutex::new(KeyBook::default()),
-            keys,
+            skips: Mutex::new(HashMap::new()),
+            keys: key_names,
+        };
+        router.swap_routes(0, &routes, false);
+        router
+    }
+
+    /// The routes in force now. Hold the `Arc` for the length of one call.
+    #[must_use]
+    pub fn table(&self) -> Arc<RouteTable> {
+        Arc::clone(&self.table.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn local_off(&self) -> bool {
+        self.table().local_off
+    }
+
+    /// The registry's hop for a step, built the first time it is named.
+    fn hop(&self, spec: &HopSpec) -> Arc<Hop> {
+        let key = self.factory.key(spec);
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            registry
+                .entry(key)
+                .or_insert_with(|| Arc::new(self.factory.build(spec))),
+        )
+    }
+
+    /// Adds steps to the models that may be routed to or pinned, without routing anything to them.
+    pub fn register(&self, specs: &[HopSpec]) {
+        for spec in specs {
+            self.hop(spec);
         }
+    }
+
+    /// Every registered model as a route step names it, sorted.
+    #[must_use]
+    pub fn registry_steps(&self) -> Vec<String> {
+        self.hops()
+            .iter()
+            .map(|hop| spec_text(&hop_spec(hop)))
+            .collect()
+    }
+
+    /// Puts a new route table in force. Calls in flight finish on the table they started with;
+    /// the next call uses this one. Hops are taken from the registry, so a key's rest and a
+    /// model's cooldown carry over. Infallible: the caller has validated and stored the table.
+    pub fn swap_routes(
+        &self,
+        revision: i64,
+        routes: &HashMap<Purpose, Vec<HopSpec>>,
+        local_off: bool,
+    ) {
+        let built = routes
+            .iter()
+            .map(|(task, specs)| {
+                let hops: Vec<Arc<Hop>> = specs
+                    .iter()
+                    .map(|spec| self.hop(spec))
+                    .filter(|hop| !(local_off && hop.provider == Provider::Glm))
+                    .collect();
+                (*task, Arc::from(hops))
+            })
+            .collect();
+        let table = Arc::new(RouteTable {
+            revision,
+            local_off,
+            routes: built,
+            listed: routes.clone(),
+        });
+        *self.table.write().unwrap_or_else(PoisonError::into_inner) = table;
     }
 
     /// A key's place among its provider's keys, from 1; `None` when the provider has one key.
@@ -447,13 +572,28 @@ impl Router {
     pub fn chat_has_cloud(&self) -> bool {
         Purpose::Chat.may_leave(self.privacy)
             && self
+                .table()
                 .route(Purpose::Chat)
                 .iter()
                 .any(|hop| hop.provider.is_cloud() && !hop.slots.is_empty())
     }
 
-    /// Notes on the open step that a hop was passed over or failed, before the next is tried.
-    async fn note_miss(&self, hop: &Hop, miss: &Miss) {
+    /// Notes on the open step that a hop was passed over or failed, before the next is tried, and
+    /// counts a pass-over for the routing page.
+    async fn note_miss(&self, hop: &Hop, task: Purpose, miss: &Miss) {
+        if let Miss::Skipped(reason) = miss {
+            let mut skips = self.skips.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = skips
+                .entry((task, spec_text(&hop_spec(hop))))
+                .or_insert_with(|| Skipped {
+                    count: 0,
+                    last_reason: String::new(),
+                    last_at: Utc::now(),
+                });
+            entry.count += 1;
+            entry.last_reason.clone_from(reason);
+            entry.last_at = Utc::now();
+        }
         let text = match miss {
             // A provider with no key is how it is set up, not something that happened.
             Miss::Skipped(reason) if reason.ends_with("has no API key") => return,
@@ -472,21 +612,15 @@ impl Router {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn route(&self, task: Purpose) -> &[Arc<Hop>] {
-        self.routes.get(&task).map_or(&[], Vec::as_slice)
-    }
-
-    /// Every model on any route, once each, in a steady order.
-    fn hops(&self) -> Vec<&Arc<Hop>> {
-        let mut seen: Vec<&Arc<Hop>> = Vec::new();
-        for hop in self.routes.values().flatten() {
-            if !seen
-                .iter()
-                .any(|other| other.provider == hop.provider && other.model == hop.model)
-            {
-                seen.push(hop);
-            }
-        }
+    /// Every registered model, once each, in a steady order.
+    fn hops(&self) -> Vec<Arc<Hop>> {
+        let mut seen: Vec<Arc<Hop>> = self
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
         seen.sort_by(|a, b| (a.provider.as_str(), &a.model).cmp(&(b.provider.as_str(), &b.model)));
         seen
     }
@@ -494,6 +628,10 @@ impl Router {
     /// Why this hop may not take the request, or `None` when it may. A hop needs a key, and a
     /// cloud provider is held to the privacy rule. Limits are checked per key in [`Self::ready`].
     async fn refusal(&self, hop: &Hop, task: Purpose, messages: &[Message]) -> Option<String> {
+        // The switch is read here, before the local client is touched, whatever the route said.
+        if hop.provider == Provider::Glm && self.local_off() {
+            return Some(LOCAL_OFF.to_owned());
+        }
         if hop.slots.is_empty() {
             return Some(format!("{} has no API key", hop.provider.as_str()));
         }
@@ -844,7 +982,7 @@ impl Router {
     }
 
     /// One model on its own, with no fallback, for comparing providers. It still keeps to the
-    /// privacy rule, the limits and the ledger. `None` when no route uses that model.
+    /// privacy rule, the limits and the ledger. `None` when the model is not registered.
     #[must_use]
     pub fn only(self: &Arc<Self>, provider: Provider, model: &str) -> Option<Only> {
         let hop = self
@@ -853,7 +991,7 @@ impl Router {
             .find(|hop| hop.provider == provider && (hop.model == model || !provider.is_cloud()))?;
         Some(Only {
             router: Arc::clone(self),
-            hop: Arc::clone(hop),
+            hop,
         })
     }
 
@@ -911,7 +1049,7 @@ impl Router {
             hop.provider == spec.provider && (hop.model == spec.model || !spec.provider.is_cloud())
         });
         match found {
-            Some(hop) => Some(Arc::clone(hop)),
+            Some(hop) => Some(hop),
             None if spec.provider == Provider::Relay => Some(self.relay_hop(&spec.model)),
             None => None,
         }
@@ -978,7 +1116,8 @@ impl Router {
                 }
             })
             .collect();
-        let mut routes: Vec<(Purpose, Vec<String>)> = self
+        let table = self.table();
+        let mut routes: Vec<(Purpose, Vec<String>)> = table
             .routes
             .iter()
             .map(|(task, hops)| {
@@ -1031,7 +1170,8 @@ impl ModelClient for Router {
     /// Several at once only when the first step that has a key is a cloud model that may see
     /// the task; otherwise the work goes to the local model, one request at a time.
     fn parallel(&self, task: Purpose) -> usize {
-        let first = self.route(task).iter().find(|hop| !hop.slots.is_empty());
+        let table = self.table();
+        let first = table.route(task).iter().find(|hop| !hop.slots.is_empty());
         match first {
             Some(hop) if hop.provider.is_cloud() && task.may_leave(self.privacy) => self.parallel,
             _ => 1,
@@ -1040,12 +1180,13 @@ impl ModelClient for Router {
 
     async fn describe(&self, image: &Image, prompt: &str) -> Result<String, ModelError> {
         let mut last = None;
-        for hop in self.route(Purpose::Vision) {
+        let table = self.table();
+        for hop in table.route(Purpose::Vision) {
             let miss = match self.describe_with(hop, image, prompt).await {
                 Ok(text) => return Ok(text),
                 Err(miss) => miss,
             };
-            self.note_miss(hop, &miss).await;
+            self.note_miss(hop, Purpose::Vision, &miss).await;
             match miss {
                 Miss::Skipped(reason) => {
                     tracing::debug!(model = hop.model, reason, "skipped a vision model");
@@ -1107,21 +1248,34 @@ impl Router {
             return self.chat_pinned(spec, &request).await;
         }
         let mut last = None;
-        for hop in self.route(request.task) {
+        // One snapshot for the whole call: a swap meanwhile does not change the steps it tries.
+        let table = self.table();
+        let route = table.route(request.task);
+        if route.is_empty() && table.local_off && !table.listed(request.task).is_empty() {
+            return Err(ModelError::Unavailable(
+                if request.task.may_leave(self.privacy) {
+                    "The local model is off, and this route has no other model."
+                } else {
+                    "The local model is off, and this work may not leave this machine."
+                }
+                .to_owned(),
+            ));
+        }
+        for hop in route {
             if avoid.is_some_and(|avoid| avoid == hop_key(hop)) {
                 tracing::debug!(model = hop.model, "left out the model that wrote the text");
                 continue;
             }
             if let Some(reason) = self.capped(hop, request.task).await {
                 let miss = Miss::Skipped(reason);
-                self.note_miss(hop, &miss).await;
+                self.note_miss(hop, request.task, &miss).await;
                 continue;
             }
             let miss = match self.try_hop(hop, &request).await {
                 Ok(stream) => return Ok(stream),
                 Err(miss) => miss,
             };
-            self.note_miss(hop, &miss).await;
+            self.note_miss(hop, request.task, &miss).await;
             match miss {
                 Miss::Skipped(reason) => {
                     tracing::debug!(model = hop.model, reason, "skipped a provider");
@@ -1200,6 +1354,14 @@ impl ModelClient for Only {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
         match self.router.try_hop(&self.hop, &request).await {
             Ok(stream) => Ok(stream),
+            Err(Miss::Skipped(reason)) => Err(ModelError::Unavailable(reason)),
+            Err(Miss::Failed(error) | Miss::Refused(error)) => Err(error),
+        }
+    }
+
+    async fn describe(&self, image: &Image, prompt: &str) -> Result<String, ModelError> {
+        match self.router.describe_with(&self.hop, image, prompt).await {
+            Ok(text) => Ok(text),
             Err(Miss::Skipped(reason)) => Err(ModelError::Unavailable(reason)),
             Err(Miss::Failed(error) | Miss::Refused(error)) => Err(error),
         }
@@ -3012,5 +3174,339 @@ mod tests {
             ..empty
         };
         assert!(has_room(Limit::default(), heavy_day, 1, now));
+    }
+
+    // The route table swapped at run time, and the local-model switch.
+
+    fn table_with(reply: &[&str]) -> HashMap<Purpose, Vec<HopSpec>> {
+        routes_for(reply)
+    }
+
+    async fn ask_pinned(router: &Router, task: Purpose, step: &str) -> Result<String, ModelError> {
+        let messages = [Message::User {
+            content: "hi".to_owned(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 100,
+            json: false,
+            lane: Lane::User,
+            label: "test",
+            task,
+            pin: Some(step.parse().unwrap()),
+            thinking: None,
+        };
+        let events: Vec<_> = router.chat(request).await?.try_collect().await?;
+        Ok(events
+            .into_iter()
+            .filter_map(|event| match event {
+                ChatEvent::TextDelta(text) => Some(text),
+                _ => None,
+            })
+            .collect())
+    }
+
+    async fn calls_to(server: &MockServer, prefix: &str) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path().starts_with(prefix))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_call_in_flight_finishes_on_the_route_it_started_with() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/groq/chat/completions"))
+            .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_millis(400)))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/gemini/models/gemini-3.5-flash:generateContent"))
+            .respond_with(gemini_answer("from the old route"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let config = config(&server);
+        let router = router(&store, &glm, &config, true);
+        router.swap_routes(
+            1,
+            &table_with(&["groq:openai/gpt-oss-120b", "gemini:gemini-3.5-flash"]),
+            false,
+        );
+        let asking = Arc::clone(&router);
+        let call = tokio::spawn(async move { ask(&asking, Purpose::Reply, "a post").await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        router.swap_routes(2, &table_with(&["groq:openai/gpt-oss-120b", "glm"]), false);
+        assert_eq!(call.await.unwrap().unwrap(), "from the old route");
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(router.table().revision, 2);
+    }
+
+    #[tokio::test]
+    async fn the_next_call_after_a_swap_uses_the_new_route() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/gemini/models/gemini-3.5-flash:generateContent"))
+            .respond_with(gemini_answer("from gemini"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = router(&store, &glm, &config(&server), true);
+        assert_eq!(
+            ask(&router, Purpose::Reply, "a post").await.unwrap(),
+            "local"
+        );
+        router.swap_routes(1, &table_with(&["gemini:gemini-3.5-flash", "glm"]), false);
+        assert_eq!(
+            ask(&router, Purpose::Reply, "a post").await.unwrap(),
+            "from gemini"
+        );
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cooling_key_is_still_cooling_after_a_swap() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/gemini/models/gemini-3.5-flash:generateContent"))
+            .respond_with(ResponseTemplate::new(429).set_body_string("quota"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/groq/chat/completions"))
+            .respond_with(groq_answer("from groq"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(false);
+        let router = router(&store, &glm, &config(&server), true);
+        router.swap_routes(
+            1,
+            &table_with(&["gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]),
+            false,
+        );
+        assert_eq!(
+            ask(&router, Purpose::Reply, "a").await.unwrap(),
+            "from groq"
+        );
+        assert_eq!(calls_to(&server, "/gemini").await, 1);
+        router.swap_routes(
+            2,
+            &table_with(&["gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b", "glm"]),
+            false,
+        );
+        assert_eq!(
+            ask(&router, Purpose::Reply, "b").await.unwrap(),
+            "from groq"
+        );
+        assert_eq!(
+            calls_to(&server, "/gemini").await,
+            1,
+            "the rest carried over the swap"
+        );
+        let status = router
+            .step_status(
+                Purpose::Reply,
+                &"gemini:gemini-3.5-flash".parse().unwrap(),
+                false,
+            )
+            .await;
+        assert!(
+            matches!(status.state, StepState::Cooling { .. }),
+            "{:?}",
+            status.state
+        );
+    }
+
+    #[tokio::test]
+    async fn with_local_off_the_local_model_is_never_called() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/gemini/models/gemini-3.5-flash:generateContent"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = router(&store, &glm, &config(&server), true);
+        router.swap_routes(1, &table_with(&["gemini:gemini-3.5-flash", "glm"]), true);
+        assert!(ask(&router, Purpose::Reply, "a post").await.is_err());
+        // A route the switch emptied names the switch, and the stored route still lists glm.
+        assert!(ask(&router, Purpose::Learn, "notes").await.is_err());
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(router.table().listed(Purpose::Reply).len(), 2);
+        let status = router.route_status(Purpose::Reply, true).await;
+        assert_eq!(status[1].state, StepState::Off);
+    }
+
+    #[tokio::test]
+    async fn with_local_off_a_private_job_fails_and_no_cloud_request_is_made() {
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = router(&store, &glm, &config(&server), true);
+        router.swap_routes(1, &routes_for(&LOCAL_FIRST), true);
+        let error = ask(&router, Purpose::Post, "my draft").await.unwrap_err();
+        assert!(
+            error.to_string().contains("may not leave this machine"),
+            "{error}"
+        );
+        assert!(ask(&router, Purpose::PrivateChat, "hello").await.is_err());
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn with_local_off_a_chat_pinned_to_glm_is_refused() {
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = router(&store, &glm, &config(&server), true);
+        router.swap_routes(1, &routes_for(&LOCAL_FIRST), true);
+        let error = ask_pinned(&router, Purpose::Chat, "glm").await.unwrap_err();
+        assert!(error.to_string().contains(LOCAL_OFF), "{error}");
+        let only = router.pinned("glm").unwrap();
+        let messages = [Message::User {
+            content: "hi".to_owned(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 10,
+            json: false,
+            lane: Lane::User,
+            label: "test",
+            task: Purpose::Chat,
+            pin: None,
+            thinking: None,
+        };
+        assert!(only.chat(request).await.is_err());
+        assert_eq!(glm.calls.load(Ordering::SeqCst), 0);
+        let row = router.chat_model("glm").await;
+        assert!(!row.available);
+    }
+
+    #[tokio::test]
+    async fn turning_local_back_on_restores_the_route() {
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = router(&store, &glm, &config(&server), true);
+        let table = routes_for(&LOCAL_FIRST);
+        router.swap_routes(1, &table, true);
+        assert!(ask(&router, Purpose::Post, "draft").await.is_err());
+        router.swap_routes(2, &table, false);
+        assert_eq!(ask(&router, Purpose::Post, "draft").await.unwrap(), "local");
+        assert_eq!(
+            ask(&router, Purpose::Reply, "a post").await.unwrap(),
+            "local"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_off_every_route_is_still_pinnable() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(
+                "/gemini/models/gemini-flash-lite-latest:generateContent",
+            ))
+            .respond_with(gemini_answer("lite"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = router(&store, &glm, &config(&server), true);
+        let lite = "gemini:gemini-flash-lite-latest";
+        assert!(router.pinned(lite).is_none(), "not registered yet");
+        router.register(&steps(&[lite]));
+        assert!(router.registry_steps().contains(&lite.to_owned()));
+        router.swap_routes(1, &table_with(&[lite, "glm"]), false);
+        router.swap_routes(2, &table_with(&["glm"]), false);
+        assert!(router.pinned(lite).is_some());
+        assert_eq!(
+            ask_pinned(&router, Purpose::Chat, lite).await.unwrap(),
+            "lite"
+        );
+        assert!(
+            router
+                .chat_models(&[])
+                .await
+                .iter()
+                .any(|row| row.id == lite)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_skipped_step_is_counted_with_its_reason() {
+        let server = MockServer::start().await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        // No keys: the Groq step is passed over on every call.
+        let router = router(&store, &glm, &config(&server), false);
+        router.swap_routes(1, &table_with(&["groq:openai/gpt-oss-120b", "glm"]), false);
+        for _ in 0..2 {
+            ask(&router, Purpose::Reply, "a post").await.unwrap();
+        }
+        let status = router.route_status(Purpose::Reply, true).await;
+        let skipped = status[0].skipped.clone().unwrap();
+        assert_eq!(skipped.count, 2);
+        assert!(
+            skipped.last_reason.contains("no API key"),
+            "{}",
+            skipped.last_reason
+        );
+        assert_eq!(status[0].state, StepState::NoKey);
+        assert_eq!(status[1].state, StepState::Ready);
+        assert!(status[1].last_ok.is_some());
+        assert_eq!(status[1].calls_24h, 2);
+    }
+
+    #[tokio::test]
+    async fn the_checker_still_avoids_the_writer_after_a_swap() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/groq/chat/completions"))
+            .respond_with(groq_answer("from groq"))
+            .mount(&server)
+            .await;
+        let store = Store::open_in_memory().unwrap();
+        let glm = local(true);
+        let router = router(&store, &glm, &config(&server), true);
+        let mut table = routes_for(&LOCAL_FIRST);
+        table.insert(
+            Purpose::Check,
+            steps(&["gemini:gemini-3.5-flash", "groq:openai/gpt-oss-120b"]),
+        );
+        router.swap_routes(1, &table, false);
+        let messages = [Message::User {
+            content: "check this".to_owned(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 100,
+            json: false,
+            lane: Lane::User,
+            label: "test",
+            task: Purpose::Check,
+            pin: None,
+            thinking: None,
+        };
+        let events: Vec<_> = router
+            .chat_avoiding(request, "gemini:gemini-3.5-flash")
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert!(matches!(&events[0], ChatEvent::TextDelta(text) if text == "from groq"));
+        assert_eq!(calls_to(&server, "/gemini").await, 0);
     }
 }

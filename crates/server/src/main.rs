@@ -16,6 +16,7 @@ mod permissions;
 mod remote;
 mod replies;
 mod routes;
+mod routing;
 mod scheduler;
 mod searches;
 mod shiplog;
@@ -139,6 +140,19 @@ async fn main() -> anyhow::Result<()> {
         routes: provider_routes,
         keys,
     }));
+    // What the app changed (and the local-model switch) is in force before any loop asks.
+    let routing = Arc::new(
+        routing::RoutingService::start(
+            store.clone(),
+            router.clone(),
+            config.routing.clone(),
+            &config.providers,
+            &config.chat.models,
+            true,
+        )
+        .await
+        .context("routing")?,
+    );
     let model: Arc<dyn ModelClient> = router.clone();
     let monitor = SystemMonitor::start(
         gated.clone(),
@@ -248,6 +262,7 @@ async fn main() -> anyhow::Result<()> {
             monitor,
             gate: gated.watch(),
             router,
+            routing,
             ship_log,
             voice_dir,
             x_search,

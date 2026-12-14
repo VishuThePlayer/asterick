@@ -27,6 +27,7 @@ mod reads;
 mod reflect;
 mod report;
 mod retries;
+mod routing;
 mod safety;
 mod searches;
 mod sessions;
@@ -74,11 +75,12 @@ pub use projects::{
     Commit, EPISODE_URL_PREFIX, GithubRepo, MAX_NOTE_CHARS, NeverTerm, NewProject, Project,
     ProjectPatch,
 };
-pub use providers::{KeyTotals, ModelTotals, NewCall, Outcome, TaskTotals, Window};
+pub use providers::{KeyTotals, ModelTotals, NewCall, Outcome, StepLedger, TaskTotals, Window};
 pub use reads::{ReadLog, ReadMeter, ReadOutcome, ReadPurpose};
 pub use reflect::DraftContext;
 pub use report::{DraftOutcome, KindReport, Report};
 pub use retries::{ScheduledOnX, StoryRetry, XStage};
+pub use routing::{RouteRevision, RoutingSnapshot, Saved, SavedRouting, Score};
 pub use safety::DayCounts;
 pub use searches::{Search, SearchRead};
 pub use sessions::{ReplyMeta, SessionId, SessionSummary, TimedMessage};
