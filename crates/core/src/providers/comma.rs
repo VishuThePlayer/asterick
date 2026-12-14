@@ -209,6 +209,8 @@ impl CommaClient {
         let response = self
             .http
             .post(&url)
+            // The bridge refuses a call without it (403 MISSING_HEADER), as it does for every caller.
+            .header("x-asterick", "1")
             .header("accept", "text/event-stream")
             .timeout(self.wait())
             .json(body)
@@ -612,6 +614,7 @@ impl ImageClient for CommaImages {
         let response = self
             .http
             .get(url)
+            .header("x-asterick", "1")
             .timeout(Duration::from_secs(60))
             .send()
             .await
