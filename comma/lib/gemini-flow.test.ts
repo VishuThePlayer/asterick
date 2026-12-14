@@ -13,7 +13,7 @@ vi.mock('wxt/browser', async () => ({ browser: (await import('./fake-chrome')).f
 const web = await import('./gemini-web');
 const { setProgressSink } = await import('./gemini-progress');
 
-const caller = { runId: 'caller:relay', runTitle: 'test' };
+const caller = { runId: 'caller:asterick', runTitle: 'test' };
 let sim: FakeGemini;
 let clock = Date.UTC(2026, 11, 14, 8);
 let ids = 0;

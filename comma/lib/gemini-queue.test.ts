@@ -35,7 +35,10 @@ describe('who runs first', () => {
   });
   it('the caller sets the class; a priority argument can only lower it', () => {
     expect(classOf('caller:asterick')).toBe(0);
-    expect(classOf('caller:relay')).toBe(0);
+    expect(classOf('caller:relay')).toBe(2);
+    expect(classOf('caller:relay', 'auto')).toBe(1);
+    expect(classOf('caller:relay', 'user')).toBe(2);
+    expect(classOf('caller:relay', 'background')).toBe(2);
     expect(classOf('caller:asterick-auto')).toBe(1);
     expect(classOf('caller:asterick-auto', 'user')).toBe(1);
     expect(classOf('caller:asterick', 'background')).toBe(2);

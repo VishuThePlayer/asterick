@@ -44,8 +44,12 @@ export const BACKGROUND_HOLD_MS = 120_000;
 /** The default answer time used for `retry_after_ms` until real ones are measured. */
 const DEFAULT_RUN_MS = 30_000;
 
-/** The class a caller's request runs in: the user's own chat first, the autopilot after it; `priority` may only lower it. */
+/**
+ * The class a caller's request runs in: the user's own chat first, the autopilot after it; `priority` may only lower
+ * it. Relay's one-shots (other projects) are background work: Relay may ask for `auto`, never for `user`.
+ */
 export function classOf(runId: string, priority?: unknown): JobClass {
+  if (runId === 'caller:relay') return priority === 'auto' ? 1 : 2;
   const base: JobClass = runId === 'caller:asterick-auto' ? 1 : 0;
   const asked = priority === 'background' ? 2 : priority === 'auto' ? 1 : priority === 'user' ? 0 : base;
   return Math.max(base, asked) as JobClass;
