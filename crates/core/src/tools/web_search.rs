@@ -91,7 +91,7 @@ fn non_latin_share(text: &str) -> f64 {
 /// Does a result share enough of the query's words to be about it? One word for a query of one or
 /// two, else a quarter of them (at least two). A word of up to three letters must stand alone
 /// ("js" is not found in "json"); a longer one may sit inside another ("bloom" in
-/// "UnrealBloomPass"). An English query takes no result written mostly in another script.
+/// `UnrealBloomPass`). An English query takes no result written mostly in another script.
 fn relevant(terms: &[String], latin_query: bool, result: &SearchResult) -> bool {
     let shown = format!("{} {}", result.title, result.snippet);
     if latin_query && non_latin_share(&shown) > 0.3 {
@@ -180,7 +180,7 @@ mod tests {
         let out = render(QUERY, vec![digwow()]);
         assert!(out.text.starts_with("no relevant results"), "{}", out.text);
         assert!(!out.text.contains("digwow"), "{}", out.text);
-        assert!(out.sources.is_empty());
+        assert_eq!(out.sources.len(), 0, "{:?}", out.text);
     }
 
     #[test]
