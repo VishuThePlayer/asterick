@@ -5,6 +5,7 @@
 //! they have rate and daily limits, and they take over when the local model is down or when a
 //! route says they should.
 
+pub mod canvas;
 mod config;
 mod day;
 mod gemini;

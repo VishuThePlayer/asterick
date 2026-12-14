@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, FolderOpen } from "lucide-react";
 import { motion } from "motion/react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { request } from "../../api";
 import { Popover, popoverRow } from "../../kit/arc/Popover";
 import { Switch } from "../../kit/arc/Switch";
+import { PICK_FOLDER } from "../parts/notices";
 import "../parts/permission.css";
 import type { ChipProps } from "./index";
 
@@ -74,6 +75,15 @@ export function WorkdirChip({ session, disabled, workdir: draft = null, onWorkdi
     },
   });
   const openCopy = useMutation({ mutationFn: () => request(`/api/sessions/${session}/copy/open`, { method: "POST" }) });
+
+  // The inline "Pick a folder" action opens this picker; it never picks for him.
+  useEffect(() => {
+    const show = () => {
+      if (!disabled) setOpen(true);
+    };
+    window.addEventListener(PICK_FOLDER, show);
+    return () => window.removeEventListener(PICK_FOLDER, show);
+  }, [disabled]);
 
   const workdir = session === null ? draft : (current.data?.workdir ?? null);
   const inCopy = workdir !== null && copy.data != null;

@@ -200,7 +200,7 @@ mod tests {
             chat_to_cloud: true,
             ..PrivacyConfig::NONE
         };
-        let sent = for_cloud_with(Purpose::Chat, &[asked.clone()], &never, chat).unwrap();
+        let sent = for_cloud_with(Purpose::Chat, std::slice::from_ref(&asked), &never, chat).unwrap();
         assert!(
             sent[0]
                 .text()

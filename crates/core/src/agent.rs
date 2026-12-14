@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::chat::{Choice, Gate, Mode};
+use crate::chat::{Choice, Gate, Mode, claims};
 use crate::context::{self, Budget};
 use crate::model::{
     ChatEvent, ChatRequest, FinishReason, Lane, Message, ModelClient, ModelError, Purpose, Source,
@@ -46,6 +46,9 @@ pub enum AgentEvent {
     /// The reply stopped at the output limit with its continues used up; the UI offers
     /// Continue. Sent just before `finished`.
     Truncated,
+    /// He asked for files or commands in a chat with no working folder: the UI offers Pick a
+    /// folder. At most once per turn.
+    NoFolder,
     /// A tool asks him before it reads, edits or runs something. `id` is known only to him and
     /// the server; the model never sees it.
     PermissionAsked {
@@ -159,6 +162,12 @@ struct Generated {
     asked: HashMap<(String, String), u32>,
     /// Calls he refused in this turn.
     denied: u32,
+    /// Tool calls run in this turn.
+    called: usize,
+    /// The model was told once already that its reply claimed a change no tool made.
+    nudged: bool,
+    /// `NoFolder` was sent in this turn.
+    no_folder: bool,
 }
 
 impl Generated {
@@ -171,6 +180,9 @@ impl Generated {
             earlier: 0,
             asked: HashMap::new(),
             denied: 0,
+            called: 0,
+            nudged: false,
+            no_folder: false,
         }
     }
 
@@ -393,6 +405,16 @@ impl Agent {
         }
 
         if calls.is_empty() {
+            let (text, retry) = self.check_claims(text, events, generated).await?;
+            if retry {
+                // Kept with its warning, so the retry (and he) can see what was claimed.
+                let reply = Message::Assistant {
+                    content: text,
+                    tool_calls: Vec::new(),
+                };
+                self.store.append(session, reply).await?;
+                return Ok(Step::Continue);
+            }
             let truncated = finish == FinishReason::Length;
             let reply = Message::Assistant {
                 content: text,
@@ -415,6 +437,30 @@ impl Agent {
         Ok(Step::Continue)
     }
 
+    /// A reply in a turn that ran no tool, yet says it made a file, ran a command or started a
+    /// server, gets a visible warning. When the model had the tools it is asked once more, in
+    /// the same turn, to do it with them: true then.
+    async fn check_claims(
+        &self,
+        mut text: String,
+        events: &mpsc::Sender<AgentEvent>,
+        generated: &mut Generated,
+    ) -> Result<(String, bool), AgentError> {
+        if generated.called > 0 || !claims::claims_action(&text) {
+            return Ok((text, false));
+        }
+        let had_tools = generated.served.as_ref().is_some_and(|(_, tools)| *tools);
+        let retry = had_tools && !generated.nudged;
+        generated.nudged |= retry;
+        let mut warning = format!("\n\n> **{}**", claims::WARNING);
+        if retry {
+            warning.push_str("\n\n");
+        }
+        text.push_str(&warning);
+        emit(events, AgentEvent::TextDelta { text: warning }).await?;
+        Ok((text, retry))
+    }
+
     /// Runs one response's calls in order and stores each result; true when the turn ends.
     async fn run_calls(
         &self,
@@ -425,6 +471,7 @@ impl Agent {
         generated: &mut Generated,
     ) -> Result<bool, AgentError> {
         let count = calls.len();
+        generated.called += count;
         let mut ended = false;
         for (index, call) in calls.into_iter().enumerate() {
             emit(
@@ -514,19 +561,24 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
         generated: &mut Generated,
     ) -> Result<Response, AgentError> {
-        let planning;
-        let note = if route.setup.mode == Mode::Plan {
-            planning = if note.is_empty() {
-                PLAN_NOTE.to_owned()
-            } else {
-                format!("{note}\n{PLAN_NOTE}")
-            };
-            planning.as_str()
-        } else {
-            note
-        };
-        let messages = context::render_with_note(&self.prompt.render(), log, note, self.budget);
         let specs = self.tools.specs_for(route.setup.mode);
+        let mut notes: Vec<&str> = vec![note];
+        if route.setup.mode == Mode::Plan {
+            notes.push(PLAN_NOTE);
+        }
+        if generated.nudged {
+            notes.push(claims::NUDGE);
+        }
+        if needs_folder(route, &specs, log) {
+            notes.push(claims::NO_FOLDER);
+            if !generated.no_folder {
+                generated.no_folder = true;
+                emit(events, AgentEvent::NoFolder).await?;
+            }
+        }
+        notes.retain(|note| !note.is_empty());
+        let note = notes.join("\n");
+        let messages = context::render_with_note(&self.prompt.render(), log, &note, self.budget);
         let request = ChatRequest {
             messages: &messages,
             tools: &specs,
@@ -590,6 +642,21 @@ impl Agent {
             finish,
         })
     }
+}
+
+/// A chat with tools and no working folder, whose last request asks for files or commands.
+fn needs_folder(route: &Route, specs: &[crate::model::ToolSpec], log: &[Message]) -> bool {
+    route.task.is_chat()
+        && route.setup.workdir.is_none()
+        && !specs.is_empty()
+        && log
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                Message::User { content } => Some(content.as_str()),
+                _ => None,
+            })
+            .is_some_and(claims::asks_for_action)
 }
 
 fn refused(text: &str) -> Dispatched {
@@ -1277,5 +1344,116 @@ mod tests {
         let (result, events) = collect(&agent, session).await;
         result.unwrap();
         assert_eq!(results(&events), ["12:00", "12:00", REPEATED]);
+    }
+
+    const CLAIM: &str = "I have created the animated opening in `HelloAnimated.jsx`.";
+
+    fn served_with(tools: bool) -> ChatEvent {
+        ChatEvent::Served {
+            model: "relay:gemini-web:Neon".into(),
+            tools,
+        }
+    }
+
+    fn said(text: &str) -> Vec<ChatEvent> {
+        vec![ChatEvent::TextDelta(text.into()), done(FinishReason::Stop)]
+    }
+
+    fn notes(seen: &[Message]) -> String {
+        seen.iter()
+            .filter_map(|message| match message {
+                Message::System { content } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn warned(events: &[AgentEvent]) -> usize {
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TextDelta { text } if text.contains(claims::WARNING)))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_claim_without_a_tool_is_warned_and_retried_once_with_the_tools() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "clock".into(),
+            arguments: "{}".into(),
+        };
+        let mut first = said(CLAIM);
+        first.insert(0, served_with(true));
+        let model = asked(vec![
+            first,
+            vec![ChatEvent::ToolCall(call), done(FinishReason::ToolCalls)],
+            said("Done: it is 12:00."),
+        ]);
+        agent.model = model.clone();
+        let events = answered(&agent, session).await;
+        assert_eq!(warned(&events), 1);
+        {
+            let seen = model.seen.lock().unwrap();
+            assert_eq!(seen.len(), 3);
+            assert!(!notes(&seen[0]).contains(claims::NUDGE));
+            assert!(notes(&seen[1]).contains(claims::NUDGE));
+        }
+        let log = agent.store.session_messages(session).await.unwrap();
+        let claimed = log.iter().any(|message| matches!(message, Message::Assistant { content, .. } if content.starts_with(CLAIM) && content.contains(claims::WARNING)));
+        assert!(claimed, "the claim is kept with its warning");
+        // The final answer came after a tool ran: no second warning.
+        assert!(matches!(log.last(), Some(Message::Assistant { content, .. }) if content == "Done: it is 12:00."));
+    }
+
+    #[tokio::test]
+    async fn a_claim_is_retried_at_most_once_and_never_without_tools() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        let mut first = said(CLAIM);
+        first.insert(0, served_with(true));
+        // Claims again on the retry: warned again, and the turn ends.
+        agent.model = asked(vec![first, said(CLAIM)]);
+        let events = answered(&agent, session).await;
+        assert_eq!(warned(&events), 2);
+
+        let (mut agent, session) = setup(Vec::new()).await;
+        let mut only = said(CLAIM);
+        only.insert(0, served_with(false));
+        // Without tools there is nothing to retry with: one response, one warning.
+        agent.model = asked(vec![only]);
+        let events = answered(&agent, session).await;
+        assert_eq!(warned(&events), 1);
+    }
+
+    #[tokio::test]
+    async fn a_plain_explanation_is_not_warned() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        agent.model = asked(vec![said("You can create `App.jsx` with the code below.")]);
+        assert_eq!(warned(&answered(&agent, session).await), 0);
+    }
+
+    #[tokio::test]
+    async fn a_request_for_files_without_a_folder_is_told_to_ask_for_one() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        let model = asked(vec![said("Pick a folder first."), said("ok")]);
+        agent.model = model.clone();
+        let (sender, mut receiver) = mpsc::channel(64);
+        let ask = Message::User {
+            content: "scaffold a react project and run it".into(),
+        };
+        agent.answer(session, ask, "", &sender).await.unwrap();
+        drop(sender);
+        let mut events = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            events.push(event);
+        }
+        assert_eq!(events.iter().filter(|event| **event == AgentEvent::NoFolder).count(), 1);
+        assert!(notes(&model.seen.lock().unwrap()[0]).contains(claims::NO_FOLDER));
+
+        // A question needs no folder.
+        let events = answered(&agent, session).await;
+        assert!(!events.contains(&AgentEvent::NoFolder));
+        assert!(!notes(&model.seen.lock().unwrap()[1]).contains(claims::NO_FOLDER));
     }
 }

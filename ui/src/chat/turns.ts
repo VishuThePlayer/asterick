@@ -36,7 +36,10 @@ export type PermissionPart = {
 /** What a running command printed, for the terminal pane; `id` is the tool call's. */
 export type CommandPart = { kind: "command"; id: string; output: string };
 
-export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart;
+/** An inline "Pick a folder" action: he asked for files or commands with no working folder set. */
+export type NoFolderPart = { kind: "no_folder" };
+
+export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart | NoFolderPart;
 
 /** The model that answered, as the server's `served` event names it. */
 export type Served = { model: string; tools: boolean };

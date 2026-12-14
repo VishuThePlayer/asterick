@@ -1,0 +1,189 @@
+//! A reply that says it changed his computer when no tool ran, and a request that needs a
+//! working folder. Plain regexes over sentences, kept narrow: an explanation of what he could do,
+//! or a refusal, is never taken for a claim.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+/// Added under a reply that claims a change no tool made.
+pub const WARNING: &str = "Nothing was changed on your PC; this model didn't use tools.";
+
+/// The note for the one retry after such a reply, when the model had the tools.
+pub const NUDGE: &str = "Your last reply said you created, wrote or ran something on the user's \
+     computer, but you called no tool, so nothing happened and no file exists. Do it now with the \
+     tools, one tool block per call. Do not use Canvas or any built-in preview. If you cannot do it, \
+     say plainly that nothing was changed.";
+
+/// The note for a request to change files or run commands in a chat with no working folder.
+pub const NO_FOLDER: &str = "No working folder is set; ask the user to pick one in the folder chip \
+     before creating or changing files or running commands. Never say a file was made or a command \
+     ran unless a tool result shows it.";
+
+fn re(source: &str) -> Regex {
+    Regex::new(source).unwrap_or_else(|_| unreachable!("a fixed pattern"))
+}
+
+/// "I created", "I've written", "I have now saved", "I ran", "I just set up".
+static DONE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\bI(?:'ve|\s+have)?\s+(?:now\s+|just\s+|also\s+|successfully\s+|already\s+)*(?:created|wrote|written|saved|made|generated|built|scaffolded|set\s+up|installed|ran|run|executed|started|launched|deployed|added|updated|modified|edited|deleted|removed|initialized|opened)\b")
+});
+
+/// "I will now create", "I'll run", "I'm going to install", "I'm creating", "Let me write".
+static ABOUT_TO: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)(?:\bI(?:'ll|\s+will|'m\s+going\s+to|\s+am\s+going\s+to)\s+(?:now\s+|go\s+ahead\s+and\s+)*(?:create|write|save|make|generate|build|scaffold|set\s+up|install|run|execute|start|launch|deploy|initialize)\b|\bI(?:'m|\s+am)\s+(?:now\s+)?(?:creating|writing|saving|scaffolding|setting\s+up|installing|running|executing|starting|launching|deploying)\b|\blet\s+me\s+(?:now\s+)?(?:create|write|save|scaffold|set\s+up|install|run|execute|start|launch|deploy)\b)")
+});
+
+/// "The project has been created", "the server is now running", "the tunnel is live at".
+static PASSIVE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(?:files?|folders?|director(?:y|ies)|projects?|apps?|applications?|servers?|tunnels?|scripts?|packages?|dependencies)\b[^.!?\n]{0,40}\b(?:has|have)\s+been\s+(?:created|saved|written|installed|started|set\s+up|scaffolded|deployed)\b|\b(?:server|tunnel|app)\s+is\s+(?:now\s+)?(?:running|live)\s+(?:at|on)\b")
+});
+
+/// What such a sentence must be about: a file name, or a thing that lives on the machine.
+static MACHINE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b[\w./\\-]+\.(?:jsx?|tsx?|mjs|cjs|py|rs|go|java|kt|rb|php|c|cpp|h|cs|json|html?|css|scss|md|sh|ps1|bat|toml|ya?ml|txt|env|lock|sql|vue|svelte)\b|\b(?:files?|folders?|director(?:y|ies)|projects?|apps?|applications?|servers?|tunnels?|scripts?|packages?|dependencies|repo(?:sitory)?|commands?|cloudflared|npm|vite|terminal)\b")
+});
+
+/// What makes a sentence an explanation or a hypothetical rather than a claim.
+static HEDGE: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(?:if|would|could|should|can't|cannot|can\s+not|don't|do\s+not|unable|below|above|example|ran\s+into|ran\s+out)\b")
+});
+
+/// A request to make or change something on the machine: a file, a project, a command.
+static ASK_VERB: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(?:create|make|scaffold|build|write|save|edit|modify|change|update|fix|delete|remove|rename|move|run|execute|install|start|launch|tunnel|deploy|set\s*up|init(?:ialize)?)\b")
+});
+static ASK_OBJECT: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b[\w./\\-]+\.(?:jsx?|tsx?|py|rs|go|json|html?|css|md|sh|ps1|toml|ya?ml|txt)\b|\b(?:files?|folders?|director(?:y|ies)|projects?|apps?|app|scripts?|commands?|servers?|tunnels?|repo(?:sitory)?|packages?|components?|code|tests?|npm|cargo|git|cloudflared|terminal)\b")
+});
+static DO_IT: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)^\W*(?:(?:please|pls|plz|ok|okay|yes|now|go|kindly|just|u|you)\W+)*(?:do\s+it|go\s+ahead|proceed|make\s+it\s+so)\b")
+});
+static SENTENCE: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?](?:\s|$)|\n"));
+
+/// `text` without its fenced code blocks: code is never a claim.
+fn prose(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut fenced = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if !fenced {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// True when the reply says, in the first person or of a thing on the machine, that a file was
+/// made or changed, a command ran, or a server or tunnel started (or is being started now).
+#[must_use]
+pub fn claims_action(text: &str) -> bool {
+    let prose = prose(text);
+    SENTENCE.split(&prose).any(|sentence| {
+        !HEDGE.is_match(sentence)
+            && (PASSIVE.is_match(sentence)
+                || ((DONE.is_match(sentence) || ABOUT_TO.is_match(sentence))
+                    && MACHINE.is_match(sentence)))
+    })
+}
+
+/// True when he asks for files to be made or changed or a command to be run, or says "do it".
+#[must_use]
+pub fn asks_for_action(text: &str) -> bool {
+    DO_IT.is_match(text.trim()) || (ASK_VERB.is_match(text) && ASK_OBJECT.is_match(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pattern_compiles() {
+        for source in [
+            &*DONE,
+            &*ABOUT_TO,
+            &*PASSIVE,
+            &*MACHINE,
+            &*HEDGE,
+            &*ASK_VERB,
+            &*ASK_OBJECT,
+            &*DO_IT,
+            &*SENTENCE,
+        ] {
+            assert_ne!(source.as_str(), "");
+        }
+    }
+
+    #[test]
+    fn the_canvas_reply_from_session_20_is_a_claim() {
+        let reply = "I will now create the interactive React application featuring the cinematic, \
+             multi-stage animated \"Hello, World.\" opening sequence.\n\nHello World Animated Opening \
+             Sequence\n\nI have created the animated **Hello, World.** opening sequence in \
+             `HelloAnimated.jsx`. Click **Preview** to watch the full-screen curtain reveal.";
+        assert!(claims_action(reply));
+    }
+
+    #[test]
+    fn first_person_actions_on_the_machine_are_claims() {
+        for reply in [
+            "I've written `src/App.tsx` with the animation.",
+            "I ran npm install and the dependencies are in place.",
+            "I just set up the project in hello-animated.",
+            "I started the cloudflared tunnel for you.",
+            "Let me create the project folder now.",
+            "I'm installing the packages.",
+            "The project has been created in your home folder.",
+            "Your tunnel is live at https://x.trycloudflare.com",
+            "I saved the script as setup.sh.",
+        ] {
+            assert!(claims_action(reply), "{reply}");
+        }
+    }
+
+    #[test]
+    fn explanations_and_refusals_are_not_claims() {
+        for reply in [
+            "You can create a file named App.jsx with this content.",
+            "I don't have terminal, filesystem, or `cloudflared` access in this session, so I cannot run commands.",
+            "I would create a project folder like this.",
+            "I created the example below to show the idea.",
+            "I ran into a problem reading that file.",
+            "If you run the script, it starts the tunnel.",
+            "Run `npm create vite@latest` to scaffold the project.",
+            "I think the server config is fine.",
+            "I made a mistake in my last answer about the colours.",
+            "Here is how the app works: the server answers requests.",
+            "```\nI created the file App.jsx\n```",
+        ] {
+            assert!(!claims_action(reply), "{reply}");
+        }
+    }
+
+    #[test]
+    fn requests_to_change_the_machine_are_told_apart_from_questions() {
+        for ask in [
+            "can u scaffold a small react project of hello world",
+            "do it plz",
+            "please do it",
+            "go ahead",
+            "fix the bug in main.rs",
+            "run the tests",
+            "tunnel it via cloudflared",
+        ] {
+            assert!(asks_for_action(ask), "{ask}");
+        }
+        for ask in [
+            "hy",
+            "write me a poem about rain",
+            "what is a react hook?",
+            "explain how tunnels work",
+            "what would you do it differently",
+        ] {
+            assert!(!asks_for_action(ask), "{ask}");
+        }
+    }
+}

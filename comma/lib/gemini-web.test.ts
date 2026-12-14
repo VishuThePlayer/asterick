@@ -1,8 +1,8 @@
 /// <reference types="vite/client" />
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
-import { geminiAct, geminiFetchImages, geminiRead, geminiSample, geminiWatch } from './gemini-page';
-import { Backoff, backsOff, CaptchaPause, chatIdOf, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, type PauseState } from './gemini-web-rules';
+import { geminiAct, geminiCanvas, geminiCanvasModels, geminiFetchImages, geminiRead, geminiSample, geminiWatch } from './gemini-page';
+import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, isToolPrompt, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, type PauseState } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
 import quota from './fixtures/gemini-quota.html?raw';
@@ -324,5 +324,76 @@ describe('thinking level and picture options', () => {
     expect(once).toBe('Create an image: a fox\n\nAspect ratio 16:9 (landscape).');
     expect(imagePrompt(once, false, '16:9')).toBe(once);
     expect(imagePrompt('a fox', false)).toBe('Create an image: a fox');
+  });
+});
+
+const CHIP = `<model-response><message-content><div class="markdown"><p>I have created it in <code>HelloAnimated.jsx</code>.</p></div></message-content>
+  <immersive-entry-chip><div class="title-text">Hello World Animated Opening Sequence</div><button aria-label="Open">Open</button></immersive-entry-chip></model-response>`;
+const PANEL = (body: string) => `<main>${CHIP}</main><immersive-panel><div class="title-text">Hello World Animated Opening Sequence</div>${body}</immersive-panel>`;
+
+describe('Gemini Canvas', () => {
+  it('sees a chip with the panel closed and opens it from the chip', () => {
+    load(`<main>${CHIP}</main>`);
+    const canvas = geminiCanvas();
+    expect(canvas).toMatchObject({ found: true, open: false, title: 'Hello World Animated Opening Sequence', files: [] });
+    expect(geminiAct({ op: 'click', kind: 'canvas' }).ok).toBe(true);
+  });
+  it('reads the editor lines in order, named by the tab, with its language', () => {
+    load(PANEL(`<div role="tab" aria-selected="true">HelloAnimated.jsx</div><div class="monaco-editor" data-mode-id="javascript"><div class="line-numbers">1</div><div class="view-lines">
+      <div class="view-line" style="top:19px">export default function App() {</div><div class="view-line" style="top:0px">import { motion } from 'motion/react';</div><div class="view-line" style="top:38px">}</div></div></div>`));
+    const canvas = geminiCanvas();
+    expect(canvas.open).toBe(true);
+    expect(canvas.partial).toBe(false);
+    expect(canvas.files).toEqual([{ path: 'HelloAnimated.jsx', language: 'javascript', code: "import { motion } from 'motion/react';\nexport default function App() {\n}" }]);
+  });
+  it('reads several editors as several files, and a scrolled editor as partial', () => {
+    load(PANEL(`<div class="monaco-editor" data-mode-id="html"><div class="line-numbers">40</div><div class="view-lines"><div class="view-line">&lt;div&gt;</div></div></div>
+      <div class="monaco-editor" data-mode-id="css"><div class="view-lines"><div class="view-line">body { margin: 0 }</div></div></div>`));
+    const canvas = geminiCanvas();
+    expect(canvas.files.map(file => file.path)).toEqual(['hello-world-animated-opening-sequence.html', 'hello-world-animated-opening-sequence.css']);
+    expect(canvas.partial).toBe(true);
+  });
+  it('falls back to code blocks, then to a document\'s text', () => {
+    load(PANEL('<pre><code class="language-python">print("hi")</code></pre>'));
+    expect(geminiCanvas().files).toEqual([{ path: 'hello-world-animated-opening-sequence.py', language: 'python', code: 'print("hi")' }]);
+    load(PANEL('<div class="ProseMirror"><h1>Plan</h1><p>Step one.</p></div>'));
+    expect(geminiCanvas().files[0]).toMatchObject({ language: 'markdown', path: 'hello-world-animated-opening-sequence.md' });
+  });
+  it('finds nothing in a plain answer, and no Monaco models without Monaco', () => {
+    load(done, '/u/1/app/bbb222');
+    expect(geminiCanvas()).toMatchObject({ found: false, open: false, files: [] });
+    expect(geminiCanvasModels()).toEqual([]);
+  });
+  it('reads Monaco models whole when the page has them', () => {
+    const model = (path: string, language: string, code: string) => ({ uri: { path: `/canvas/${path}` }, getLanguageId: () => language, getValue: () => code });
+    Object.assign(globals, { monaco: { editor: { getModels: () => [model('App.jsx', 'javascript', 'x'), model('empty.css', 'css', ' ')] } } });
+    try { expect(geminiCanvasModels()).toEqual([{ path: 'App.jsx', language: 'javascript', code: 'x' }]); } finally { delete globals.monaco; }
+  });
+  it('runs when rebuilt from its source alone', () => {
+    load(`<main>${CHIP}</main>`);
+    expect(((0, eval)(`(${String(geminiCanvas)})`) as typeof geminiCanvas)().found).toBe(true);
+  });
+  it('finds a picked Canvas tool chip to take off', () => {
+    load('<div role="textbox" aria-label="Enter a prompt here"></div><button aria-label="Deselect Canvas">Canvas</button>');
+    expect(geminiAct({ op: 'click', kind: 'canvas-off' }).ok).toBe(true);
+    load('<div role="textbox" aria-label="Enter a prompt here"></div><button aria-label="Canvas">Canvas</button>');
+    expect(geminiAct({ op: 'click', kind: 'canvas-off' }).ok).toBe(false);
+  });
+});
+
+describe('Canvas as text', () => {
+  it('returns every file in a labelled fence after a note', () => {
+    const text = canvasBlock('Hello "World"', [{ path: 'App.jsx', language: 'jsx', code: 'const a = `x`;' }, { path: 'a.md', language: 'markdown', code: 'has ``` inside' }], false);
+    expect(text).toContain(`> Made in Gemini Canvas ("Hello 'World'"): shown here, nothing was saved to your PC.`);
+    expect(text).toContain('```jsx file="App.jsx"\nconst a = `x`;\n```');
+    expect(text).toContain('````markdown file="a.md"\nhas ``` inside\n````');
+  });
+  it('says when the code was partial or unreadable', () => {
+    expect(canvasBlock('T', [{ path: 'a.js', language: 'js', code: 'x' }], true)).toContain('Only the part of the code in view could be read.');
+    expect(canvasBlock('T', [], false)).toContain('could not be read from the page');
+  });
+  it('knows a tool turn by its protocol', () => {
+    expect(isToolPrompt('# Tools\n\nTo use one, reply with a fenced block of exactly this form, one block per call:\n\n```tool\n{}\n```')).toBe(true);
+    expect(isToolPrompt('Build me a landing page in Canvas')).toBe(false);
   });
 });

@@ -125,6 +125,89 @@ export function geminiRead(): { text: string; images: string[] } {
   return { text, images: [...new Set(images)] };
 }
 
+/** A file of a Canvas artifact: its name (from the panel or the title), language and code. */
+export type CanvasFile = { path: string; language: string; code: string };
+/**
+ * Gemini's Canvas (its "immersive" side panel) for the last answer. `found` when the answer has a Canvas chip or the panel
+ * is open; `open` when the panel is there to read. `partial` when only the editor's visible lines could be read.
+ */
+export type GeminiCanvas = { found: boolean; open: boolean; title: string; files: CanvasFile[]; partial: boolean };
+
+/** Reads the Canvas of the last answer from the page. Self-contained, like every injected function. */
+export function geminiCanvas(): GeminiCanvas {
+  const norm = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const responses = [...document.querySelectorAll('model-response')];
+  const last = (responses.length ? responses : [...document.querySelectorAll('message-content')]).at(-1) ?? null;
+  const chip = last?.querySelector('immersive-entry-chip, [data-test-id*="immersive" i], [class*="immersive-entry"]') ?? null;
+  const panel = document.querySelector('immersive-panel, code-immersive-panel, [data-test-id="immersive-panel"], [class*="immersive-panel"], extended-response-panel');
+  const titleIn = (root: Element | null) => {
+    if (!root) return '';
+    const el = root.querySelector('[data-test-id*="title" i], .title-text, .immersive-title, [class*="title"], h1, h2');
+    return norm(el?.textContent);
+  };
+  const title = titleIn(panel) || titleIn(chip) || norm(chip?.textContent);
+  const extOf = (lang: string) => ({ javascript: 'js', jsx: 'jsx', typescript: 'ts', tsx: 'tsx', python: 'py', html: 'html', css: 'css', json: 'json', markdown: 'md', rust: 'rs', shell: 'sh', bash: 'sh' } as Record<string, string>)[lang] ?? '';
+  const langOf = (el: Element | null, name: string) => {
+    const mode = el?.closest('[data-mode-id]')?.getAttribute('data-mode-id') ?? el?.querySelector('[data-mode-id]')?.getAttribute('data-mode-id') ?? '';
+    const cls = /language-([\w+-]+)/.exec(el?.className?.toString?.() ?? '')?.[1] ?? '';
+    const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? '';
+    return (mode || cls || ext).toLowerCase();
+  };
+  const nameOf = (tab: string, lang: string) => {
+    if (/\.[a-z0-9]+$/i.test(tab)) return tab;
+    const base = (tab || title || 'canvas').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'canvas';
+    return `${base}.${extOf(lang) || (lang && lang.length <= 5 ? lang : 'txt')}`;
+  };
+  const files: CanvasFile[] = [];
+  let partial = false;
+  if (panel) {
+    const tab = norm([...panel.querySelectorAll('[role="tab"][aria-selected="true"], [role="tab"].active, .tab.active')].map(el => el.textContent).find(text => norm(text)));
+    const editors = [...panel.querySelectorAll('.monaco-editor, [class*="code-editor"], xap-code-editor')].filter((el, _, list) => !list.some(other => other !== el && other.contains(el)));
+    for (const editor of editors) {
+      const area = editor.querySelector('textarea') as HTMLTextAreaElement | null;
+      const lines = [...editor.querySelectorAll('.view-lines .view-line')];
+      let code = '';
+      if (area?.value && area.value.split('\n').length > lines.length) code = area.value;
+      else if (lines.length) {
+        const top = (el: Element) => Number.parseFloat((el as HTMLElement).style?.top ?? '') || 0;
+        code = lines.sort((a, b) => top(a) - top(b)).map(line => (line.textContent ?? '').replace(/\u00a0/g, ' ')).join('\n');
+        // The editor draws only the lines in view: a long file is cut unless its first line is drawn and nothing scrolls.
+        const first = norm(editor.querySelector('.line-numbers')?.textContent);
+        if ((first && first !== '1') || editor.querySelector('.scrollbar.vertical .slider')) partial = true;
+      } else code = editor.textContent ?? '';
+      if (!code.trim()) continue;
+      const lang = langOf(editor, tab);
+      files.push({ path: nameOf(editors.length > 1 ? '' : tab, lang), language: lang, code: code.replace(/\s+$/, '') });
+    }
+    if (!files.length) {
+      for (const pre of panel.querySelectorAll('pre')) {
+        const code = (pre.querySelector('code') ?? pre).textContent ?? '';
+        if (!code.trim()) continue;
+        const lang = langOf(pre.querySelector('code') ?? pre, tab);
+        files.push({ path: nameOf(tab, lang), language: lang, code: code.replace(/\s+$/, '') });
+      }
+    }
+    if (!files.length) {
+      // A document Canvas: its text, as markdown.
+      const doc = panel.querySelector('.ProseMirror, [contenteditable="true"], immersive-editor, .markdown');
+      const text = ((doc as HTMLElement | null)?.innerText ?? doc?.textContent ?? '').trim();
+      if (text) files.push({ path: nameOf(tab, 'md'), language: 'markdown', code: text });
+    }
+  }
+  return { found: !!(chip || panel), open: !!panel, title, files, partial };
+}
+
+/** The Canvas editor's whole files, from Monaco's models in the page's own world (none when Gemini keeps them hidden). */
+export function geminiCanvasModels(): CanvasFile[] {
+  type Model = { uri?: { path?: string }; getLanguageId?: () => string; getValue?: () => string };
+  const monaco = (globalThis as { monaco?: { editor?: { getModels?: () => Model[] } } }).monaco;
+  try {
+    return (monaco?.editor?.getModels?.() ?? [])
+      .map(model => ({ path: (model.uri?.path ?? '').split('/').pop() ?? '', language: model.getLanguageId?.() ?? '', code: model.getValue?.() ?? '' }))
+      .filter(file => file.code.trim() !== '');
+  } catch { return []; }
+}
+
 /** Fetches pictures with the page's own session (blob: and googleusercontent addresses) as data URLs. */
 export async function geminiFetchImages(srcs: string[]): Promise<{ images: string[]; failed: number; sizes: Array<[number, number]> }> {
   const toData = (blob: Blob) => new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('read failed')); reader.readAsDataURL(blob); });
@@ -152,7 +235,7 @@ export async function geminiFetchImages(srcs: string[]): Promise<{ images: strin
   return { images, failed, sizes };
 }
 
-type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option'; name?: string } | { op: 'point'; kind: 'composer' | 'send' | 'new-chat' | 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'thinking' | 'thinking-option'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' };
+type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option' | 'canvas' | 'canvas-off'; name?: string } | { op: 'point'; kind: 'composer' | 'send' | 'new-chat' | 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'thinking' | 'thinking-option' | 'canvas' | 'canvas-off'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' };
 export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[] };
 
 /** One small action on the page. `click` presses from script; `point` says where a real click would land. */
@@ -221,6 +304,14 @@ export function geminiAct(action: Op): GeminiActResult {
       case 'more': return moreFor(chatId);
       case 'menu-delete': return first(menuItems(), el => /^delete$/i.test(label(el)));
       case 'dialog-delete': return first([...(dialog()?.querySelectorAll('button') ?? [])], el => /^delete$/i.test(label(el)));
+      case 'canvas': {
+        // The last answer's Canvas chip opens its panel.
+        const answers = [...document.querySelectorAll('model-response')];
+        const chip = answers.at(-1)?.querySelector('immersive-entry-chip, [data-test-id*="immersive" i], [class*="immersive-entry"]') ?? null;
+        return chip?.querySelector('button, [role="button"]') ?? chip;
+      }
+      // The Canvas tool picked in the prompt box shows as a chip with a deselect button.
+      case 'canvas-off': return first(all('button'), el => /^(deselect|remove|turn off)\b.*\bcanvas\b/i.test(named(el)));
       default: return null;
     }
   };

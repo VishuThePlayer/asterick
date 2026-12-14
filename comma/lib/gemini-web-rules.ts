@@ -196,3 +196,20 @@ export function pauseVerdict(look: { tabOpen: boolean; composer: boolean; blocke
   if (!look.tabOpen) return 'gone';
   return look.composer && !look.blocked ? 'resume' : 'wait';
 }
+
+/** A prompt that carries Asterick's text tool protocol: Canvas is kept out of such a turn, since nothing made there reaches the PC. */
+export const isToolPrompt = (prompt: string): boolean => /reply with a fenced block of exactly this form/i.test(prompt) && prompt.includes('```tool');
+
+export type CanvasPart = { path: string; language: string; code: string };
+/** The fence around `code`: longer than any run of backticks inside it. */
+const fenceFor = (code: string) => '`'.repeat(Math.max(3, ...[...code.matchAll(/`+/g)].map(run => run[0].length + 1)));
+/**
+ * A Canvas artifact as text after the answer, so nothing made there is lost or hidden: a note line, then one fenced block per
+ * file, labelled `<language> file="<path>"`. Asterick reads this shape back into files (providers::canvas).
+ */
+export function canvasBlock(title: string, files: CanvasPart[], partial: boolean): string {
+  if (!files.length) return `> Made in Gemini Canvas${title ? ` ("${title.replace(/"/g, "'")}")` : ''}, but its content could not be read from the page. Nothing was saved to your PC.`;
+  const note = `> Made in Gemini Canvas${title ? ` ("${title.replace(/"/g, "'")}")` : ''}: shown here, nothing was saved to your PC.${partial ? ' Only the part of the code in view could be read.' : ''}`;
+  const blocks = files.map(file => { const fence = fenceFor(file.code); return `${fence}${file.language || 'text'} file="${file.path.replace(/"/g, '')}"\n${file.code}\n${fence}`; });
+  return [note, ...blocks].join('\n\n');
+}

@@ -239,6 +239,11 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .choice-thinking-wrap { display: inline-flex; align-items: center; gap: var(--s-2); }
 .choice-thinking-wrap[data-off] { opacity: 0.55; }
 .choice-label { color: var(--text-2); font: var(--t-caption); }
+.choice-hint { color: var(--text-2); font: var(--t-caption); }
+.choice-hint-switch { border: 0; padding: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.no-folder { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); margin: var(--s-2) 0; padding: var(--s-2) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-sm); color: var(--text-2); font: var(--t-caption); }
+.no-folder-pick { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--accent); font: var(--t-caption); cursor: pointer; }
+.no-folder-pick svg { width: 14px; height: 14px; }
 .choice-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-caption); white-space: nowrap; }
 .choice-chip:hover:not(:disabled), .choice-chip[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .choice-chip:disabled { opacity: 0.7; }

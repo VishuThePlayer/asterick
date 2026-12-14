@@ -4,8 +4,8 @@ import { canActOn } from './allowed-sites';
 import { prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } from './cdp';
 import { raise } from './requests';
 import { serial } from './serial';
-import { geminiAct, geminiFetchImages, geminiRead, geminiWatch, type GeminiActResult, type GeminiSample } from './gemini-page';
-import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, imagePrompt, isNewChatUrl, matchModel, matchThinking, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, isGeminiUrl, DEFAULT_POOL, MAX_POOL, MAX_WAITING, type GeminiArgs, type PauseState } from './gemini-web-rules';
+import { geminiAct, geminiCanvas, geminiCanvasModels, geminiFetchImages, geminiRead, geminiWatch, type GeminiActResult, type GeminiCanvas, type GeminiSample } from './gemini-page';
+import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, canvasBlock, imagePrompt, isNewChatUrl, isToolPrompt, matchModel, matchThinking, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, isGeminiUrl, DEFAULT_POOL, MAX_POOL, MAX_WAITING, type GeminiArgs, type PauseState } from './gemini-web-rules';
 
 /**
  * The gemini_web and gemini_models tools: Gemini's web chat in the user's own signed-in browser. Up to `pool` requests
@@ -377,6 +377,39 @@ export async function geminiResumeWatch(): Promise<void> {
   if (await pause.isPaused()) await browser.alarms.create(CAPTCHA_ALARM, { periodInMinutes: 1 });
 }
 
+/** Takes the Canvas chip out of the prompt box for a tool turn (Gemini's own Canvas tool, when it was left picked). */
+async function keepCanvasOff(tabId: number, log: string[]) {
+  try {
+    if ((await act(tabId, { op: 'click', kind: 'canvas-off' })).ok) log.push('canvas:off');
+  } catch { log.push('canvas:off-error'); }
+}
+
+/**
+ * The last answer's Canvas, read from the page: the panel is opened from its chip when it is closed, and Monaco's whole
+ * files replace the editor's drawn lines when the page lets them be read. Null when the answer has no Canvas.
+ */
+async function readCanvas(tabId: number, log: string[]): Promise<GeminiCanvas | null> {
+  const read = async () => (await browser.scripting.executeScript({ target: { tabId }, func: geminiCanvas }))[0]?.result as GeminiCanvas | undefined;
+  try {
+    let canvas = await read();
+    if (!canvas?.found) return null;
+    log.push('canvas:found');
+    if (!canvas.open && (await act(tabId, { op: 'click', kind: 'canvas' })).ok) {
+      canvas = await until(read, value => !!value?.open && value.files.length > 0, 4_000, 300) ?? canvas;
+    }
+    try {
+      const [models] = await browser.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: geminiCanvasModels });
+      const whole = (models?.result ?? []) as GeminiCanvas['files'];
+      if (whole.length) canvas = { ...canvas, files: whole.map(file => ({ ...file, path: file.path || canvas!.files[0]?.path || 'canvas.txt' })), partial: false };
+    } catch { /* the DOM read stands */ }
+    log.push(`canvas:files:${canvas.files.length}${canvas.partial ? ':partial' : ''}`);
+    return canvas;
+  } catch {
+    log.push('canvas:error');
+    return null;
+  }
+}
+
 async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: string[]): Promise<Result> {
   const fresh = await newChat(tabId, args.user, log);
   let chat: MadeChat | null = null;
@@ -387,6 +420,7 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
     const thinkingSet = await chooseThinking(tabId, args.thinking, log);
     if (args.images.length) await attachFiles(tabId, args.images, log);
     const prompt = args.mode === 'image' ? imagePrompt(args.prompt, args.images.length > 0, args.aspect) : args.prompt;
+    if (args.mode === 'text' && isToolPrompt(prompt)) await keepCanvasOff(tabId, log);
     await typePrompt(tabId, prompt, log);
     await sendPrompt(tabId, fresh.responses, log);
     const ids = await until(() => sample(tabId), value => value.chatId !== '', 8_000, 300);
@@ -397,6 +431,9 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
     if (outcome.reason === 'timeout') throw new GeminiError('timeout', `Gemini did not finish answering in time${outcome.sample.notice ? `: ${outcome.sample.notice}` : ''}.`);
     const [read] = await browser.scripting.executeScript({ target: { tabId }, func: geminiRead });
     const answer = read?.result as ReturnType<typeof geminiRead>;
+    // A Canvas answer leaves only a chip in the chat: its code is read from the panel and returned with the text.
+    const canvas = args.mode === 'text' ? await readCanvas(tabId, log) : null;
+    if (canvas) answer.text = [answer.text, canvasBlock(canvas.title, canvas.files, canvas.partial)].filter(Boolean).join('\n\n');
     const refusal = classified(outcome.sample.notice, answer.text);
     if (refusal && answer.images.length === 0) throw refusal;
     let images: string[] = [];
@@ -413,7 +450,7 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
     if (chat && !args.keepChat) deleted = await deleteChat(tabId, chat, log);
     chat = null;
     const shown = model;
-    return { ok: true, text: JSON.stringify({ text: answer.text, model: shown || modelCache.current, thinking: thinkingSet ? args.thinking : '', thinking_set: thinkingSet, ...(images.length ? { sizes } : {}), chat_deleted: deleted, kept_chat_id: args.keepChat ? ids.chatId : '', image_failures: imageFailures, page_loads: log.filter(item => item.startsWith('load:')).length, paths: log }), ...(images.length ? { images } : {}) };
+    return { ok: true, text: JSON.stringify({ text: answer.text, ...(canvas ? { canvas: { title: canvas.title, files: canvas.files, partial: canvas.partial } } : {}), model: shown || modelCache.current, thinking: thinkingSet ? args.thinking : '', thinking_set: thinkingSet, ...(images.length ? { sizes } : {}), chat_deleted: deleted, kept_chat_id: args.keepChat ? ids.chatId : '', image_failures: imageFailures, page_loads: log.filter(item => item.startsWith('load:')).length, paths: log }), ...(images.length ? { images } : {}) };
   } catch (error) {
     // On a CAPTCHA nothing more is touched: no chat is opened to be deleted.
     if (error instanceof GeminiError && (error.code === 'captcha' || error.code === 'captcha_paused')) skipDelete = true;

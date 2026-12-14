@@ -9,6 +9,7 @@ import { Popover, popoverRow } from "../kit/arc/Popover";
 import { SegmentedControl } from "../kit/arc/SegmentedControl";
 import { Switch } from "../kit/arc/Switch";
 import { modelName } from "../modelNames";
+import { toolsHint } from "./parts/notices";
 
 export const AUTO_CHOICE: ChatChoice = { model: "auto", thinking: "off", private: false };
 
@@ -59,6 +60,8 @@ export function ChoiceChips({ choice, onChange, hasMessages = false, disabled = 
   const name = choice.private ? "GLM (this machine)" : choice.model === "auto" ? "Auto" : modelName(choice.model);
   // Without a model that takes it, the control stays in place but greyed, and says why.
   const noThinking = choice.private ? null : choice.model === "auto" ? "Pick a model to set thinking; Auto uses each model's default" : levels.length === 0 ? `${name} has no thinking setting` : null;
+
+  const hint = choice.private ? null : toolsHint(choice.model, name, thinking, levels);
 
   const lock = (on: boolean) => {
     if (!on && hasMessages && !window.confirm("Unlock this chat? Its earlier messages will be sent to the model you pick, which may be a cloud model.")) return;
@@ -112,6 +115,14 @@ export function ChoiceChips({ choice, onChange, hasMessages = false, disabled = 
               onValueChange={(level) => onChange({ thinking: level })}
             />
           )}
+        </span>
+      )}
+      {hint && (
+        <span className="choice-hint" role="note">
+          {hint.text}{" "}
+          <button type="button" className="choice-hint-switch" disabled={disabled} onClick={() => onChange({ thinking: hint.to })}>
+            {hint.action}
+          </button>
         </span>
       )}
       <Switch className="choice-lock" label="Private" checked={choice.private} disabled={disabled} onCheckedChange={lock} title="Lock this chat to the local model: nothing in it leaves this machine" />
