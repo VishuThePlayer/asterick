@@ -23,6 +23,9 @@ const STATUS: Record<AuthorStatus, { label: string; tone?: "attention" | "danger
   unreadable: { label: "Unreadable", tone: "danger" },
 };
 
+/** A read that failed because the browser bridge was briefly down: neutral, not red. */
+const RETRYING: { label: string; tone?: "attention" | "danger" } = { label: "Temporary: retrying" };
+
 type Act = (action: () => Promise<unknown>) => void;
 
 /** The accounts the reply loop reads, what his replies to each did, and the loop's own switch. */
@@ -349,7 +352,8 @@ function AuthorRow({ author, flagged, mutuals, onChange }: { author: Author; fla
     <tr>
       <td>
         <Handle handle={author.handle} title={author.last_read_at ? `Read ${ago(author.last_read_at)}` : "Not read yet"} />
-        {(author.note ?? author.last_error) && <span className="setup-cell-note">{author.note ?? author.last_error}</span>}
+        {author.retrying && <span className="setup-cell-note">Temporary: retrying</span>}
+        {!author.retrying && (author.note ?? author.last_error) && <span className="setup-cell-note">{author.note ?? author.last_error}</span>}
       </td>
       <td className="num" title={author.followers === null ? "Followers not read yet" : undefined}>
         {count(author.followers)}
@@ -393,7 +397,7 @@ function AuthorRow({ author, flagged, mutuals, onChange }: { author: Author; fla
 }
 
 function WaitingRow({ author, onChange }: { author: Author; onChange: Act }) {
-  const status = STATUS[author.status];
+  const status = author.retrying ? RETRYING : STATUS[author.status];
   const why = author.note ?? author.last_error;
   return (
     <tr>

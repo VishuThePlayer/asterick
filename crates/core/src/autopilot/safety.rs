@@ -91,6 +91,11 @@ pub struct ReplyLimits {
     /// Reach: a post needs this many views, or an author this many followers.
     pub min_views: i64,
     pub min_followers: i64,
+    /// His switch for sending any reply that passes every check, listed account or not. `None`
+    /// until he sets it, and then `asterick.toml` decides. Unlike the rest it may be looser than
+    /// the file: it is his own switch, and every other gate still applies.
+    #[serde(default)]
+    pub auto_reply_any: Option<bool>,
 }
 
 /// Limits on posts sent on their own: his own project posts that clear the bar.
@@ -128,6 +133,7 @@ impl Settings {
                 max_age_minutes: replies.max_age_minutes,
                 min_views: replies.min_views,
                 min_followers: replies.min_followers,
+                auto_reply_any: Some(replies.auto_reply_any),
             },
             posts: PostLimits {
                 per_day: self.posts.project_per_day,
@@ -152,6 +158,9 @@ impl Settings {
         replies.max_age_minutes = limits.replies.max_age_minutes;
         replies.min_views = limits.replies.min_views;
         replies.min_followers = limits.replies.min_followers;
+        if let Some(any) = limits.replies.auto_reply_any {
+            replies.auto_reply_any = any;
+        }
         settings.posts.project_per_day = limits.posts.per_day;
         settings.posts.project_gap_minutes = limits.posts.gap_minutes;
         settings.posts.auto_min_score = limits.posts.min_score;
@@ -376,6 +385,48 @@ mod tests {
         assert_eq!(
             effective(&store, &settings).await.unwrap().replies.per_hour,
             2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stored_auto_reply_any_wins_over_the_file_either_way() {
+        let store = Store::open_in_memory().unwrap();
+        let mut settings = Settings::default();
+        assert!(
+            !effective(&store, &settings)
+                .await
+                .unwrap()
+                .replies
+                .auto_reply_any
+        );
+        let mut limits = settings.limits();
+        limits.replies.auto_reply_any = Some(true);
+        store.set_autopilot_limits(&limits).await.unwrap();
+        assert!(
+            effective(&store, &settings)
+                .await
+                .unwrap()
+                .replies
+                .auto_reply_any
+        );
+        settings.replies.auto_reply_any = true;
+        limits.replies.auto_reply_any = Some(false);
+        store.set_autopilot_limits(&limits).await.unwrap();
+        assert!(
+            !effective(&store, &settings)
+                .await
+                .unwrap()
+                .replies
+                .auto_reply_any
+        );
+        limits.replies.auto_reply_any = None;
+        store.set_autopilot_limits(&limits).await.unwrap();
+        assert!(
+            effective(&store, &settings)
+                .await
+                .unwrap()
+                .replies
+                .auto_reply_any
         );
     }
 

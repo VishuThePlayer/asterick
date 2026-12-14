@@ -30,6 +30,48 @@ pub enum BridgeError {
     OverBudget(String),
 }
 
+/// Lower-case pieces of a failure that says the way to the browser broke for a moment (a reload of
+/// the extension, a restart of the job engine, a dropped connection), not that the page is bad.
+pub const TEMPORARY_MARKERS: &[&str] = &[
+    "failed to fetch",
+    "fast path unavailable",
+    "fetch failed",
+    "networkerror",
+    "network error",
+    "bridge unreachable",
+    "connection refused",
+    "connection reset",
+    "connection closed",
+    "timed out",
+    "extension not connected",
+    "no extension connected",
+    "extension is not connected",
+    "econnrefused",
+    "econnreset",
+];
+
+/// Whether a read's failure text is one of the temporary kind: retry soon, never count it against
+/// the account.
+#[must_use]
+pub fn looks_temporary(text: &str) -> bool {
+    let lowered = text.to_lowercase();
+    TEMPORARY_MARKERS
+        .iter()
+        .any(|marker| lowered.contains(marker))
+}
+
+impl BridgeError {
+    /// The failure is the bridge's, for now, and says nothing about the page.
+    #[must_use]
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Self::Transport(_) => true,
+            Self::Tool(text) => looks_temporary(text),
+            Self::Decode(_) | Self::OverBudget(_) => false,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Reply {
     text: String,
@@ -330,6 +372,15 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+
+    #[test]
+    fn a_bridge_that_was_briefly_down_is_temporary_and_a_bad_page_is_not() {
+        let tool = |text: &str| BridgeError::Tool(text.to_owned());
+        assert!(tool("fast path unavailable: Failed to fetch").is_temporary());
+        assert!(tool("NetworkError when attempting to fetch resource").is_temporary());
+        assert!(!tool("no such account").is_temporary());
+        assert!(!BridgeError::OverBudget("Too many X reads".into()).is_temporary());
+    }
 
     const TIMELINE: &str = r#"{"captured_at":"2026-12-10T08:00:00Z","profile_followers":null,
         "stopped_by_wall":false,"via":"html","posts":[]}"#;

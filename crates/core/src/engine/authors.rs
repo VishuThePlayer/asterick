@@ -34,6 +34,9 @@ const REPLY_READS_PER_DAY: i64 = 1_000;
 const SLOWER_BY: TimeDelta = TimeDelta::minutes(15);
 /// A failed read is tried again after this, not on the next tick.
 const RETRY_AFTER: TimeDelta = TimeDelta::minutes(10);
+/// A read that failed because the bridge was briefly down (an extension reload, a job engine
+/// restart) is tried again soon.
+const TEMPORARY_RETRY: TimeDelta = TimeDelta::minutes(3);
 const WALL_PAUSE: TimeDelta = TimeDelta::hours(6);
 const OFF_KEY: &str = "reply_loop_off";
 
@@ -193,6 +196,8 @@ pub async fn read_next(
     if meter.scheduled >= SCHEDULED_READS_PER_DAY || meter.total >= READS_PER_DAY {
         return Ok(Step::Idle(Idle::OverBudget));
     }
+    // Accounts given up on only because the bridge was down for a while get another go.
+    store.revive_temporary_unreadable(own.clone()).await?;
     let Some((handle, active)) = store.due_author(now).await? else {
         return Ok(Step::Idle(Idle::NothingDue));
     };
@@ -228,8 +233,10 @@ pub async fn read_next(
         Err(error) => {
             let wall = error.is_wall();
             // A busy extension, a spent budget or a closed bridge say nothing about the account.
+            let temporary = error.is_temporary();
             let strike = matches!(error, BridgeError::Tool(_) | BridgeError::Decode(_))
                 && !wall
+                && !temporary
                 && !error.to_string().contains("Too many X reads");
             let reason = error.to_string();
             store
@@ -237,7 +244,11 @@ pub async fn read_next(
                     handle.clone(),
                     reason.clone(),
                     strike,
-                    RETRY_AFTER,
+                    if temporary {
+                        TEMPORARY_RETRY
+                    } else {
+                        RETRY_AFTER
+                    },
                     own.clone(),
                 )
                 .await?;

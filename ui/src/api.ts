@@ -568,6 +568,8 @@ export type Author = {
   auto_reply?: boolean;
   /** The account follows him back, as he set it in Setup. Absent on an older server. */
   follows_me?: boolean;
+  /** The last read failed for a temporary reason (the bridge was down) and is being retried soon. Absent on an older server. */
+  retrying?: boolean;
 };
 
 type SuggestedAuthor = { handle: string; reason: string };
@@ -687,7 +689,7 @@ export type Autopilot = {
       window_end: string;
       lead_minutes: number;
     };
-    replies: { per_hour: number; min_gap_minutes: number; max_gap_minutes?: number; window_start: string; window_end: string; max_age_minutes: number; min_views?: number; min_followers?: number };
+    replies: { per_hour: number; min_gap_minutes: number; max_gap_minutes?: number; window_start: string; window_end: string; max_age_minutes: number; min_views?: number; min_followers?: number; auto_reply_any?: boolean };
   };
   /** `interim`: pass/fail checks decide alone. `full`: the measured reviewer chooses the draft. */
   posts_gate: { mode: "interim" | "full"; detail: string };
@@ -1394,6 +1396,8 @@ export const api = {
   /** "I didn't post it", or with `declined` a no to one possible match. */
   replyNotPosted: (attempt: number, declined?: string) => post<null>(`/api/replies/attempts/${attempt}/not-posted`, declined ? { declined } : undefined),
   activeTasks: () => request<Task[]>("/api/tasks?state=active"),
+  /** Removes a finished pasted-link card (`reply.suggest_url`) for good. */
+  dismissLinkTask: (id: number) => request<null>(`/api/tasks/${id}`, { method: "DELETE" }),
   task: (id: number) => request<Task>(`/api/tasks/${id}`),
   cancelTask: (id: number) => post<Task>(`/api/tasks/${id}/cancel`),
   authors: () => request<Authors>("/api/authors"),
