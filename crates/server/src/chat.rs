@@ -145,7 +145,7 @@ pub struct Folder {
     pub path: String,
 }
 
-/// A chat's working directory, and the project folders it can be set to.
+/// A chat's working directory. The folders it can be set to are listed by `/api/chat/folders`.
 #[derive(Debug, Serialize)]
 pub struct WorkdirView {
     pub workdir: Option<String>,
@@ -153,7 +153,6 @@ pub struct WorkdirView {
     pub exists: bool,
     /// `[projects] clone_root`.
     pub root: String,
-    pub folders: Vec<Folder>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,6 +180,11 @@ async fn set_workdir(
     };
     state.agent.store.set_chat_workdir(session, picked).await?;
     Ok(Json(workdir_view(&state, session).await?))
+}
+
+/// A working folder from its path, checked as a pick from the folder chip is.
+pub(crate) fn checked_workdir(state: &AppState, text: &str) -> Result<PathBuf, ApiError> {
+    checked_folder(&state.clone_root, text, own_data(state))
 }
 
 /// Asterick's own data and config: never a working folder.
@@ -351,11 +355,6 @@ fn checked_folder(
 async fn workdir_view(state: &AppState, session: SessionId) -> Result<WorkdirView, ApiError> {
     let setup = state.agent.store.chat_setup(session).await?;
     let root = state.clone_root.as_path().to_path_buf();
-    let listed = root.clone();
-    let own = own_data(state).to_vec();
-    let folders = tokio::task::spawn_blocking(move || project_folders(&listed, &own))
-        .await
-        .unwrap_or_default();
     let exists = match &setup.workdir {
         Some(dir) => tokio::fs::metadata(dir).await.is_ok_and(|meta| meta.is_dir()),
         None => true,
@@ -364,7 +363,6 @@ async fn workdir_view(state: &AppState, session: SessionId) -> Result<WorkdirVie
         exists,
         workdir: setup.workdir.map(|dir| dir.display().to_string()),
         root: root.display().to_string(),
-        folders,
     })
 }
 

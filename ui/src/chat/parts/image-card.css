@@ -176,3 +176,9 @@
 .composer-attachment-note { color: var(--text-3); font: var(--t-meta); }
 /* The box says it will draw, not answer. */
 .composer-drawing { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+
+/* A picture that was not made: one slip, a red rule (amber while paused for him), the reason and its way out on one line. */
+.img-failed-slip { border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: inset 2px 0 0 var(--danger); }
+.img-failed-slip[data-state="paused"] { box-shadow: inset 2px 0 0 var(--attention); }
+.img-failed-slip .img-overlay { position: static; flex-direction: row; flex-wrap: wrap; align-items: baseline; justify-content: flex-start; gap: var(--s-1) var(--s-3); padding: var(--s-2) var(--s-3); text-align: left; }
+.img-failed-slip .img-overlay-title, .img-failed-slip .img-overlay-body { max-width: none; }

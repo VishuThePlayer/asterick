@@ -1113,6 +1113,46 @@ async fn the_send_stream_starts_with_before_and_an_unanswered_question_is_not_st
 }
 
 #[tokio::test]
+async fn a_new_chat_is_made_with_its_choice_in_one_call() {
+    let app = test_app().await;
+    let (status, id) = post_json(&app, "/api/sessions", json!({"choice": {"mode": "plan", "build": "files"}})).await;
+    assert_eq!(status, 200, "{id}");
+    let choice = get(&app, &format!("/api/sessions/{id}/choice")).await;
+    assert_eq!((choice["mode"].as_str(), choice["build"].as_str()), (Some("plan"), Some("files")), "{choice}");
+    // No body is a plain chat, as before.
+    let (status, _) = post(&app, "/api/sessions").await;
+    assert_eq!(status, 200);
+    // A folder outside the clone root is refused.
+    let (status, _) = post_json(&app, "/api/sessions", json!({"workdir": "C:/Windows"})).await;
+    assert_eq!(status, 422);
+}
+
+#[tokio::test]
+async fn the_log_answers_304_to_its_etag_and_pages_are_compressed_but_events_are_not() {
+    let app = test_app().await;
+    let client = reqwest::Client::new();
+    let (_, id) = post(&app, "/api/sessions").await;
+    let url = format!("{}/api/sessions/{id}/messages", app.base);
+    let first = client.get(&url).send().await.unwrap();
+    let tag = first.headers()["etag"].to_str().unwrap().to_owned();
+    let again = client.get(&url).header("if-none-match", &tag).send().await.unwrap();
+    assert_eq!(again.status(), 304);
+    // A long JSON body is compressed when asked; the events stream never is.
+    let models = client.get(format!("{}/api/routing", app.base)).header("accept-encoding", "gzip").send().await.unwrap();
+    assert_eq!(models.headers().get("content-encoding").map(|v| v.to_str().unwrap()), Some("gzip"));
+    let events = client.get(format!("{}/api/events", app.base)).header("accept-encoding", "gzip, br").send().await.unwrap();
+    assert!(events.headers().get("content-encoding").is_none());
+    // A hashed build file is kept for a year; the page is checked every time.
+    let page = client.get(format!("{}/", app.base)).send().await.unwrap();
+    assert_eq!(page.headers()["cache-control"], "no-cache");
+    // A build file that is not there falls back to the page, which is never kept.
+    let missing = client.get(format!("{}/assets/missing-0000.js", app.base)).send().await.unwrap();
+    assert_eq!(missing.headers()["cache-control"], "no-cache");
+    assert_eq!(routes::cache_value("/assets/index-abc.js", true, false), Some("public, max-age=31536000, immutable"));
+    assert_eq!(routes::cache_value("/api/status", true, false), None);
+}
+
+#[tokio::test]
 async fn the_local_model_probe_is_shared_for_ten_seconds() {
     let cache = routes::UpCache::default();
     let probes = AtomicUsize::new(0);

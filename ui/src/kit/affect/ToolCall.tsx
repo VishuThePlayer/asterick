@@ -58,6 +58,8 @@ export type ToolCallCardProps = {
   maxCodeHeight?: number;
   /** Extra sections between the arguments and the result. */
   children?: ReactNode;
+  /** A second caption under the head, always shown: how its permission was settled, and Undo. */
+  caption?: ReactNode;
   className?: string;
 };
 
@@ -95,6 +97,7 @@ export function ToolCallCard({
   openOnError = true,
   maxCodeHeight = 220,
   children,
+  caption,
   className,
 }: ToolCallCardProps) {
   const id = useId();
@@ -166,6 +169,8 @@ export function ToolCallCard({
         )}
         <Chevron />
       </button>
+
+      {caption != null && <div className="ui-tclc__caption">{caption}</div>}
 
       <div className="ui-tclc__body" id={`${id}-body`} inert={!open}>
         <div className="ui-tclc__clip">

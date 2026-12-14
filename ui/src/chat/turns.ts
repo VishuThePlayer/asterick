@@ -3,6 +3,7 @@ import { IMAGE_TOOL, imageFromStored, imagesFromAnswer, type ImagePart } from ".
 import { noteParts, type NotePart } from "./parts/notes.ts";
 import { PLAN_TOOL, type PlanPart } from "./parts/plan.ts";
 import { PART_REDUCERS } from "./parts/reducers.ts";
+import { withSources, type SourcesPart } from "./parts/sources.ts";
 import { dropProgress, replaceText, withProgress, type ProgressPart } from "./parts/streaming.ts";
 
 type ToolState = "running" | "done" | "failed";
@@ -21,6 +22,8 @@ export type ToolPart = {
   waitingSince?: string | null;
   /** How long the call took, in ms; known only for calls this page watched. */
   ms: number | null;
+  /** How its permission question was settled ("Edited automatically"), folded into the slip as its second caption. */
+  permit?: { label: string; choice: PermissionChoice } | null;
 };
 
 /** The stored log has no timings, so the durations this page measured are kept here and survive the reload that follows a run. */
@@ -49,7 +52,7 @@ export type CommandPart = { kind: "command"; id: string; output: string };
  */
 export type NoFolderPart = { kind: "no_folder"; missing?: string };
 
-export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart | NoFolderPart | ImagePart | NotePart | ProgressPart;
+export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart | NoFolderPart | ImagePart | NotePart | ProgressPart | SourcesPart;
 
 /** The model that answered, as the server's `served` event names it, and the build mode it used. */
 export type Served = { model: string; tools: boolean; build?: BuildMode };
@@ -200,6 +203,7 @@ export function toTurns(messages: Message[]): Turn[] {
   turns.forEach((turn, index) => {
     if (turn.role !== "assistant") return;
     if (turn.reply?.images?.length && !placed.has(index)) turn.parts.push(imagesFromAnswer(turn.reply.images, turn.at));
+    if (turn.reply?.sources?.length) turn.parts = withSources(turn.parts, turn.reply.sources);
     if (turn.reply?.notes?.length) turn.parts.push(...noteParts(turn.reply.notes));
   });
   return turns;

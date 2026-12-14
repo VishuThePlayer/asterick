@@ -150,7 +150,10 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
 /** What the page shows right now, for tests and callers that only look. */
 export const geminiSample = (sel: GeminiSelectors): GeminiSample => geminiWatch(0, 0, 0, false, sel);
 
-export type GeminiReading = { text: string; images: string[]; stopped: boolean; plan: boolean; video: number; audio: number; responseVia: 'primary' | 'fallback' | 'none'; responses?: number };
+/** A source Gemini grounded its answer on: the link under a footnote or in the sources panel. */
+export type GeminiSource = { title: string; url: string };
+/** `thinking`: Gemini shows its thinking mark; `sources`: the links its answer cites, unique by address, at most 12. */
+export type GeminiReading = { text: string; images: string[]; stopped: boolean; plan: boolean; video: number; audio: number; responseVia: 'primary' | 'fallback' | 'none'; responses?: number; thinking?: boolean; sources?: GeminiSource[] };
 
 /**
  * The last answer as markdown, and the addresses of the pictures in it. With `scope` "canvas-doc", the open Canvas
@@ -214,7 +217,8 @@ export function geminiRead(sel: GeminiSelectors, scope: 'answer' | 'canvas-doc' 
       case 'a': { const href = el.getAttribute('href'); const text = kids().trim(); return href && text ? `[${text}](${href})` : text; }
       case 'code': return el.closest('pre') ? (el.textContent ?? '') : `\`${el.textContent ?? ''}\``;
       case 'pre': { const code = el.querySelector('code'); const lang = /language-([\w+-]+)/.exec(code?.className ?? '')?.[1] ?? el.closest('code-block')?.querySelector('.code-block-decoration span')?.textContent?.trim().toLowerCase() ?? ''; return `\n\n\`\`\`${lang}\n${(code ?? el).textContent?.replace(/\n$/, '') ?? ''}\n\`\`\`\n\n`; }
-      case 'code-block': return [...el.childNodes].map(child => walk(child, listDepth)).join('');
+      // Only the code itself: the header that names the language ("JavaScript") and its buttons are not text. The pre case reads the language from there.
+      case 'code-block': { const pres = [...el.querySelectorAll('pre')]; return pres.length ? pres.map(pre => walk(pre, listDepth)).join('') : kids(); }
       case 'blockquote': return `\n\n${kids().trim().split('\n').map(line => `> ${line}`).join('\n')}\n\n`;
       case 'ul': case 'ol': {
         const items = [...el.children].filter(child => child.tagName.toLowerCase() === 'li');
@@ -237,7 +241,19 @@ export function geminiRead(sel: GeminiSelectors, scope: 'answer' | 'canvas-doc' 
     // Gemini puts a made picture in <generated-image> (the picture is inside a button there); anything else must be a real picture, not a control.
     .filter(img => /^(https?:|blob:|data:image)/.test(img.getAttribute('src') ?? '') && (img.closest('generated-image, single-image') || (!img.closest('button') && !/avatar|logo|icon/i.test(`${img.className} ${img.alt}`) && (img.naturalWidth || 256) >= 128)))
     .map(img => img.getAttribute('src') as string);
-  return { text, images: [...new Set(images)], stopped, plan: pick('research-plan', last!).els.length > 0, video: pick('video', last!).els.length, audio: pick('audio', last!).els.length, responseVia, responses: responses.els.length };
+  // Gemini's own grounding: the links under its footnotes and carousels, and in the answer's sources panel. Kept out of the text.
+  const seen = new Set<string>();
+  const sources: GeminiSource[] = [];
+  const holders = [...last!.querySelectorAll('source-footnote, sources-carousel-inline, sources-list, source-inline-chip, [data-test-id="sources"], .source-list')];
+  for (const link of holders.flatMap(holder => [...holder.querySelectorAll('a[href]')])) {
+    const url = link.getAttribute('href') ?? '';
+    if (!/^https?:\/\//i.test(url) || seen.has(url) || sources.length >= 12) continue;
+    seen.add(url);
+    const title = norm(link.getAttribute('aria-label')) || norm(link.textContent) || (() => { try { return new URL(url).hostname; } catch { return url; } })();
+    sources.push({ title: title.slice(0, 200), url });
+  }
+  const thinking = pick('thinking-mark').els.length > 0;
+  return { text, images: [...new Set(images)], stopped, plan: pick('research-plan', last!).els.length > 0, video: pick('video', last!).els.length, audio: pick('audio', last!).els.length, responseVia, responses: responses.els.length, thinking, ...(sources.length ? { sources } : {}) };
 }
 
 /** A file of a Canvas artifact: its name (from the panel or the title), language and code. */

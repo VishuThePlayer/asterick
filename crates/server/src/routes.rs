@@ -179,27 +179,112 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
             state.clone(),
             crate::remote::guard,
         ))
+        // Brotli or gzip for whatever the browser takes; server-sent events are never buffered (the default predicate
+        // leaves text/event-stream, images and tiny bodies alone).
+        .layer(tower_http::compression::CompressionLayer::new())
+        .layer(axum::middleware::from_fn(cache_headers))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
+/// Hashed build files are kept for a year; the page itself is checked every time, so a new build is seen at once.
+async fn cache_headers(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let path = request.uri().path().to_owned();
+    let mut response = next.run(request).await;
+    let html = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("text/html"));
+    let ok = response.status().is_success();
+    let headers = response.headers_mut();
+    if let Some(value) = cache_value(&path, ok, html)
+        && !headers.contains_key(axum::http::header::CACHE_CONTROL)
+    {
+        headers.insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static(value),
+        );
+    }
+    response
+}
+
+/// The `cache-control` of a page or build file: a year for a hashed file that was found (a missing one falls back to
+/// the page, which must not be kept), `no-cache` for the page. None for the API, which says its own.
+pub(crate) fn cache_value(path: &str, ok: bool, html: bool) -> Option<&'static str> {
+    if path.starts_with("/api/") {
+        None
+    } else if path.starts_with("/assets/") && ok && !html {
+        Some("public, max-age=31536000, immutable")
+    } else {
+        Some("no-cache")
+    }
+}
+
 /// A new chat. A repeat with the same `Idempotency-Key` returns the chat the first one made.
+/// What a new chat starts with, so the first message needs one round trip: its choice and its
+/// working folder. Both optional; an empty body makes a plain chat.
+#[derive(Debug, Default, Deserialize)]
+struct NewSession {
+    #[serde(default)]
+    choice: Option<crate::chat::ChoiceChange>,
+    #[serde(default)]
+    workdir: Option<String>,
+}
+
 async fn create_session(
     State(state): State<AppState>,
     caller: Option<axum::Extension<crate::remote::Caller>>,
     headers: axum::http::HeaderMap,
+    body: Option<Json<NewSession>>,
 ) -> Result<Json<SessionId>, ApiError> {
     let caller = crate::trash::caller_of(caller.as_deref(), &headers);
-    Ok(Json(state.agent.store.create_session_by(caller).await?))
+    let setup = body.map(|Json(setup)| setup).unwrap_or_default();
+    // The folder is checked before the chat is made, so a bad one leaves no empty chat behind.
+    let workdir = match setup.workdir.filter(|text| !text.trim().is_empty()) {
+        Some(text) => Some(crate::chat::checked_workdir(&state, &text)?),
+        None => None,
+    };
+    let id = state.agent.store.create_session_by(caller).await?;
+    if let Some(choice) = setup.choice {
+        crate::chat::apply(&state, id, choice).await?;
+    }
+    if workdir.is_some() {
+        state.agent.store.set_chat_workdir(id, workdir).await?;
+    }
+    Ok(Json(id))
 }
 
+/// The chat's log, with an `ETag` of its bytes: a refetch on window focus that finds nothing new is a 304 with no body.
 async fn list_messages(
     State(state): State<AppState>,
     Path(session): Path<SessionId>,
-) -> Result<Json<Vec<TimedMessage>>, ApiError> {
-    Ok(Json(
-        state.agent.store.session_messages_timed(session).await?,
-    ))
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    let log: Vec<TimedMessage> = state.agent.store.session_messages_timed(session).await?;
+    let body = serde_json::to_vec(&log).map_err(|error| {
+        ApiError::from(asterick_core::store::StoreError::Invalid(error.to_string()))
+    })?;
+    let tag = format!("\"{:016x}-{}\"", fnv1a(&body), body.len());
+    let fresh = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|seen| seen.split(',').any(|one| one.trim().trim_start_matches("W/") == tag));
+    // Kept by the browser but asked about every time, so the page never reads a stale log.
+    let revalidate = (axum::http::header::CACHE_CONTROL, "no-cache".to_owned());
+    let etag = (axum::http::header::ETAG, tag);
+    if fresh {
+        return Ok((StatusCode::NOT_MODIFIED, [etag, revalidate]).into_response());
+    }
+    let kind = (axum::http::header::CONTENT_TYPE, "application/json".to_owned());
+    Ok(([etag, kind, revalidate], body).into_response())
+}
+
+/// FNV-1a over the bytes: a stable, fast fingerprint for an `ETag` (not a security hash).
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 #[derive(Deserialize)]

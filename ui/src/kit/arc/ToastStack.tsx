@@ -20,10 +20,12 @@ import type { Transition } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FocusEvent, KeyboardEvent, MouseEvent, PointerEvent as ReactPointerEvent } from "react";
 
+import { focusNow, isUndoKey, resumeWith } from "./toastKeys";
 import { motionTokens } from "./motion-tokens";
 import styles from "./toast-stack.module.css";
 
-export type ToastAction = { label: string; icon?: LucideIcon; onClick: () => void };
+/** `shortcut`: the action also runs on Ctrl+Z (Cmd+Z), shown beside its label, while the toast is at the front. */
+export type ToastAction = { label: string; icon?: LucideIcon; onClick: () => void; shortcut?: "undo" };
 export type ToastOptions = {
   message: string;
   /** Errors stay until dismissed. */
@@ -177,7 +179,24 @@ function ToastItem({ toast, target, expanded, front, hidden, paused, reduce, sto
   const suppressClick = useRef(false);
   const pointerType = useRef("mouse");
   const timed = Number.isFinite(toast.duration) && toast.duration > 0;
-  const held = paused && toast.pausable;
+  // The clock stops while the window is away: an Undo he could not see does not run out.
+  const [away, setAway] = useState(() => typeof document !== "undefined" && (document.visibilityState === "hidden" || !document.hasFocus()));
+  useEffect(() => {
+    const read = () => {
+      const gone = document.visibilityState === "hidden" || !document.hasFocus();
+      if (!gone) remaining.current = resumeWith(remaining.current);
+      setAway(gone);
+    };
+    window.addEventListener("focus", read);
+    window.addEventListener("blur", read);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      window.removeEventListener("focus", read);
+      window.removeEventListener("blur", read);
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, []);
+  const held = (paused && toast.pausable) || away;
 
   // Measure before the first paint, so the stack knows the toast's height when it arrives.
   useLayoutEffect(() => {
@@ -340,6 +359,20 @@ function ToastItem({ toast, target, expanded, front, hidden, paused, reduce, sto
     store.dismiss(id);
   };
   const ActionIcon = toast.action?.icon;
+  // The front toast's Undo answers its key.
+  const keyed = front && isPresent && toast.action?.shortcut === "undo" ? toast.action : null;
+  useEffect(() => {
+    if (!keyed) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || !isUndoKey(event, focusNow())) return;
+      event.preventDefault();
+      run(keyed);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // `run` dismisses this toast; it reads only the store and the id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keyed]);
 
   return (
     <motion.li ref={itemRef} className={styles.item} style={{ y, scale, height, opacity, filter, zIndex: toast.id }} data-front={front} data-expanded={expanded} inert={hidden} onKeyDown={onKeyDown}>
@@ -352,6 +385,7 @@ function ToastItem({ toast, target, expanded, front, hidden, paused, reduce, sto
               <button type="button" className={styles.action} onClick={() => run(toast.action as ToastAction)}>
                 {ActionIcon && <ActionIcon width={14} height={14} strokeWidth={1.75} aria-hidden="true" />}
                 {toast.action.label}
+                {toast.action.shortcut === "undo" && <kbd className={styles.key} data-undo-key="">{isMac() ? "⌘Z" : "Ctrl+Z"}</kbd>}
               </button>
             )}
             <button type="button" className={styles.close} aria-label="Dismiss" onClick={() => store.dismiss(id)}>
@@ -490,3 +524,5 @@ export function ToastStack({ store, label = "Notifications", visibleToasts = 3, 
     </section>
   );
 }
+
+const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);

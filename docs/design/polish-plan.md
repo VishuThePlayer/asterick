@@ -339,6 +339,8 @@ One rule: **a question is in the chat once.**
 | Neon overhead per call (chat 101, 8 calls) | queued 1 to 2 ms; open 29 to 134 ms (2.5 s and 8.9 s when the tab had to be reopened); temp 0 to 1 ms; model 0 to 58 ms; thinking 47 to 66 ms; tools 2 to 17 ms; **type 423 to 2,169 ms**; send 152 to 186 ms (3.5 s once); read 7 to 10 ms |
 | Neon model time | first word 4.5 to 17 s; whole answer 6 to 33 s |
 
+After phase 7 (feat/polish): the chat entry `index-*.js` is 874,008 B raw, 280,560 B gzip (from 1,229,659 / 383,522), with X, Jobs, Settings, Projects, Skills, Trash, the shot page and the phone app each loaded on first visit. The 180 KB target is not met yet; the visualizer pass is still to do. Served with br/gzip, `immutable` on `/assets/*`, `no-cache` on the page, and an `ETag` (304) on `messages`.
+
 A fresh `vite build` report was not run: `web/dist` was built today (18:30) from this tree, and its sizes are the measure. What is inside the 1.23 MB chunk was not broken down; add `rollup-plugin-visualizer` once in phase 7 to see it.
 
 ### 4.2 First paint and bundle

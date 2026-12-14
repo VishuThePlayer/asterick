@@ -16,6 +16,7 @@ import {
   artifactKind, backsOff, documentFile, Backoff, CaptchaPause, canvasBlock, canvasEntry, chatIdOf, chatUrl, classifyNotice, DEGRADED_NOTES, DriftTracker, failurePayload, finishOf, firstSentence,
   GEMINI_CALLERS, GEMINI_HOST, GeminiError, healthDue, HEALTH_EVERY_MS, imagePrompt, interruptedVerdict, isGeminiUrl, isNewChatUrl, isToolPrompt, limitFiles, matchModel, matchThinking,
   geminiArgsRefusal, labelModel, labelThinking, modelMissing, PREWARM_FRESH_MS, prewarmWanted, newChatUrl, onAccount, Pacer, stablePrefix, Timings, type PickerHint, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
+  CDP_TYPE_FROM, stallOf, type TypeVia,
   DEFAULT_POOL, MAX_POOL, type Artifact, type CanvasPart, type CanvasReadBy, type GeminiArgs, type InFlight, type PauseState,
 } from './gemini-web-rules';
 
@@ -609,12 +610,15 @@ async function attachFiles(tabId: number, files: string[], log: string[]) {
 // ---- typing and sending ----
 const probeOf = (prompt: string) => prompt.replace(/\s+/g, ' ').slice(0, 24);
 
-async function typePrompt(tabId: number, prompt: string, log: string[]) {
+async function typePrompt(tabId: number, prompt: string, log: string[]): Promise<TypeVia> {
   const probe = probeOf(prompt);
-  const typed = await act(tabId, { op: 'type', text: prompt });
-  // No fixed wait: the prompt box is read back at once, and for a moment more only when it does not show the text yet.
   const shows = async () => (await act(tabId, { op: 'composer-text' })).text.includes(probe);
-  if (typed.ok && await until(shows, Boolean, 600, 50)) { log.push(`type:script(${typed.text})`); return; }
+  // A long prompt goes straight to one CDP insert: the script path and its read-back wait cost more than they save.
+  if (prompt.length <= CDP_TYPE_FROM) {
+    const typed = await act(tabId, { op: 'type', text: prompt });
+    // No fixed wait: the prompt box is read back at once, and for a moment more only when it does not show the text yet.
+    if (typed.ok && await until(shows, Boolean, 600, 50)) { log.push(`type:script(${typed.text})`); return 'script'; }
+  }
   const point = await act(tabId, { op: 'point', kind: 'composer' });
   if (!point.ok || point.x === undefined || point.y === undefined) throw driftError('composer');
   await prepareTrustedInput(tabId);
@@ -624,6 +628,7 @@ async function typePrompt(tabId: number, prompt: string, log: string[]) {
   await trustedType(tabId, prompt);
   if (!await until(shows, Boolean, 1_000, 50)) throw new GeminiError('failed', 'The prompt could not be typed into Gemini.');
   log.push('type:cdp');
+  return 'cdp';
 }
 
 /**
@@ -813,7 +818,8 @@ async function settle(error: unknown, tabId: number | null, owner: string, path:
 async function refuseWhileWaiting(path: string): Promise<GeminiError | null> {
   if (await pause.isPaused()) return pausedError();
   const wait = backoff.remaining(path);
-  return wait > 0 ? new GeminiError('backoff', `Gemini failed a moment ago; this path waits ${Math.ceil(wait / 1000)} s before another try.`) : null;
+  // When it may be tried again travels as `retry_at`, so the caller can count down; the words carry no seconds.
+  return wait > 0 ? new GeminiError('backoff', 'Gemini failed a moment ago.', { retryAt: new Date(Date.now() + wait).toISOString() }) : null;
 }
 
 const lostError = () => new GeminiError('lost_after_send', 'This request was sent to Gemini before Comma restarted, and its answer was lost. It was not sent again; retry to ask once more.');
@@ -1169,7 +1175,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     stopIfGone(lease, args.requestId);
     reportProgress(args.requestId, 'typing');
     if (lease) lease.stage = 'typing';
-    await typePrompt(tabId, prompt, log);
+    timings.via(await typePrompt(tabId, prompt, log));
     timings.lap('type');
     stopIfGone(lease, args.requestId);
     await sendPrompt(tabId, fresh.responses, prompt, log);
@@ -1206,9 +1212,10 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
       await register(seen?.chatId ?? '');
     };
     timings.lap('chat_id');
-    let outcome: WatchOutcome;
-    try { outcome = await watchAnswer(tabId, fresh.responses, watchBudget(args.mode, deadlineAt, Date.now()), args.mode === 'image', args.requestId, log, lease); }
+    let outcome: WatchOutcome & { stalledMs?: number };
+    try { outcome = await watchAnswer(tabId, fresh.responses, watchBudget(args.mode, deadlineAt, Date.now()), args.mode === 'image', args.requestId, log, lease, { sentAt, high: args.thinking === 'high' }); }
     finally { watching = false; await idSeen; }
+    if (outcome.stalledMs) timings.stalled(outcome.stalledMs);
     timings.lap('answer');
     timings.firstText(outcome.firstTextAt ?? 0, sentAt);
     await register((await sample(tabId).catch(() => null))?.chatId ?? '');
@@ -1295,7 +1302,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
           model: model || modelCache.current, model_after: after, thinking: thinkingSet ? args.thinking : '', thinking_set: thinkingSet, canvas_set: canvasSet,
           account: args.user, account_label: accountLabel, ...(images.length ? { sizes } : {}), chat_deleted: false, chat_cleanup: cleanupWord, temporary: temp, kept_chat_id: keptId, chat_url: url,
           image_failures: imageFailures, page_loads: log.filter(item => item.startsWith('load:')).length, queued_ms: queuedMs, request_id: args.requestId,
-          notes: notesOf(log, notes), paths: log, timings: timings.report(),
+          notes: notesOf(log, notes), paths: log, timings: timings.report(), ...(answer.sources?.length ? { sources: answer.sources } : {}),
         }),
         ...(images.length ? { images } : {}),
       },
@@ -1331,12 +1338,16 @@ function streamPartials(tabId: number, baseline: number, requestId: string, aliv
   let stopped = false;
   let sent = '';
   let seq = 0;
+  // Gemini's thinking mark before the first word is said as its own stage, and Answering once words come.
+  let stage = 'answering' as 'answering' | 'thinking';
   void (async () => {
     while (!stopped) {
       await sleep(PARTIAL_EVERY_MS);
       if (stopped || !alive() || requests.cancelled(requestId)) return;
       const read = await inPage<GeminiReading>(tabId, geminiRead, [SEL], undefined, 5_000).catch(() => undefined);
       if (stopped || !read || (read.responses ?? 0) <= baseline) continue;
+      const next: 'answering' | 'thinking' = !read.text && read.thinking ? 'thinking' : read.text ? 'answering' : stage;
+      if (next !== stage) { stage = next; reportProgress(requestId, stage); }
       const stable = stablePrefix(read.text);
       if (stable.length > sent.length && stable.startsWith(sent)) { sent = stable; seq += 1; reportPartial(requestId, seq, stable); }
     }
@@ -1348,12 +1359,15 @@ function streamPartials(tabId: number, baseline: number, requestId: string, aliv
  * Waits for the answer in short page watches, so the debugger is refreshed and the page woken between them
  * (the debugger detaches after 90 s idle, which would drop the focus emulation a background tab needs).
  */
-async function watchAnswer(tabId: number, baseline: number, totalMs: number, wantPicture: boolean, requestId: string, log: string[], lease: Lease | null = null): Promise<WatchOutcome> {
+async function watchAnswer(tabId: number, baseline: number, totalMs: number, wantPicture: boolean, requestId: string, log: string[], lease: Lease | null = null, stall: { sentAt: number; high: boolean } | null = null): Promise<WatchOutcome & { stalledMs?: number }> {
   const stop = Date.now() + totalMs;
   let sawIndicator = false;
   let sawText = false;
   let firstTextAt = 0;
   let quietMs = 1_500;
+  // When the answer last grew, for the stall rule (a picture has its own rules).
+  let length = 0;
+  let grewAt = Date.now();
   const stopPartials = wantPicture ? () => undefined : streamPartials(tabId, baseline, requestId, () => !lease || stillMine(lease));
   try { for (;;) {
     // A CAPTCHA on another lane stops new sends, not this read (reading the DOM sends nothing); one on this tab stops it.
@@ -1373,6 +1387,11 @@ async function watchAnswer(tabId: number, baseline: number, totalMs: number, wan
     if (outcome.reason === 'done' && !sawIndicator && quietMs < 6_000 && !wantPicture) { quietMs = 6_000; log.push('stream-indicator:absent'); continue; }
     // The tab is on the new chat and nothing streams, but no answer element is found: the answer selector drifted.
     if (outcome.reason === 'timeout' && outcome.sample.chatId && outcome.sample.responseVia === 'none' && !outcome.sample.streaming) throw driftError('response');
+    if ((outcome.sample.textLength ?? 0) > length) { length = outcome.sample.textLength; grewAt = Date.now(); }
+    // Standing still: no first word long after the send fails fast; words that stopped growing are the answer.
+    const still = outcome.reason === 'timeout' && stall && !wantPicture ? stallOf({ ...stall, now: Date.now(), sawText, lastGrowthAt: grewAt, streaming: outcome.sample.streaming, thinking: outcome.sample.thinking }) : null;
+    if (still === 'no_start') { log.push('answer:stalled'); throw new GeminiError('stalled', 'Gemini did not start answering.'); }
+    if (still === 'no_growth') { log.push('answer:stalled'); return { ...outcome, done: true, reason: 'done', sawIndicator, sawText, firstTextAt, stalledMs: Date.now() - grewAt }; }
     if (outcome.reason !== 'timeout' || Date.now() >= stop) return { ...outcome, sawIndicator, sawText, firstTextAt };
   } } finally { stopPartials(); }
 }

@@ -12,6 +12,8 @@ const GROUPS: { title: string; rows: { keys: string[]; label: string }[] }[] = [
       { keys: ["Ctrl", "Enter"], label: "In search: ask what you typed in a new chat" },
       { keys: ["Alt", "T"], label: "Move to the notifications" },
       { keys: ["?"], label: "This sheet" },
+      { keys: ["Ctrl", "Z"], label: "Undo what a toast offers (a chat moved to the Trash); Z alone when nothing is focused" },
+      { keys: ["Enter"], label: "In an empty chat box: allow the question waiting for you once; Esc denies it" },
       { keys: ["G", "X"], label: "Go to X Manager, Today" },
       { keys: ["G", "J"], label: "Go to Job Manager" },
       { keys: ["G", "I"], label: "Go to what needs you in the Job Manager" },

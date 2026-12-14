@@ -64,3 +64,56 @@ export function friendlyIds(text: string): string {
     return modelName(step.slice(0, step.length - dot.length)) + dot;
   });
 }
+
+/**
+ * The picker's rows, one per name: Gemini web reached directly (`comma:`) is the row, and every Relay route to it moves
+ * to a folded "Via Relay" group. A second row with a name already listed is dropped.
+ */
+export function dedupeModels<T extends { id: string }>(rows: T[]): { main: T[]; relay: T[] } {
+  const main: T[] = [];
+  const relay: T[] = [];
+  const named = new Set<string>();
+  for (const row of rows) {
+    if (isRelayFallback(row.id)) {
+      relay.push(row);
+      continue;
+    }
+    const name = modelName(row.id);
+    if (named.has(name)) continue;
+    named.add(name);
+    main.push(row);
+  }
+  return { main, relay };
+}
+
+/** The last model and thinking he sent with, and the level he last picked per model, kept for the next new chat. */
+export type LastChoice = { model: string; thinking: string; levels: Record<string, string> };
+const LAST_KEY = "asterick.chat.last";
+
+export function readLast(storage: Pick<Storage, "getItem"> | null = globalThis.localStorage ?? null): LastChoice | null {
+  try {
+    const raw = storage?.getItem(LAST_KEY);
+    const value = raw ? (JSON.parse(raw) as Partial<LastChoice>) : null;
+    return value && typeof value.model === "string" && typeof value.thinking === "string" ? { model: value.model, thinking: value.thinking, levels: value.levels ?? {} } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLast(change: { model?: string; thinking?: string }, storage: Pick<Storage, "getItem" | "setItem"> | null = globalThis.localStorage ?? null) {
+  const was = readLast(storage) ?? { model: "auto", thinking: "off", levels: {} };
+  const next: LastChoice = { ...was, ...change, levels: { ...was.levels } };
+  if (change.thinking && next.model !== "auto") next.levels[next.model] = change.thinking;
+  try {
+    storage?.setItem(LAST_KEY, JSON.stringify(next));
+  } catch {
+    // A full or blocked storage only loses the memory, never the chat.
+  }
+}
+
+/** The level a model starts at when picked: the one he last chose for it, else Low for Gemini web (the level with tools). */
+export function levelFor(model: string, last: LastChoice | null): string | null {
+  const known = last?.levels[model];
+  if (known) return known;
+  return /^(relay|comma):gemini-web(:|$)/.test(model) ? "low" : null;
+}

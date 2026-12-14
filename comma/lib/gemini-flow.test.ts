@@ -399,6 +399,36 @@ describe('lane A is reused right after an answer', () => {
   });
 });
 
+describe('an answer that stands still', () => {
+  const silent = '<message-content><div class="markdown"><p>Never.</p></div></message-content>';
+  it('no first word 60 s after the send ends as `stalled`, long before the deadline, and backs the path off with retry_at', async () => {
+    sim.answers = [{ html: silent, streamMs: 900_000 }];
+    const { value, ms } = await drive(ask({ deadline_ms: 320_000 }));
+    expect(body(value).error).toBe('stalled');
+    expect(ms).toBeGreaterThanOrEqual(60_000);
+    expect(ms).toBeLessThan(90_000);
+    await lanesIdle();
+    // The next call is refused at once, with when to try again and no seconds in its words.
+    const refused = body((await drive(ask())).value);
+    expect(refused.error).toBe('backoff');
+    expect(refused.message).toBe('Gemini failed a moment ago.');
+    expect(Date.parse(refused.retry_at)).toBeGreaterThan(Date.now());
+  });
+  it('at thinking High the first word may take up to 150 s', async () => {
+    sim.answers = [{ html: silent, streamMs: 900_000 }];
+    const { value, ms } = await drive(ask({ thinking: 'high', deadline_ms: 320_000 }));
+    expect(body(value).error).toBe('stalled');
+    expect(ms).toBeGreaterThanOrEqual(150_000);
+    expect(ms).toBeLessThan(180_000);
+  });
+  it('an answer that comes in time is not cut', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Late but whole.</p></div></message-content>', streamMs: 40_000 }];
+    const result = body((await drive(ask({ deadline_ms: 320_000 }))).value);
+    expect(result.text).toBe('Late but whole.');
+    expect(result.timings.type_via).toBe('script');
+  });
+});
+
 describe('the answer so far, while it streams', () => {
   const steps = ['<p>First block.</p>', '<p>First block.</p><p>Second bl</p>', '<p>First block.</p><p>Second block.</p><pre><code>let a', '<p>First block.</p><p>Second block.</p><pre><code>let a = 1;</code></pre><p>Tail</p>'].map(html => `<message-content><div class="markdown">${html}</div></message-content>`);
   const final = '<message-content><div class="markdown"><p>First block.</p><p>Second block.</p><pre><code>let a = 1;</code></pre><p>Tail done.</p></div></message-content>';
@@ -575,7 +605,9 @@ describe('timings', () => {
     const result = body((await drive(ask({ model: 'Neon' }))).value);
     const timings = result.timings as Record<string, number>;
     for (const step of ['queued', 'pace', 'open', 'temp', 'model', 'thinking', 'tools', 'type', 'send', 'chat_id', 'answer', 'read', 'total']) expect(timings[step], step).toBeGreaterThanOrEqual(0);
-    const steps = Object.entries(timings).filter(([key]) => key !== 'total' && key !== 'first_text').reduce((sum, [, ms]) => sum + ms, 0);
+    // `type_via` says how the prompt went in; it is not a step.
+    expect(timings.type_via as unknown).toBe('script');
+    const steps = Object.entries(timings).filter(([key, ms]) => key !== 'total' && key !== 'first_text' && key !== 'stalled_ms' && typeof ms === 'number').reduce((sum, [, ms]) => sum + ms, 0);
     expect(Math.abs(steps - timings.total!)).toBeLessThanOrEqual(5);
     expect(timings.first_text).toBeGreaterThan(0);
     expect(timings.first_text).toBeLessThanOrEqual(timings.chat_id! + timings.answer! + 5);

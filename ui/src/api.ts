@@ -10,6 +10,8 @@ export type ReplyMeta = {
   model: string;
   tools: boolean;
   seconds: number;
+  /** The pages Gemini grounded its answer on, for the Search slip. */
+  sources?: ToolSource[];
   /** The models' own time, without tools or his answers to questions; absent on older replies. */
   model_seconds?: number | null;
   tokens_per_second?: number | null;
@@ -130,6 +132,8 @@ export type AgentEvent =
       sent?: boolean | null;
     }
   /** First on a page that attaches to a run in flight; its events so far follow, then `caught_up`. */
+  /** The pages Gemini grounded its own answer on (no web_search call was made). */
+  | { type: "sources"; sources: ToolSource[] }
   /** First on the stream of a run this page started: how many stored messages came before it. */
   | { type: "started"; before: number }
   | ({ type: "attached" } & RunHead)
@@ -1288,7 +1292,9 @@ export const api = {
   uploadVoiceFile: (file: File) => request<ImportScan>(`/api/voice/upload?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file }),
   sessions: () => request<SessionSummary[]>("/api/sessions"),
   /** A retried create with the same `key` returns the chat the first one made. */
-  createSession: (key?: string) => request<number>("/api/sessions", { method: "POST", ...(key ? { headers: { "idempotency-key": key } } : {}) }),
+  /** With `setup`, the chat's choice and working folder are set in the same call (an older server ignores the body). */
+  createSession: (key?: string, setup?: { choice?: Partial<ChatChoice>; workdir?: string | null }) =>
+    request<number>("/api/sessions", { method: "POST", ...(key ? { headers: { "idempotency-key": key } } : {}), ...(setup ? { body: JSON.stringify(setup) } : {}) }),
   /** Moves the chat to the trash; 409 `busy` while it answers or draws. */
   deleteSession: (id: number) => request<TrashInfo>(`/api/sessions/${id}`, { method: "DELETE" }),
   restoreSession: (id: number) => post<{ restored: boolean }>(`/api/sessions/${id}/restore`),

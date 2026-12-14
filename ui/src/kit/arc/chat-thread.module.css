@@ -5,6 +5,8 @@
 /* The content springs up from where it was when the thread grows; the clip keeps that travel out of the scroll range. */
 .track { overflow: clip; }
 .content { will-change: transform; }
+/* The reply in flight holds the room reserved for it on send, and keeps it, so the end of a run moves nothing. */
+.content [data-slot="conversation"] > [data-variant="ghost"]:last-child { min-height: var(--reserve, 0px); }
 
 /* A new day: its name between two hairlines. */
 .day { display: flex; align-items: center; gap: var(--s-3); color: var(--text-3); font: var(--t-meta); }

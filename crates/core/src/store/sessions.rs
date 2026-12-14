@@ -258,6 +258,9 @@ pub struct ReplyMeta {
     /// What the Build chip came to for it: artifact or files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<crate::chat::Build>,
+    /// The pages the answer was grounded on (Gemini's own search), for its Search slip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<crate::model::Source>,
 }
 
 /// One note under a reply.

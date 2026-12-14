@@ -45,6 +45,35 @@ const STAGES: Record<string, string> = {
   fetching: "Fetching",
 };
 
+/**
+ * Streaming text cut into blocks at blank lines outside code fences, so every block but the last is finished and
+ * need not be parsed again. A blank line before an indented line (a list item's next paragraph) does not cut.
+ */
+export function textBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let fenced = false;
+  let blank = false;
+  for (const line of text.split("\n")) {
+    if (!fenced && line.trim() === "") {
+      blank = current.length > 0;
+      continue;
+    }
+    if (blank) {
+      if (/^\s/.test(line)) current.push("");
+      else {
+        blocks.push(current.join("\n"));
+        current = [];
+      }
+      blank = false;
+    }
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    current.push(line);
+  }
+  if (current.length) blocks.push(current.join("\n"));
+  return blocks;
+}
+
 /** After this long with no word, the line says Gemini is slow. */
 export const SLOW_MS = 30_000;
 

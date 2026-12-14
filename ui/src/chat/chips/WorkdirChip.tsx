@@ -12,7 +12,7 @@ import type { ChipProps } from "./index";
 
 type Folder = { name: string; path: string };
 /** `exists` is false when the folder was picked and has since been deleted. */
-type Workdir = { workdir: string | null; exists?: boolean; root: string; folders: Folder[] };
+type Workdir = { workdir: string | null; exists?: boolean; root: string };
 /** One level of the folder browser, at any depth under the clone root. */
 type FolderList = { root: string; under: string; parent: string | null; pickable: boolean; folders: Folder[] };
 /** The git worktree a chat works in: never merged, never pushed. */

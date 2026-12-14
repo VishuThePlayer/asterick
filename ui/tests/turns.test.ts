@@ -129,3 +129,35 @@ test("a call held on his answer waits, then runs, and keeps the server's own tim
   assert.equal(done.ms, 3400);
   assert.equal(done.state, "done");
 });
+
+test("Gemini's sources become one Search slip before the answer's words, live and stored alike", () => {
+  const sources = [{ title: "Vite", url: "https://vitejs.dev" }];
+  const answer: Message = { role: "assistant", content: "Vite is fast.", created_at: at, reply: { model: "comma:gemini-web:Neon", tools: true, seconds: 4, sources } };
+  const stored = toTurns([question, answer])[1];
+  assert.ok(stored?.role === "assistant");
+  assert.deepEqual(stored.parts.map((part) => part.kind), ["sources", "text"]);
+  let live: Part[] = applyEvent([], { type: "text_delta", text: "Vite is fast." });
+  live = applyEvent(live, { type: "sources", sources });
+  live = applyEvent(live, { type: "sources", sources });
+  assert.deepEqual(live.map((part) => part.kind), ["sources", "text"]);
+});
+
+test("a four-file turn groups its calls live exactly as it does once stored", async () => {
+  const { blocksOf } = await import("../src/chat/blocks.ts");
+  const ids = ["w1", "w2", "w3", "w4"];
+  let live: Part[] = [];
+  for (const id of ids) {
+    live = applyEvent(live, { type: "tool_started", id, name: "write_file", arguments: JSON.stringify({ path: `${id}.js`, content: "x" }) });
+    live = applyEvent(live, { type: "permission_settled", id: `p-${id}`, choice: "once", label: "Edited automatically" });
+    live = applyEvent(live, { type: "tool_finished", id, ok: true, output: `created ${id}.js: +1 -0` });
+  }
+  const step: Message = { role: "assistant", content: "", tool_calls: ids.map((id) => ({ id, name: "write_file", arguments: JSON.stringify({ path: `${id}.js`, content: "x" }) })), created_at: at };
+  const stored = toTurns([question, step, ...ids.map((id): Message => ({ role: "tool", tool_call_id: id, content: `created ${id}.js: +1 -0` }))])[1];
+  assert.ok(stored?.role === "assistant");
+  const shape = (parts: Part[]) => blocksOf(parts).map((block) => (block.kind === "tools" ? `tools:${block.tools.length}` : block.kind));
+  assert.deepEqual(shape(live), ["tools:4"]);
+  assert.deepEqual(shape(live), shape(stored.parts));
+  // Live, each call keeps how it was settled as its caption.
+  const [group] = blocksOf(live);
+  assert.ok(group?.kind === "tools" && group.tools.every((tool) => tool.permit?.label === "Edited automatically"));
+});

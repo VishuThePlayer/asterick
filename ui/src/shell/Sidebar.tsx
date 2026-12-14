@@ -5,9 +5,9 @@ import { useTheme } from "next-themes";
 import { useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { NavLink, useMatch, useNavigate } from "react-router";
 
-import { api, ApiError, type SystemSnapshot } from "../api";
+import { api, ApiError, type SessionSummary, type SystemSnapshot, type TrashedChat } from "../api";
 import { busyText, trashedText } from "../chat/chatGone";
-import { useRuns } from "../chat/runs";
+import { useRunState } from "../chat/runs";
 import { Popover } from "../kit/arc/Popover";
 import { useToast } from "../ui/Toast";
 import { useMediaQuery } from "../ui/useMediaQuery";
@@ -172,8 +172,10 @@ function ServiceLine({ rail }: { rail: boolean }) {
     { label: "Bridge", status: known(status.data?.bridge) },
     { label: "Job engine", status: engine.isError ? "failed" : engine.data ? "done" : "unknown" },
   ];
-  const down = services.filter((service) => service.status === "failed");
-  const allUp = services.every((service) => service.status === "done");
+  // The local model off is not a failure while a cloud model can answer: a quiet line, not red.
+  const localOff = status.data?.model === false && status.data.chat === true;
+  const down = services.filter((service) => service.status === "failed" && !(localOff && service.label === "Model"));
+  const allUp = services.every((service) => service.status === "done" || (localOff && service.label === "Model"));
   const summary = services.map((service) => `${service.label}: ${STATE_WORD[service.status] ?? service.status}${service.extra ? ` (${service.extra})` : ""}`).join(" · ");
   return (
     <ul className="service-lines" aria-label="Services">
@@ -192,7 +194,7 @@ function ServiceLine({ rail }: { rail: boolean }) {
           <Tooltip label={summary} side={rail ? "right" : "top"}>
             <NavLink to="/settings#system" className="service-line" aria-label={summary}>
               <span className="service-mark"><StatusDot status={allUp ? "done" : "unknown"} /></span>
-              <Collapsible collapsed={rail}><span className="truncate">{allUp ? "Services connected" : "Checking services…"}</span></Collapsible>
+              <Collapsible collapsed={rail}><span className="truncate">{localOff && allUp ? "Local model is off" : allUp ? "Services connected" : "Checking services…"}</span></Collapsible>
             </NavLink>
           </Tooltip>
         </li>
@@ -234,15 +236,14 @@ function RecentItem({ id, title }: { id: number; title: string | null }) {
   const navigate = useNavigate();
   const toast = useToast();
   const active = useMatch(`/c/${id}`);
-  const { live } = useRuns();
+  const here = useRunState(id);
   const runningAnywhere = useRunningChats().has(id);
   const touch = useMediaQuery("(hover: none)");
   const [menu, setMenu] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
   const name = title?.trim() || `Chat ${id}`;
-  const run = live[id];
-  const running = runningAnywhere || Boolean(run && !run.error && !run.ended);
-  const drawing = run?.parts.some((part) => part.kind === "image" && part.status === "running") ?? false;
+  const running = runningAnywhere || here.running;
+  const drawing = here.drawing;
   const reason = running ? busyText(drawing ? "drawing" : "answering") : null;
 
   const refresh = () => Promise.all([["sessions"], ["trash"], ["messages", id]].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
@@ -253,9 +254,17 @@ function RecentItem({ id, title }: { id: number; title: string | null }) {
   };
   const trash = async () => {
     const wasOpen = Boolean(active);
+    // The list and the Trash count change at once; the request follows, and a failure puts them back.
+    const sessions = queryClient.getQueryData<SessionSummary[]>(["sessions"]);
+    const trashed = queryClient.getQueryData<TrashedChat[]>(["trash"]);
+    const now = new Date().toISOString();
+    queryClient.setQueryData<SessionSummary[]>(["sessions"], (list) => list?.filter((row) => row.id !== id));
+    queryClient.setQueryData<TrashedChat[]>(["trash"], (list) => (list ? [{ id, title, created_at: now, deleted_at: now, deleted_by: "local", purge_at: now }, ...list] : list));
     try {
       await api.deleteSession(id);
     } catch (error) {
+      queryClient.setQueryData(["sessions"], sessions);
+      queryClient.setQueryData(["trash"], trashed);
       // Another device started a run: the same sentence, with the same way out.
       if (error instanceof ApiError && error.code === "busy") return offerStop(busyText(error.body?.what as string | undefined));
       toast.show({ message: `Could not move it to Trash: ${error instanceof Error ? error.message : String(error)}`, tone: "error" });
@@ -263,7 +272,7 @@ function RecentItem({ id, title }: { id: number; title: string | null }) {
     }
     await refresh();
     if (wasOpen) void navigate("/");
-    toast.show({ message: trashedText(title, id), action: { label: "Undo", onClick: () => void undo(wasOpen) }, duration: 10_000 });
+    toast.show({ message: trashedText(title, id), action: { label: "Undo", onClick: () => void undo(wasOpen), shortcut: "undo" }, duration: 10_000 });
   };
   const stopAndTrash = async () => {
     const ended = runEnded(id, 15_000);

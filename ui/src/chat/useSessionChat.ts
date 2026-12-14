@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 
 import { api, ApiError, type ChatChoice, type ImageAsk } from "../api";
 import { onRunStarted } from "../shell/serverEvents";
-import { useRuns } from "./runs";
+import { useLiveRun, useRuns } from "./runs";
 import { expectedBefore, settledMessages, toTurns, type Turn } from "./turns";
 
 /** The stored messages and the in-flight run for one session. */
 export function useSessionChat(session: number | null) {
-  const { live, stats, queued, ask, draw, resume, stop, attach } = useRuns();
+  const { stats, queued, ask, draw, resume, stop, attach } = useRuns();
   const messages = useQuery({
     queryKey: ["messages", session],
     queryFn: () => api.messages(session as number),
@@ -16,14 +16,17 @@ export function useSessionChat(session: number | null) {
     // A chat in the trash (410) or never there (404) says so at once; only real failures are tried again.
     retry: (count, error) => !(error instanceof ApiError && (error.status === 410 || error.status === 404)) && count < 3,
   });
-  const run = session === null ? undefined : live[session];
+  const run = useLiveRun(session);
   // A chat opened mid-turn, or one a run starts on from elsewhere, is watched like one sent from here.
   useEffect(() => {
     if (session === null) return;
     void attach(session);
     return onRunStarted((started) => started === session && void attach(session));
   }, [session, attach]);
-  const turns: Turn[] = toTurns(settledMessages(messages.data ?? [], run));
+  // Read again only when the log or the cut changes, not on every streamed word.
+  const error = run?.error ?? null;
+  const before = run?.before ?? null;
+  const turns: Turn[] = useMemo(() => toTurns(settledMessages(messages.data ?? [], { user: null, parts: [], error, stored: true, before })), [messages.data, error, before]);
 
   return {
     turns,

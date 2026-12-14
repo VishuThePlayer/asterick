@@ -357,10 +357,11 @@ export function ImageCard({ part: given }: { part: Part }) {
           }}
         />
       )}
+      {/* A picture that was not made is a one-line slip: no empty box the size of the picture. */}
       {part.status === "failed" && (
-        <ImageFrame prompt={part.prompt} aspect={part.aspect} stage={part.stage} state={failedState} label={`Picture not made: ${part.prompt}`}>
+        <div className="img-failed-slip" data-state={failedState} role="group" aria-label={`Picture not made: ${part.prompt}`}>
           <FailureOverlay part={part} onAction={onAction} queuedFor={queuedFor} cleared={cleared} />
-        </ImageFrame>
+        </div>
       )}
       {part.status === "done" && session !== null && (
         <>

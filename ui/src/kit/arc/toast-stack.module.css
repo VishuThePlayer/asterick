@@ -38,3 +38,5 @@
   .card, .action, .close, .choice { transition: none; }
   .action:active, .close:active, .choice:active { scale: none; }
 }
+/* The key that does the same as the action, beside its label. */
+.key { margin-left: 6px; font: 400 11px/14px var(--mono); opacity: 0.6; }

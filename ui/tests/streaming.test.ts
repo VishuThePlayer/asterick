@@ -50,3 +50,11 @@ test("the stage line counts from the send, says Gemini is slow after 30 s, and c
   const cooling = withProgress([], "cooldown", null, "2026-12-14T18:00:41Z", "2026-12-14T18:00:00Z");
   assert.equal(stageLine(cooling, at("2026-12-14T18:00:05Z"))?.until, "2026-12-14T18:00:41Z");
 });
+
+test("streaming text is cut into blocks at blank lines outside fences only", async () => {
+  const { textBlocks } = await import("../src/chat/parts/streaming.ts");
+  assert.deepEqual(textBlocks("One.\n\nTwo.\n\n```js\nlet a;\n\nlet b;\n```\n\nThree"), ["One.", "Two.", "```js\nlet a;\n\nlet b;\n```", "Three"]);
+  // A list item's indented next paragraph stays with its list.
+  assert.deepEqual(textBlocks("- a\n\n  more of a\n- b"), ["- a\n\n  more of a\n- b"]);
+  assert.deepEqual(textBlocks(""), []);
+});

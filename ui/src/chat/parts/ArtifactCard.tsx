@@ -1,5 +1,5 @@
 import { Check, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, FolderDown, MessageSquareCode, PanelRight, Trash2 } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 
 import { api } from "../../api";
 import { useChatShared } from "../chatShared";
@@ -101,6 +101,9 @@ export function ArtifactCard({ artifact, at = null, model = null }: Props) {
     const path = shown.files[0]?.path ?? `${shown.title.replace(/[^\w.-]+/g, "") || "App"}.jsx`;
     shared.ask(`Please give me the complete code of that Canvas as fenced files with title="${path}".`);
   };
+
+  // Still being written: the same card, its code tailing in a fixed window, nothing to act on until the fence closes.
+  if (artifact.writing) return <WritingCard artifact={artifact} />;
 
   const geminiLink =
     shown.openUrl && !forgotten ? (
@@ -230,6 +233,30 @@ export function ArtifactCard({ artifact, at = null, model = null }: Props) {
           {note}
         </p>
       )}
+    </section>
+  );
+}
+
+/** The artifact while its last file is written: "Writing App.jsx", the line count, and the code growing in a fixed window. */
+function WritingCard({ artifact }: { artifact: Artifact }) {
+  const file = artifact.files.at(-1);
+  const tail = useRef<HTMLPreElement>(null);
+  const lines = file ? file.code.split("\n").length : 0;
+  useLayoutEffect(() => {
+    const box = tail.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [file?.code]);
+  return (
+    <section className="artifact artifact-writing" aria-label={`Writing ${file?.path ?? artifact.title}`} aria-busy="true">
+      <header className="artifact-head">
+        <span className="artifact-title">Writing {file ? fileName(file.path) : artifact.title}</span>
+        <span className="artifact-badge">{lines} {lines === 1 ? "line" : "lines"}</span>
+      </header>
+      <div className="artifact-body">
+        <pre ref={tail} className="artifact-code artifact-code-writing" aria-label={file?.path} tabIndex={0}>
+          <code>{file?.code ?? ""}</code>
+        </pre>
+      </div>
     </section>
   );
 }

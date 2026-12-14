@@ -53,6 +53,13 @@ pub enum AgentEvent {
         stage: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         ahead: Option<u32>,
+        /// For `cooldown`: when the request is sent again by itself (RFC 3339).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        until: Option<String>,
+    },
+    /// The pages the model grounded its own answer on, with no tool call (Gemini's search).
+    Sources {
+        sources: Vec<Source>,
     },
     /// One quiet line under the answer: another model answered, the thinking level was not
     /// applied, older output was shortened, it queued.
@@ -402,6 +409,10 @@ struct Generated {
     build: Option<Build>,
     /// The chat's working folder, when it was set but no longer exists on disk.
     workdir_missing: Option<String>,
+    /// How many steps sent their timings in this turn.
+    timed_steps: u32,
+    /// The pages the answer was grounded on, kept with the reply for its Search slip.
+    sources: Vec<Source>,
 }
 
 impl Generated {
@@ -422,6 +433,8 @@ impl Generated {
             notes: Vec::new(),
             build: None,
             workdir_missing: None,
+            timed_steps: 0,
+            sources: Vec::new(),
         }
     }
 
@@ -470,6 +483,7 @@ impl Generated {
             // Pictures are kept on the step that drew them (`pictures`), not here.
             images: Vec::new(),
             build: self.build,
+            sources: self.sources.clone(),
         })
     }
 }
@@ -1079,6 +1093,25 @@ impl Agent {
             .await
     }
 
+    /// A short Gemini cooldown on a request he is waiting on is waited out once, with the
+    /// countdown shown, and the request sent again. Anything else is the error it was.
+    async fn wait_out(
+        &self,
+        error: ModelError,
+        request: &ChatRequest<'_>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<crate::model::ChatStream, AgentError> {
+        let Some(until) = short_cooldown(&error, request.lane) else {
+            return Err(error.into());
+        };
+        let wait = (until - chrono::Utc::now()).to_std().unwrap_or_default();
+        let until = Some(until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        let stage = "cooldown".to_owned();
+        emit(events, AgentEvent::Progress { stage, ahead: None, until }).await?;
+        tokio::time::sleep(wait).await;
+        Ok(self.model.chat(request.clone()).await?)
+    }
+
     /// The tools a request is offered. Artifact mode writes nothing and runs nothing: the files
     /// come in the answer and he saves them. A locked chat draws no pictures: only cloud models
     /// draw.
@@ -1112,20 +1145,7 @@ impl Agent {
         let artifact = build == Some(Build::Artifact);
         generated.build = build;
         let specs = self.specs_for(route, artifact);
-        let mut notes: Vec<&str> = vec![note];
-        if route.setup.mode == Mode::Plan {
-            notes.push(PLAN_NOTE);
-        }
-        if artifact {
-            notes.push(ARTIFACT_NOTE);
-        }
-        if generated.nudged {
-            notes.push(claims::NUDGE);
-        }
-        let folder_notes = folder_notes(route, &specs, log, artifact, events, generated).await?;
-        notes.extend(folder_notes.iter().map(String::as_str));
-        notes.retain(|note| !note.is_empty());
-        let note = notes.join("\n");
+        let note = step_note(route, &specs, log, artifact, note, events, generated).await?;
         // An older copy of a file a later answer revised is sent as one line.
         let compacted = crate::artifacts::compact_history(log);
         let messages =
@@ -1142,7 +1162,7 @@ impl Agent {
             thinking: route.thinking,
         };
         // The model's time runs from the request (left to right: the clock is read first).
-        let (asked_at, mut stream) = (Instant::now(), self.model.chat(request).await?);
+        let (asked_at, mut stream) = (Instant::now(), self.model.chat(request.clone()).await?);
         if let Some((session, pending)) = pending
             && let Some(user) = pending.take()
         {
@@ -1154,8 +1174,19 @@ impl Agent {
         let mut pictures = Vec::new();
         let mut finish = FinishReason::Stop;
         let mut first_delta = None;
+        let mut waited = false;
         while let Some(event) = stream.next().await {
-            match event? {
+            let event = match event {
+                Ok(event) => event,
+                // A short Gemini cooldown before any word is waited out once, then asked again.
+                Err(error) if !waited && text.is_empty() && calls.is_empty() => {
+                    waited = true;
+                    stream = self.wait_out(error, &request, events).await?;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            match event {
                 // Said again when a later step is answered by another model, so the footer
                 // names the one that finished the reply.
                 ChatEvent::Served { model, tools } => {
@@ -1165,11 +1196,10 @@ impl Agent {
                         emit(events, AgentEvent::Served { model, tools, build }).await?;
                     }
                 }
-                ChatEvent::Note { code, text } => {
-                    if !generated.notes.iter().any(|(known, _)| *known == code) {
-                        generated.notes.push((code.clone(), text.clone()));
-                        emit(events, AgentEvent::Note { code, text }).await?;
-                    }
+                ChatEvent::Note { code, text } => keep_note(events, generated, code, text).await?,
+                ChatEvent::Sources(sources) => {
+                    generated.sources.clone_from(&sources);
+                    emit(events, AgentEvent::Sources { sources }).await?;
                 }
                 ChatEvent::Images(urls) => pictures.extend(urls),
                 ChatEvent::TextDelta(delta) => {
@@ -1209,6 +1239,33 @@ impl Agent {
             pictures,
         })
     }
+}
+
+/// What the model is told for this step besides the log: the run's note, the mode's and the
+/// Build note, the nudge after a claim, and the folder notes.
+async fn step_note(
+    route: &Route,
+    specs: &[crate::model::ToolSpec],
+    log: &[Message],
+    artifact: bool,
+    note: &str,
+    events: &mpsc::Sender<AgentEvent>,
+    generated: &mut Generated,
+) -> Result<String, AgentError> {
+    let mut notes: Vec<&str> = vec![note];
+    if route.setup.mode == Mode::Plan {
+        notes.push(PLAN_NOTE);
+    }
+    if artifact {
+        notes.push(ARTIFACT_NOTE);
+    }
+    if generated.nudged {
+        notes.push(claims::NUDGE);
+    }
+    let folder_notes = folder_notes(route, specs, log, artifact, events, generated).await?;
+    notes.extend(folder_notes.iter().map(String::as_str));
+    notes.retain(|note| !note.is_empty());
+    Ok(notes.join("\n"))
 }
 
 /// A call's own time in ms: from dispatch to its result, less what it spent waiting on the gate.
@@ -1308,7 +1365,50 @@ async fn progress(
     stage: String,
     ahead: Option<u32>,
 ) -> Result<(), AgentError> {
-    emit(events, AgentEvent::Progress { stage, ahead }).await
+    let until = None;
+    emit(events, AgentEvent::Progress { stage, ahead, until }).await
+}
+
+/// A note from a model step, kept once per code. The timings of every step are kept, as
+/// "step 1: …; step 2: …", so a slow later step explains itself.
+async fn keep_note(
+    events: &mpsc::Sender<AgentEvent>,
+    generated: &mut Generated,
+    code: String,
+    text: String,
+) -> Result<(), AgentError> {
+    let timings = code == "timings";
+    if let Some((_, known)) = generated.notes.iter_mut().find(|(known, _)| *known == code) {
+        if timings {
+            generated.timed_steps += 1;
+            if generated.timed_steps == 2 {
+                *known = format!("step 1: {known}");
+            }
+            let step = generated.timed_steps;
+            *known = format!("{known}; step {step}: {text}");
+        }
+        return Ok(());
+    }
+    if timings {
+        generated.timed_steps = 1;
+    }
+    generated.notes.push((code.clone(), text.clone()));
+    emit(events, AgentEvent::Note { code, text }).await
+}
+
+/// The longest Gemini cooldown a chat request waits out by itself.
+const COOLDOWN_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// When a refusal is a short Gemini cooldown on a request he is waiting on: until when.
+fn short_cooldown(error: &ModelError, lane: Lane) -> Option<chrono::DateTime<chrono::Utc>> {
+    if lane != Lane::Interactive {
+        return None;
+    }
+    let typed = error.typed().filter(|typed| typed.code == "backoff")?;
+    let until = chrono::DateTime::parse_from_rfc3339(typed.retry_at.as_deref()?).ok()?;
+    let until = until.with_timezone(&chrono::Utc);
+    let wait = (until - chrono::Utc::now()).to_std().unwrap_or_default();
+    (wait <= COOLDOWN_MAX).then_some(until)
 }
 
 async fn emit(events: &mpsc::Sender<AgentEvent>, event: AgentEvent) -> Result<(), AgentError> {
@@ -2240,6 +2340,55 @@ mod tests {
             events.push(event);
         }
         events
+    }
+
+    /// Refused once with a short Gemini cooldown, then answers.
+    struct Cooling(std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl ModelClient for Cooling {
+        async fn chat(&self, _: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            let first = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let events = if first {
+                let at = (chrono::Utc::now() + chrono::TimeDelta::seconds(30)).to_rfc3339();
+                vec![Err(ModelError::Provider(Box::new(crate::model::ProviderError {
+                    code: "backoff".into(),
+                    message: "Gemini failed a moment ago.".into(),
+                    retry_at: Some(at),
+                    ..crate::model::ProviderError::default()
+                })))]
+            } else {
+                served_said("Back.").into_iter().map(Ok).collect()
+            };
+            Ok(Box::pin(stream::iter(events)))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_cooldown_is_waited_out_once_with_its_countdown() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        let model = Arc::new(Cooling(std::sync::atomic::AtomicUsize::new(0)));
+        agent.model = model.clone();
+        let events = events_of(&agent, session, "hello").await;
+        assert_eq!(model.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::Progress { stage, until: Some(_), .. } if stage == "cooldown")));
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::TextDelta { text } if text == "Back.")));
+    }
+
+    #[tokio::test]
+    async fn every_step_keeps_its_timings_and_the_sources_are_kept_with_the_reply() {
+        let (sender, _receiver) = mpsc::channel(64);
+        let mut generated = Generated::new();
+        for text in ["type 400 ms", "type 900 ms", "type 300 ms"] {
+            keep_note(&sender, &mut generated, "timings".into(), text.into()).await.unwrap();
+        }
+        keep_note(&sender, &mut generated, "model_downgraded".into(), "Fast".into()).await.unwrap();
+        keep_note(&sender, &mut generated, "model_downgraded".into(), "Fast".into()).await.unwrap();
+        assert_eq!(generated.notes[0].1, "step 1: type 400 ms; step 2: type 900 ms; step 3: type 300 ms");
+        assert_eq!(generated.notes.len(), 2);
+        generated.served = Some(("comma:gemini-web:Neon".into(), true));
+        generated.sources = vec![Source { title: "Vite".into(), url: "https://vitejs.dev".into() }];
+        assert_eq!(generated.meta(false).unwrap().sources.len(), 1);
     }
 
     #[tokio::test]

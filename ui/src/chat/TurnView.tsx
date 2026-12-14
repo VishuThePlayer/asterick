@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 
 import { api, type ChatChoice } from "../api";
@@ -18,9 +18,10 @@ import { splitArtifacts } from "./parts/artifact";
 import { ArtifactCard } from "./parts/ArtifactCard";
 import { ActionCard } from "./parts/ActionCard";
 import { actionCard, type TypedFailure } from "./parts/notes";
-import { stageLine } from "./parts/streaming";
+import { stageLine, textBlocks } from "./parts/streaming";
 import { ToolCalls } from "./ToolRow";
-import { waitFor, type Part, type ToolPart, type Turn } from "./turns";
+import { blocksOf } from "./blocks";
+import { waitFor, type Part, type Turn } from "./turns";
 import { modelName } from "../modelNames";
 
 const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -84,7 +85,7 @@ export function AssistantReply({ parts, at, pending = false, error, failure = nu
         block.kind === "text" ? (
           <TextBlock key={index} text={block.text} streaming={pending && !error && index === blocks.length - 1} at={at ?? null} model={stats?.served?.model ?? null} />
         ) : block.kind === "tools" ? (
-          <ToolCalls key={block.tools[0]?.id ?? index} tools={block.tools} />
+          <ToolCalls key={block.tools[0]?.id ?? index} tools={block.tools} open={last || live} />
         ) : (
           <PartBlock key={index} part={block.part} />
         ),
@@ -220,39 +221,48 @@ function servedLabel(served: Served): string {
   return servedText(served.model, served.tools, modelName);
 }
 
-/** Words, with any artifact in them drawn as a card in its place. While it streams it is plain markdown. */
+/**
+ * Words, with any artifact in them drawn as a card in its place, streaming or not: a file being written is already
+ * its card (in its writing state), so the end of the run swaps nothing. While it streams, finished blocks are frozen
+ * and only the last one is parsed again.
+ */
 function TextBlock({ text, streaming, at, model }: { text: string; streaming: boolean; at: string | null; model: string | null }) {
-  if (streaming) return <Markdown streaming>{text}</Markdown>;
   return (
     <>
-      {splitArtifacts(text).map((segment, index) =>
-        segment.kind === "text" ? <Markdown key={index}>{segment.text}</Markdown> : <ArtifactCard key={index} artifact={segment.artifact} at={at} model={model} />,
+      {splitArtifacts(text, { open: streaming }).map((segment, index, all) =>
+        segment.kind === "text" ? (
+          <ProseBlocks key={index} text={segment.text} streaming={streaming && index === all.length - 1} />
+        ) : (
+          <ArtifactCard key={index} artifact={segment.artifact} at={at} model={model} />
+        ),
       )}
     </>
   );
 }
 
+/**
+ * Prose as one memoised block per paragraph: while it streams a new word re-parses only the last, and a stored reply
+ * is drawn by the same blocks, so the end of a run changes no element.
+ */
+function ProseBlocks({ text, streaming }: { text: string; streaming: boolean }) {
+  const blocks = textBlocks(text);
+  return (
+    <>
+      {blocks.map((block, index) => (
+        <StillMarkdown key={index} text={block} streaming={streaming && index === blocks.length - 1} />
+      ))}
+    </>
+  );
+}
+
+const StillMarkdown = memo(function StillMarkdown({ text, streaming }: { text: string; streaming: boolean }) {
+  return <Markdown streaming={streaming}>{text}</Markdown>;
+});
+
 /** A part of a kind drawn by a later level, from `PART_VIEWS`; nothing when no view is listed for it. */
 function PartBlock({ part }: { part: Part }) {
   const View = PART_VIEWS[part.kind];
   return View ? <View part={part} /> : null;
-}
-
-type Block = { kind: "text"; text: string } | { kind: "tools"; tools: ToolPart[] } | { kind: "part"; part: Part };
-
-/** Calls made one after another, with no words between them, are one block. */
-function blocksOf(parts: Part[]): Block[] {
-  const blocks: Block[] = [];
-  for (const part of parts) {
-    const last = blocks.at(-1);
-    // The Gemini web status line is drawn by the wait line, not as a block.
-    if (part.kind === "progress") continue;
-    if (part.kind === "text") blocks.push(part);
-    else if (part.kind !== "tool") blocks.push({ kind: "part", part });
-    else if (last?.kind === "tools") last.tools.push(part);
-    else blocks.push({ kind: "tools", tools: [part] });
-  }
-  return blocks;
 }
 
 /**
@@ -281,7 +291,18 @@ type TurnProps = {
   onAskAgain?: () => void;
 };
 
-export function TurnView({ turn, last, stats, onAgain, onContinue, live, onAskAgain }: TurnProps) {
+const sameStats = (a?: ReplyStats, b?: ReplyStats) =>
+  a === b || (a !== undefined && b !== undefined && a.seconds === b.seconds && a.tokensPerSecond === b.tokensPerSecond && a.modelSeconds === b.modelSeconds && a.served?.model === b.served?.model && a.served?.tools === b.served?.tools && a.served?.build === b.served?.build);
+
+/**
+ * A stored turn is drawn again only when it changed: its turn, its place as the newest, its footer, which actions it
+ * offers. The page hands down callbacks that read its latest state, so their identity is not compared.
+ */
+export const TurnView = memo(TurnViewOf, (a, b) =>
+  a.turn === b.turn && a.last === b.last && a.live === b.live && sameStats(a.stats, b.stats) && !a.onAgain === !b.onAgain && !a.onContinue === !b.onContinue && !a.onAskAgain === !b.onAskAgain,
+);
+
+function TurnViewOf({ turn, last, stats, onAgain, onContinue, live, onAskAgain }: TurnProps) {
   if (turn.role === "user")
     return (
       <>

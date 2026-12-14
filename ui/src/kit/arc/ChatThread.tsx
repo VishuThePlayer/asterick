@@ -153,6 +153,7 @@ export function ThreadScroller({ thread, count, mine, following, label = "Conver
     const scroller = scrollRef.current;
     if (!scroller) return;
     intent.current = FOLLOW_START;
+    contentRef.current?.style.removeProperty("--reserve");
     settleUntil.current = performance.now() + SETTLE_MS;
     scroller.scrollTop = scroller.scrollHeight;
     setAtBottom(true);
@@ -187,7 +188,10 @@ export function ThreadScroller({ thread, count, mine, following, label = "Conver
   const known = useRef({ count, mine });
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    if (mine > known.current.mine) dispatch({ type: "send" });
+    if (mine > known.current.mine) {
+      dispatch({ type: "send" });
+      reserve();
+    }
     if (count !== known.current.count) settleUntil.current = performance.now() + SETTLE_MS;
     known.current = { count, mine };
     if (scroller && intent.current.following) {
@@ -214,6 +218,17 @@ export function ThreadScroller({ thread, count, mine, following, label = "Conver
     // `reveal` reads only refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attention, dispatch]);
+
+  // On send the answer gets the screen under his message: the reply in flight is given the viewport's height less
+  // his bubble, so pinning the end puts his message at the top and the first screenful streams in without a scroll.
+  function reserve() {
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    const said = content?.querySelectorAll('[data-slot="conversation-bubble"][data-align="end"]');
+    const bubble = said?.[said.length - 1] as HTMLElement | undefined;
+    if (!scroller || !content || !bubble) return;
+    content.style.setProperty("--reserve", `${Math.max(0, scroller.clientHeight - bubble.offsetHeight - 48)}px`);
+  }
 
   function reveal(id: string) {
     const target = scrollRef.current?.querySelector(`[data-attention="${CSS.escape(id)}"]`);

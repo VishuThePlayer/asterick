@@ -15,6 +15,8 @@ export type Artifact = {
   partial: boolean;
   /** A Canvas Comma found but could not read: the card says so instead of showing files. */
   unreadable: boolean;
+  /** Still being written: its last fence is open, so the card shows the code growing and nothing to act on yet. */
+  writing?: boolean;
 };
 export type Segment = { kind: "text"; text: string } | { kind: "artifact"; artifact: Artifact };
 
@@ -22,7 +24,7 @@ export type Segment = { kind: "text"; text: string } | { kind: "artifact"; artif
 const MIN_LINES = 15;
 export const CANVAS_NOTE = /^> Made in Gemini Canvas(?: \("([^"]*)"\))?(?: <(https:\/\/gemini\.google\.com\/[^>\s]+)>)?(:|,)/;
 
-type Fence = { start: number; end: number; language: string; path: string; code: string; label: number | null };
+type Fence = { start: number; end: number; language: string; path: string; code: string; label: number | null; open: boolean };
 
 /** The name a fence's info string gives it: `title="..."`, `file="..."`, `path="..."`, or `lang:path`. */
 function nameIn(info: string): string {
@@ -53,7 +55,7 @@ function fences(lines: string[]): Fence[] {
       const named = before >= 0 ? nameLine(lines[before] ?? "") : "";
       if (named) { path = named; label = before; }
     }
-    found.push({ start: at, end: Math.min(end, lines.length - 1), language, path, code: lines.slice(at + 1, end).join("\n"), label });
+    found.push({ start: at, end: Math.min(end, lines.length - 1), language, path, code: lines.slice(at + 1, end).join("\n"), label, open: end >= lines.length });
     at = end;
   }
   return found;
@@ -68,18 +70,24 @@ function wholeDocument(fence: Fence): string {
   return "";
 }
 
-/** The text cut into prose and artifacts, in order. A text with no artifact is one text segment. */
-export function splitArtifacts(text: string): Segment[] {
+/**
+ * The text cut into prose and artifacts, in order. A text with no artifact is one text segment. With `open` (a reply
+ * still streaming), a last fence that is still open and names its file is already the artifact, in its `writing` state,
+ * so the card is there from the first line and only its code grows; closing the fence keeps the same card.
+ */
+export function splitArtifacts(text: string, { open = false }: { open?: boolean } = {}): Segment[] {
   const lines = text.split("\n");
   const noteAt = lines.findIndex((line) => CANVAS_NOTE.test(line));
   const all = fences(lines).filter((fence) => fence.language !== "tool");
   const canvas = noteAt >= 0;
+  const writing = open && all.at(-1)?.open === true;
   let picked: Fence[];
   if (canvas) picked = all.filter((fence) => fence.start > noteAt && fence.path);
   else {
     const named = all.filter((fence) => fence.path);
     if (named.length >= 2) picked = named;
     else if (named.length === 1 && (named[0]?.code.split("\n").length ?? 0) >= MIN_LINES) picked = named;
+    else if (writing && named.length === 1 && named[0] === all.at(-1)) picked = named;
     else {
       const whole = all.map((fence) => ({ fence, path: wholeDocument(fence) })).filter((item) => item.path);
       picked = whole.length === 1 && whole[0] ? [{ ...whole[0].fence, path: whole[0].path }] : [];
@@ -94,6 +102,7 @@ export function splitArtifacts(text: string): Segment[] {
     openUrl: note?.[2] ?? null,
     partial: canvas && /Only the part of the code in view could be read/.test(lines[noteAt] ?? ""),
     unreadable: canvas && note?.[3] === ",",
+    ...(writing && picked.includes(all.at(-1) as Fence) ? { writing: true } : {}),
   };
   // The lines the card takes over: each picked fence, the line naming it, and the Canvas note.
   const taken = new Set<number>();

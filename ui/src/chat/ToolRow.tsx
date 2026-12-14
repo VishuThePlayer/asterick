@@ -1,5 +1,8 @@
 import { Activity, BarChart3, BookmarkPlus, BookOpen, FileCode, FilePen, FileSearch, FileText, FolderGit2, FolderOpen, GitCommitHorizontal, Globe, ListChecks, Newspaper, TextSearch, Wrench, type LucideIcon } from "lucide-react";
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
+import { useParams } from "react-router";
+
+import { request } from "../api";
 
 import { CodeBlock } from "../kit/affect/CodeBlock";
 import { ToolCallCard, ToolCallGroup, ToolCode } from "../kit/affect/ToolCall";
@@ -129,6 +132,7 @@ function toolCard(tool: ToolPart): ReactElement {
       startedAt={tool.startedAt ? new Date(tool.startedAt).getTime() : undefined}
       duration={tool.ms ?? undefined}
       waitingSince={tool.waitingSince ? new Date(tool.waitingSince).getTime() : undefined}
+      caption={EDITS.has(tool.name) && (tool.permit || diff) ? <EditCaption tool={tool} applied={diff !== null && tool.permit?.choice !== "deny"} /> : undefined}
     >
       {sources > 0 && (
         <div className="ui-tclc__section">
@@ -176,11 +180,42 @@ function toolCard(tool: ToolPart): ReactElement {
   );
 }
 
-/** The calls made between two stretches of text. One call is its own line; several fold into one. */
-export function ToolCalls({ tools }: { tools: ToolPart[] }) {
+const EDITS = new Set(["edit_file", "write_file"]);
+
+/**
+ * An edit's second caption: how its question was settled ("Edited automatically"), and Undo while it is applied. Drawn
+ * from the stored call too (the undo route needs only its id), so Undo outlives the run.
+ */
+function EditCaption({ tool, applied }: { tool: ToolPart; applied: boolean }) {
+  const { id } = useParams();
+  const session = id && /^\d+$/.test(id) ? Number(id) : null;
+  const [undone, setUndone] = useState<string | null>(null);
+  const undo = async () => {
+    if (session === null) return;
+    try {
+      const done = await request<{ label: string }>(`/api/sessions/${session}/undo/${encodeURIComponent(tool.id)}`, { method: "POST" });
+      setUndone(done?.label ?? "Undone");
+    } catch (failure) {
+      setUndone(failure instanceof Error ? failure.message : String(failure));
+    }
+  };
+  return (
+    <>
+      {tool.permit && <span>{tool.permit.label}</span>}
+      {applied && session !== null && (undone ? <span role="status">{undone}</span> : <button type="button" data-undo-edit={tool.id} onClick={() => void undo()}>Undo</button>)}
+    </>
+  );
+}
+
+/** The calls made between two stretches of text. One call is its own line; several fold into one, open while its turn is the newest. */
+export function ToolCalls({ tools, open = false }: { tools: ToolPart[]; open?: boolean }) {
   const [first] = tools;
   if (!first) return null;
   if (tools.length === 1) return toolCard(first);
   const same = tools.every((tool) => tool.name === first.name);
-  return <ToolCallGroup label={same ? `${labelFor(first.name).done} ${tools.length} times` : undefined}>{tools.map(toolCard)}</ToolCallGroup>;
+  return (
+    <ToolCallGroup defaultOpen={open} label={same ? `${labelFor(first.name).done} ${tools.length} times` : undefined}>
+      {tools.map(toolCard)}
+    </ToolCallGroup>
+  );
 }

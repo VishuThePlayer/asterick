@@ -272,6 +272,27 @@ impl CommaClient {
     }
 }
 
+/// The pages Gemini's answer cites (`sources: [{ title, url }]`), http and https only, at most 12.
+fn sources_of(result: &Value) -> Vec<crate::model::Source> {
+    result["sources"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    let url = item["url"].as_str()?;
+                    (url.starts_with("https://") || url.starts_with("http://")).then(|| {
+                        crate::model::Source {
+                            title: item["title"].as_str().unwrap_or(url).to_owned(),
+                            url: url.to_owned(),
+                        }
+                    })
+                })
+                .take(12)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Waits for the first text, end or failure, dropping the progress before it: a failure before
 /// any text comes back as the error, so the route can try its next step.
 async fn first_text(mut stream: ChatStream) -> Result<ChatStream, ModelError> {
@@ -383,6 +404,10 @@ impl<F: Fn(&str) -> String> Reader<F> {
         }
         if !pictures.is_empty() {
             out.push(Ok(ChatEvent::Images(pictures)));
+        }
+        let sources = sources_of(result);
+        if !sources.is_empty() {
+            out.push(Ok(ChatEvent::Sources(sources)));
         }
         let finish = if result["finish"] == "length" {
             FinishReason::Length
@@ -649,6 +674,18 @@ impl ImageClient for CommaImages {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_sources_gemini_cites_are_read_http_only() {
+        let result = serde_json::json!({"sources": [
+            {"title": "Vite", "url": "https://vitejs.dev"},
+            {"title": "x", "url": "javascript:alert(1)"},
+            {"url": "http://example.com"}
+        ]});
+        let sources = super::sources_of(&result);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[1].title, "http://example.com");
+    }
+
     use futures_util::TryStreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

@@ -149,13 +149,14 @@ function Preview({ files, title, tall = false }: Props) {
           </button>
         )}
       </div>
-      {!net && (
-        <p className="artifact-preview-hint">
-          {needsNet
+      {/* The line keeps its place whether the network is on or off, so allowing it moves nothing. */}
+      <p className="artifact-preview-hint">
+        {net
+          ? "The network is on for this preview only."
+          : needsNet
             ? `This preview uses ${[...(built?.ok ? built.bare : []), ...(built?.ok ? built.external.map((host) => host.replace(/^https?:\/\//, "")) : [])].slice(0, 4).join(", ")}, which needs the network. Until it is allowed, those parts fail.`
             : "No network: apps that use Tailwind classes or icon and chart packages look bare until the network is allowed."}
-        </p>
-      )}
+      </p>
       <div className="artifact-stage">
         {failed && <PreviewProblem title="The preview could not be built" problems={[{ message: failed, line: null }]} />}
         {buildError && <PreviewProblem title="The preview could not be built" problems={[{ message: buildError.message, line: buildError.line }]} />}

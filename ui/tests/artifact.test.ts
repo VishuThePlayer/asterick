@@ -53,3 +53,24 @@ test("the zip holds each file with its CRC", () => {
   assert.equal(view.getUint32(zip.length - 22, true), 0x06054b50);
   assert.equal(view.getUint16(zip.length - 22 + 10, true), 2);
 });
+
+test("an open fence that names its file is one writing artifact that grows; closing it keeps the same artifact", async () => {
+  const head = "Here is the card:\n\n```jsx title=\"PricingCard.jsx\"\nexport default function PricingCard() {\n";
+  const early = splitArtifacts(head, { open: true });
+  const card = early.find((segment) => segment.kind === "artifact");
+  assert.ok(card?.kind === "artifact" && card.artifact.writing === true);
+  assert.equal(card.artifact.files[0]?.path, "PricingCard.jsx");
+  const later = splitArtifacts(`${head}  return <div />;\n`, { open: true }).find((segment) => segment.kind === "artifact");
+  assert.ok(later?.kind === "artifact" && later.artifact.files[0]!.code.length > card.artifact.files[0]!.code.length);
+  // Not streaming, a short open fence stays a code block, as before.
+  assert.equal(splitArtifacts(head).some((segment) => segment.kind === "artifact"), false);
+  const body = Array.from({ length: 16 }, (_, index) => `  const line${index} = ${index};`).join("\n");
+  const open = splitArtifacts(`${head}${body}\n`, { open: true }).find((segment) => segment.kind === "artifact");
+  const closed = splitArtifacts(`${head}${body}\n}\n\`\`\`\n\nDone.`, { open: true }).find((segment) => segment.kind === "artifact");
+  assert.ok(open?.kind === "artifact" && closed?.kind === "artifact");
+  assert.equal(closed.artifact.writing, undefined);
+  // The same card in the same place: its title and file, and the code it had so far.
+  assert.equal(closed.artifact.title, open.artifact.title);
+  assert.equal(closed.artifact.files[0]?.path, open.artifact.files[0]?.path);
+  assert.ok(closed.artifact.files[0]!.code.startsWith(open.artifact.files[0]!.code.trimEnd()));
+});

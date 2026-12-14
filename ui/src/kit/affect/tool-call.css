@@ -73,6 +73,10 @@
 .ui-tclc[data-status="waiting"] > .ui-tclc__head .ui-tclc__status { color: var(--attention); }
 .ui-tclc__wait-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--attention); }
 .ui-tclc__wait { font: var(--t-meta); }
+/* The second caption: how its question was settled ("edited automatically"), and Undo. One line, the same live and stored. */
+.ui-tclc__caption { display: flex; align-items: baseline; gap: var(--s-2); min-height: 18px; padding-left: 22px; color: var(--text-3); font: var(--t-meta); }
+.ui-tclc__caption button { border: 0; padding: 0; background: none; color: var(--text-2); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.ui-tclc__caption button:hover { color: var(--text); }
 /* Done: a tick that draws itself once. */
 .ui-tclc__ok path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: ui-tclc-draw var(--dur-enter) var(--ease-out) 120ms forwards; }
 

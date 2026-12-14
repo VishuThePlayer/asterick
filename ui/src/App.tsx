@@ -1,30 +1,43 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect, type ComponentType } from "react";
 import { Navigate, Route, Routes } from "react-router";
 
 import { api, LOCKED_EVENT, type AuthSession } from "./api";
 import { ChatPage, NewChat } from "./chat/ChatPage";
-import { JobsLayout } from "./jobs/JobsLayout";
-import { JobsPage } from "./jobs/JobsPage";
-import { ProfilePage } from "./jobs/ProfilePage";
-import { QueuePage } from "./jobs/QueuePage";
-import { RunsPage } from "./jobs/RunsPage";
-import { TrackerPage } from "./jobs/TrackerPage";
-import { ProjectsPage } from "./projects/ProjectsPage";
-import { Pairing } from "./phone/Pairing";
-import { PhoneApp } from "./phone/PhoneApp";
-import { Settings } from "./screens/Settings";
-import { TrashPage } from "./screens/TrashPage";
-import { ShotPage } from "./screens/ShotPage";
 import { SESSION_KEY } from "./shell/authSession";
 import { Booting } from "./shell/Booting";
 import { RemoteBanner } from "./shell/RemoteBanner";
 import { Shell } from "./shell/Shell";
-import { SkillsPage } from "./skills/SkillsPage";
-import { Posts } from "./x/Posts";
-import { Setup } from "./x/Setup";
-import { Today } from "./x/Today";
-import { XLayout } from "./x/XLayout";
+
+/** A page loaded on first visit: the chat and the shell come with the first paint; every other workspace in its own chunk. */
+function page<P extends object, K extends string>(load: () => Promise<Record<K, ComponentType<P>>>, name: K): ComponentType<P> {
+  const Lazy = lazy(async () => ({ default: (await load())[name] })) as unknown as ComponentType<P>;
+  return function Page(props: P) {
+    return (
+      <Suspense fallback={null}>
+        <Lazy {...props} />
+      </Suspense>
+    );
+  };
+}
+
+const JobsLayout = page(() => import("./jobs/JobsLayout"), "JobsLayout");
+const JobsPage = page(() => import("./jobs/JobsPage"), "JobsPage");
+const ProfilePage = page(() => import("./jobs/ProfilePage"), "ProfilePage");
+const QueuePage = page(() => import("./jobs/QueuePage"), "QueuePage");
+const RunsPage = page(() => import("./jobs/RunsPage"), "RunsPage");
+const TrackerPage = page(() => import("./jobs/TrackerPage"), "TrackerPage");
+const ProjectsPage = page(() => import("./projects/ProjectsPage"), "ProjectsPage");
+const Pairing = page(() => import("./phone/Pairing"), "Pairing");
+const PhoneApp = page(() => import("./phone/PhoneApp"), "PhoneApp");
+const Settings = page(() => import("./screens/Settings"), "Settings");
+const TrashPage = page(() => import("./screens/TrashPage"), "TrashPage");
+const ShotPage = page(() => import("./screens/ShotPage"), "ShotPage");
+const SkillsPage = page(() => import("./skills/SkillsPage"), "SkillsPage");
+const Posts = page(() => import("./x/Posts"), "Posts");
+const Setup = page(() => import("./x/Setup"), "Setup");
+const Today = page(() => import("./x/Today"), "Today");
+const XLayout = page(() => import("./x/XLayout"), "XLayout");
 
 /**
  * The laptop gets the whole app. A phone on the tunnel gets the pairing page, then the phone app.

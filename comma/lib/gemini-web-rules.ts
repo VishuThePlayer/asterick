@@ -21,7 +21,7 @@ export const DEFAULT_MODEL = 'Auto';
 /** `canvas`: ask for Gemini's Canvas tool on purpose (it is used when the page offers it, and asked for in words otherwise). */
 export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string; requestId: string; deadlineMs: number; canvas: boolean; priority: '' | 'user' | 'auto' | 'background' };
 export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed' | 'wrong_account' | 'cancelled' | 'empty' | 'tab_unresponsive'
-  | 'selector_drift' | 'needs_confirmation' | 'dialog' | 'no_image' | 'image_unreadable' | 'lost_after_send' | 'comma_offline';
+  | 'selector_drift' | 'needs_confirmation' | 'dialog' | 'no_image' | 'image_unreadable' | 'lost_after_send' | 'comma_offline' | 'stalled';
 
 /** What a failure carries besides its code and words: when to try again, the kept chat to open, and Gemini's own words. */
 export type GeminiErrorExtra = { retryAt?: string; chatUrl?: string; detail?: string };
@@ -45,6 +45,26 @@ export const MIN_DEADLINE_MS = 30_000;
 export const MAX_DEADLINE_MS = 900_000;
 /** Kept back from a deadline for deleting the chat and answering. */
 export const DEADLINE_MARGIN_MS = 15_000;
+/** No first word this long after the send ends the request as `stalled` (Gemini hung; the first word comes in 4 to 17 s). */
+export const STALL_START_MS = 60_000;
+/** The same at thinking High, or while Gemini shows its thinking mark: thinking may take a while before the first word. */
+export const STALL_START_THINKING_MS = 150_000;
+/** Words seen, then no growth this long with nothing streaming: what there is is the answer. */
+export const STALL_GROWTH_MS = 45_000;
+/** A prompt this long goes in with one CDP insert: the page script and its read-back wait cost more than they save. */
+export const CDP_TYPE_FROM = 4_000;
+
+export type StallRead = { sentAt: number; now: number; high: boolean; sawText: boolean; lastGrowthAt: number; streaming: boolean; thinking: boolean };
+
+/**
+ * Whether an answer stands still: `no_start` (no word long after the send) fails fast instead of spending the whole
+ * deadline; `no_growth` (words, then nothing and no indicator) ends with the words there are. Null while it moves.
+ */
+export function stallOf(read: StallRead): 'no_start' | 'no_growth' | null {
+  if (!read.sawText) return read.now - read.sentAt >= (read.high || read.thinking ? STALL_START_THINKING_MS : STALL_START_MS) ? 'no_start' : null;
+  return !read.streaming && !read.thinking && read.now - read.lastGrowthAt >= STALL_GROWTH_MS ? 'no_growth' : null;
+}
+
 /** How long the answer may be watched: the default for the mode, or what the deadline leaves after setup and the margin. */
 export function watchBudget(mode: GeminiMode, deadlineAt: number, now: number): number {
   const fallback = mode === 'image' ? 200_000 : 170_000;
@@ -461,7 +481,7 @@ export const HEALTH_EVERY_MS = 6 * 3_600_000;
 export const healthDue = (lastAt: number, now: number) => !lastAt || now - lastAt >= HEALTH_EVERY_MS;
 
 /** A request's stage, as reported to the bridge while it runs. */
-export type ProgressStage = 'queued' | 'opening' | 'typing' | 'sent' | 'answering' | 'drawing' | 'picture-seen' | 'fetching';
+export type ProgressStage = 'queued' | 'opening' | 'typing' | 'sent' | 'answering' | 'thinking' | 'drawing' | 'picture-seen' | 'fetching';
 
 /**
  * A request a restarted service worker finds in session storage: one that had been sent to Gemini lost its answer
@@ -487,15 +507,26 @@ export function recordInFlight<R>(list: Array<InFlight<R>>, entry: InFlight<R>):
  */
 export function stablePrefix(text: string): string {
   let inFence = false;
+  // An open fence that names a language streams line by line; a tool block, or a fence with no language, arrives whole.
+  let streams = false;
+  let codeLines = 0;
   let cut = 0;
   let at = 0;
   const lines = text.split('\n');
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
     const last = index === lines.length - 1;
-    if (/^\s*(```|~~~)/.test(line)) {
+    const fence = /^\s*(?:```|~~~)\s*([\w+#.-]*)/.exec(line);
+    if (fence) {
       if (last) break;
       inFence = !inFence;
+      const info = (fence[1] ?? '').toLowerCase();
+      streams = inFence && info !== '' && info !== 'tool';
+      codeLines = 0;
+    } else if (inFence && streams) {
+      // Every code line before this one is finished: the code so far, up to the line being written.
+      if (codeLines > 0) cut = at;
+      codeLines += 1;
     } else if (last && !inFence && !/^\s*[|`~]/.test(line)) {
       // The line being written: up to its last sentence end followed by more text (not a list number such as "3.").
       const ends = [...line.matchAll(/(?<![\d\s])[.!?。！？](?=\s+\S)/g)];
@@ -545,7 +576,9 @@ export const STATUS_PASSTHROUGH = ['lanes', 'lane_b_place', 'lane_a_warm', 'clea
 /** The steps of one request whose time is measured (ms), in the order they run. `first_text` is from the send. */
 export const TIMING_STEPS = ['queued', 'pace', 'open', 'health', 'temp', 'model', 'thinking', 'attach', 'tools', 'type', 'send', 'chat_id', 'answer', 'read'] as const;
 export type TimingStep = (typeof TIMING_STEPS)[number];
-export type TimingsReport = Partial<Record<TimingStep | 'first_text' | 'total', number>>;
+/** `type_via` is how the prompt went in (a page script or one CDP insert); `stalled_ms`, how long an answer had stood still when the watch ended it. */
+export type TimingsReport = Partial<Record<TimingStep | 'first_text' | 'total' | 'stalled_ms', number>> & { type_via?: TypeVia };
+export type TypeVia = 'script' | 'cdp';
 /**
  * Times the steps of one request (the `timings` of its result): each `lap` gives the time since the last one to a
  * step, so the steps add up to `total`. A retry in a new chat adds to the same steps.
@@ -557,5 +590,8 @@ export class Timings {
   lap(step: TimingStep) { const at = this.now(); this.values[step] = (this.values[step] ?? 0) + Math.max(0, at - this.last); this.last = at; }
   /** When the answer's first words showed, given as the page's clock time; ignored when it is not after `sentAt`. */
   firstText(seenAt: number, sentAt: number) { if (seenAt > 0 && seenAt >= sentAt && this.values.first_text === undefined) this.values.first_text = seenAt - sentAt; }
+  /** How the prompt was typed, kept with the times so a slow `type` explains itself. */
+  via(how: TypeVia) { this.values.type_via = how; }
+  stalled(ms: number) { this.values.stalled_ms = Math.max(0, Math.round(ms)); }
   report(): TimingsReport { return { ...this.values, total: Math.max(0, this.now() - this.start) }; }
 }

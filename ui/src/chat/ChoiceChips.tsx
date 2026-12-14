@@ -8,7 +8,7 @@ import { api, type CapLine, type ChatChoice, type ChatModel, type Thinking } fro
 import { Popover, popoverRow } from "../kit/arc/Popover";
 import { SegmentedControl } from "../kit/arc/SegmentedControl";
 import { Switch } from "../kit/arc/Switch";
-import { modelName } from "../modelNames";
+import { dedupeModels, levelFor, modelName, readLast, writeLast } from "../modelNames";
 import { toolsHint } from "./parts/notices";
 
 export const AUTO_CHOICE: ChatChoice = { model: "auto", thinking: "off", private: false };
@@ -40,53 +40,93 @@ export function modelStatus(row: ChatModel): string {
   return why ? why.charAt(0).toUpperCase() + why.slice(1) : "Not available";
 }
 
-const OFF_LEVELS: Thinking[] = ["off", "low", "high"];
-
 function thinkingLabel(level: Thinking, levels: Thinking[]): string {
   // A model that only turns thinking off and on (the local one) shows On for its one level.
   if (level === "high" && !levels.includes("low")) return "On";
   return level === "off" ? "Off" : level === "low" ? "Low" : "High";
 }
 
-/** The row under the chat box: the model, its thinking level, and the lock to this machine. */
-export function ChoiceChips({ choice, onChange, hasMessages = false, disabled = false }: Props) {
+/** The picked model's row, the thinking levels it takes and the level in force: shared by the chip and the hint. */
+function useModelChoice(choice: ChatChoice) {
   const models = useQuery({ queryKey: ["chat-models"], queryFn: api.chatModels, staleTime: 15_000 });
-  const [open, setOpen] = useState(false);
-  const chip = useRef<HTMLButtonElement>(null);
   const rows = models.data ?? [];
   const picked = rows.find((row) => row.id === choice.model);
   const levels = choice.private || !picked ? [] : picked.thinking;
   const thinking = levels.includes(choice.thinking) ? choice.thinking : (levels[0] ?? "off");
   const name = choice.private ? "GLM (this machine)" : choice.model === "auto" ? "Auto" : modelName(choice.model);
-  // Without a model that takes it, the control stays in place but greyed, and says why.
-  const noThinking = choice.private ? null : choice.model === "auto" ? "Pick a model to set thinking; Auto uses each model's default" : levels.length === 0 ? `${name} has no thinking setting` : null;
+  return { models, rows, picked, levels, thinking, name };
+}
 
+/** The hint for a model that answers without tools at this level ("Neon on High answers without tools"), for the notice slot. */
+export function ToolsHintLine({ choice, onChange, disabled = false }: { choice: ChatChoice; onChange: (change: Partial<ChatChoice>) => void; disabled?: boolean }) {
+  const { levels, thinking, name } = useModelChoice(choice);
   const hint = choice.private ? null : toolsHint(choice.model, name, thinking, levels);
+  if (!hint) return null;
+  return (
+    <span className="choice-hint" role="note">
+      {hint.text}{" "}
+      <button type="button" className="choice-hint-switch" disabled={disabled} onClick={() => onChange({ thinking: hint.to })}>
+        {hint.action}
+      </button>
+    </span>
+  );
+}
 
+/** The lock to this machine, for the chip row's overflow. */
+export function PrivateSwitch({ choice, onChange, hasMessages = false, disabled = false }: Props) {
   const lock = (on: boolean) => {
     if (!on && hasMessages && !window.confirm("Unlock this chat? Its earlier messages will be sent to the model you pick, which may be a cloud model.")) return;
     onChange({ private: on });
   };
+  return <Switch className="choice-lock" label="Private" checked={choice.private} disabled={disabled} onCheckedChange={lock} title="Lock this chat to the local model: nothing in it leaves this machine" />;
+}
+
+/**
+ * The model chip: the model and its thinking level in one ("Neon · Low"). Its popover has the thinking control on top
+ * and the models under it. On Auto there is no thinking control: Auto uses each model's default.
+ */
+export function ChoiceChips({ choice, onChange, disabled = false }: Props) {
+  const { models, rows, picked, levels, thinking, name } = useModelChoice(choice);
+  const [open, setOpen] = useState(false);
+  const chip = useRef<HTMLButtonElement>(null);
+  const level = !choice.private && choice.model !== "auto" && levels.length > 0 ? thinkingLabel(thinking, levels) : null;
 
   return (
     <div className="choice-chips" role="group" aria-label="Chat settings">
       <button
         ref={chip}
         type="button"
-        className="choice-chip"
+        className="choice-chip choice-model"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`Model: ${name}`}
+        aria-label={`Model: ${name}${level ? `, thinking ${level}` : ""}`}
         disabled={disabled || choice.private}
         title={choice.private ? "Locked to this machine: only GLM answers" : picked && !picked.available ? modelStatus(picked) : undefined}
         onClick={() => setOpen((was) => !was)}
       >
         {choice.private && <Lock aria-hidden />}
-        <span>{name}</span>
-        {picked && capText(picked.cap) && <span className="choice-cap">{capText(picked.cap)}</span>}
+        <span className="chip-word">{name}</span>
+        {level && <span className="choice-level">· {level}</span>}
+        {picked && capText(picked.cap) && <span className="choice-cap chip-word">{capText(picked.cap)}</span>}
         <ChevronDown aria-hidden />
       </button>
       <Popover open={open} onClose={() => setOpen(false)} anchor={chip} label="Pick a model" className="choice-panel">
+        {level && (
+          <div className="choice-thinking-wrap choice-thinking-top">
+            <span className="choice-label">Thinking</span>
+            <SegmentedControl<Thinking>
+              size="sm"
+              label="Thinking"
+              className="choice-thinking"
+              value={thinking}
+              options={levels.map((one) => ({ value: one, label: thinkingLabel(one, levels) }))}
+              onValueChange={(one) => {
+                writeLast({ model: choice.model, thinking: one });
+                onChange({ thinking: one });
+              }}
+            />
+          </div>
+        )}
         <ModelRows
           rows={rows}
           loading={models.isLoading}
@@ -94,38 +134,12 @@ export function ChoiceChips({ choice, onChange, hasMessages = false, disabled = 
           current={choice.model}
           onPick={(model) => {
             setOpen(false);
-            onChange({ model });
+            // A model starts at the level he last chose for it; Gemini web at Low, the level with tools.
+            const level = levelFor(model, readLast());
+            onChange({ model, ...(level ? { thinking: level as Thinking } : {}) });
           }}
         />
       </Popover>
-      {!choice.private && (
-        <span className="choice-thinking-wrap" title={noThinking ?? undefined} data-off={noThinking ? true : undefined}>
-          <span className="choice-label" aria-hidden="true">
-            Thinking
-          </span>
-          {noThinking ? (
-            <SegmentedControl<Thinking> size="sm" label="Thinking" className="choice-thinking" value="off" options={OFF_LEVELS.map((level) => ({ value: level, label: thinkingLabel(level, OFF_LEVELS), disabled: noThinking }))} onValueChange={() => undefined} />
-          ) : (
-            <SegmentedControl<Thinking>
-              size="sm"
-              label="Thinking"
-              className="choice-thinking"
-              value={thinking}
-              options={levels.map((level) => ({ value: level, label: thinkingLabel(level, levels) }))}
-              onValueChange={(level) => onChange({ thinking: level })}
-            />
-          )}
-        </span>
-      )}
-      {hint && (
-        <span className="choice-hint" role="note">
-          {hint.text}{" "}
-          <button type="button" className="choice-hint-switch" disabled={disabled} onClick={() => onChange({ thinking: hint.to })}>
-            {hint.action}
-          </button>
-        </span>
-      )}
-      <Switch className="choice-lock" label="Private" checked={choice.private} disabled={disabled} onCheckedChange={lock} title="Lock this chat to the local model: nothing in it leaves this machine" />
     </div>
   );
 }
@@ -134,7 +148,8 @@ function ModelRows({ rows, loading, error, current, onPick }: { rows: ChatModel[
   const [capping, setCapping] = useState<string | null>(null);
   if (loading) return <p className="choice-note">Reading the models…</p>;
   if (error) return <p className="choice-note error">Could not read the models: {error}</p>;
-  const groups = [...new Set(rows.map((row) => row.group))];
+  const { main, relay } = dedupeModels(rows);
+  const groups = [...new Set(main.map((row) => row.group))];
   return (
     <div className="choice-rows">
       <motion.button variants={popoverRow} type="button" className="choice-row" aria-pressed={current === "auto"} onClick={() => onPick("auto")}>
@@ -144,7 +159,7 @@ function ModelRows({ rows, loading, error, current, onPick }: { rows: ChatModel[
       {groups.map((group) => (
         <section key={group} className="choice-group" aria-label={group}>
           <h3 className="choice-group-name">{group}</h3>
-          {rows
+          {main
             .filter((row) => row.group === group)
             // Models that cannot answer now sink to the end of their group, greyed.
             .sort((a, b) => Number(b.available) - Number(a.available))
@@ -173,6 +188,17 @@ function ModelRows({ rows, loading, error, current, onPick }: { rows: ChatModel[
             ))}
         </section>
       ))}
+      {relay.length > 0 && (
+        <details className="choice-group choice-relay">
+          <summary className="choice-group-name">Via Relay</summary>
+          {relay.map((row) => (
+            <motion.button key={row.id} variants={popoverRow} type="button" className="choice-row" aria-pressed={current === row.id} disabled={!row.available} title={row.why_not ?? undefined} onClick={() => onPick(row.id)}>
+              <span className="choice-row-name">{modelName(row.id)}</span>
+              <span className="choice-row-line">{modelStatus(row)} · through Relay</span>
+            </motion.button>
+          ))}
+        </details>
+      )}
       {rows.some((row) => row.group === "Local" && !row.available) && (
         <p className="choice-note">
           <Link className="link" to="/settings#system">

@@ -184,9 +184,12 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .chat-empty .composer, .dock-fade .composer { width: 100%; max-width: var(--col); margin: 0 auto; }
 /* The model-down line stands just above the composer, on its left edge. Under the greeting its height is kept. */
 .composer-notice { width: 100%; max-width: var(--col); min-height: 18px; margin: calc(-1 * var(--s-3)) auto 0; padding: 0 var(--s-2); }
-.composer-notice-dock { min-height: 0; margin: 0 auto var(--s-2); }
-.composer-notice-dock:empty { display: none; }
+/* One notice slot above the docked composer, always 20 px: the dock, the model-down notice, the thinking hint. Nothing else adds height near the composer. */
+.composer-notice-dock { min-height: 20px; margin: 0 auto var(--s-2); display: flex; align-items: center; }
+.composer-notice-dock > * { flex: 1; min-width: 0; }
 .greeting { font: var(--t-greeting); text-align: center; text-wrap: balance; }
+/* The first message, drawn where the greeting was while the chat is made. */
+.chat-empty-thread { width: 100%; max-width: var(--col); min-height: 34px; }
 .chat-empty-note { min-height: 18px; margin-top: calc(-1 * var(--s-3)); color: var(--text-3); font: var(--t-meta); text-align: center; }
 .chat-empty-note.error { color: var(--danger); }
 
@@ -205,6 +208,8 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 /* serif markdown */
 .prose { font: var(--t-serif); overflow-wrap: anywhere; }
 .prose > * + * { margin-top: 0.9em; }
+/* A reply is drawn as one block per paragraph: the blocks space like the paragraphs inside one. */
+.prose + .prose { margin-top: 0.9em; }
 .prose h1, .prose h2 { font: var(--t-section); margin-top: 1.5em; }
 .prose h3, .prose h4 { font: 600 16px/26px var(--serif); margin-top: 1.4em; }
 .prose > :first-child { margin-top: 0; }
@@ -249,8 +254,25 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 /* The chips start where the box's words start (its 1px edge plus 16px), are one size, and keep room under them. */
 .choice-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); width: 100%; max-width: var(--col); margin: var(--s-2) auto 0; padding: 0 var(--s-4) var(--s-1) calc(var(--s-4) + 1px); }
 /* With later chips the row is the box, and today's chips are its first items. */
-.chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); width: 100%; max-width: var(--col); margin: var(--s-2) auto 0; padding: 0 var(--s-4) var(--s-1) calc(var(--s-4) + 1px); }
-.chip-row > .choice-chips { width: auto; max-width: none; margin: 0; padding: 0; }
+/* One line, always: the row never wraps, and a narrow column drops the chips' words before anything moves. */
+.chip-area { width: 100%; max-width: var(--col); margin: var(--s-2) auto 0; padding: 0 var(--s-4) var(--s-1) calc(var(--s-4) + 1px); container-type: inline-size; }
+.chip-row { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--s-2) var(--s-3); min-width: 0; }
+.chip-row > * { flex: none; }
+.chip-row > .choice-chips { width: auto; max-width: none; margin: 0; padding: 0; flex: 0 1 auto; min-width: 0; }
+.chip-row .choice-model { max-width: 100%; }
+.chip-row .choice-model .chip-word { overflow: hidden; text-overflow: ellipsis; }
+.chip-tray { margin-top: var(--s-2); animation: chip-tray-in var(--dur-panel) var(--ease-out) backwards; }
+@keyframes chip-tray-in { from { opacity: 0; translate: 0 -4px; } }
+@media (prefers-reduced-motion: reduce) { .chip-tray { animation: none; } }
+.chip-tray .choice-lock { color: var(--text-2); font: var(--t-caption); gap: var(--s-2); }
+.chip-more { position: relative; margin-left: auto; padding: 0 6px; }
+.chip-more-dot { position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.choice-level { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.choice-thinking-top { display: flex; justify-content: space-between; padding: var(--s-2) var(--s-2) var(--s-3); border-bottom: 1px solid var(--line); margin-bottom: var(--s-1); }
+@container (max-width: 560px) {
+  .chip-row .choice-chip > span:not(.chip-word):not(.choice-level):not(.chip-more-dot), .chip-row .choice-cap { display: none; }
+  .chip-row .choice-model .chip-word { max-width: 9rem; }
+}
 .choice-chips .choice-lock { color: var(--text-2); font: var(--t-caption); gap: var(--s-2); }
 .choice-thinking-wrap { display: inline-flex; align-items: center; gap: var(--s-2); }
 .choice-thinking-wrap[data-off] { opacity: 0.55; }
@@ -295,6 +317,9 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .artifact-file { border: 0; border-radius: var(--r-sm); padding: 2px var(--s-2); background: none; color: var(--text-2); font: var(--t-caption); cursor: pointer; }
 .artifact-file[aria-selected="true"] { background: var(--accent-soft); color: var(--text); }
 .artifact-code { margin: 0; max-height: 420px; overflow: auto; padding: var(--s-3); font: 12.5px/1.5 var(--font-mono, monospace); white-space: pre; }
+/* The code of a file being written: a fixed 280 px window that tails, so the reply never grows while it streams. */
+.artifact-code-writing { height: 280px; max-height: none; color: var(--text-2); }
+.artifact-writing .artifact-badge { font-variant-numeric: tabular-nums; }
 .artifact-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); padding: var(--s-2) var(--s-3); border-top: 1px solid var(--line); }
 .artifact-action { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-caption); cursor: pointer; }
 .artifact-action svg { width: 14px; height: 14px; }

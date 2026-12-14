@@ -72,6 +72,22 @@ describe('answer extractor', () => {
   });
 });
 
+describe('code blocks and sources', () => {
+  const answer = (inner: string) => `<html><body><model-response><message-content><div class="markdown">${inner}</div></message-content></model-response></body></html>`;
+  it('reads only the code of a code block: its header naming the language is not a line of text', () => {
+    load(answer('<p>Here:</p><code-block><div class="code-block-decoration header"><span>JavaScript</span><button>content_copy</button></div><div class="code-block-internal-container"><pre><code class="code-container">console.log(1);</code></pre></div></code-block>'));
+    const { text } = geminiRead();
+    expect(text).toBe('Here:\n\n```javascript\nconsole.log(1);\n```');
+    expect(text.split('\n')).not.toContain('JavaScript');
+  });
+  it('collects the sources its answer cites, unique and http only, and keeps them out of the text', () => {
+    load(answer('<p>Vite is fast.<source-footnote><a href="https://vitejs.dev/guide/">Vite guide</a></source-footnote></p><sources-carousel-inline><a href="https://vitejs.dev/guide/">Vite guide</a><a href="https://example.com/b" aria-label="Example B">b</a><a href="javascript:alert(1)">x</a></sources-carousel-inline>'));
+    const read = geminiRead();
+    expect(read.text).toBe('Vite is fast.');
+    expect(read.sources).toEqual([{ title: 'Vite guide', url: 'https://vitejs.dev/guide/' }, { title: 'Example B', url: 'https://example.com/b' }]);
+  });
+});
+
 describe('Google CAPTCHA', () => {
   it('is reported as blocked, and a normal page is not', () => {
     load(captcha);
@@ -462,7 +478,11 @@ describe('the stable prefix of a streaming answer', () => {
     expect(stablePrefix('One')).toBe('');
     expect(stablePrefix('One\n\nTw')).toBe('One');
     expect(stablePrefix('One\n\nTwo\n\nThr')).toBe('One\n\nTwo');
-    expect(stablePrefix('One\n\n```js\nlet a\n\nlet b')).toBe('One');
+    // An open fence that names its language streams up to its last finished line; a tool block or a bare fence waits.
+    expect(stablePrefix('One\n\n```js\nlet a\n\nlet b')).toBe('One\n\n```js\nlet a');
+    expect(stablePrefix('One\n\n```jsx\nconst A = 1;\nconst B = 2;\n```')).toBe('One\n\n```jsx\nconst A = 1;');
+    expect(stablePrefix('One\n\n```tool\n{"name": "x"\n"args"')).toBe('One');
+    expect(stablePrefix('One\n\n```\nlet a\nlet b')).toBe('One');
     expect(stablePrefix('One\n\n```js\nlet a\n\nlet b\n```\n\nNext')).toBe('One\n\n```js\nlet a\n\nlet b\n```');
     expect(stablePrefix('- a\n- b\n\n')).toBe('- a\n- b');
     // A numbered list has no blank lines (live: no delta at all for one): each finished item goes out.

@@ -180,6 +180,7 @@ pub struct Image {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Clone)]
 pub struct ChatRequest<'a> {
     pub messages: &'a [Message],
     pub tools: &'a [ToolSpec],
@@ -271,6 +272,8 @@ pub enum ChatEvent {
     },
     /// Pictures the model drew inside its answer, as addresses to fetch them from (Relay's).
     Images(Vec<String>),
+    /// The pages the model grounded its own answer on (Gemini's search), with no tool call.
+    Sources(Vec<Source>),
     /// Always the last event. `usage` is absent when the provider does not report it.
     Done {
         finish: FinishReason,
@@ -455,7 +458,8 @@ pub async fn complete(
             | ChatEvent::Served { .. }
             | ChatEvent::Note { .. }
             | ChatEvent::Progress { .. }
-            | ChatEvent::Images(_) => {}
+            | ChatEvent::Images(_)
+            | ChatEvent::Sources(_) => {}
             ChatEvent::Done {
                 finish: FinishReason::Length,
                 ..

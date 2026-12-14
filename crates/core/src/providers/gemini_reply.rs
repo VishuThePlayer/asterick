@@ -171,7 +171,7 @@ pub(super) fn status_of(code: &str) -> u16 {
         "refused" | "no_image" | "empty" => 422,
         "busy" | "captcha" | "captcha_paused" | "backoff" | "comma_offline" | "bridge_down"
         | "dialog" | "tab_unresponsive" => 503,
-        "timeout" => 504,
+        "timeout" | "stalled" => 504,
         _ => 502,
     }
 }
@@ -185,12 +185,20 @@ fn action_of(code: &str) -> Option<&'static str> {
         "comma_offline" | "bridge_down" => "start_comma",
         "model_not_found" => "pick_model",
         "quota" | "daily_cap" | "hourly_cap" | "backoff" | "busy" => "wait",
+        "stalled" => "wait_or_switch",
         _ => return None,
     })
 }
 
+/// The chat model offered when Gemini stood still.
+const STALLED_NEXT: &str = "relay:claude:sonnet";
+
 /// The model names a `model_not_found` message lists ("... Available: Fast, Thinking.").
 fn choices_of(code: &str, message: &str) -> Vec<String> {
+    // Gemini stood still: the same question can go to Claude Sonnet at once.
+    if code == "stalled" {
+        return vec![STALLED_NEXT.to_owned()];
+    }
     if code != "model_not_found" {
         return Vec::new();
     }
@@ -263,10 +271,14 @@ pub(super) fn timings_line(result: &Value) -> Option<String> {
         .filter_map(|name| Some(format!("{name} {} ms", timings.get(*name)?.as_u64()?)))
         .collect();
     for (name, value) in timings {
-        if !TIMED.contains(&name.as_str())
-            && let Some(ms) = value.as_u64()
-        {
+        if TIMED.contains(&name.as_str()) {
+            continue;
+        }
+        // A number is a time; a word says how a step went (`type_via script`).
+        if let Some(ms) = value.as_u64() {
             parts.push(format!("{name} {ms} ms"));
+        } else if let Some(word) = value.as_str() {
+            parts.push(format!("{name} {word}"));
         }
     }
     (!parts.is_empty()).then(|| parts.join(", "))
@@ -291,6 +303,15 @@ pub(super) fn answer_text(result: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stall_offers_the_next_model_and_a_word_in_timings_is_kept() {
+        let stalled = typed_error(&serde_json::json!({"code": "stalled", "message": "Gemini did not start answering."}));
+        assert_eq!(stalled.action.as_deref(), Some("wait_or_switch"));
+        assert_eq!(stalled.choices, ["relay:claude:sonnet"]);
+        let line = timings_line(&serde_json::json!({"timings": {"type": 420, "type_via": "cdp", "stalled_ms": 45000}}));
+        assert_eq!(line.as_deref(), Some("type 420 ms, stalled_ms 45000 ms, type_via cdp"));
+    }
+
     use serde_json::json;
 
     use super::*;

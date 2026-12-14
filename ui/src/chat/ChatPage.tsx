@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
-import { Fragment, lazy, Suspense, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { api, type ChatChoice } from "../api";
-import { friendlyIds } from "../modelNames";
+import { friendlyIds, readLast, writeLast } from "../modelNames";
 import { dayKey, ThreadDay, ThreadScroller } from "../kit/arc/ChatThread";
 import { Conversation } from "../kit/Bubble";
+import { focusNow, isUndoKey } from "../kit/arc/toastKeys";
 import { ModelDownNotice } from "../shell/ModelDownNotice";
 import { useChatDown } from "../shell/useModelDown";
 import { Button } from "../ui/Button";
@@ -14,13 +15,13 @@ import { Skeleton } from "../ui/Skeleton";
 import { chatStateOf, goneText, type ChatState } from "./chatGone";
 import { ChatSharedContext, type ChatShared } from "./chatShared";
 import { ChipRow } from "./chips/ChipRow";
-import { composerExtras, firstSend, setComposerExtras } from "./composerState";
+import { composerExtras, fillComposer, firstSend, setComposerExtras } from "./composerState";
 import { queuedCards, requestId } from "./drawQueue";
 import { artifactHistory, artifactsIn, type Artifact } from "./parts/artifact";
 import { ApprovalDock, waitingPermission } from "./parts/ApprovalDock";
 import { DriftBanner } from "./parts/DriftBanner";
 import { imageVersions, shotsIn, type ImagePart } from "./parts/imageReducer";
-import { AUTO_CHOICE } from "./ChoiceChips";
+import { AUTO_CHOICE, ToolsHintLine } from "./ChoiceChips";
 import { Composer } from "./Composer";
 import { openPlan } from "./parts/plan";
 import { PlanContext } from "./parts/PlanCard";
@@ -45,29 +46,34 @@ export function NewChat() {
   const queryClient = useQueryClient();
   const { ask, draw } = useRuns();
   // Picked before the chat exists; saved on it with the first message.
-  const [choice, setChoice] = useState<ChatChoice>(AUTO_CHOICE);
+  // A new chat starts on the model and thinking he last sent with.
+  const [choice, setChoice] = useState<ChatChoice>(() => {
+    const last = readLast();
+    return last ? { ...AUTO_CHOICE, model: last.model, thinking: last.thinking as ChatChoice["thinking"] } : AUTO_CHOICE;
+  });
   const [workdir, setWorkdir] = useState<string | null>(null);
   // One key per new chat: sending again after a failure part-way returns the chat already made, not a second one.
   const key = useRef(requestId());
   const start = useMutation({
     mutationFn: async (text: string) => {
-      const id = await api.createSession(key.current);
-      if (choice.private || (choice.mode ?? "ask") !== "ask" || (choice.build ?? "auto") !== "auto")
-        await api.setChatChoice(id, { private: choice.private, mode: choice.mode, ...(choice.build && choice.build !== "auto" ? { build: choice.build } : {}) });
-      if (workdir !== null) await api.setChatWorkdir(id, workdir);
+      // One round trip: the chat is made with its choice and folder.
+      const picked = choice.private || (choice.mode ?? "ask") !== "ask" || (choice.build ?? "auto") !== "auto";
+      const setup = { ...(picked ? { choice: { private: choice.private, mode: choice.mode, ...(choice.build && choice.build !== "auto" ? { build: choice.build } : {}) } } : {}), ...(workdir !== null ? { workdir } : {}) };
+      const id = await api.createSession(key.current, setup);
       // The Image chip picked before the chat existed makes the first message a drawing.
       const first = firstSend(text);
       // The chat was just made, so the run begins at the start of its log.
       if ("draw" in first) void draw(id, first.draw);
       else void ask(id, first.ask, { model: choice.model, thinking: choice.thinking }, undefined, 0);
+      writeLast({ model: choice.model, thinking: choice.thinking });
       return { id, text };
     },
     onSuccess: async ({ id, text }) => {
       key.current = requestId();
+      void navigate(`/c/${id}`);
       await queryClient.invalidateQueries({ queryKey: ["sessions"] });
       // The list was read before the server stored his message: it is named from his first line meanwhile.
       nameSession(queryClient, id, text);
-      void navigate(`/c/${id}`);
     },
   });
   // Chat answers on the cloud too, so only a chat with no step that can answer stops the composer.
@@ -75,10 +81,21 @@ export function NewChat() {
 
   return (
     <div className="chat-empty">
-      <h1 className="greeting">{greeting()}</h1>
+      {/* His message is drawn at once, before the chat exists: the greeting gives way to it. */}
+      {start.isPending && start.variables ? (
+        <Conversation className="thread chat-empty-thread">
+          <UserBubble text={start.variables} live />
+        </Conversation>
+      ) : (
+        <h1 className="greeting">{greeting()}</h1>
+      )}
       {/* The line above the box is kept for the model-down notice, so the box never moves when it comes or goes. */}
       <div className="composer-notice">
-        <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
+        {chatDown ? (
+          <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
+        ) : (
+          <ToolsHintLine choice={choice} onChange={(change) => setChoice((was) => ({ ...was, ...change }))} />
+        )}
       </div>
       <Composer
         autoFocus
@@ -199,6 +216,7 @@ export function ChatPage() {
       return;
     }
     chat.send(text, { model: choice.model, thinking: choice.thinking }, attached);
+    writeLast({ model: choice.model, thinking: choice.thinking });
   };
   // Approve is two ordinary calls: the mode back to Ask, then his message. No grant is made.
   const plans = {
@@ -220,6 +238,9 @@ export function ChatPage() {
     else send(text);
   };
   const shown = run ? shownRun(run) : null;
+  // What the turns' buttons do, read at the click: a stored turn is not drawn again for a new closure.
+  const latest = useRef({ send, againFor, resume: chat.resume });
+  latest.current = { send, againFor, resume: chat.resume };
   // The stored turns, then the run in flight drawn as turns of the same list.
   const liveView: LiveProps | undefined = run ? { pending: !run.ended, quietSince: run.quietSince, error: run.error && friendlyIds(run.error), failure: run.failure, drawing: run.drawing !== null } : undefined;
   const rows: { turn: Turn; live?: LiveProps }[] = [
@@ -258,6 +279,20 @@ export function ChatPage() {
   const [paneShut, setPaneShut] = useState<string | null>(null);
   const terminal = !pane && hasCommands(turns, run ?? null);
   const newestCommand = terminal ? newestCommandId(turns, run ?? null) : null;
+  // Ctrl+Z with no toast offering Undo: the newest edit whose slip shows Undo is undone.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || !isUndoKey(event, focusNow())) return;
+      if (document.querySelector("[data-undo-key]")) return;
+      const edits = document.querySelectorAll<HTMLButtonElement>(".thread [data-undo-edit]");
+      const newest = edits[edits.length - 1];
+      if (!newest) return;
+      event.preventDefault();
+      newest.click();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const drift = everyPart.flatMap((part) => (part.kind === "note" && part.code === "selector_drift" ? [part.text] : [])).at(-1) ?? null;
 
   return (
@@ -294,9 +329,9 @@ export function ChatPage() {
                       last={newest}
                       stats={stats}
                       live={live}
-                      onAgain={live ? liveAgain : newest && asked?.role === "user" ? () => againFor(turn, asked.text) : undefined}
-                      onContinue={cut ? chat.resume : undefined}
-                      onAskAgain={!run && turn.role === "user" ? () => send(turn.text) : undefined}
+                      onAgain={live ? liveAgain : newest && asked?.role === "user" ? () => latest.current.againFor(turn, asked.text) : undefined}
+                      onContinue={cut ? () => latest.current.resume() : undefined}
+                      onAskAgain={!run && turn.role === "user" ? () => latest.current.send(turn.text) : undefined}
                     />
                   </Fragment>
                 );
@@ -329,8 +364,10 @@ export function ChatPage() {
           <div className="composer-notice composer-notice-dock">
             {asking ? (
               <ApprovalDock key={asking.id} session={session} card={asking} onShow={showAsking} />
-            ) : (
+            ) : chatDown ? (
               <ModelDownNotice down={chatDown}>No model is connected, so nothing can be written.</ModelDownNotice>
+            ) : (
+              session !== null && <ToolsHintLine choice={choice} disabled={running} onChange={(next) => change.mutate(next)} />
             )}
           </div>
           <Composer
@@ -338,7 +375,11 @@ export function ChatPage() {
             disabled={session === null || (gone !== null && gone.kind !== "failed") || (chatDown && !running && !choice.private)}
             placeholder={chatDown && !choice.private ? "No model is connected" : undefined}
             onSend={send}
-            onStop={chat.stop}
+            onStop={() => {
+              // Stopped before anything was answered: his words come back to the box, so "stop, fix a word, send" is one edit.
+              if (run?.user && !run.parts.some((part) => part.kind === "text" || part.kind === "tool")) fillComposer(session, run.user);
+              chat.stop();
+            }}
             session={session}
             footer={session !== null && <ChipRow session={session} choice={choice} hasMessages={turns.length > 0} disabled={running || saved.isLoading} onChange={(next) => change.mutate(next)} />}
           />

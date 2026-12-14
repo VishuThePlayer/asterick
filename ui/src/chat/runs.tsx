@@ -1,11 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { ApiError, api, continueReply, generateImage, saveArtifact, saveImage, sendMessage, watchRun, type AgentEvent, type ChatChoice, type ImageAsk, type Message, type SessionSummary } from "../api";
 import { busyText } from "./chatGone";
 import { cardsNotInTranscript, requestId, type QueuedDraw } from "./drawQueue";
 import { endRunning } from "./parts/imageReducer";
 import type { TypedFailure } from "./parts/notes";
+import { LiveStore } from "./liveStore";
 import { foldRun, type Live } from "./runFold";
 import type { ReplyStats, Served } from "./turns";
 
@@ -13,8 +14,8 @@ export type { ReplyStats, Served } from "./turns";
 export type { Live } from "./runFold";
 
 type RunsValue = {
-  /** In-flight runs by session id; a finished run is dropped once the stored log has reloaded. */
-  live: Record<number, Live>;
+  /** In-flight runs by session id, read through `useLiveRun` and `useIsRunning`; a finished run is dropped once the stored log has reloaded. */
+  store: LiveStore;
   stats: Record<number, ReplyStats>;
   /** Picture requests waiting for the chat's run to end, in the order asked. */
   queued: Record<number, QueuedDraw[]>;
@@ -46,7 +47,27 @@ export function useRuns(): RunsValue {
   return value;
 }
 
+/** The run in flight on one chat; re-renders only when that run changes. */
+export function useLiveRun(session: number | null): Live | undefined {
+  const { store } = useRuns();
+  return useSyncExternalStore(store.subscribe, () => (session === null ? undefined : store.get()[session]));
+}
+
+/** Whether a chat has a run going (not failed, not a finished one kept for its picture), and whether it is drawing. */
+export function useRunState(session: number): { running: boolean; drawing: boolean } {
+  const { store } = useRuns();
+  const running = useSyncExternalStore(store.subscribe, () => {
+    const run = store.get()[session];
+    return Boolean(run && !run.error && !run.ended);
+  });
+  const drawing = useSyncExternalStore(store.subscribe, () => store.get()[session]?.parts.some((part) => part.kind === "image" && part.status === "running") ?? false);
+  return { running, drawing };
+}
+
 type Events = (signal: AbortSignal) => AsyncGenerator<AgentEvent>;
+
+/** Events folded at once rather than at the next frame. */
+const URGENT = new Set<AgentEvent["type"]>(["error", "finished", "permission_asked", "permission_settled", "no_folder", "image_done", "image_failed"]);
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -68,7 +89,7 @@ export function nameSession(queryClient: ReturnType<typeof useQueryClient>, sess
 /** Owns streaming runs above the router, so a run keeps going while the user changes screens. */
 export function RunsProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
-  const [live, setLive] = useState<Record<number, Live>>({});
+  const [store] = useState(() => new LiveStore());
   const [stats, setStats] = useState<Record<number, ReplyStats>>({});
   const [queued, setQueued] = useState<Record<number, QueuedDraw[]>>({});
   const aborts = useRef(new Map<number, AbortController>());
@@ -76,14 +97,11 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   const stopped = useRef(new Set<number>());
   const tokens = useRef(0);
   /** The latest live runs and queue, read where a state updater cannot be. */
-  const liveNow = useRef(live);
-  liveNow.current = live;
+  const liveNow = { get current() { return store.get(); } };
   const queueNow = useRef(new Map<number, QueuedDraw[]>());
 
   /** Changes the run only while it is still the run `token` names. */
-  const update = useCallback((session: number, token: number, change: (run: Live) => Live) => {
-    setLive((runs) => (runs[session]?.token === token ? { ...runs, [session]: change(runs[session]) } : runs));
-  }, []);
+  const update = useCallback((session: number, token: number, change: (run: Live) => Live) => store.update(session, token, change), [store]);
 
   const setQueue = useCallback((session: number, queue: QueuedDraw[]) => {
     queueNow.current.set(session, queue);
@@ -113,7 +131,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
       let dropped: string | null = null;
       const fresh = (): Live => ({ user, parts: [], error: null, failure: null, drawing, stored: false, before, quietSince: new Date().toISOString(), token });
       if (shown) {
-        setLive((runs) => ({ ...runs, [session]: fresh() }));
+        store.set((runs) => ({ ...runs, [session]: fresh() }));
         setStats(({ [session]: _previous, ...rest }) => rest);
       }
       let served: Served | null = null;
@@ -125,7 +143,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
             replaying = true;
             started = new Date(event.started_at).getTime();
             // Re-attaching after a dropped stream keeps what the page asked, so Try again still knows it was a drawing.
-            setLive((runs) => ({ ...runs, [session]: foldRun({ ...fresh(), drawing: runs[session]?.drawing ?? drawing }, event, at) }));
+            store.set((runs) => ({ ...runs, [session]: foldRun({ ...fresh(), drawing: runs[session]?.drawing ?? drawing }, event, at) }));
             setStats(({ [session]: _previous, ...rest }) => rest);
             continue;
           }
@@ -140,7 +158,8 @@ export function RunsProvider({ children }: { children: ReactNode }) {
             setStats((all) => ({ ...all, [session]: { tokensPerSecond: event.tokens_per_second ?? null, seconds, served } }));
           }
           if (event.type === "error") finished = true;
-          update(session, token, (run) => foldRun(run, event, at));
+          // Words are folded once a frame; an end, a failure or a question to him at once.
+          store.push(session, token, event, at, URGENT.has(event.type));
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -191,7 +210,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
         // A dropped stream whose run had ended: nothing is lost if the transcript holds it.
         if (dropped !== null && !current.stored) update(session, token, (run) => ({ ...run, error: `The connection closed: ${dropped}` }));
         else
-          setLive((runs) => {
+          store.set((runs) => {
             if (runs[session]?.token !== token) return runs;
             const { [session]: _finished, ...rest } = runs;
             return rest;
@@ -271,8 +290,8 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ live, stats, queued, ask, draw, unqueue, saveImage: savePicture, resume, save, stop, attach }),
-    [live, stats, queued, ask, draw, unqueue, savePicture, resume, save, stop, attach],
+    () => ({ store, stats, queued, ask, draw, unqueue, saveImage: savePicture, resume, save, stop, attach }),
+    [store, stats, queued, ask, draw, unqueue, savePicture, resume, save, stop, attach],
   );
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>;
 }
