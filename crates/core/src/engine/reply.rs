@@ -58,7 +58,7 @@ pub struct SearchResult {
     pub title: String,
     pub url: String,
     pub snippet: String,
-    /// The search engine that answered (Comma tries DuckDuckGo, then Bing, then Brave).
+    /// The search engine that answered (Comma tries `DuckDuckGo`, then Bing, then Brave).
     #[serde(default)]
     pub engine: String,
 }
