@@ -15,10 +15,13 @@ const KNOWN: Record<string, string[]> = {
   scroll: ['direction', 'amount', 'ref', 'x', 'y'],
   video_frames: ['ref', 'count', 'from', 'to', 'at'],
   download: ['url'],
-  gemini_web: ['prompt', 'model', 'images', 'mode', 'keep_chat', 'user', 'pool', 'thinking', 'aspect_ratio', 'request_id', 'deadline_ms'],
+  gemini_web: ['prompt', 'model', 'images', 'mode', 'keep_chat', 'user', 'pool', 'thinking', 'aspect_ratio', 'request_id', 'deadline_ms', 'canvas'],
   gemini_cancel: ['request_id'],
   gemini_models: ['refresh', 'user', 'pool'],
   gemini_status: [],
+  gemini_health: ['refresh', 'user', 'pool'],
+  gemini_forget: ['chat_id'],
+  gemini_snapshot: [],
 };
 export function unknownArgs(tool: string, args: Record<string, unknown>): string | null {
   const known = KNOWN[tool];

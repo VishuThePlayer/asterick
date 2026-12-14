@@ -12,6 +12,14 @@ let nextGroup = 100;
 export const realism = { pendingUrls: false };
 export const finishLoading = () => { for (const tab of tabs.values()) if (tab.pendingUrl) { tab.url = tab.pendingUrl; delete tab.pendingUrl; } };
 const data: Record<string, unknown> = {};
+/** `storage.session`: like local, but a test can clear it alone to play a browser restart. */
+const sessionData: Record<string, unknown> = {};
+const area = (store: Record<string, unknown>) => ({
+  get: async (key: string) => (key in store ? { [key]: structuredClone(store[key]) } : {}),
+  set: async (items: Record<string, unknown>) => { Object.assign(store, structuredClone(items)); },
+});
+/** What `scripting.executeScript` does: tests that drive a page set this. */
+export const scriptRunner: { current: ((call: { target: { tabId: number }; func: (...args: unknown[]) => unknown; args?: unknown[]; world?: string }) => Promise<Array<{ result: unknown }>>) | null } = { current: null };
 export const commands: Array<{ method: string; params: Record<string, unknown> }> = [];
 /** Reacts to debugger commands: tests set this to make the "page" respond. */
 export const pageReacts: { current: ((method: string, params: Record<string, unknown>) => unknown) | null } = { current: null };
@@ -43,10 +51,11 @@ export const fake = {
     update: async (id: number, info: { title?: string }) => Object.assign(groups.get(id) ?? {}, info),
   },
   windows: { update: async () => ({}) },
-  storage: { local: {
-    get: async (key: string) => (key in data ? { [key]: structuredClone(data[key]) } : {}),
-    set: async (items: Record<string, unknown>) => { Object.assign(data, structuredClone(items)); },
-  } },
+  storage: { local: area(data), session: area(sessionData) },
+  scripting: { executeScript: async (call: { target: { tabId: number }; func: (...args: unknown[]) => unknown; args?: unknown[]; world?: string }) => { if (!scriptRunner.current) throw new Error('no page in this test'); return scriptRunner.current(call); } },
+  alarms: { create: async () => undefined, clear: async () => true },
+  notifications: { create: async () => '' },
+  runtime: { getURL: (path: string) => `chrome-extension://test/${path}`, getManifest: () => ({ version: 'test' }) },
   debugger: {
     attach: async () => undefined, detach: async () => undefined,
     sendCommand: async (_target: unknown, method: string, params: Record<string, unknown> = {}) => { commands.push({ method, params }); return pageReacts.current?.(method, params) ?? {}; },
@@ -76,5 +85,7 @@ export function resetFake() {
   for (const id of [...tabs.keys()]) tabEvents.removed.emit(id);
   tabs.clear(); groups.clear(); nextId = 1; realism.pendingUrls = false; commands.length = 0; pageReacts.current = null;
   for (const key of Object.keys(data)) delete data[key];
+  for (const key of Object.keys(sessionData)) delete sessionData[key];
+  scriptRunner.current = null;
 }
 Object.assign(globalThis, { chrome: fake, browser: fake });

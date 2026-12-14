@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
-import { geminiAct, geminiCanvas, geminiCanvasModels, geminiFetchImages, geminiRead, geminiSample, geminiWatch } from './gemini-page';
+import * as page from './gemini-page';
+import { GEMINI_SELECTORS as S } from './gemini-selectors';
 import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, type PauseState } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
@@ -11,6 +12,14 @@ import captcha from './fixtures/gemini-captcha.html?raw';
 import menu from './fixtures/gemini-menu.html?raw';
 import picker from './fixtures/gemini-picker.html?raw';
 import thinkingMenu from './fixtures/gemini-thinking.html?raw';
+
+// Every page function takes the selector table as its argument (an injected function cannot import it).
+const geminiSample = () => page.geminiSample(S);
+const geminiWatch = (baseline: number, timeoutMs: number, quietMs = 1_500, wantPicture = false) => page.geminiWatch(baseline, timeoutMs, quietMs, wantPicture, S);
+const geminiRead = () => page.geminiRead(S);
+const geminiAct = (action: Parameters<typeof page.geminiAct>[0]) => page.geminiAct(action, S);
+const geminiCanvas = () => page.geminiCanvas(S);
+const { geminiCanvasModels, geminiFetchImages } = page;
 
 const globals = globalThis as Record<string, unknown>;
 function load(html: string, path = '/u/1/app') {
@@ -122,10 +131,11 @@ describe('injected page functions', () => {
   const alone = <T,>(fn: unknown) => (0, eval)(`(${String(fn)})`) as T;
   it('run when rebuilt from their source alone', () => {
     load(done, '/u/1/app/bbb222');
-    expect(alone<typeof geminiWatch>(geminiWatch)(0, 0).responses).toBe(1);
-    expect(alone<typeof geminiRead>(geminiRead)().text).toContain('## Ownership');
-    expect(alone<typeof geminiAct>(geminiAct)({ op: 'picker-names' }).ok).toBe(false);
+    expect(alone<typeof page.geminiWatch>(page.geminiWatch)(0, 0, 0, false, S).responses).toBe(1);
+    expect(alone<typeof page.geminiRead>(page.geminiRead)(S).text).toContain('## Ownership');
+    expect(alone<typeof page.geminiAct>(page.geminiAct)({ op: 'picker-names' }, S).ok).toBe(false);
     expect(typeof alone<typeof geminiFetchImages>(geminiFetchImages)).toBe('function');
+    for (const fn of [page.geminiCanvas, page.geminiCanvasCopy, page.geminiCanvasScroll, page.geminiHealth, page.geminiCanvasModels]) expect(typeof alone(fn)).toBe('function');
   });
 });
 
@@ -371,7 +381,7 @@ describe('Gemini Canvas', () => {
   });
   it('runs when rebuilt from its source alone', () => {
     load(`<main>${CHIP}</main>`);
-    expect(((0, eval)(`(${String(geminiCanvas)})`) as typeof geminiCanvas)().found).toBe(true);
+    expect(((0, eval)(`(${String(page.geminiCanvas)})`) as typeof page.geminiCanvas)(S).found).toBe(true);
   });
   it('finds a picked Canvas tool chip to take off', () => {
     load('<div role="textbox" aria-label="Enter a prompt here"></div><button aria-label="Deselect Canvas">Canvas</button>');

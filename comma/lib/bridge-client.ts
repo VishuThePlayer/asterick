@@ -2,6 +2,7 @@ import { BridgeRequestSchema } from '@asterick/shared';
 import { browser } from 'wxt/browser';
 import { refreshAttention } from './attention';
 import { publishBridge as publish } from './bridge-state';
+import { setProgressSink } from './gemini-progress';
 import { executeTool } from './tools';
 
 let socket: WebSocket | null = null;
@@ -25,6 +26,8 @@ export function ensureBridge() {
     retry = 1000;
     ws.send(JSON.stringify({ kind: 'hello', client: 'comma-extension', version: browser.runtime.getManifest().version }));
     void publish('connected');
+    // A running gemini_web request reports its stages over the same socket while it is open.
+    setProgressSink(message => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); });
     if (pingTimer) clearInterval(pingTimer);
     pingTimer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'ping' })); }, 20_000);
   };
@@ -38,7 +41,7 @@ export function ensureBridge() {
   };
   ws.onclose = event => {
     if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
-    if (socket === ws) socket = null;
+    if (socket === ws) { socket = null; setProgressSink(null); }
     const replaced = event.code === 4001;
     void publish(replaced ? 'replaced' : 'offline');
     // Replaced by another browser: back off 5 min instead of stealing the connection back.

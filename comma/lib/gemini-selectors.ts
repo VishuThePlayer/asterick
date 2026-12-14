@@ -1,0 +1,80 @@
+/**
+ * Every selector and label pattern the Gemini page scripts use, in one table: a named list of candidates per control,
+ * tried in order. An injected function cannot import, so the orchestrator passes this table to every page function as
+ * an argument (it is plain JSON: a pattern is a regex source, matched without case against the control's accessible
+ * name). When Gemini's page changes, the fix is here: capture a fixture, add a failing test, extend a candidate list.
+ *
+ * Which candidate matched is reported (`gemini_health`, and notes such as `response:fallback-selector`), so a page that
+ * drifted shows up as degraded instead of failing silently.
+ */
+
+/** One way to find a control: elements matching `css`, and, with `name`, only those whose accessible name matches it. */
+export type Candidate = { css: string; name?: string };
+
+export const CONTROLS = [
+  'composer', 'send', 'stop', 'response', 'response-body', 'thinking-mark', 'notice', 'login-link', 'attachment', 'picture',
+  'picture-pending', 'captcha', 'response-error', 'picker', 'model-item', 'thinking-item', 'menu-item', 'new-chat', 'upload',
+  'canvas-chip', 'canvas-panel', 'canvas-title', 'canvas-editor', 'canvas-doc', 'canvas-copy', 'canvas-close', 'canvas-busy',
+  'canvas-code-tab', 'tool-chip', 'tools-menu', 'tool-item', 'dialog', 'account-button', 'research-plan',
+  'video', 'audio',
+] as const;
+export type Control = (typeof CONTROLS)[number];
+export type GeminiSelectors = Record<Control, Candidate[]>;
+
+const css = (...list: string[]): Candidate[] => list.map(item => ({ css: item }));
+
+export const GEMINI_SELECTORS: GeminiSelectors = {
+  composer: css('div[role="textbox"][aria-label*="prompt" i]', 'rich-textarea [contenteditable="true"]', '.ql-editor[contenteditable="true"]'),
+  send: [{ css: 'button', name: '^send message$' }, { css: 'button.send-button' }],
+  stop: css('button[aria-label*="Stop" i]', 'button.stop'),
+  // The first candidate is Gemini's own element; the second is a looser fallback (noted as `response:fallback-selector`).
+  response: css('model-response', 'message-content'),
+  'response-body': css('.markdown', '.model-response-text'),
+  'thinking-mark': css('[aria-label*="thinking" i][aria-busy="true"]', '.thinking-indicator', '[class*="loading-indicator"]', '[class*="progress-indicator"]', 'mat-progress-bar', '.avatar_spinner_animation'),
+  notice: css('[role="alert"]', 'snack-bar-container', 'simple-snack-bar', '.error-message', '[data-test-id="error-message"]'),
+  'login-link': css('a[href*="accounts.google.com/ServiceLogin"]', 'a[href*="accounts.google.com/signin"]'),
+  attachment: css('uploader-file-preview', '[data-test-id="file-preview"]', '.attachment-preview', 'button[aria-label*="Remove file" i]'),
+  picture: css('generated-image img', 'single-image img'),
+  // A picture still being drawn: its frame is there, its <img> is not yet.
+  'picture-pending': css('generated-image', 'single-image', '[class*="image-loading"]', '[data-test-id*="image-placeholder" i]'),
+  captcha: css('iframe[src*="recaptcha"]', '.g-recaptcha'),
+  'response-error': css('.response-error', '[data-test-id*="error" i]', '[class*="stopped-response"]'),
+  picker: [{ css: 'button', name: 'mode picker|model picker|choose.*model|select.*model|switch model' }, { css: 'button[data-test-id="bard-mode-menu-button"]' }],
+  'model-item': css('gem-menu [role="menuitemradio"]', '[role="menu"] [role="menuitemradio"]'),
+  'thinking-item': [{ css: 'gem-menu [role="menuitem"]', name: '^thinking level' }, { css: 'gem-menu gem-menu-item', name: '^thinking level' }, { css: '[role="menu"] [role="menuitem"]', name: '^thinking level' }, { css: 'gem-menu-item', name: '^thinking level' }],
+  'menu-item': css('[role="menuitem"]', '[role="menuitemradio"]', '[role="option"]', 'button.bard-mode-list-button', '.mat-mdc-menu-item'),
+  'new-chat': [{ css: 'a', name: '^new chat$' }, { css: 'button', name: '^new chat$' }, { css: '[data-test-id="new-chat-button"]' }],
+  upload: [{ css: 'button', name: 'upload|add files?|open upload' }],
+  'canvas-chip': css('immersive-entry-chip', '[data-test-id*="immersive" i]', '[class*="immersive-entry"]'),
+  'canvas-panel': css('immersive-panel', 'code-immersive-panel', '[data-test-id="immersive-panel"]', '[class*="immersive-panel"]', 'extended-response-panel'),
+  'canvas-title': css('[data-test-id*="title" i]', '.title-text', '.immersive-title', '[class*="title"]', 'h1', 'h2'),
+  'canvas-editor': css('.monaco-editor', '[class*="code-editor"]', 'xap-code-editor'),
+  'canvas-doc': css('.ProseMirror', '[contenteditable="true"]', 'immersive-editor', '.markdown'),
+  'canvas-copy': [{ css: 'button', name: '^copy( code| to clipboard| contents?)?$' }, { css: 'button[data-test-id*="copy" i]' }],
+  'canvas-close': [{ css: 'button', name: '^close( panel| canvas)?$' }, { css: 'button[data-test-id*="close" i]' }],
+  // The panel is still being written: a busy mark, a progress bar, or its own Stop.
+  'canvas-busy': [{ css: '[aria-busy="true"]' }, { css: 'mat-progress-bar' }, { css: '[class*="progress-indicator"]' }, { css: '[class*="generating"]' }, { css: 'button', name: '^stop' }],
+  'canvas-code-tab': [{ css: '[role="tab"]', name: '^code$' }, { css: 'button', name: '^(show )?code$' }],
+  // A tool picked in the prompt box (Deep Research, Canvas, Image, Video ...) shows as a chip with a deselect button.
+  'tool-chip': [{ css: 'button', name: '^(deselect|turn off)\\b' }, { css: '.toolbox-drawer-item-deselect-button' }],
+  'tools-menu': [{ css: 'button', name: '^tools$' }, { css: 'toolbox-drawer button' }],
+  'tool-item': css('[role="menuitemcheckbox"]', '[role="menuitem"]', 'toolbox-drawer-item button', '.toolbox-drawer-item'),
+  // A promo, a terms notice or any other modal over the page (Gemini's own "Delete chat?" is told apart by its text).
+  // Comma only ever presses Escape on one: it never clicks a button in it, so it never accepts terms for anybody.
+  dialog: css('[role="dialog"]', '[role="alertdialog"]', 'mat-dialog-container'),
+  'account-button': [{ css: 'a', name: '^google account' }, { css: 'button', name: '^google account' }],
+  'research-plan': [{ css: 'deep-research-confirmation-widget' }, { css: '[data-test-id*="research-plan" i]' }, { css: 'button', name: '^start research$' }],
+  video: css('video', 'generated-video'),
+  audio: css('audio', 'generated-audio'),
+};
+
+/** Controls a request cannot do without: missing one fails fast as `selector_drift`, naming it. */
+export const REQUIRED_CONTROLS: readonly Control[] = ['composer', 'send', 'response'];
+/** What `gemini_health` can check on an idle new-chat page; the rest only show while answering, so they are "not-shown". */
+export const IDLE_CONTROLS: readonly Control[] = ['composer', 'send', 'picker', 'new-chat', 'upload', 'account-button'];
+
+/** Words for a control in a message to a person. */
+export const CONTROL_WORDS: Partial<Record<Control, string>> = {
+  composer: 'the prompt box', send: 'the send button', response: 'the answer area', stop: 'the stop button', picker: 'the model picker',
+  'new-chat': 'the New chat button', 'canvas-panel': 'the Canvas panel', 'account-button': 'the account button',
+};

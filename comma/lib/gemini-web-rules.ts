@@ -17,11 +17,26 @@ export const ASPECT_RATIOS: readonly string[] = ['16:9', '1:1', '4:5', '3:2', '2
 /** The model used when a request names none: never "whatever the tab had last". */
 export const DEFAULT_MODEL = 'Auto';
 /** `requestId`: the caller's id for this request ('' when none), so a repeat is never typed twice. `deadlineMs`: the time the caller gives the whole request (0: the defaults). */
-export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string; requestId: string; deadlineMs: number };
-export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed' | 'wrong_account' | 'cancelled' | 'empty';
+/** `canvas`: ask for Gemini's Canvas tool on purpose (it is used when the page offers it, and asked for in words otherwise). */
+export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string; requestId: string; deadlineMs: number; canvas: boolean };
+export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed' | 'wrong_account' | 'cancelled' | 'empty'
+  | 'selector_drift' | 'needs_confirmation' | 'dialog' | 'no_image' | 'image_unreadable' | 'lost_after_send' | 'comma_offline';
+
+/** What a failure carries besides its code and words: when to try again, the kept chat to open, and Gemini's own words. */
+export type GeminiErrorExtra = { retryAt?: string; chatUrl?: string; detail?: string };
 
 export class GeminiError extends Error {
-  constructor(readonly code: GeminiCode, message: string) { super(message); }
+  constructor(readonly code: GeminiCode, message: string, readonly extra: GeminiErrorExtra = {}) { super(message); }
+}
+
+/** A failure as the tool returns it: `{ error, message, retry_at?, chat_url?, detail? }` (the bridge passes the extras on). */
+export function failurePayload(error: GeminiError): Record<string, string> {
+  return {
+    error: error.code, message: error.message,
+    ...(error.extra.retryAt ? { retry_at: error.extra.retryAt } : {}),
+    ...(error.extra.chatUrl ? { chat_url: error.extra.chatUrl } : {}),
+    ...(error.extra.detail ? { detail: error.extra.detail.slice(0, 600) } : {}),
+  };
 }
 
 /** The shortest and longest time a caller may give one request. */
@@ -57,7 +72,8 @@ export function parseGeminiArgs(raw: Record<string, unknown>): GeminiArgs | stri
   if (typeof requestId !== 'string' || !/^[\w.-]{0,80}$/.test(requestId)) return 'request_id must be up to 80 letters, digits, dots, dashes or underscores.';
   const deadline = raw.deadline_ms === undefined ? 0 : raw.deadline_ms;
   if (typeof deadline !== 'number' || !Number.isFinite(deadline) || (deadline !== 0 && (deadline < MIN_DEADLINE_MS || deadline > MAX_DEADLINE_MS))) return `deadline_ms must be between ${MIN_DEADLINE_MS} and ${MAX_DEADLINE_MS}.`;
-  return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool, requestId, deadlineMs: Math.floor(deadline) };
+  if (raw.canvas !== undefined && typeof raw.canvas !== 'boolean') return 'canvas must be true or false.';
+  return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool, requestId, deadlineMs: Math.floor(deadline), canvas: raw.canvas === true };
 }
 
 /** The id in /u/1/app/<id> (or /app/<id>); '' for the empty new-chat page. */
@@ -71,14 +87,59 @@ export const isGeminiUrl = (url: string) => { try { return new URL(url).host ===
 export const isNewChatUrl = (url: string, user: number) => { try { const p = new URL(url); return p.host === GEMINI_HOST && p.pathname.replace(/\/$/, '') === `/u/${user}/app`; } catch { return false; } };
 
 /** A chat error or a refusal in the page's own words, as a code. */
-export function classifyNotice(text: string, answerText = ''): { code: GeminiCode; message: string } | null {
+export function classifyNotice(text: string, answerText = '', now = Date.now()): { code: GeminiCode; message: string; extra?: GeminiErrorExtra } | null {
   const notice = text.replace(/\s+/g, ' ').trim();
   if (/sign in|log in to continue/i.test(notice) && !answerText) return { code: 'not_logged_in', message: 'Not logged in to Gemini.' };
-  if (/try again later|reached (your|the|a) .*limit|exceeded .*(limit|quota)|too many requests|limit .*reset|come back (later|tomorrow)/i.test(notice)) return { code: 'quota', message: `Gemini says: ${notice.slice(0, 200)}` };
-  if (notice && !answerText) return { code: 'failed', message: `Gemini showed an error: ${notice.slice(0, 200)}` };
   const answer = answerText.replace(/\s+/g, ' ').trim();
-  if (answer.length < 400 && /^(i'm sorry,? but )?i (can't|cannot|am unable to|'m unable to|won't) (help|assist|create|generate|do that|fulfil)|^i('m| am) not able to (help|assist|create|generate)|violates? (my|our|the) (policy|policies|guidelines)/i.test(answer)) return { code: 'refused', message: `Gemini declined: ${answer.slice(0, 200)}` };
+  // A limit can show as a notice, or inside the answer area itself (a short answer that is only the limit message).
+  const quotaWords = /try again later|reached (your|the|a) .*limit|exceeded .*(limit|quota)|too many requests|limit .*reset|come back (later|tomorrow)|resets? (at|after|on) /i;
+  const quotaText = quotaWords.test(notice) ? notice : answer.length < 300 && /(limit|quota)/i.test(answer) && quotaWords.test(answer) ? answer : '';
+  if (quotaText) {
+    const retryAt = retryAtOf(quotaText, now);
+    return { code: 'quota', message: `Gemini says: ${quotaText.slice(0, 200)}`, ...(retryAt ? { extra: { retryAt } } : {}) };
+  }
+  if (notice && !answerText) return { code: 'failed', message: `Gemini showed an error: ${notice.slice(0, 200)}` };
+  if (answer.length < 400 && /^(i'm sorry,? but )?i (can't|cannot|am unable to|'m unable to|won't) (help|assist|create|generate|do that|fulfil|draw|make)|^i('m| am) not able to (help|assist|create|generate|draw|make)|violates? (my|our|the) (policy|policies|guidelines)/i.test(answer)) return { code: 'refused', message: `Gemini declined: ${answer.slice(0, 200)}`, extra: { detail: firstSentence(answer) } };
   return null;
+}
+
+/** The first sentence of a text (up to 300 characters), for quoting Gemini's own words. */
+export function firstSentence(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return (/^.+?[.!?](?=\s|$)/.exec(flat)?.[0] ?? flat).slice(0, 300);
+}
+
+/**
+ * When a limit notice says it ends, as an ISO time ('' when it does not say): "resets at 6:40 PM" (the next such local
+ * time), "try again in 3 hours" / "in 20 minutes", "come back tomorrow" (the next local midnight).
+ */
+export function retryAtOf(text: string, now = Date.now()): string {
+  const at = /\b(?:resets?|available again|try again|come back|until)\s+(?:at|after|on|by)?\s*(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\.?/i.exec(text)
+    ?? /\b(?:resets?|available again)\s+(?:at|after)\s*(\d{1,2}):(\d{2})()/i.exec(text);
+  if (at) {
+    let hour = Number(at[1]);
+    const minute = Number(at[2] ?? 0);
+    const half = (at[3] ?? '').toLowerCase();
+    if (hour > 23 || minute > 59 || (half && (hour < 1 || hour > 12))) return '';
+    if (half === 'p' && hour < 12) hour += 12;
+    if (half === 'a' && hour === 12) hour = 0;
+    const when = new Date(now);
+    when.setHours(hour, minute, 0, 0);
+    if (when.getTime() <= now) when.setDate(when.getDate() + 1);
+    return when.toISOString();
+  }
+  const span = /\bin\s+(\d+|an?|one)\s*(minute|min|hour|hr|day)s?\b/i.exec(text);
+  if (span && /try again|come back|wait|resets?|available/i.test(text)) {
+    const count = /^\d+$/.test(span[1]!) ? Number(span[1]) : 1;
+    const unit = /^min/i.test(span[2]!) ? 60_000 : /^(hour|hr)/i.test(span[2]!) ? 3_600_000 : 86_400_000;
+    return new Date(now + count * unit).toISOString();
+  }
+  if (/\btomorrow\b/i.test(text)) {
+    const when = new Date(now);
+    when.setHours(24, 0, 0, 0);
+    return when.toISOString();
+  }
+  return '';
 }
 
 /** The picker entry for a requested name: exact (ignoring case), else the only entry that starts with or contains it. */
@@ -127,6 +188,15 @@ export class SlotPool {
     this.busy.add(slot);
     return slot;
   }
+  /** A free slot now, or -1 (never waits). */
+  tryAcquire(): number {
+    if (this.busy.size >= this.limit) return -1;
+    let slot = 0;
+    while (this.busy.has(slot)) slot += 1;
+    this.busy.add(slot);
+    return slot;
+  }
+  get full() { return this.busy.size >= this.limit; }
   release(slot: number) { this.busy.delete(slot); this.wake(); }
   private wake() { while (this.waiting.length && this.busy.size < this.limit) this.waiting.shift()?.(); }
 }
@@ -163,7 +233,11 @@ export class Pacer {
 /** Failures that say something about the page or the account, not about the caller's request. Only these back a path off. */
 export const backsOff = (code: string): boolean => !['bad_args', 'forbidden_caller', 'site_not_allowed', 'model_not_found', 'refused', 'captcha', 'captcha_paused', 'backoff', 'busy',
   // A person fixes these (signs in, switches account), and the next call checks the page again: waiting would only refuse him after he did.
-  'not_logged_in', 'wrong_account', 'cancelled'].includes(code);
+  'not_logged_in', 'wrong_account', 'cancelled', 'dialog', 'needs_confirmation', 'lost_after_send',
+  // These say what the page did with one request; trying the path again at once is fine.
+  'no_image', 'image_unreadable',
+  // Nothing was sent, so no quota was used; waiting would only hide the drift message behind "backoff".
+  'selector_drift', 'comma_offline'].includes(code);
 
 /** After a failure a path waits 1, 2, 4, then 8 minutes before it is tried again; a success starts over. */
 export class Backoff {
@@ -226,9 +300,12 @@ const fenceFor = (code: string) => '`'.repeat(Math.max(3, ...[...code.matchAll(/
  * A Canvas artifact as text after the answer, so nothing made there is lost or hidden: a note line, then one fenced block per
  * file, labelled `<language> file="<path>"`. Asterick reads this shape back into files (providers::canvas).
  */
-export function canvasBlock(title: string, files: CanvasPart[], partial: boolean): string {
-  if (!files.length) return `> Made in Gemini Canvas${title ? ` ("${title.replace(/"/g, "'")}")` : ''}, but its content could not be read from the page. Nothing was saved to your PC.`;
-  const note = `> Made in Gemini Canvas${title ? ` ("${title.replace(/"/g, "'")}")` : ''}: shown here, nothing was saved to your PC.${partial ? ' Only the part of the code in view could be read.' : ''}`;
+export function canvasBlock(title: string, files: CanvasPart[], partial: boolean, url = ''): string {
+  // The kept chat's address, so "Open in Gemini" works: only a plain Gemini chat link is written.
+  const link = /^https:\/\/gemini\.google\.com\/[^\s<>]+$/.test(url) ? ` <${url}>` : '';
+  const head = `> Made in Gemini Canvas${title ? ` ("${title.replace(/"/g, "'")}")` : ''}${link}`;
+  if (!files.length) return `${head}, but its content could not be read from the page. Nothing was saved to your PC.`;
+  const note = `${head}: shown here, nothing was saved to your PC.${partial ? ' Only the part of the code in view could be read.' : ''}`;
   const blocks = files.map(file => { const fence = fenceFor(file.code); return `${fence}${file.language || 'text'} file="${file.path.replace(/"/g, '')}"\n${file.code}\n${fence}`; });
   return [note, ...blocks].join('\n\n');
 }
@@ -253,18 +330,160 @@ export function finishOf(text: string, stopped: boolean): 'stop' | 'length' {
  */
 export class RequestLog<T> {
   private entries = new Map<string, { result: Promise<T>; cancelled: boolean }>();
+  /** Cancels that arrived before their request did (a caller that gave up at once): the request then types nothing. */
+  private early = new Set<string>();
   constructor(private readonly keep = 20) {}
   run(id: string, work: () => Promise<T>): { result: Promise<T>; repeat: boolean } {
     const known = id ? this.entries.get(id) : undefined;
     if (known) return { result: known.result, repeat: true };
+    // Registered before the work starts, so a cancel from the work's first moment on finds it.
+    const entry: { result: Promise<T>; cancelled: boolean } = { result: new Promise<T>(() => undefined), cancelled: this.early.delete(id) };
+    if (id) this.entries.set(id, entry);
     const result = work();
+    entry.result = result;
     if (id) {
-      this.entries.set(id, { result, cancelled: false });
       while (this.entries.size > this.keep) { const oldest = this.entries.keys().next().value; if (oldest === undefined) break; this.entries.delete(oldest); }
     }
     return { result, repeat: false };
   }
+  /** True when this id ran (or runs) in this service worker. */
+  has(id: string): boolean { return !!id && this.entries.has(id); }
   /** True when the id is known (running or ended). */
-  cancel(id: string): boolean { const known = this.entries.get(id); if (known) known.cancelled = true; return !!known; }
+  cancel(id: string): boolean {
+    const known = this.entries.get(id);
+    if (known) { known.cancelled = true; return true; }
+    if (id) { this.early.add(id); if (this.early.size > 50) this.early.delete(this.early.values().next().value as string); }
+    return false;
+  }
   cancelled(id: string): boolean { return !!id && !!this.entries.get(id)?.cancelled; }
+}
+
+// ---- Canvas artifacts ----
+
+/** The most a Canvas answer brings back: per file, files, and in all. Past that the first part is kept, marked incomplete. */
+export const CANVAS_FILE_BYTES = 512 * 1024;
+export const CANVAS_MAX_FILES = 20;
+export const CANVAS_ANSWER_BYTES = 2 * 1024 * 1024;
+export type CanvasReadBy = 'monaco' | 'copy' | 'scroll' | 'dom' | 'document';
+export type ArtifactFile = { path: string; language: string; content: string };
+export type Artifact = { id: string; title: string; kind: 'html' | 'react' | 'svg' | 'markdown' | 'code'; files: ArtifactFile[]; entry: string; source: 'gemini-canvas'; complete: boolean; read_by: CanvasReadBy[] };
+
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+/** `text` cut to at most `bytes` UTF-8 bytes, never mid-character. */
+export function cutToBytes(text: string, bytes: number): string {
+  if (utf8Length(text) <= bytes) return text;
+  let low = 0, high = text.length;
+  while (low < high) { const mid = Math.ceil((low + high) / 2); if (utf8Length(text.slice(0, mid)) <= bytes) low = mid; else high = mid - 1; }
+  return text.slice(0, low);
+}
+
+/** The files within the limits, and whether all of them fit whole. */
+export function limitFiles(files: CanvasPart[]): { files: CanvasPart[]; complete: boolean } {
+  let complete = files.length <= CANVAS_MAX_FILES;
+  let left = CANVAS_ANSWER_BYTES;
+  const kept: CanvasPart[] = [];
+  for (const file of files.slice(0, CANVAS_MAX_FILES)) {
+    if (left <= 0) { complete = false; break; }
+    const code = cutToBytes(cutToBytes(file.code, CANVAS_FILE_BYTES), left);
+    if (code.length < file.code.length) complete = false;
+    left -= utf8Length(code);
+    kept.push({ ...file, code });
+  }
+  return { files: kept, complete };
+}
+
+/** The file a preview starts from: the HTML page, else the first JSX/TSX file, else the first file. */
+export function canvasEntry(files: Array<{ path: string }>): string {
+  return (files.find(file => /\.html?$/i.test(file.path)) ?? files.find(file => /\.(jsx|tsx)$/i.test(file.path)) ?? files[0])?.path ?? '';
+}
+
+/** What kind of artifact the files make. */
+export function artifactKind(files: Array<{ path: string; language: string }>): Artifact['kind'] {
+  const has = (test: RegExp) => files.some(file => test.test(file.path) || test.test(`.${file.language}`));
+  if (has(/\.html?$/i)) return 'html';
+  if (has(/\.(jsx|tsx)$/i)) return 'react';
+  if (files.length && files.every(file => /\.svg$/i.test(file.path))) return 'svg';
+  if (files.length && files.every(file => /\.(md|markdown)$/i.test(file.path))) return 'markdown';
+  return 'code';
+}
+
+/** Two chips may name their files alike: later ones get "-2", "-3" before the extension. */
+export function uniquePaths<T extends { path: string }>(files: T[]): T[] {
+  const seen = new Set<string>();
+  return files.map(file => {
+    let path = file.path || 'canvas.txt';
+    for (let n = 2; seen.has(path.toLowerCase()); n += 1) path = file.path.replace(/(\.[^./]+)?$/, ext => `-${n}${ext}`);
+    seen.add(path.toLowerCase());
+    return { ...file, path };
+  });
+}
+
+// ---- chats kept for "Open in Gemini" ----
+
+/** A chat kept on purpose (a Canvas was read, a picture could not be fetched, or the caller asked): the sweep skips it. */
+export type KeptChat = { id: string; user: number; owner: string; at: number; reason: 'canvas' | 'image' | 'caller' };
+export const KEPT_MAX = 20;
+export const KEPT_MS = 7 * 86_400_000;
+
+/** The list with `chat` added (or refreshed), and the chats that leave it: past 7 days, or the oldest past 20. */
+export function keepChat(list: KeptChat[], chat: KeptChat, now: number): { list: KeptChat[]; dropped: KeptChat[] } {
+  const others = list.filter(item => item.id !== chat.id);
+  const live = others.filter(item => now - item.at < KEPT_MS);
+  const dropped = others.filter(item => now - item.at >= KEPT_MS);
+  const all = [...live, chat].sort((a, b) => a.at - b.at);
+  const over = Math.max(0, all.length - KEPT_MAX);
+  return { list: all.slice(over), dropped: [...dropped, ...all.slice(0, over)] };
+}
+
+/** The kept chats still within their week, and the ones past it (they go back to be deleted). */
+export function expireKept(list: KeptChat[], now: number): { list: KeptChat[]; expired: KeptChat[] } {
+  return { list: list.filter(item => now - item.at < KEPT_MS), expired: list.filter(item => now - item.at >= KEPT_MS) };
+}
+
+/** The chats one slot's sweep deletes: the ones this tool made in that slot, never one that is kept. */
+export function sweepCandidates<T extends { id: string; owner: string }>(made: T[], kept: Array<{ id: string }>, owner: string): T[] {
+  const keep = new Set(kept.map(item => item.id));
+  return made.filter(item => item.owner === owner && !keep.has(item.id));
+}
+
+// ---- evidence of a page that changed ----
+
+/** Notes that mean the page no longer matches what Comma expects; three requests in a row with one is `selector_drift`. */
+export const DEGRADED_NOTES: ReadonlySet<string> = new Set(['stream-indicator:absent', 'response:fallback-selector', 'send:cdp-enter', 'thinking:absent', 'canvas:unread']);
+export const DRIFT_AFTER = 3;
+
+/** Counts, per degraded note, the requests in a row that had it. */
+export class DriftTracker {
+  private runs = new Map<string, number>();
+  observe(notes: readonly string[]) {
+    const seen = new Set(notes.filter(note => DEGRADED_NOTES.has(note)));
+    for (const note of [...this.runs.keys()]) if (!seen.has(note)) this.runs.delete(note);
+    for (const note of seen) this.runs.set(note, (this.runs.get(note) ?? 0) + 1);
+  }
+  /** The notes seen in at least three requests in a row. */
+  drift(): Array<{ note: string; count: number }> {
+    return [...this.runs].filter(([, count]) => count >= DRIFT_AFTER).map(([note, count]) => ({ note, count }));
+  }
+}
+
+/** `gemini_health` runs on the first request after a service-worker start and then at most every 6 hours. */
+export const HEALTH_EVERY_MS = 6 * 3_600_000;
+export const healthDue = (lastAt: number, now: number) => !lastAt || now - lastAt >= HEALTH_EVERY_MS;
+
+/** A request's stage, as reported to the bridge while it runs. */
+export type ProgressStage = 'queued' | 'opening' | 'typing' | 'sent' | 'answering' | 'drawing' | 'picture-seen' | 'fetching';
+
+/**
+ * A request a restarted service worker finds in session storage: one that had been sent to Gemini lost its answer
+ * (`lost_after_send`, and it is never typed again under that id); one that had not been sent is simply run.
+ */
+export type InFlight<R = unknown> = { id: string; phase: 'started' | 'sent' | 'done' | 'lost'; at: number; chatId: string; result?: R };
+/** `replay`: answered before the restart and its result was kept; `lost`: sent, or answered with no result kept; `run`: never sent. */
+export function interruptedVerdict(entry: InFlight | undefined): 'run' | 'replay' | 'lost' {
+  if (!entry || entry.phase === 'started') return 'run';
+  return entry.phase === 'done' && entry.result !== undefined ? 'replay' : 'lost';
+}
+/** The in-flight records with `entry` set, the newest 20 kept. */
+export function recordInFlight<R>(list: Array<InFlight<R>>, entry: InFlight<R>): Array<InFlight<R>> {
+  return [...list.filter(item => item.id !== entry.id), entry].slice(-20);
 }
