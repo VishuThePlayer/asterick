@@ -10,10 +10,11 @@ import { useWriterDown } from "../shell/useModelDown";
 import { AgentCard } from "../ui/AgentCard";
 import { Button } from "../ui/Button";
 import { ModeSwitch } from "../ui/ModeSwitch";
+import { Switch } from "../ui/Switch";
 import { Skeleton } from "../ui/Skeleton";
 import { useToast } from "../ui/Toast";
 import { useAutopilot } from "./hooks";
-import { CHANNEL_WORD, hasModes, modeOf, todayOf, useSetMode } from "./pilot";
+import { CHANNEL_WORD, hasModes, autoReplyAny, modeOf, todayOf, useSetMode } from "./pilot";
 
 const clockTime = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -62,6 +63,11 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["autopilot"] }),
     onError: (failure) => toast.show({ message: failure.message, tone: "error" }),
   });
+  const setAny = useMutation({
+    mutationFn: (on: boolean) => api.setAutopilotLimits({ replies: { auto_reply_any: on } }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["autopilot"] }),
+    onError: (failure) => toast.show({ message: failure.message, tone: "error" }),
+  });
   const name = CHANNEL_WORD[channel];
   if (!data) {
     return <AgentCard title={title} titleId={titleId} name={name} status={status} state={error ? { error: error.message } : "Reading its state…"} control={<Skeleton width={176} height={32} />} />;
@@ -72,6 +78,7 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
   const sent = today.sent ?? sentFallback;
   const cap = today.cap ?? capFallback;
   const removed = !state.configured;
+  const anyReply = channel === "replies" && autoReplyAny(data) === true;
   const choose = (next: AutopilotMode) => {
     if (next === "auto") setAsking(true);
     else {
@@ -86,7 +93,7 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
       titleId={titleId}
       name={name}
       status={status}
-      state={removed ? "Switched off in the settings file" : state.paused ? "Paused itself" : (mode !== "off" && quietWords(state.quiet)) || STATE[channel][mode]}
+      state={removed ? "Switched off in the settings file" : state.paused ? "Paused itself" : (mode !== "off" && quietWords(state.quiet)) || `${STATE[channel][mode]}${anyReply && mode !== "off" ? " · any account" : ""}`}
       control={
         <ModeSwitch
           label={`${name} mode`}
@@ -163,6 +170,12 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
         ) : undefined
       }
     >
+      {channel === "replies" && autoReplyAny(data) !== undefined && (
+        <label className="agent-any">
+          <Switch checked={anyReply} label="Send any reply that passes" busy={setAny.isPending} onChange={(on) => setAny.mutate(on)} />
+          <span>Send any reply that passes (not only listed accounts)</span>
+        </label>
+      )}
       {children?.(data)}
     </AgentCard>
   );

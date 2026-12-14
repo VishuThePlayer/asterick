@@ -108,6 +108,12 @@ export function limitValues(data: Autopilot): LimitValue[] {
   });
 }
 
+/** His switch for sending any reply that passes, not only to listed accounts; undefined on a server without it. */
+export function autoReplyAny(data: Autopilot): boolean | undefined {
+  const value = get(data.limits, "replies.auto_reply_any");
+  return typeof value === "boolean" ? value : undefined;
+}
+
 /** One limit's value now, by its path in `limits`. */
 export const limitOf = (data: Autopilot, path: string): Leaf => limitValues(data).find((row) => row.field.path === path)?.value;
 

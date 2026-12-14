@@ -844,6 +844,17 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
     assert_eq!(panel["limits"]["replies"]["kinds"], json!(["take"]));
     assert_eq!(panel["ceilings"]["replies"]["per_day"], 8);
     assert_eq!(panel["today"]["replies"]["remaining"], 5);
+    assert_eq!(panel["limits"]["replies"]["auto_reply_any"], false);
+    let any = put(
+        "/api/autopilot/limits",
+        json!({"replies": {"auto_reply_any": true}}),
+    )
+    .await;
+    assert_eq!(any.status(), 200);
+    assert_eq!(
+        get(&app, "/api/autopilot").await["limits"]["replies"]["auto_reply_any"],
+        true
+    );
 
     // The flags per account and per search.
     assert_eq!(

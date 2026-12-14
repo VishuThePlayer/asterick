@@ -527,6 +527,19 @@ impl Store {
         Ok(())
     }
 
+    /// Removes a finished pasted-link reply task, so its card goes. Returns false when it is not
+    /// one, or still working.
+    pub async fn dismiss_link_task(&self, id: i64) -> Result<bool, StoreError> {
+        self.call(move |conn| {
+            Ok(conn.execute(
+                "DELETE FROM tasks WHERE id = ?1 AND kind = 'reply.suggest_url'
+                   AND state IN ('done', 'failed', 'cancelled')",
+                params![id],
+            )? == 1)
+        })
+        .await
+    }
+
     pub async fn task(&self, id: i64) -> Result<Option<Task>, StoreError> {
         self.call(move |conn| Ok(task_in(conn, id)?)).await
     }
@@ -705,6 +718,23 @@ mod tests {
 
     async fn state(store: &Store, id: i64) -> TaskState {
         store.task(id).await.unwrap().unwrap().state
+    }
+
+    #[tokio::test]
+    async fn only_a_finished_pasted_link_task_can_be_dismissed() {
+        let store = Store::open_in_memory().unwrap();
+        let (link, _) = store
+            .enqueue(new("reply.suggest_url", None, Lane::User))
+            .await
+            .unwrap();
+        let (other, _) = store.enqueue(new("a", None, Lane::User)).await.unwrap();
+        // Still queued: not yet.
+        assert!(!store.dismiss_link_task(link.id).await.unwrap());
+        store.cancel_queued_task(link.id).await.unwrap();
+        store.cancel_queued_task(other.id).await.unwrap();
+        assert!(!store.dismiss_link_task(other.id).await.unwrap());
+        assert!(store.dismiss_link_task(link.id).await.unwrap());
+        assert!(store.task(link.id).await.unwrap().is_none());
     }
 
     #[tokio::test]
