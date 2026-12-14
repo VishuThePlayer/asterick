@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ADOPT_ONCE, adoptKnown, afterDeleted, afterDeleteFailed, cleanupSummary, deletable, deleteDrift, DELETE_RETRY_MS, dueFor, KEPT_MAX, KEPT_MS, keepChat, LIVE_STALE_MS, markDone, migrateV1, noteLive,
-  parseRegistry, probeHashOf, requeue, tidy, TOMBSTONE_MS, type Registry,
+  parseRegistry, probeHashOf, probeMatches, requeue, tidy, TOMBSTONE_MS, type Registry,
 } from './gemini-registry';
 
 const now = Date.UTC(2026, 11, 14, 12);
@@ -40,6 +40,7 @@ describe('a delete that fails', () => {
     expect(registry.a?.state).toBe('delete_failed');
     expect(deletable(registry.a, at + 10 * 86_400_000)).toBe(false);
     registry = tidy(registry, at + 30 * 86_400_000);
+    expect(cleanupSummary(registry, url).kept).toEqual([]);
     expect(cleanupSummary(registry, url).failed).toEqual([expect.objectContaining({ id: 'a', url: url(1, 'a'), step: 'entry' })]);
   });
   it('a suspect check (wrong page, wrong first prompt) is not retried: it goes straight to the list', () => {
@@ -96,5 +97,17 @@ describe('housekeeping', () => {
   it('the probe hash tells first prompts apart without storing them', () => {
     expect(probeHashOf('Say   hello there')).toBe(probeHashOf('say hello there'));
     expect(probeHashOf('Say hello')).not.toBe(probeHashOf('Something else'));
+  });
+  it('a first turn matches the typed prompt behind a "You said" label or a chip, never a different prompt', () => {
+    const hash = probeHashOf('Make a small HTML page that says hello');
+    expect(probeMatches('Make a small HTML page that says hello', hash)).toBe(true);
+    expect(probeMatches('You said Make a small   HTML page that says hello', hash)).toBe(true);
+    expect(probeMatches('You said: make a small html page that says hello', hash)).toBe(true);
+    expect(probeMatches('Canvas image.png Make a small HTML page that says hello', hash)).toBe(true);
+    expect(probeMatches('Make a small HTML page that says goodbye', probeHashOf('Make a small HTML page that says goodbye, please'))).toBe(true);
+    expect(probeMatches('Something he typed himself', hash)).toBe(false);
+    expect(probeMatches(`${'x'.repeat(200)} Make a small HTML page that says hello`, hash)).toBe(false);
+    expect(probeMatches('', hash)).toBe(false);
+    expect(probeMatches('anything', '')).toBe(true);
   });
 });

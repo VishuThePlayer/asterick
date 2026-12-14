@@ -16,10 +16,10 @@ export type Answer = {
   /** Panels the Canvas chips open, by chip index. */
   panels?: string[];
 };
-type Page = { document: Document; window: Window; location: { href: string; pathname: string; hostname: string }; chats: number; deleted: string[]; temp: boolean };
+type Page = { document: Document; window: Window; location: { href: string; pathname: string; hostname: string }; chats: number; deleted: string[]; temp: boolean; chatsEl: Element };
 
 const SHELL = (user: number) => `<html><body>
-<side-navigation><a aria-label="New chat" href="/u/${user}/app">New chat</a><div id="chats"></div></side-navigation>
+<side-navigation><button aria-label="Main menu" id="side-toggle">menu</button><a aria-label="New chat" href="/u/${user}/app">New chat</a><div id="chats"></div></side-navigation>
 <button aria-label="Open mode picker, currently Auto" data-test-id="bard-mode-menu-button">Auto</button>
 <button aria-label="Turn on temporary chat" id="temp-toggle">temp</button>
 <button aria-label="Open upload file menu">add</button>
@@ -58,6 +58,12 @@ export class FakeGemini {
   tempLeaks = false;
   /** The confirm dialog of Delete says something else (an unknown dialog): Comma must press nothing in it. */
   deleteDialogText = 'Delete chat?';
+  /** How the page heads a prompt: Gemini's screen-reader label "You said" (hidden, as live), the same label as plain text, or none. */
+  turnLabel: '' | 'hidden' | 'plain' = '';
+  /** The sidebar starts collapsed: its chat rows are not in the page until "Main menu" is pressed. */
+  sidebarCollapsed = false;
+  /** Times "Main menu" was pressed. */
+  sidebarOpens = 0;
   /** Chats the owner made himself, listed in the sidebar of every page (id -> title). */
   ownChats: Record<string, string> = {};
   private answered = 0;
@@ -106,8 +112,10 @@ export class FakeGemini {
     const known = this.pages.get(tabId);
     if (known) return known;
     const dom = parseHTML(SHELL(1));
-    const page: Page = { document: dom.document as unknown as Document, window: dom.window as unknown as Window, location: { href: '', pathname: '', hostname: 'gemini.google.com' }, chats: 0, deleted: [], temp: false };
-    for (const [id, title] of Object.entries(this.ownChats)) dom.document.querySelector('#chats')!.insertAdjacentHTML('beforeend', `<div class="conversation"><a href="/u/1/app/${id}" title="${title}">${title}</a><button aria-label="More options for ${title}">more_vert</button></div>`);
+    const chatsEl = dom.document.querySelector('#chats') as unknown as Element;
+    const page: Page = { document: dom.document as unknown as Document, window: dom.window as unknown as Window, location: { href: '', pathname: '', hostname: 'gemini.google.com' }, chats: 0, deleted: [], temp: false, chatsEl };
+    if (this.sidebarCollapsed) chatsEl.remove();
+    for (const [id, title] of Object.entries(this.ownChats)) chatsEl.insertAdjacentHTML('beforeend', `<div class="conversation"><a href="/u/1/app/${id}" title="${title}">${title}</a><button aria-label="More options for ${title}">more_vert</button></div>`);
     this.pages.set(tabId, page);
     this.wire(tabId, page);
     this.navigate(tabId, 'https://gemini.google.com/u/1/app');
@@ -133,7 +141,7 @@ export class FakeGemini {
     // An open chat shows its first prompt (the delete check reads it).
     const open = /\/app\/([\w-]+)$/.exec(new URL(target).pathname)?.[1];
     const first = open ? this.firstPrompts.get(open) : undefined;
-    if (first !== undefined) doc.querySelector('#main')!.insertAdjacentHTML('beforeend', `<user-query><div class="query-text">${first}</div></user-query><model-response><message-content><div class="markdown"><p>Old answer.</p></div></message-content></model-response>`);
+    if (first !== undefined) doc.querySelector('#main')!.insertAdjacentHTML('beforeend', `<user-query><div class="query-text">${this.label()}${first}</div></user-query><model-response><message-content><div class="markdown"><p>Old answer.</p></div></message-content></model-response>`);
     doc.querySelector('#picker-menu')?.remove();
     doc.querySelectorAll('immersive-panel, [data-panel]').forEach(panel => panel.remove());
     const box = doc.querySelector('rich-textarea') as Element | null;
@@ -155,6 +163,7 @@ export class FakeGemini {
       const el = (event.target as Element).closest('button, a, [role="menuitemradio"], [role="menuitem"]') ?? (event.target as Element);
       const name = el.getAttribute('aria-label') ?? el.textContent?.trim() ?? '';
       if (el.closest('[role="dialog"]') && !el.closest('#delete-dialog')) { this.dialogClicks.push(name); return; }
+      if (/^main menu$/i.test(name)) { this.sidebarOpens += 1; if (!page.chatsEl.parentNode) doc.querySelector('side-navigation')!.appendChild(page.chatsEl); return; }
       if (/^new chat$/i.test(name)) { this.navigate(tabId, `https://gemini.google.com/u/1/app`); return; }
       if (/^turn (on|off) temporary chat$/i.test(name)) {
         page.temp = !page.temp;
@@ -177,7 +186,7 @@ export class FakeGemini {
       if (el.getAttribute('role') === 'menuitem' && /^delete$/i.test(name)) { const title = doc.querySelector('#more-menu')?.getAttribute('data-for'); doc.querySelector('#more-menu')?.remove(); doc.body.insertAdjacentHTML('beforeend', `<div role="dialog" id="delete-dialog" data-for="${title}">${this.deleteDialogText}<button>Cancel</button><button>Delete</button></div>`); return; }
       if (el.closest('#delete-dialog') && /^delete$/i.test(name)) {
         const title = doc.querySelector('#delete-dialog')!.getAttribute('data-for') ?? '';
-        const row = [...doc.querySelectorAll('#chats .conversation')].find(item => item.querySelector('a')?.getAttribute('title') === title);
+        const row = [...page.chatsEl.querySelectorAll('.conversation')].find(item => item.querySelector('a')?.getAttribute('title') === title);
         const id = /\/app\/([\w-]+)$/.exec(row?.querySelector('a')?.getAttribute('href') ?? '')?.[1] ?? '';
         row?.remove();
         doc.querySelector('#delete-dialog')?.remove();
@@ -197,6 +206,8 @@ export class FakeGemini {
     });
   }
 
+  private label() { return this.turnLabel === 'hidden' ? '<span class="cdk-visually-hidden">You said </span>' : this.turnLabel === 'plain' ? '<span>You said </span>' : ''; }
+
   private current: Answer | null = null;
   /** The first prompt of each chat made here (and of the owner's own chats when a test sets one). */
   firstPrompts = new Map<string, string>();
@@ -213,14 +224,14 @@ export class FakeGemini {
     page.chats += 1;
     const id = `chat${tabId}x${page.chats}`;
     const temp = page.temp && !this.tempLeaks;
-    doc.querySelector('#main')!.insertAdjacentHTML('beforeend', `<user-query><div class="query-text">${this.sent[this.sent.length - 1] ?? ''}</div></user-query>`);
+    doc.querySelector('#main')!.insertAdjacentHTML('beforeend', `<user-query><div class="query-text">${this.label()}${this.sent[this.sent.length - 1] ?? ''}</div></user-query>`);
     if (!temp) this.firstPrompts.set(id, this.sent[this.sent.length - 1] ?? '');
     doc.querySelector('#temp-heading')?.remove();
     setTimeout(() => {
       // A Temporary chat keeps the new-chat address and is never listed.
       if (!temp) {
         this.setUrl(tabId, page, `https://gemini.google.com/u/1/app/${id}`);
-        doc.querySelector('#chats')!.insertAdjacentHTML('beforeend', `<div class="conversation"><a href="/u/1/app/${id}" title="Chat ${id}">Chat ${id}</a><button aria-label="More options for Chat ${id}">more_vert</button></div>`);
+        page.chatsEl.insertAdjacentHTML('beforeend', `<div class="conversation"><a href="/u/1/app/${id}" title="Chat ${id}">Chat ${id}</a><button aria-label="More options for Chat ${id}">more_vert</button></div>`);
       }
       doc.querySelector('#main')!.insertAdjacentHTML('beforeend', '<model-response><message-content><div class="markdown"></div></message-content></model-response>');
       if (!answer.noStop) doc.body.insertAdjacentHTML('beforeend', '<button aria-label="Stop response" id="stop">stop</button>');

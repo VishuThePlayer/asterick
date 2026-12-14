@@ -44,6 +44,27 @@ export function probeHashOf(prompt: string): string {
   return hash.toString(16).padStart(8, '0');
 }
 
+/**
+ * Screen-reader labels Gemini puts in front of a prompt on the page ("You said"): not part of what Comma typed.
+ * Live 2026-12-14: every delete stopped at `probe` because the first turn read "You said <prompt>".
+ */
+const TURN_LABELS = /^(you said|you asked|your prompt|user query|prompt)\s*:?\s*/i;
+/** How far into the first turn the typed prompt may start (a file chip or a tool label may come before it). */
+export const PROBE_SCAN_CHARS = 160;
+/**
+ * Whether the first turn read from a chat is the prompt Comma typed there: its first 24 normalized characters hash to
+ * `hash` at the start of the turn, after a screen-reader label, or at most PROBE_SCAN_CHARS into it. Only the hash is
+ * stored, so the turn is scanned window by window; a different prompt never matches (a 32-bit hash per window).
+ */
+export function probeMatches(turn: string, hash: string): boolean {
+  if (!hash) return true;
+  const text = norm(turn);
+  if (!text) return false;
+  if (probeHashOf(text) === hash || probeHashOf(text.replace(TURN_LABELS, '')) === hash) return true;
+  for (let at = 1; at <= Math.min(PROBE_SCAN_CHARS, Math.max(0, text.length - 1)); at += 1) if (probeHashOf(text.slice(at)) === hash) return true;
+  return false;
+}
+
 export type Registry = Record<string, ChatRecord>;
 const fresh = (id: string, user: number, owner: string, now: number, extra: Partial<ChatRecord> = {}): ChatRecord =>
   ({ id, user, owner, state: 'done', reason: '', requestId: '', probeHash: '', createdAt: now, at: now, tries: 0, nextDeleteAt: now, failedStep: '', ...extra });
@@ -140,6 +161,8 @@ export function cleanupSummary(registry: Registry, chatUrl: (user: number, id: s
   const all = Object.values(registry);
   return {
     pending: all.filter(record => record.state === 'done' || record.state === 'live').length,
+    // Kept chats (Canvas, pictures, "keep chat"), so the owner can find one and take it off with gemini_forget.
+    kept: all.filter(record => record.state === 'kept').sort((a, b) => a.at - b.at).map(record => ({ id: record.id, url: chatUrl(record.user, record.id), reason: record.reason, since: new Date(record.at).toISOString() })),
     failed: all.filter(record => record.state === 'delete_failed').sort((a, b) => a.at - b.at).map(record => ({ id: record.id, url: chatUrl(record.user, record.id), reason: record.reason || record.failedStep, step: record.failedStep, since: new Date(record.at).toISOString() })),
     drift: deleteDrift(registry),
   };

@@ -477,3 +477,24 @@ export function interruptedVerdict(entry: InFlight | undefined): 'run' | 'replay
 export function recordInFlight<R>(list: Array<InFlight<R>>, entry: InFlight<R>): Array<InFlight<R>> {
   return [...list.filter(item => item.id !== entry.id), entry].slice(-20);
 }
+
+/** Fields of Comma's gemini_status the bridge's GET /v1/comma/gemini-status passes on as they are (the contract test checks it). */
+export const STATUS_PASSTHROUGH = ['lanes', 'lane_b_place', 'cleanup', 'split_api'] as const;
+
+/** The steps of one request whose time is measured (ms), in the order they run. `first_text` is from the send. */
+export const TIMING_STEPS = ['queued', 'pace', 'open', 'health', 'temp', 'model', 'thinking', 'attach', 'tools', 'type', 'send', 'chat_id', 'answer', 'read'] as const;
+export type TimingStep = (typeof TIMING_STEPS)[number];
+export type TimingsReport = Partial<Record<TimingStep | 'first_text' | 'total', number>>;
+/**
+ * Times the steps of one request (the `timings` of its result): each `lap` gives the time since the last one to a
+ * step, so the steps add up to `total`. A retry in a new chat adds to the same steps.
+ */
+export class Timings {
+  private last: number;
+  private readonly values: TimingsReport = {};
+  constructor(private readonly start: number, private readonly now: () => number = Date.now) { this.last = start; }
+  lap(step: TimingStep) { const at = this.now(); this.values[step] = (this.values[step] ?? 0) + Math.max(0, at - this.last); this.last = at; }
+  /** When the answer's first words showed, given as the page's clock time; ignored when it is not after `sentAt`. */
+  firstText(seenAt: number, sentAt: number) { if (seenAt > 0 && seenAt >= sentAt && this.values.first_text === undefined) this.values.first_text = seenAt - sentAt; }
+  report(): TimingsReport { return { ...this.values, total: Math.max(0, this.now() - this.start) }; }
+}

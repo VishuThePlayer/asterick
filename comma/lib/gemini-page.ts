@@ -28,7 +28,7 @@ export type GeminiSample = {
   appShown: boolean;
 };
 export type WatchReason = 'done' | 'timeout' | 'notice' | 'login' | 'empty' | 'words';
-export type WatchOutcome = { done: boolean; reason: WatchReason; sample: GeminiSample; sawIndicator: boolean; sawText: boolean };
+export type WatchOutcome = { done: boolean; reason: WatchReason; sample: GeminiSample; sawIndicator: boolean; sawText: boolean; firstTextAt?: number };
 
 /**
  * Without `timeoutMs` (0): what the page shows right now. With it: resolves when an answer after `baseline` responses
@@ -106,16 +106,18 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
     let sawIndicator = false;
     // Whether the new answer ever had words (an empty answer that had some is not retried).
     let sawText = false;
+    // When the new answer's first words showed (the clock time), for the request's timings.
+    let firstTextAt = 0;
     const finish = (reason: WatchReason, sample: GeminiSample) => {
       observer?.disconnect();
       if (timer) clearTimeout(timer);
-      resolve({ done: reason === 'done', reason, sample, sawIndicator, sawText });
+      resolve({ done: reason === 'done', reason, sample, sawIndicator, sawText, firstTextAt });
     };
     const check = () => {
       timer = null;
       const sample = geminiSample();
       if (sample.streaming || sample.thinking) sawIndicator = true;
-      if (sample.responses > baseline && sample.textLength > 0) sawText = true;
+      if (sample.responses > baseline && sample.textLength > 0) { sawText = true; firstTextAt ||= Date.now(); }
       if (sample.loginNeeded) return finish('login', sample);
       const answered = sample.responses > baseline;
       // A Canvas still being written, or a picture frame still waiting for its picture, is not an end.
@@ -559,8 +561,8 @@ export function geminiHealth(sel: GeminiSelectors, idle: string[], required: str
   return { controls, missing, required_missing: missing.filter(name => required.includes(name)), url: location.href };
 }
 
-export type ClickKind = 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option' | 'canvas' | 'canvas-off' | 'canvas-close' | 'canvas-code-tab' | 'tool-off' | 'tools-menu' | 'tool-item' | 'temp-toggle';
-type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' } | { op: 'temp-state' } | { op: 'first-turn' };
+export type ClickKind = 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option' | 'canvas' | 'canvas-off' | 'canvas-close' | 'canvas-code-tab' | 'tool-off' | 'tools-menu' | 'tool-item' | 'temp-toggle' | 'sidebar-toggle';
+type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' } | { op: 'temp-state' } | { op: 'first-turn' } | { op: 'sidebar-state' };
 export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[] };
 
 /** One small action on the page. `click` presses from script; `point` says where a real click would land. */
@@ -653,6 +655,7 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
       case 'menu-delete': return first(menuItems(), el => /^delete$/i.test(label(el)));
       case 'dialog-delete': { const box = dialog(); return box ? (pick('delete-confirm', box)[0] ?? null) : null; }
       case 'temp-toggle': return pick('temp-toggle')[0] ?? null;
+      case 'sidebar-toggle': return pick('sidebar-toggle')[0] ?? null;
       case 'canvas': {
         // A Canvas chip of the last answer (the `name`-th, from 0) opens its panel.
         const last = pick('response').at(-1);
@@ -725,7 +728,21 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
       const marker = pick('temp-marker').length > 0;
       return { ok: true, text: on && marker ? 'on' : on ? 'toggle-only' : marker ? 'marker-only' : 'off' };
     }
-    case 'first-turn': { const turn = pick('user-turn')[0]; return { ok: !!turn, text: turn ? norm((turn as HTMLElement).innerText ?? turn.textContent) : '' }; }
+    case 'first-turn': {
+      const turn = pick('user-turn')[0];
+      if (!turn) return { ok: false, text: '' };
+      // Gemini heads each prompt with a label only screen readers see ("You said"): it is not part of what was typed.
+      let text = norm((turn as HTMLElement).innerText ?? turn.textContent);
+      for (const hidden of [...turn.querySelectorAll('.cdk-visually-hidden, [class*="visually-hidden"], [class*="screen-reader"], .sr-only')].map(el => norm(el.textContent)).filter(Boolean)) {
+        if (text.toLowerCase().startsWith(hidden.toLowerCase())) text = text.slice(hidden.length).trim();
+      }
+      return { ok: true, text };
+    }
+    // Whether the sidebar (with the chat rows) is open: its "Close sidebar" button shows, or a chat row is on screen.
+    case 'sidebar-state': {
+      const open = pick('sidebar-close').length > 0 || [...document.querySelectorAll('a[href*="/app/"]')].some(shown);
+      return { ok: true, text: open ? 'open' : pick('sidebar-toggle').length ? 'closed' : 'unknown' };
+    }
     case 'account': { const button = pick('account-button')[0]; return { ok: !!button, text: button ? named(button) : '' }; }
     case 'escape': {
       const press = (el: EventTarget | null) => el?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));

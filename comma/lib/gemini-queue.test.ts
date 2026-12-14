@@ -1,7 +1,7 @@
 // The Gemini lanes and their queue, on a hand-moved clock: who runs first, when lane B opens, and every way a lane is
 // given back (release, cancel, expiry, force, reset), so a lane can never stay "busy" for ever.
 import { describe, expect, it } from 'vitest';
-import { AGING_MS, classOf, FORCE_AFTER_MS, GeminiQueue, LANE_B_AFTER_MS, MIN_LEFT_MS, QUEUE_LOW_MAX, QUEUE_MAX, QueueError, agedClass, type JobClass, type JobSpec, type Lease } from './gemini-queue';
+import { AGING_MS, classOf, FORCE_AFTER_MS, GeminiQueue, LANE_B_AFTER_MS, LANE_B_GRACE_MS, MIN_LEFT_MS, QUEUE_LOW_MAX, QUEUE_MAX, QueueError, agedClass, type JobClass, type JobSpec, type Lease } from './gemini-queue';
 
 const setup = (hooks: ConstructorParameters<typeof GeminiQueue>[1] = {}) => {
   const clock = { at: 1_000_000, now: () => clock.at };
@@ -55,6 +55,32 @@ describe('the two lanes', () => {
     clock.at += LANE_B_AFTER_MS;
     queue.pump();
     expect((await peek(auto) as Lease).lane).toBe(1);
+  });
+  it('while lane A only finishes up (cleanup), a new request waits for it a moment instead of opening lane B', async () => {
+    const wakes: number[] = [];
+    const { clock, queue } = setup({ wake: ms => wakes.push(ms) });
+    const a = await queue.enqueue(job(0));
+    a.stage = 'cleanup';
+    const next = queue.enqueue(job(0));
+    expect(await peek(next)).toBe('pending');
+    expect(wakes[0]).toBe(LANE_B_GRACE_MS);
+    queue.release(a);
+    expect((await peek(next) as Lease).lane).toBe(0);
+  });
+  it('a lane A cleanup that does not end within the grace: lane B opens', async () => {
+    const { clock, queue } = setup();
+    const a = await queue.enqueue(job(0));
+    a.stage = 'cleanup';
+    const next = queue.enqueue(job(0));
+    clock.at += LANE_B_GRACE_MS;
+    queue.pump();
+    expect((await peek(next) as Lease).lane).toBe(1);
+  });
+  it('a lane A still answering does not hold a user request back from lane B', async () => {
+    const { queue } = setup();
+    const a = await queue.enqueue(job(0));
+    a.stage = 'answering';
+    expect((await peek(queue.enqueue(job(0))) as Lease).lane).toBe(1);
   });
   it('low-priority work never holds both lanes', async () => {
     const { clock, queue } = setup();

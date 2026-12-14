@@ -384,6 +384,39 @@ describe('a lane is always given back (the stuck "busy" of 2026-12-14)', () => {
   });
 });
 
+describe('lane A is reused right after an answer', () => {
+  it('a second one-shot a second after the first waits for lane A (its cleanup stops) instead of opening lane B', async () => {
+    const first = await drive(ask());
+    expect(body(first.value).paths).toContain('lane:A');
+    await vi.advanceTimersByTimeAsync(1_000);
+    const second = await drive(ask());
+    expect(body(second.value).paths).toContain('lane:A');
+    expect(body(second.value).paths).not.toContain('load:open');
+    await lanesIdle();
+    // The first chat's delete waited for the second request; both are gone in the end.
+    expect(deletedEverywhere()).toHaveLength(2);
+  });
+});
+
+describe('timings', () => {
+  it('every step of an answer is timed, and the steps add up to the total', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Timed.</p></div></message-content>', streamMs: 2_000 }];
+    const result = body((await drive(ask({ model: 'Neon' }))).value);
+    const timings = result.timings as Record<string, number>;
+    for (const step of ['queued', 'pace', 'open', 'temp', 'model', 'thinking', 'tools', 'type', 'send', 'chat_id', 'answer', 'read', 'total']) expect(timings[step], step).toBeGreaterThanOrEqual(0);
+    const steps = Object.entries(timings).filter(([key]) => key !== 'total' && key !== 'first_text').reduce((sum, [, ms]) => sum + ms, 0);
+    expect(Math.abs(steps - timings.total!)).toBeLessThanOrEqual(5);
+    expect(timings.first_text).toBeGreaterThan(0);
+    expect(timings.first_text).toBeLessThanOrEqual(timings.chat_id! + timings.answer! + 5);
+  });
+  it('the status names every field the bridge passes on', async () => {
+    const { STATUS_PASSTHROUGH } = await import('./gemini-web-rules');
+    const word = await status();
+    for (const key of STATUS_PASSTHROUGH) expect(word[key], key).toBeDefined();
+    expect(word.cleanup).toMatchObject({ kept: [], failed: [] });
+  });
+});
+
 describe('priorities and lane B', () => {
   it('a user chat does not wait behind the autopilot: it gets lane B', async () => {
     sim.answers = [{ html: '<message-content><div class="markdown"><p>Long.</p></div></message-content>', streamMs: 120_000 }];
@@ -455,6 +488,32 @@ describe('deleting only what Comma made, safely', () => {
     await drive(ask());
     await lanesIdle();
     expect(deletedEverywhere()).toHaveLength(2);
+  });
+  it('a chat whose page heads the prompt with "You said" (hidden, as live) is still recognised and deleted', async () => {
+    sim.turnLabel = 'hidden';
+    const { value } = await drive(ask({ keep_chat: true, prompt: 'Make a small HTML page that says hello' }));
+    const id = body(value).kept_chat_id as string;
+    for (const tab of sim.pages.keys()) sim.navigate(tab, 'https://gemini.google.com/u/1/app');
+    await lanesIdle();
+    const forgot = await drive(web.geminiForget(caller, { chat_id: id }));
+    expect(body(forgot.value)).toMatchObject({ known: true, deleted: true });
+    expect(deletedEverywhere()).toEqual([id]);
+  });
+  it('the label as plain text before the prompt is also recognised (the registry scans past it)', async () => {
+    sim.turnLabel = 'plain';
+    await drive(ask({ mode: 'image', prompt: 'a flat elephant', keep_chat: true }));
+    const kept = (await status()).cleanup.kept as Array<{ id: string; reason: string }>;
+    expect(kept).toEqual([expect.objectContaining({ reason: 'caller' })]);
+    await lanesIdle();
+    const forgot = await drive(web.geminiForget(caller, { chat_id: kept[0]!.id }));
+    expect(body(forgot.value)).toMatchObject({ deleted: true });
+  });
+  it('a collapsed sidebar is opened to find the chat\'s row, and the chat is deleted', async () => {
+    sim.sidebarCollapsed = true;
+    await drive(ask());
+    await lanesIdle();
+    expect(sim.sidebarOpens).toBe(1);
+    expect(deletedEverywhere()).toHaveLength(1);
   });
   it('the owner\'s three test chats are adopted once and deleted through the same path; his other chats are never touched', async () => {
     await fake.storage.local.set({ commaGeminiAdopted: 0 });
