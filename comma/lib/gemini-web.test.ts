@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
 import * as page from './gemini-page';
 import { GEMINI_SELECTORS as S } from './gemini-selectors';
-import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, slotOwner, stablePrefix, Timings, labelModel, labelThinking, type PauseState } from './gemini-web-rules';
+import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, slotOwner, stablePrefix, Timings, labelModel, labelThinking, prewarmWanted, type PauseState } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
 import quota from './fixtures/gemini-quota.html?raw';
@@ -496,5 +496,17 @@ describe('the picker label', () => {
     expect(labelThinking('Neon High')).toBe('high');
     expect(labelThinking('Neon')).toBe('');
     expect(labelThinking('Highlands')).toBe('');
+  });
+});
+
+describe('pre-warm', () => {
+  const idle = { lane: 0, held: true, queued: 0, paused: false, backoffMs: 0 };
+  it('only lane A, still held, with nothing queued, not paused and not backing off', () => {
+    expect(prewarmWanted(idle)).toBe(true);
+    expect(prewarmWanted({ ...idle, lane: 1 })).toBe(false);
+    expect(prewarmWanted({ ...idle, held: false })).toBe(false);
+    expect(prewarmWanted({ ...idle, queued: 1 })).toBe(false);
+    expect(prewarmWanted({ ...idle, paused: true })).toBe(false);
+    expect(prewarmWanted({ ...idle, backoffMs: 60_000 })).toBe(false);
   });
 });

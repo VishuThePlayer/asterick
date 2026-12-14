@@ -509,6 +509,42 @@ describe('when an answer is done', () => {
   });
 });
 
+describe('lane A pre-warmed after an answer', () => {
+  it('the next request starts on the fresh new chat with no New chat click; the checks still run', async () => {
+    await drive(ask());
+    await lanesIdle();
+    expect((await status()).lane_a_warm).toBe(true);
+    const clicks = sim.newChatClicks;
+    const again = body((await drive(ask())).value);
+    expect(again.paths).toContain('new-chat:warm');
+    expect(sim.newChatClicks).toBe(clicks);
+    expect(again).toMatchObject({ text: 'Hello there.', account: 1 });
+  });
+  it('a CAPTCHA on the pre-warmed tab is still seen before anything is typed', async () => {
+    await drive(ask());
+    await lanesIdle();
+    for (const page of sim.pages.values()) page.document.body.insertAdjacentHTML('beforeend', '<iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe>');
+    expect(body((await drive(ask())).value).error).toBe('captcha');
+    expect(sim.sent).toHaveLength(1);
+    await web.geminiReset({ runId: 'system', runTitle: 'test' });
+    await fake.storage.local.remove('commaGeminiPause');
+  });
+  it('not after a failure that backs its path off, and not while a job waits for the lane', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"></div></message-content>' }];
+    await drive(ask());
+    await lanesIdle();
+    expect((await status()).lane_a_warm).toBe(false);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Hello there.</p></div></message-content>' }];
+    const first = ask({ pool: 1 });
+    await drive(first, () => sim.sent.length >= 3);
+    const second = ask({ pool: 1 });
+    const done = await drive(second);
+    expect(body(done.value).paths).not.toContain('new-chat:warm');
+    await drive(first);
+  });
+});
+
 describe('the chat id, beside the watch', () => {
   const quick = '<message-content><div class="markdown"><p>Quick.</p></div></message-content>';
   it('a short answer is returned before its chat id shows; the id is registered after and the chat deleted', async () => {

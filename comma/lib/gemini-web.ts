@@ -15,7 +15,7 @@ import { CONTROL_WORDS, GEMINI_SELECTORS, IDLE_CONTROLS, REQUIRED_CONTROLS, type
 import {
   artifactKind, backsOff, documentFile, Backoff, CaptchaPause, canvasBlock, canvasEntry, chatIdOf, chatUrl, classifyNotice, DEGRADED_NOTES, DriftTracker, failurePayload, finishOf, firstSentence,
   GEMINI_CALLERS, GEMINI_HOST, GeminiError, healthDue, HEALTH_EVERY_MS, imagePrompt, interruptedVerdict, isGeminiUrl, isNewChatUrl, isToolPrompt, limitFiles, matchModel, matchThinking,
-  geminiArgsRefusal, labelModel, labelThinking, modelMissing, newChatUrl, onAccount, Pacer, stablePrefix, Timings, type PickerHint, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
+  geminiArgsRefusal, labelModel, labelThinking, modelMissing, PREWARM_FRESH_MS, prewarmWanted, newChatUrl, onAccount, Pacer, stablePrefix, Timings, type PickerHint, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
   DEFAULT_POOL, MAX_POOL, type Artifact, type CanvasPart, type CanvasReadBy, type GeminiArgs, type InFlight, type PauseState,
 } from './gemini-web-rules';
 
@@ -351,7 +351,13 @@ async function newChat(tabId: number, user: number, log: string[], notes: string
   // A CAPTCHA already on the page is reported before anything is clicked or loaded.
   const before = await sample(tabId).catch(() => null);
   if (before?.blocked) throw captchaError();
-  const pressed = await pressNewChat(tabId, user, log);
+  // A tab lane A left on a fresh new chat (prewarm), still on it with nothing in it: no New chat click. The account,
+  // CAPTCHA, notice and prompt-box checks below still run on it.
+  const warmAt = prewarmed.get(tabId) ?? 0;
+  prewarmed.delete(tabId);
+  const warm = !!before && Date.now() - warmAt < PREWARM_FRESH_MS && isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user) && before.composer && before.responses === 0 && !before.loginNeeded;
+  if (warm) log.push('new-chat:warm');
+  const pressed = warm ? false : await pressNewChat(tabId, user, log);
   // Only when the tab is not on a new chat and has no "New chat" button (gone or broken) is it navigated: a page load.
   if (!isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user)) { await browser.tabs.update(tabId, { url: newChatUrl(user) }); log.push('load:navigate'); await sleep(400); await loaded(tabId); }
   await wakePage(tabId).catch(() => undefined);
@@ -622,6 +628,7 @@ type DeleteOutcome = { ok: true } | { ok: false; step: DeleteStep; suspect?: boo
 async function deleteChat(tabId: number, chat: ChatRecord, log: string[], alive: () => boolean = () => true): Promise<DeleteOutcome> {
   /** The lane was taken back mid-delete: stop before the next click (nothing half done is left: each step is one click). */
   const going = () => { if (!alive()) throw new GeminiError('cancelled', 'The lane was taken back.'); };
+  prewarmed.delete(tabId);
   try {
     if (!deletable((await readRegistry())[chat.id], Date.now()) || registryCorrupt) return { ok: false, step: 'entry', suspect: false };
     if (chatIdOf((await browser.tabs.get(tabId)).url ?? '') !== chat.id) {
@@ -804,6 +811,7 @@ export async function geminiReset(context: Context): Promise<Result> {
   dropLaneB();
   const leases = releaseGeminiLeases();
   backoff.clear();
+  prewarmed.clear();
   for (const lane of [0, 1]) {
     // A lane nobody held may still have a stuck tab of a holder that was already taken back: it is closed too.
     if (laneTab[lane] !== null) { await browser.tabs.remove(laneTab[lane]!).catch(() => undefined); laneTab[lane] = null; }
@@ -876,7 +884,7 @@ async function geminiWebOnce(context: Context, args: GeminiArgs, deadlineAt: num
     if (tabId !== null) drift.observe(notesOf(log, notes));
     lease.stage = debt ? 'cleanup' : 'done';
     // Cleanup runs after the caller has its answer; the lane stays held until it is done.
-    if (debt && tabId !== null && notTaken(lease)) void afterAnswer(tabId, owner, lease, log, idle);
+    if (debt && tabId !== null && notTaken(lease)) void afterAnswer(tabId, owner, lease, log, idle, args);
     else { idle(); freeLane(lease); }
   }
 }
@@ -896,7 +904,7 @@ async function registerLate(tabId: number, late: LateId, log: string[]) {
 }
 
 /** The lane's cleanup after an answer was returned, then the lane is given back (always, whatever cleanup did). */
-async function afterAnswer(tabId: number, owner: string, lease: Lease, log: string[], idle: () => void) {
+async function afterAnswer(tabId: number, owner: string, lease: Lease, log: string[], idle: () => void, args: Pick<GeminiArgs, 'user' | 'mode'> | null = null) {
   try {
     // The answer goes out first: the cleanup starts on the next turn of the event loop.
     await sleep(0);
@@ -907,7 +915,23 @@ async function afterAnswer(tabId: number, owner: string, lease: Lease, log: stri
     // request); every page call in it has its own end, and a pass that still hangs is taken back by the queue.
     if (lease.state === 'held') lease.expiresAt = Math.max(lease.expiresAt, Date.now() + CLEANUP_HOLD_MS);
     await cleanup(tabId, owner, lease, log);
+    if (args) await prewarm(tabId, lease, args, log);
   } catch { /* the chats stay due; the next cleanup tries them again */ } finally { idle(); freeLane(lease); }
+}
+
+/** Tabs left on a fresh new chat by `prewarm`, and when: the next request there skips its New chat click. */
+const prewarmed = new Map<number, number>();
+/**
+ * Leaves lane A on a fresh new chat after its cleanup, so the next request starts there with no click (see
+ * prewarmWanted for when it does not). It yields: a job that comes meanwhile waits at most LANE_B_GRACE_MS.
+ */
+async function prewarm(tabId: number, lease: Lease, args: Pick<GeminiArgs, 'user' | 'mode'>, log: string[]) {
+  prewarmed.delete(tabId);
+  if (!prewarmWanted({ lane: lease.lane, held: lease.state === 'held', queued: queue.queued, paused: await pause.isPaused(), backoffMs: backoff.remaining(pathOf(args)) })) return;
+  lease.stage = 'prewarm';
+  try {
+    if (await pressNewChat(tabId, args.user, log)) { prewarmed.set(tabId, Date.now()); log.push('prewarm:new-chat'); }
+  } catch { /* not warm: the next request presses New chat itself */ }
 }
 
 /** The request's notes: the ones said on purpose, and the degraded-page marks of its path log. */
@@ -925,6 +949,7 @@ export async function geminiStatus(): Promise<Result> {
     paused: state.paused, reason: state.reason, since: state.since ? new Date(state.since).toISOString() : '', message: state.paused ? NEEDS_YOU : '', selector_drift: selectorDrift, health: health.result,
     // Who holds each lane, for how long, and who waits: a lane that looks stuck says why (gemini_reset frees it).
     lanes: queue.snapshot(), lane_b_place: laneBPlace !== null, cleanup: { ...cleanupState, ...(registryCorrupt ? { registry_reset: true } : {}) }, split_api: split,
+    lane_a_warm: laneTab[0] !== null && prewarmed.has(laneTab[0]!),
   });
 }
 

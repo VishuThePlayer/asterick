@@ -75,6 +75,7 @@ describe('the bridge sends Comma only arguments it takes', () => {
       paused: false, since: '', message: '', selector_drift: [], health: null,
       lanes: { limit: 2, lanes: [{ lane: 'A', busy: true, id: 'ast-1', kind: 'request', stage: 'cleanup' }, { lane: 'B', busy: false }], waiting: [] },
       lane_b_place: false,
+      lane_a_warm: true,
       cleanup: { pending: 1, kept: [{ id: 'k1', url: 'https://gemini.google.com/u/1/app/k1', reason: 'image', since: '2026-12-14T08:00:00.000Z' }], failed: [{ id: 'f1', url: 'https://gemini.google.com/u/1/app/f1', reason: 'suspect', step: 'probe', since: '2026-12-14T08:00:00.000Z' }], drift: '' },
       split_api: true,
     };

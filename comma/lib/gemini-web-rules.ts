@@ -515,8 +515,19 @@ export function labelModel(label: string, wanted: string, hint: PickerHint | nul
 /** The thinking level the picker's label shows ("Neon High"), or ''. */
 export const labelThinking = (label: string): string => /(^|\s)(low|medium|high)(\s|$)/i.exec(label)?.[2]?.toLowerCase() ?? '';
 
+/** A pre-warmed new chat older than this is pressed again (the page may have moved on by itself). */
+export const PREWARM_FRESH_MS = 10 * 60_000;
+/**
+ * Whether lane A is left on a fresh new chat after an answer (one New chat click; nothing is sent to Gemini and
+ * nothing is counted): only lane A, only while it is still held, never while paused for a CAPTCHA, while its path
+ * backs off, or while a job waits (that job takes the lane at once instead).
+ */
+export function prewarmWanted(look: { lane: number; held: boolean; queued: number; paused: boolean; backoffMs: number }): boolean {
+  return look.lane === 0 && look.held && look.queued === 0 && !look.paused && look.backoffMs <= 0;
+}
+
 /** Fields of Comma's gemini_status the bridge's GET /v1/comma/gemini-status passes on as they are (the contract test checks it). */
-export const STATUS_PASSTHROUGH = ['lanes', 'lane_b_place', 'cleanup', 'split_api'] as const;
+export const STATUS_PASSTHROUGH = ['lanes', 'lane_b_place', 'lane_a_warm', 'cleanup', 'split_api'] as const;
 
 /** The steps of one request whose time is measured (ms), in the order they run. `first_text` is from the send. */
 export const TIMING_STEPS = ['queued', 'pace', 'open', 'health', 'temp', 'model', 'thinking', 'attach', 'tools', 'type', 'send', 'chat_id', 'answer', 'read'] as const;
