@@ -9,6 +9,8 @@ import { readEnv } from "./env.js";
  */
 export const GEMINI_CLIENTS: ReadonlySet<string> = new Set(["asterick", "asterick-auto", "relay"]);
 export const GEMINI_TIMEOUT_MS = 240_000;
+/** Fields of Comma's gemini_status passed on by GET /v1/comma/gemini-status as they are (Comma's STATUS_PASSTHROUGH; the contract test checks both match). */
+export const GEMINI_STATUS_PASSTHROUGH: readonly string[] = ["lanes", "lane_b_place", "cleanup", "split_api"];
 /** The bridge's wait for one call: 10 s past the deadline the caller gave Comma, so Comma always answers first. */
 export function geminiTimeout(deadlineMs: unknown): number {
   return typeof deadlineMs === "number" && Number.isFinite(deadlineMs) && deadlineMs > 0 ? Math.min(deadlineMs, 900_000) + 10_000 : GEMINI_TIMEOUT_MS;

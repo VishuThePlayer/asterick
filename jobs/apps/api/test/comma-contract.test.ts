@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { KNOWN, unknownArgs } from '../../../../comma/lib/message-box';
-import { geminiArgsRefusal } from '../../../../comma/lib/gemini-web-rules';
+import { geminiArgsRefusal, STATUS_PASSTHROUGH } from '../../../../comma/lib/gemini-web-rules';
 import { createApp } from '../src/app.js';
 import type { ExtensionBridge } from '../src/bridge.js';
 import { RunManager } from '../src/runs.js';
@@ -61,6 +61,22 @@ describe('the bridge sends Comma only arguments it takes', () => {
     const reply = await app.request('/v1/comma/gemini-reset', { method: 'POST', headers: { 'x-asterick': '1' } });
     expect(reply.status).toBe(200);
     expect(seen).toEqual([{ runId: 'system', tool: 'gemini_reset' }]);
+  });
+
+  it('the status route passes on Comma\'s lanes, lane B place and cleanup lists as they are', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'asterick-contract-'));
+    const word = {
+      paused: false, since: '', message: '', selector_drift: [], health: null,
+      lanes: { limit: 2, lanes: [{ lane: 'A', busy: true, id: 'ast-1', kind: 'request', stage: 'cleanup' }, { lane: 'B', busy: false }], waiting: [] },
+      lane_b_place: false,
+      cleanup: { pending: 1, kept: [{ id: 'k1', url: 'https://gemini.google.com/u/1/app/k1', reason: 'image', since: '2026-12-14T08:00:00.000Z' }], failed: [{ id: 'f1', url: 'https://gemini.google.com/u/1/app/f1', reason: 'suspect', step: 'probe', since: '2026-12-14T08:00:00.000Z' }], drift: '' },
+      split_api: true,
+    };
+    const bridge = { connected: true, call: async (_runId: string, tool: string) => ({ text: tool === 'gemini_status' ? JSON.stringify(word) : '{}' }) } as unknown as ExtensionBridge;
+    const app = createApp(new Services(new JsonStore(join(dir, 'store.json')), new SettingsStore(dir, {}), new CredentialVault(dir), bridge, new RunManager(), () => undefined));
+    const status = await (await app.request('/v1/comma/gemini-status')).json() as Record<string, unknown>;
+    for (const key of STATUS_PASSTHROUGH) expect(status[key], key).toEqual(word[key]);
+    expect(status).toMatchObject({ paused: false, caps: expect.any(Object) });
   });
 
   it('every gemini call passes Comma\'s KNOWN list and the tool\'s own check', async () => {

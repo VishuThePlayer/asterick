@@ -15,7 +15,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
-import { bridgeRequestId, GEMINI_CLIENTS, GeminiStatus, geminiTimeout, isBridgeTimeout, capReply, capsFromEnv, geminiDefaults, isNotAttempted, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
+import { bridgeRequestId, GEMINI_CLIENTS, GEMINI_STATUS_PASSTHROUGH, GeminiStatus, geminiTimeout, isBridgeTimeout, capReply, capsFromEnv, geminiDefaults, isNotAttempted, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
 import { RunManager } from "./runs.js";
 import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
@@ -67,7 +67,7 @@ export function createApp(services: Services) {
   const geminiCaps = capsFromEnv();
   const geminiStatus = new GeminiStatus();
   /** What Comma last said about the page itself: degraded notes in a row, and its last health read. */
-  const geminiPage: { drift: unknown[]; health: unknown } = { drift: [], health: null };
+  const geminiPage: { drift: unknown[]; health: unknown; live: Record<string, unknown> } = { drift: [], health: null, live: {} };
 
   app.use(
     "*",
@@ -369,9 +369,12 @@ export function createApp(services: Services) {
         // Notes seen in three requests in a row (the page changed), and the last read of which selectors match.
         if (Array.isArray(word.selector_drift)) geminiPage.drift = word.selector_drift;
         if (word.health && typeof word.health === "object") geminiPage.health = word.health;
+        // Who holds each lane and who waits, whether lane B has its place, and the kept and failed chats: as Comma says.
+        const record = word as Record<string, unknown>;
+        geminiPage.live = Object.fromEntries(GEMINI_STATUS_PASSTHROUGH.filter((key) => record[key] !== undefined).map((key) => [key, record[key]]));
       }
     } catch { /* the extension is not connected: the last known state stands */ }
-    return context.json({ ...geminiStatus.snapshot(), selector_drift: geminiPage.drift, health: geminiPage.health, caps: Object.fromEntries([...GEMINI_CLIENTS].map((client) => [client, geminiCaps.usage(client)])) });
+    return context.json({ ...geminiPage.live, ...geminiStatus.snapshot(), selector_drift: geminiPage.drift, health: geminiPage.health, caps: Object.fromEntries([...GEMINI_CLIENTS].map((client) => [client, geminiCaps.usage(client)])) });
   });
   // The latest stage of a running gemini_web request (queued, opening, typing, sent, drawing, picture-seen, fetching).
   app.get("/v1/comma/gemini-progress/:id", (context) => {
