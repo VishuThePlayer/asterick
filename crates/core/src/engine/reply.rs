@@ -58,6 +58,9 @@ pub struct SearchResult {
     pub title: String,
     pub url: String,
     pub snippet: String,
+    /// The search engine that answered (Comma tries DuckDuckGo, then Bing, then Brave).
+    #[serde(default)]
+    pub engine: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -1119,11 +1122,13 @@ pub(crate) mod tests {
             title: title.to_owned(),
             url: String::new(),
             snippet: String::new(),
+            engine: String::new(),
         };
         let mailed = redacted(SearchResult {
             title: "Claude Code pricing".to_owned(),
             url: "https://example.com/a".to_owned(),
             snippet: "Questions? Write to sales@example.com for the 20 plan.".to_owned(),
+            engine: String::new(),
         });
         assert_eq!(
             mailed.snippet,

@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Tool, ToolError, ToolOutput};
-use crate::bridge::BridgeClient;
+use crate::bridge::{BridgeClient, BridgeError};
 use crate::engine::reply::{self, SearchResult};
 use crate::model::{Source, ToolSpec};
 
@@ -42,8 +42,15 @@ impl Tool for WebSearch {
 
     async fn call(&self, arguments: Value) -> Result<ToolOutput, ToolError> {
         let Arguments { query } = serde_json::from_value(arguments)?;
-        let results = reply::web_search(&self.bridge, &query).await?;
-        Ok(render(&query, results))
+        match reply::web_search(&self.bridge, &query).await {
+            Ok(results) => Ok(render(&query, results)),
+            // Comma says itself that no engine gave anything relevant; that is an answer, not a failure.
+            Err(BridgeError::Tool(said)) if said.starts_with("No relevant results") => Ok(ToolOutput {
+                text: said,
+                ..ToolOutput::default()
+            }),
+            Err(other) => Err(other.into()),
+        }
     }
 }
 
@@ -121,6 +128,10 @@ fn relevant(terms: &[String], latin_query: bool, result: &SearchResult) -> bool 
 /// that found only those says so instead of passing junk on.
 fn render(query: &str, results: Vec<SearchResult>) -> ToolOutput {
     let found = results.len();
+    let results_engine = results
+        .first()
+        .map(|result| result.engine.clone())
+        .filter(|engine| !engine.is_empty());
     let wanted = terms(query);
     let latin_query = query.chars().all(|c| !c.is_alphabetic() || is_latin(c));
     let kept: Vec<SearchResult> = results
@@ -130,8 +141,9 @@ fn render(query: &str, results: Vec<SearchResult>) -> ToolOutput {
     let text = if found == 0 {
         "no results".to_owned()
     } else if kept.is_empty() {
+        let engine = results_engine.as_deref().unwrap_or("the search engine");
         format!(
-            "no relevant results: the {found} pages found for \"{query}\" are not about it. Try fewer or other words."
+            "No relevant results for \"{query}\" (engines tried: {engine}; the {found} pages found are not about it). Try fewer or other words."
         )
     } else {
         kept.iter()
@@ -163,6 +175,7 @@ mod tests {
             title: title.to_owned(),
             url: url.to_owned(),
             snippet: snippet.to_owned(),
+            engine: String::new(),
         }
     }
 
@@ -178,7 +191,7 @@ mod tests {
     #[test]
     fn the_korean_coupon_page_is_dropped_and_said_to_be_irrelevant() {
         let out = render(QUERY, vec![digwow()]);
-        assert!(out.text.starts_with("no relevant results"), "{}", out.text);
+        assert!(out.text.starts_with("No relevant results for"), "{}", out.text);
         assert!(!out.text.contains("digwow"), "{}", out.text);
         assert_eq!(out.sources.len(), 0, "{:?}", out.text);
     }
@@ -215,6 +228,14 @@ mod tests {
         // A query in another script keeps results in it.
         let korean = render("게임 쿠폰", vec![digwow()]);
         assert_eq!(korean.sources.len(), 1);
+    }
+
+    #[test]
+    fn nothing_relevant_names_the_query_and_the_engine_that_answered() {
+        let mut junk = digwow();
+        junk.engine = "bing".to_owned();
+        let out = render(QUERY, vec![junk]);
+        assert!(out.text.starts_with(&format!("No relevant results for \"{QUERY}\" (engines tried: bing")), "{}", out.text);
     }
 
     #[test]

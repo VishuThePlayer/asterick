@@ -1,6 +1,6 @@
 import { autocompleteQueries, diffPageRead, isPageRef, loadingNote, REF_SOURCE, pickSuggestion, valueWasRejected, type BridgeRequest, type BridgeResponse } from '@asterick/shared';
 import { browser } from 'wxt/browser';
-import { pageBusy, pageClick, pageFocusRef, pageMessageBox, pageScrollerAt, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, webSearchUrl, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
+import { pageBusy, pageClick, pageFocusRef, pageMessageBox, pageScrollerAt, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, engineSearchUrl, searchResultRelevant, SEARCH_ENGINES, type SearchEngine, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
 import { closeOwned, closeWhenDone, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, listTabs, markBusy, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageJob } from './page-job';
@@ -955,14 +955,30 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         break;
       }
       case 'web_search': {
-        // Background tab so the user's current page is untouched; closed right after.
-        const url = webSearchUrl(str('query'), str('freshness'), str('region'));
-        const tab = { id: await createTab(url, { temp: true }) };
-        try {
-          await waitForLoad(tab.id, 15_000);
-          const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: pageSearchResults });
-          result = (res?.result as PageResult | undefined) ?? { ok: false, text: '[]' };
-        } finally { await browser.tabs.remove(tab.id).catch(() => undefined); }
+        // Background tab per engine (closed right after), so the user's current page is untouched.
+        // DuckDuckGo, then Bing, then Brave: next when one gives under 3 results, a CAPTCHA page (never solved) or only off-topic ones.
+        const query = str('query');
+        const tried: string[] = [];
+        let best: { engine: SearchEngine; results: { title: string; url: string; snippet: string }[] } | null = null;
+        for (const engine of SEARCH_ENGINES) {
+          tried.push(engine);
+          const tabId = await createTab(engineSearchUrl(engine, query, str('freshness'), str('region')), { temp: true }).catch(() => null);
+          if (tabId === null) continue;
+          let parsed: { blocked: boolean; results: { title: string; url: string; snippet: string }[] } = { blocked: false, results: [] };
+          try {
+            await waitForLoad(tabId, 15_000);
+            const [res] = await browser.scripting.executeScript({ target: { tabId }, func: pageSearchResults, args: [engine] });
+            const text = (res?.result as PageResult | undefined)?.text;
+            if (text) parsed = JSON.parse(text) as typeof parsed;
+          } catch { /* this engine failed; try the next */ } finally { await browser.tabs.remove(tabId).catch(() => undefined); }
+          if (parsed.blocked) { tried[tried.length - 1] = `${engine} (blocked)`; continue; }
+          const relevant = parsed.results.filter(row => searchResultRelevant(query, row));
+          if (relevant.length >= 3) { best = { engine, results: relevant }; break; }
+          if (relevant.length > (best?.results.length ?? 0)) best = { engine, results: relevant };
+        }
+        result = best
+          ? { ok: true, text: JSON.stringify(best.results.map(row => ({ ...row, engine: best!.engine }))) }
+          : { ok: false, text: `No relevant results for "${query}" (engines tried: ${tried.join(', ')})` };
         break;
       }
       case 'x_read_timeline': {

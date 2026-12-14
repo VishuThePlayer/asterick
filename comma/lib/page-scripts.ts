@@ -646,17 +646,90 @@ export function webSearchUrl(query: string, freshness = '', region = ''): string
   return `https://html.duckduckgo.com/html/?${params}`;
 }
 
-export function pageSearchResults(): PageResult {
-  const rows = [...document.querySelectorAll('.result')].slice(0, 12).map(result => {
-    const link = result.querySelector('a.result__a') as HTMLAnchorElement | null;
-    if (!link) return null;
-    let url = link.href;
-    try { const parsed = new URL(url); url = parsed.searchParams.get('uddg') ?? url; } catch { /* keep */ }
-    if (url.includes('duckduckgo.com/y.js')) return null;
-    const snippet = (result.querySelector('.result__snippet') as HTMLElement | null)?.innerText ?? '';
-    return JSON.stringify({ title: link.innerText.trim(), url, snippet: snippet.replace(/\s+/g, ' ').trim().slice(0, 240) });
-  }).filter(Boolean);
-  return { ok: rows.length > 0, text: rows.length ? `[${rows.join(',')}]` : '[]' };
+export type SearchEngine = 'duckduckgo' | 'bing' | 'brave';
+export const SEARCH_ENGINES: SearchEngine[] = ['duckduckgo', 'bing', 'brave'];
+
+/** The results page of one engine for a query; DuckDuckGo keeps its region and freshness, the others use US English. */
+export function engineSearchUrl(engine: SearchEngine, query: string, freshness = '', region = ''): string {
+  if (engine === 'duckduckgo') return webSearchUrl(query, freshness, region);
+  if (engine === 'bing') {
+    const params = new URLSearchParams({ q: query, setlang: 'en', cc: 'US' });
+    if (freshness === 'day') params.set('filters', 'ex1:"ez1"');
+    else if (freshness === 'week') params.set('filters', 'ex1:"ez2"');
+    else if (freshness === 'month') params.set('filters', 'ex1:"ez3"');
+    return `https://www.bing.com/search?${params}`;
+  }
+  const params = new URLSearchParams({ q: query, source: 'web' });
+  if (freshness === 'day' || freshness === 'week' || freshness === 'month') params.set('tf', `p${freshness[0]}`);
+  return `https://search.brave.com/search?${params}`;
+}
+
+/**
+ * Parse one engine's results page in the user's own browser (injected into the tab, so self-contained).
+ * `blocked` is set for a CAPTCHA or "unusual traffic" page: it is only reported, never solved.
+ */
+export function pageSearchResults(engine: SearchEngine = 'duckduckgo'): PageResult {
+  const doc = document;
+  const clean = (value: string | null | undefined, max: number) => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const bodyText = clean((doc.body ?? doc.documentElement)?.textContent, 4000).toLowerCase();
+  const html = doc.documentElement?.innerHTML.slice(0, 200_000).toLowerCase() ?? '';
+  const blocked = engine === 'duckduckgo'
+    ? Boolean(doc.querySelector('.anomaly-modal, form[action*="anomaly"]')) || /bots use duckduckgo too|anomaly-modal|select all squares|\/anomaly\.js/.test(`${bodyText} ${html}`)
+    : engine === 'bing'
+      ? Boolean(doc.querySelector('#b_captcha, .captcha, iframe[src*="captcha"]')) || /unusual traffic|verify you are (a )?human|solve the challenge|one last step/.test(bodyText)
+      : Boolean(doc.querySelector('#captcha, .captcha, [class*="captcha"]')) || /verify you are (a )?human|are you a robot|captcha|too many requests|rate limit/.test(bodyText.slice(0, 1500));
+  const resolve = (href: string): string => {
+    let url = href;
+    try {
+      const parsed = new URL(href, 'https://x.invalid/');
+      if (parsed.hostname.endsWith('duckduckgo.com')) url = parsed.searchParams.get('uddg') ?? href;
+      else if (parsed.hostname.endsWith('bing.com') && parsed.pathname.startsWith('/ck/')) {
+        const u = parsed.searchParams.get('u') ?? '';
+        if (u.startsWith('a1')) {
+          const b64 = u.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+          url = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+        }
+      }
+    } catch { /* keep */ }
+    return url;
+  };
+  const rows: string[] = [];
+  const add = (title: string, href: string, snippet: string) => {
+    const url = resolve(href);
+    if (!title || !/^https?:\/\//.test(url) || url.includes('duckduckgo.com/y.js') || /^https?:\/\/(www\.)?(bing|search\.brave)\.com\/(aclick|search)/.test(url)) return;
+    if (rows.length < 12) rows.push(JSON.stringify({ title: clean(title, 200), url, snippet: clean(snippet, 240) }));
+  };
+  const attr = (el: Element | null) => el?.getAttribute('href') ?? '';
+  if (engine === 'duckduckgo') {
+    for (const result of doc.querySelectorAll('.result')) add(clean(result.querySelector('a.result__a')?.textContent, 200), attr(result.querySelector('a.result__a')), result.querySelector('.result__snippet')?.textContent ?? '');
+  } else if (engine === 'bing') {
+    for (const result of doc.querySelectorAll('li.b_algo')) add(clean(result.querySelector('h2 a')?.textContent, 200), attr(result.querySelector('h2 a')), result.querySelector('.b_caption p, p.b_lineclamp2, p')?.textContent ?? '');
+  } else {
+    for (const result of doc.querySelectorAll('#results .snippet[data-type="web"], .snippet[data-pos]')) {
+      const link = result.querySelector('a[href^="http"]');
+      const title = result.querySelector('.title, .search-snippet-title, [class*="title"]')?.textContent ?? link?.textContent ?? '';
+      add(clean(title, 200), attr(link), result.querySelector('.generic-snippet, .snippet-description, .content, [class*="description"]')?.textContent ?? '');
+    }
+  }
+  return { ok: rows.length > 0 && !blocked, text: JSON.stringify({ blocked, results: rows.map(row => JSON.parse(row) as unknown) }) };
+}
+
+const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'how', 'in', 'is', 'it', 'of', 'on', 'or', 'style', 'that', 'the', 'to', 'what', 'with', 'vs']);
+
+/** Does a result share enough of the query's words to be about it? (Same rule Asterick applies, so an engine's junk is never taken as an answer.) */
+export function searchResultRelevant(query: string, result: { title: string; url: string; snippet: string }): boolean {
+  const terms = [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => [...word].length >= 2 && !STOP_WORDS.has(word)))];
+  if (terms.length === 0) return true;
+  const shown = `${result.title} ${result.snippet}`;
+  const letters = [...shown].filter(c => /\p{L}/u.test(c));
+  const foreign = letters.filter(c => !/[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/.test(c)).length;
+  const latinQuery = [...query].every(c => !/\p{L}/u.test(c) || /[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/.test(c));
+  if (latinQuery && letters.length > 0 && foreign / letters.length > 0.3) return false;
+  const text = `${shown} ${result.url}`.toLowerCase();
+  const words = text.split(/[^\p{L}\p{N}]+/u);
+  const found = terms.filter(term => ([...term].length <= 3 ? words.includes(term) : text.includes(term))).length;
+  const need = terms.length <= 2 ? 1 : Math.max(2, Math.ceil(terms.length / 4));
+  return found >= Math.min(need, terms.length);
 }
 
 /** id of the element behind a ref (for dropdown listbox lookup). */
