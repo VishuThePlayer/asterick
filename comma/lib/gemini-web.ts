@@ -109,6 +109,41 @@ async function tick() {
   }
   for (const id of [...lastAhead.keys()]) if (!view.waiting.some(waiter => waiter.id === id)) lastAhead.delete(id);
   await closeIdleLanes();
+  void sweepDue().catch(() => undefined);
+}
+
+/** How often an idle Comma looks for chats still waiting to be deleted. */
+export const SWEEP_EVERY_MS = 15_000;
+let sweeping = false;
+let lastSweep = 0;
+/**
+ * Pays the cleanup debt while nothing is asking for Gemini: a burst of Neon turns (each its own chat) makes every
+ * request's cleanup yield to the next one, and a pass deletes at most CLEANUP_PER_PASS, so the rest used to wait for
+ * a later request. Here a free lane A deletes what is due (registry chats only, the same checks as any delete).
+ */
+async function sweepDue(): Promise<void> {
+  if (sweeping || queue.queued || queue.holder(0) || Date.now() - lastSweep < SWEEP_EVERY_MS) return;
+  lastSweep = Date.now();
+  sweeping = true;
+  try {
+    if (registryCorrupt || await pause.isPaused()) return;
+    // tidy() runs on every write: a `live` chat whose request died becomes due here.
+    const registry = await changeRegistry(current => current);
+    const due = dueFor(registry, '', Date.now());
+    if (!due.length) return;
+    const lease = queue.tryTake({ id: jobId('sweep'), kind: 'forget', cls: 2, label: 'cleanup', deadlineAt: 0, holdMs: BACKGROUND_HOLD_MS, laneAOnly: true });
+    if (!lease) return;
+    const owner = laneOwner(lease.lane);
+    const idle = markBusy(owner);
+    try {
+      // No permission prompt from a background sweep: without the site allowed, it simply does not run.
+      if (!await canActOn(newChatUrl(due[0]!.user))) return;
+      const tabId = await slotTab(owner, { user: due[0]!.user }, 'Gemini web (cleanup)', [], lease.lane);
+      await cleanup(tabId, owner, lease, []);
+    } catch (error) {
+      await onStuck(error, laneTab[lease.lane] ?? null, lease.lane, []);
+    } finally { idle(); freeLane(lease); }
+  } finally { sweeping = false; }
 }
 /** Lane B after 2 minutes idle, lane A after 30; never one in use, and never a tab he is looking at (closeWhenDone). */
 async function closeIdleLanes() {
@@ -379,7 +414,24 @@ async function newChat(tabId: number, user: number, log: string[], notes: string
   await closeDialogs(tabId, notes, seen);
   // A freshly opened tab shows the prompt box before the model picker: wait for the picker too. The same page call
   // reads what the request looks at next (the picker's label, Temporary chat, tools, account), so they cost no more.
-  const ready = await until(() => act(tabId, { op: 'prepare' }), read => read.ok, 10_000);
+  let ready = await until(() => act(tabId, { op: 'prepare' }), read => read.ok, 10_000);
+  // No model picker after 10 s on a new chat (a stale Gemini bundle in a long-open tab, a half-drawn page): the page is
+  // reloaded once and read again, so a request never goes on blind (it would fail "no model in its picker").
+  if (!ready.ok) {
+    log.push('picker:reload');
+    await browser.tabs.update(tabId, { url: newChatUrl(user) }).catch(() => undefined);
+    await browser.tabs.reload(tabId).catch(() => undefined);
+    await sleep(400);
+    await loaded(tabId);
+    await wakePage(tabId).catch(() => undefined);
+    ready = await until(() => act(tabId, { op: 'prepare' }), read => read.ok, 15_000);
+  }
+  // Task mode of the Chat | Task toggle is switched back to Chat before anything is typed (Chat is what a request needs).
+  if (ready.prepare?.mode === 'task') {
+    const back = await press(tabId, 'mode-chat', undefined, async () => (await act(tabId, { op: 'mode-state' })).text !== 'task', log);
+    if (back) { notes.push('mode:chat-restored'); ready = await until(() => act(tabId, { op: 'prepare' }), read => read.ok, 5_000); }
+    else notes.push('mode:task-stuck');
+  }
   return { ...seen, prepared: ready.prepare ?? null };
 }
 

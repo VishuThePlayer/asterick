@@ -19,11 +19,11 @@ describe('what may be deleted', () => {
     expect(deletable(keepChat(registry, 'a', 'canvas', now).a, now)).toBe(false);
     expect(deletable(undefined, now)).toBe(false);
   });
-  it('a lane deletes its own chats and the adopted ones, never another lane\'s', () => {
+  it('any lane deletes any due chat of the registry (a lane B chat never waits for lane B)', () => {
     let registry = markDone(live('mine', 'lane0'), 'mine', now);
     registry = markDone({ ...registry, ...live('theirs', 'lane1') }, 'theirs', now);
     registry = adoptKnown(registry, ['adopted'], 1, now);
-    expect(dueFor(registry, 'lane0', now).map(record => record.id).sort()).toEqual(['adopted', 'mine']);
+    expect(dueFor(registry, 'lane0', now).map(record => record.id).sort()).toEqual(['adopted', 'mine', 'theirs']);
   });
 });
 

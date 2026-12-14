@@ -16,7 +16,7 @@ export const CONTROLS = [
   'picture-pending', 'captcha', 'response-error', 'picker', 'model-item', 'thinking-item', 'menu-item', 'new-chat', 'upload',
   'canvas-chip', 'canvas-panel', 'canvas-anchor', 'canvas-title', 'canvas-editor', 'canvas-doc', 'canvas-copy', 'canvas-close', 'canvas-busy',
   'canvas-code-tab', 'tool-chip', 'tools-menu', 'tool-item', 'dialog', 'account-button', 'research-plan',
-  'video', 'audio', 'temp-toggle', 'temp-marker', 'user-turn', 'delete-confirm', 'sidebar-toggle', 'sidebar-close', 'answer-actions',
+  'video', 'audio', 'temp-toggle', 'temp-marker', 'user-turn', 'delete-confirm', 'sidebar-toggle', 'sidebar-close', 'answer-actions', 'mode-chat', 'mode-task',
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 export type GeminiSelectors = Record<Control, Candidate[]>;
@@ -39,7 +39,13 @@ export const GEMINI_SELECTORS: GeminiSelectors = {
   'picture-pending': css('generated-image', 'single-image', '[class*="image-loading"]', '[data-test-id*="image-placeholder" i]'),
   captcha: css('iframe[src*="recaptcha"]', '.g-recaptcha'),
   'response-error': css('.response-error', '[data-test-id*="error" i]', '[class*="stopped-response"]'),
-  picker: [{ css: 'button', name: 'mode picker|model picker|choose.*model|select.*model|switch model' }, { css: 'button[data-test-id="bard-mode-menu-button"]' }],
+  // Live 2026-12-14: `button[data-test-id="bard-mode-menu-button"]` named "Open mode picker, currently Neon", inside
+  // `bard-mode-switcher` / `.model-picker-container`. The later candidates keep it found if the label is reworded.
+  picker: [{ css: 'button', name: 'mode picker|model picker|choose.*model|select.*model|switch model' }, { css: 'button[data-test-id="bard-mode-menu-button"]' }, { css: 'bard-mode-switcher button' }, { css: '.model-picker-container button' }, { css: 'button.input-area-switch' }, { css: 'button', name: '^open .*picker|currently (auto|hydrogen|neon|carbon)' }],
+  // The Chat | Task toggle under the prompt box (live 2026-12-14): two buttons in a `gem-segmented-button-row`, the
+  // selected one has aria-pressed="true". A request needs Chat; Task mode is switched back before anything is typed.
+  'mode-chat': [{ css: 'gem-segmented-button button', name: '^chat$' }, { css: 'chat-spark-toggle button', name: '^chat$' }],
+  'mode-task': [{ css: 'gem-segmented-button button', name: '^task$' }, { css: 'chat-spark-toggle button', name: '^task$' }],
   'model-item': css('gem-menu [role="menuitemradio"]', '[role="menu"] [role="menuitemradio"]'),
   'thinking-item': [{ css: 'gem-menu [role="menuitem"]', name: '^thinking level' }, { css: 'gem-menu gem-menu-item', name: '^thinking level' }, { css: '[role="menu"] [role="menuitem"]', name: '^thinking level' }, { css: 'gem-menu-item', name: '^thinking level' }],
   'menu-item': css('[role="menuitem"]', '[role="menuitemradio"]', '[role="option"]', 'button.bard-mode-list-button', '.mat-mdc-menu-item'),

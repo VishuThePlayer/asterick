@@ -83,9 +83,14 @@ export const markDone = (registry: Registry, id: string, now: number): Registry 
 /** Only a `done` chat whose retry time has come may be deleted; a kept, failed, live or unknown id never is. */
 export const deletable = (record: ChatRecord | undefined, now: number): boolean => !!record && record.state === 'done' && record.nextDeleteAt <= now;
 
-/** The chats one lane may delete now, oldest first: its own and the adopted ones. */
-export function dueFor(registry: Registry, owner: string, now: number): ChatRecord[] {
-  return Object.values(registry).filter(record => deletable(record, now) && (record.owner === owner || record.owner === '')).sort((a, b) => a.nextDeleteAt - b.nextDeleteAt);
+/**
+ * The chats a lane may delete now, oldest first. Any lane deletes any due chat of the registry (every record is a chat
+ * Comma itself made or adopted, and both lanes are one caller's): a chat made on lane B no longer waits for lane B's
+ * next request (its tab closes after 2 minutes idle), which left one Gemini chat per Neon turn piling up. `owner` is
+ * kept for the call sites and tests; it no longer narrows the list.
+ */
+export function dueFor(registry: Registry, _owner: string, now: number): ChatRecord[] {
+  return Object.values(registry).filter(record => deletable(record, now)).sort((a, b) => a.nextDeleteAt - b.nextDeleteAt);
 }
 
 export const afterDeleted = (registry: Registry, id: string, now: number): Registry => {

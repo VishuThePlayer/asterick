@@ -11,6 +11,7 @@ import image from './fixtures/gemini-image.html?raw';
 import captcha from './fixtures/gemini-captcha.html?raw';
 import menu from './fixtures/gemini-menu.html?raw';
 import picker from './fixtures/gemini-picker.html?raw';
+import modes from './fixtures/gemini-new-chat-modes.html?raw';
 import thinkingMenu from './fixtures/gemini-thinking.html?raw';
 
 // Every page function takes the selector table as its argument (an injected function cannot import it).
@@ -529,5 +530,23 @@ describe('pre-warm', () => {
     expect(prewarmWanted({ ...idle, queued: 1 })).toBe(false);
     expect(prewarmWanted({ ...idle, paused: true })).toBe(false);
     expect(prewarmWanted({ ...idle, backoffMs: 60_000 })).toBe(false);
+  });
+});
+
+describe('the Chat | Task toggle and the picker on the live new-chat page (2026-12-14)', () => {
+  it('finds the picker and reads its label, with Chat mode on', () => {
+    load(modes);
+    expect(geminiAct({ op: 'picker-current' })).toMatchObject({ ok: true, text: 'Hydrogen' });
+    expect(geminiAct({ op: 'prepare' }).prepare).toMatchObject({ label: 'Hydrogen', mode: 'chat' });
+    expect(geminiAct({ op: 'prepare' }).ok).toBe(true);
+  });
+  it('finds the picker by its structure when its label is reworded', () => {
+    load(modes.replace('Open mode picker, currently Hydrogen', 'Choose how Gemini thinks'));
+    expect(geminiAct({ op: 'picker-current' }).ok).toBe(true);
+  });
+  it('sees Task mode and offers the Chat button to press', () => {
+    load(modes.replace(/aria-pressed="true"/, 'aria-pressed="false"').replace(/(>Task<\/span>[\s\S]*?)/, '$1').replace(/(<button[^>]*?)aria-pressed="false"([^>]*>\s*<span[^>]*>\s*<!---->\s*<span[^>]*>Task)/, '$1aria-pressed="true"$2'));
+    expect(geminiAct({ op: 'mode-state' }).text).toBe('task');
+    expect(geminiAct({ op: 'point', kind: 'mode-chat' }).ok).toBe(true);
   });
 });
