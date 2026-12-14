@@ -16,6 +16,7 @@ export const permissionReducer: PartReducer = (parts, event) => {
       detail: event.detail,
       choices: event.choices,
       warning: event.warning,
+      files: event.files ?? null,
       settled: null,
       callId: running?.kind === "tool" ? running.id : undefined,
     };

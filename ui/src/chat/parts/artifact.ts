@@ -3,10 +3,14 @@
 // as `> Made in Gemini Canvas ("title"): ...` followed by `lang file="path"` fences.
 
 export type ArtifactFile = { path: string; language: string; code: string };
+/** What the card can show of it: a page, a React component, a picture, a document, or code only. */
+export type ArtifactKind = "html" | "react" | "svg" | "markdown" | "code";
 export type Artifact = {
   title: string;
   files: ArtifactFile[];
   source: "canvas" | "fenced";
+  /** The kept Gemini chat a Canvas came from (Open in Gemini); null for any other artifact. */
+  openUrl: string | null;
   /** Only part of the code could be read (a Canvas editor that drew the lines in view). */
   partial: boolean;
   /** A Canvas Comma found but could not read: the card says so instead of showing files. */
@@ -16,7 +20,7 @@ export type Segment = { kind: "text"; text: string } | { kind: "artifact"; artif
 
 /** A single fence with a name is an artifact from this many lines; a shorter one stays a code block. */
 const MIN_LINES = 15;
-const CANVAS_NOTE = /^> Made in Gemini Canvas(?: \("([^"]*)"\))?(:|,)/;
+export const CANVAS_NOTE = /^> Made in Gemini Canvas(?: \("([^"]*)"\))?(?: <(https:\/\/gemini\.google\.com\/[^>\s]+)>)?(:|,)/;
 
 type Fence = { start: number; end: number; language: string; path: string; code: string; label: number | null };
 
@@ -87,8 +91,9 @@ export function splitArtifacts(text: string): Segment[] {
     title: note?.[1] || picked[0]?.path || "Files",
     files: picked.map((fence) => ({ path: fence.path.replaceAll("\\", "/"), language: fence.language, code: fence.code })),
     source: canvas ? "canvas" : "fenced",
+    openUrl: note?.[2] ?? null,
     partial: canvas && /Only the part of the code in view could be read/.test(lines[noteAt] ?? ""),
-    unreadable: canvas && note?.[2] === ",",
+    unreadable: canvas && note?.[3] === ",",
   };
   // The lines the card takes over: each picked fence, the line naming it, and the Canvas note.
   const taken = new Set<number>();
@@ -111,6 +116,86 @@ export function splitArtifacts(text: string): Segment[] {
   });
   flush();
   return segments;
+}
+
+/** The Gemini chat id in an Open in Gemini link ("https://gemini.google.com/u/1/app/<id>"). */
+export function chatIdOf(url: string): string | null {
+  return /\/app\/([\w-]+)(?:[?#]|$)/.exec(url)?.[1] ?? null;
+}
+
+/** A kept Gemini chat is cleaned up after this long, so its link stops working. */
+export const KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** What the card can show: the entry's kind, from its name and, for plain scripts, whether they hold JSX. */
+export function kindOf(files: ArtifactFile[]): ArtifactKind {
+  const entry = files[entryOf(files)];
+  if (!entry) return "code";
+  const path = entry.path.toLowerCase();
+  if (/\.html?$/.test(path) || entry.language === "html") return "html";
+  if (/\.(jsx|tsx)$/.test(path) || ["jsx", "tsx"].includes(entry.language)) return "react";
+  if (/\.(m?js|ts)$/.test(path) && /from\s+["']react["']/.test(entry.code) && /<[A-Z][\w.]*[\s/>]/.test(entry.code)) return "react";
+  if (/\.svg$/.test(path) || (entry.language === "svg" && /^\s*<svg[\s>]/i.test(entry.code))) return "svg";
+  if (/\.(md|markdown)$/.test(path) || entry.language === "markdown" || entry.language === "md") return "markdown";
+  return "code";
+}
+
+/** Only these kinds have a Preview tab; plain code shows Code alone. */
+export const previewable = (kind: ArtifactKind) => kind !== "code";
+
+// ---- versions: a later artifact with the same title or the same entry file is the next version of the same card ----
+
+/** A short stable fingerprint of a text (FNV-1a), for telling versions apart. */
+export function fingerprint(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let at = 0; at < text.length; at += 1) {
+    hash ^= text.charCodeAt(at);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+/** Who an artifact is: its title and files, so the same answer drawn twice is the same version. */
+export function artifactSig(artifact: Artifact): string {
+  return fingerprint([artifact.title, ...artifact.files.map((file) => `${file.path}\u0000${file.code}`)].join("\u0001"));
+}
+
+const titleKey = (artifact: Artifact) => (artifact.title && artifact.title !== "Files" ? artifact.title.trim().toLowerCase() : "");
+const entryKey = (artifact: Artifact) => (artifact.files[entryOf(artifact.files)]?.path ?? "").trim().toLowerCase();
+
+/** One card's place in its history: every version in order, and which one this is (0-based). */
+export type ArtifactVersions = { versions: Artifact[]; index: number; group: number };
+
+/**
+ * Groups a chat's artifacts, in the order they were answered, into histories. A later artifact joins the newest group
+ * whose title or entry path it shares; an artifact drawn twice (the same signature) keeps its first place.
+ */
+export function artifactHistory(list: Artifact[]): Map<string, ArtifactVersions> {
+  const groups: Artifact[][] = [];
+  const at = new Map<string, ArtifactVersions>();
+  for (const artifact of list) {
+    const sig = artifactSig(artifact);
+    if (at.has(sig)) continue;
+    const title = titleKey(artifact);
+    const entry = entryKey(artifact);
+    let group = -1;
+    for (let index = groups.length - 1; index >= 0 && group < 0; index -= 1) {
+      const last = groups[index]?.at(-1);
+      if (last && ((title && titleKey(last) === title) || (entry && entryKey(last) === entry))) group = index;
+    }
+    if (group < 0) {
+      groups.push([]);
+      group = groups.length - 1;
+    }
+    const versions = groups[group] ?? [];
+    versions.push(artifact);
+    at.set(sig, { versions, index: versions.length - 1, group });
+  }
+  return at;
+}
+
+/** The artifacts in a list of answer texts, in order. */
+export function artifactsIn(texts: string[]): Artifact[] {
+  return texts.flatMap((text) => splitArtifacts(text).flatMap((segment) => (segment.kind === "artifact" ? [segment.artifact] : [])));
 }
 
 /** The file to show first: an HTML page, then the first component, then the first file. */

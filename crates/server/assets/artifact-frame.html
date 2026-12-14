@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Artifact preview</title>
+</head>
+<body>
+<script>
+// The artifact preview's shell. Served with a sandbox policy (an opaque origin: no cookies, no storage, no app API),
+// it takes one complete page from its parent and writes it in place, with a small reporter put first so errors,
+// console lines and a heartbeat reach the card. Nothing here trusts the page it writes.
+(function () {
+  "use strict";
+  var parent = window.parent;
+  var net = /(?:^|[?&])net=1(?:&|$)/.test(location.search);
+  // Runs inside the written page: document.open() erases every listener, so the reporter installs its own.
+  var reporter = function () {
+    var parent = window.parent;
+    var send = function (message) { try { parent.postMessage(message, "*"); } catch (ignored) { /* the card is gone */ } };
+    var text = function (value) {
+      try {
+        if (value instanceof Error) return String(value.stack || value.message || value);
+        if (typeof value === "string") return value;
+        var json = JSON.stringify(value);
+        return json === undefined ? String(value) : json;
+      } catch (ignored) { return String(value); }
+    };
+    var clip = function (value) { value = text(value); return value.length > 2000 ? value.slice(0, 2000) + "…" : value; };
+    window.addEventListener("error", function (event) {
+      var target = event.target;
+      if (target && target !== window && target.tagName) {
+        send({ type: "error", message: "Could not load " + (target.src || target.href || target.tagName.toLowerCase()), line: 0 });
+        return;
+      }
+      send({ type: "error", message: clip(event.error || event.message), line: event.lineno || 0 });
+    }, true);
+    window.addEventListener("unhandledrejection", function (event) { send({ type: "error", message: clip(event.reason), line: 0 }); });
+    document.addEventListener("securitypolicyviolation", function (event) {
+      send({ type: "error", message: "The preview blocked " + (event.blockedURI || "a request") + " (" + event.effectiveDirective + ")", line: event.lineNumber || 0 });
+    });
+    ["log", "info", "warn", "error", "debug"].forEach(function (level) {
+      var original = console[level];
+      console[level] = function () {
+        send({ type: "console", level: level, text: clip(Array.prototype.map.call(arguments, text).join(" ")) });
+        if (original) original.apply(console, arguments);
+      };
+    });
+    setInterval(function () { send({ type: "heartbeat" }); }, 1000);
+    window.addEventListener("load", function () { send({ type: "ready" }); });
+  };
+  var done = false;
+  window.addEventListener("message", function (event) {
+    if (done || event.source !== parent) return;
+    var data = event.data;
+    if (!data || data.type !== "render" || typeof data.html !== "string") return;
+    done = true;
+    var tag = "<script>(" + reporter.toString() + ")();<\/script>";
+    var doctype = /^\s*<!doctype[^>]*>/i.exec(data.html);
+    var page = doctype ? doctype[0] + tag + data.html.slice(doctype[0].length) : tag + data.html;
+    document.open();
+    document.write(page);
+    document.close();
+  });
+  parent.postMessage({ type: "shell", net: net }, "*");
+})();
+</script>
+</body>
+</html>

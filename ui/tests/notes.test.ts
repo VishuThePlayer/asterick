@@ -1,0 +1,38 @@
+// Run with `node --test ui/tests/` (Node strips the types).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { actionCard, driftText, noteReducer, watchesNeon } from "../src/chat/parts/notes.ts";
+import { applyEvent, toTurns } from "../src/chat/turns.ts";
+
+test("a note is one line per code under the answer, and stored notes come back after a reload", () => {
+  let parts = applyEvent([], { type: "note", code: "thinking_unset", text: "Thinking: High was not available." });
+  parts = noteReducer(parts, { type: "note", code: "thinking_unset", text: "newer" });
+  assert.deepEqual(parts, [{ kind: "note", code: "thinking_unset", text: "newer" }]);
+  const turns = toTurns([
+    { role: "user", content: "hi" },
+    { role: "assistant", content: "hello", tool_calls: [], reply: { model: "relay:gemini-web:Neon", tools: false, seconds: 3, notes: [{ code: "model_downgraded", text: "Answered by Fast." }] } },
+  ]);
+  const reply = turns[1];
+  assert.ok(reply?.role === "assistant");
+  assert.deepEqual(reply.parts.at(-1), { kind: "note", code: "model_downgraded", text: "Answered by Fast." });
+});
+
+test("typed failures become action cards; a plain error stays a line", () => {
+  const plain = { message: "boom", code: null, action: null, retryAt: null, choices: [] };
+  assert.equal(actionCard(plain), null);
+  const signIn = actionCard({ ...plain, action: "sign_in", code: "not_logged_in" });
+  assert.ok(signIn?.buttons.some((button) => button.kind === "link" && button.href.startsWith("https://gemini.google.com/")));
+  assert.equal(actionCard({ ...plain, action: "captcha" })?.banner, true);
+  const pick = actionCard({ ...plain, action: "pick_model", message: "Gemini has no model 'Neon' today.", choices: ["Fast", "Thinking"] });
+  assert.deepEqual(pick?.buttons.map((button) => (button.kind === "model" ? button.model : "")), ["relay:gemini-web:Fast", "relay:gemini-web:Thinking"]);
+  assert.match(actionCard({ ...plain, action: "start_comma" })?.title ?? "", /Open Edge/);
+  assert.match(actionCard({ ...plain, action: "wait", retryAt: "2026-12-14T18:40:00Z" })?.body ?? "", /try again at/);
+});
+
+test("the drift banner names what broke, and only when something did", () => {
+  assert.equal(driftText({ ok: true, missing: [], drift: [], checked_at: null }), null);
+  assert.equal(driftText(null), null);
+  assert.equal(driftText({ ok: false, missing: ["send"], drift: [{ note: "stream-indicator:absent", count: 3 }], checked_at: null }), "Gemini's page changed: the send button, the answer's progress indicator. Neon is degraded.");
+  assert.ok(watchesNeon("auto") && watchesNeon("relay:gemini-web:Neon") && !watchesNeon("relay:claude:sonnet"));
+});

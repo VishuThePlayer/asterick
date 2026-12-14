@@ -13,7 +13,47 @@ export type ReplyMeta = {
   tokens_per_second?: number | null;
   /** Cut off at the output limit with its continues used up: Continue picks it up. */
   truncated?: boolean;
+  /** The quiet lines under the reply: thinking not set, model downgraded, output shortened. */
+  notes?: ReplyNote[];
+  /** The build mode the server used: an artifact (complete files, nothing written) or files (the tools). */
+  build?: BuildMode;
 };
+
+/** A quiet line under a reply, as the server's `note` event or a stored reply's meta carries it. */
+export type ReplyNote = { code: string; text: string };
+
+/** Build: Auto picks Artifact or Files per message; Artifact answers with complete files; Files works in the folder. */
+export type BuildChoice = "auto" | "artifact" | "files";
+export type BuildMode = "artifact" | "files";
+
+/** What a typed failure asks him to do, from Relay's error body. */
+export type FailureAction = "sign_in" | "captcha" | "allow_site" | "start_comma" | "start_relay" | "pick_model" | "wait";
+
+/** One file of a batch the permission card lists (Save to folder asks once for all of them). */
+export type BatchFile = { path: string; exists: boolean; added: number; removed: number; diff: string; binary?: boolean; bytes?: number };
+
+export type ImageStage = "queued" | "sending" | "drawing" | "fetching" | "saving";
+/** One picture as the server announces it: its id, real size and a tiny blur-up data URL. */
+export type ImageShotEvent = { image_id: string; width: number; height: number; tiny?: string | null };
+/** A stored picture's row. */
+export type ChatImage = {
+  id: string;
+  prompt: string;
+  aspect: string;
+  width: number;
+  height: number;
+  mime: string;
+  bytes: number;
+  parent_id: string | null;
+  source: "tool" | "chip" | "answer";
+  call_id: string | null;
+  model: string | null;
+  created_at: string;
+};
+/** What the Image chip and the card's actions ask for. */
+export type ImageAsk = { prompt: string; aspect?: string; count?: number; from_image?: string; reference_images?: string[]; version_of?: string };
+/** `GET /api/neon/health`: what Comma found of Gemini's page. */
+export type NeonHealth = { ok: boolean; missing: string[]; drift: { note: string; count: number }[]; checked_at: string | null; error?: string | null };
 
 export type Message =
   | { role: "system"; content: string }
@@ -27,7 +67,7 @@ export type PermissionChoice = "once" | "hour" | "two_hours" | "always" | "deny"
 
 export type AgentEvent =
   /** Which route step is answering ("provider:model"), and whether it was given the tools; once per reply. */
-  | { type: "served"; model: string; tools: boolean }
+  | { type: "served"; model: string; tools: boolean; build?: BuildMode }
   | { type: "text_delta"; text: string }
   // Older servers send only the name; newer ones add the call id, arguments, output and sources.
   | { type: "tool_started"; name: string; id?: string; arguments?: string }
@@ -37,13 +77,42 @@ export type AgentEvent =
   /** He asked for files or commands and the chat has no working folder: offer Pick a folder. */
   | { type: "no_folder" }
   /** A tool asks him before it reads, edits or runs something; the summary and detail are the server's. */
-  | { type: "permission_asked"; id: string; tool: string; summary: string; detail: string; choices: PermissionChoice[]; warning: string | null }
+  | { type: "permission_asked"; id: string; tool: string; summary: string; detail: string; choices: PermissionChoice[]; warning: string | null; files?: BatchFile[] | null }
   /** That question was answered or ran out of time; `label` is the line the card folds to. */
   | { type: "permission_settled"; id: string; choice: PermissionChoice; label: string }
   /** Output of the command the tool call `id` is running. */
   | { type: "command_output"; id: string; chunk: string }
   | { type: "finished"; tokens_per_second?: number | null }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; code?: string | null; action?: FailureAction | null; retry_at?: string | null; choices?: string[] | null }
+  /** A quiet line under the answer: thinking not set, model downgraded, output shortened, the page changed. */
+  | { type: "note"; code: string; text: string }
+  /** A picture is being made: by the Image chip, the generate_image tool, or inside an answer. */
+  | {
+      type: "image_started";
+      id: string;
+      call_id?: string | null;
+      prompt: string;
+      aspect: string;
+      count: number;
+      started_at: string;
+      typical_ms?: number | null;
+      from_image?: string | null;
+      version_of?: string | null;
+      source?: "tool" | "chip" | "answer";
+    }
+  | { type: "image_stage"; id: string; stage: ImageStage; at: string; ahead?: number | null }
+  | { type: "image_done"; id: string; images: ImageShotEvent[]; missing?: { code: string; message: string }[] | null }
+  | {
+      type: "image_failed";
+      id: string;
+      code: string;
+      message: string;
+      action?: FailureAction | null;
+      retry_at?: string | null;
+      chat_url?: string | null;
+      detail?: string | null;
+      sent?: boolean | null;
+    }
   /** First on a page that attaches to a run in flight; its events so far follow, then `caught_up`. */
   | ({ type: "attached" } & RunHead)
   | { type: "caught_up" };
@@ -613,7 +682,7 @@ export type Thinking = "off" | "low" | "high";
 /** What a chat was set to in the picker. `model` is "auto" or a route step such as "relay:gemini-web:Neon". */
 /** How much a chat does on its own; only his click on the mode switch sets it. */
 export type ChatMode = "ask" | "plan" | "auto_edits";
-export type ChatChoice = { model: string; thinking: Thinking; private: boolean; mode?: ChatMode };
+export type ChatChoice = { model: string; thinking: Thinking; private: boolean; mode?: ChatMode; build?: BuildChoice };
 /** A cap on a model's calls and what it has used of it. */
 export type CapLine = { used: number; limit: number; window: "day" | "hour" };
 /** One row of the model picker. */
@@ -1008,10 +1077,26 @@ export const LOCKED_EVENT = "asterick:locked";
 export class ApiError extends Error {
   /** The HTTP status, when the server answered. */
   status?: number;
-  constructor(message: string, status?: number) {
+  /** The server's code, when its body named one ("no_workdir: ..." or `{ "code": ... }`). */
+  code?: string;
+  constructor(message: string, status?: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
+}
+
+/** The code a failed body names: `{ "code": "x" }`, `{ "error": { "code": "x" } }`, or an error that starts "x: ". */
+export function errorCode(body: string): string | undefined {
+  try {
+    const parsed = JSON.parse(body) as { code?: unknown; error?: unknown };
+    if (typeof parsed.code === "string") return parsed.code;
+    if (parsed.error && typeof parsed.error === "object" && typeof (parsed.error as { code?: unknown }).code === "string") return (parsed.error as { code: string }).code;
+    if (typeof parsed.error === "string") return /^([a-z_]+):\s/.exec(parsed.error)?.[1];
+  } catch {
+    return /^([a-z_]+):\s/.exec(body.trim())?.[1];
+  }
+  return undefined;
 }
 
 /** True when the server has no such route: an older binary that lacks a newer control. */
@@ -1025,7 +1110,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const body = await response.text();
   // A phone whose pairing was revoked: the phone app asks for the code again.
   if (response.status === 401) window.dispatchEvent(new Event(LOCKED_EVENT));
-  if (!response.ok) throw new ApiError(errorMessage(body) ?? `${response.status} ${response.statusText}`, response.status);
+  if (!response.ok) throw new ApiError(errorMessage(body) ?? `${response.status} ${response.statusText}`, response.status, errorCode(body));
   if (!body) return null as T;
   try {
     return JSON.parse(body) as T;
@@ -1109,6 +1194,11 @@ export const api = {
   messages: (session: number) => request<Message[]>(`/api/sessions/${session}/messages`),
   /** Stops the session's run, wherever it was started; false when none was running. */
   stopRun: (session: number) => post<{ stopped: boolean }>(`/api/sessions/${session}/stop`),
+  chatImages: (session: number) => request<ChatImage[]>(`/api/sessions/${session}/images`),
+  deleteImage: (session: number, image: string) => request<null>(`/api/sessions/${session}/images/${encodeURIComponent(image)}`, { method: "DELETE" }),
+  neonHealth: () => request<NeonHealth>("/api/neon/health"),
+  /** Takes a chat Gemini kept for "Open in Gemini" off the kept list (and out of Gemini). */
+  forgetKept: (chat: string) => request<null>(`/api/neon/kept/${encodeURIComponent(chat)}`, { method: "DELETE" }),
   chatModels: () => request<ChatModel[]>("/api/chat/models"),
   chatCaps: () => request<ChatCap[]>("/api/chat/caps"),
   /** Sets a model's cap on chat calls; with neither limit it is removed. */
@@ -1248,9 +1338,24 @@ export async function* sendMessage(
   text: string,
   signal: AbortSignal,
   choice?: Pick<ChatChoice, "model" | "thinking">,
+  attachments?: string[],
 ): AsyncGenerator<AgentEvent> {
-  yield* agentEvents(`/api/sessions/${session}/messages`, { text, ...choice }, signal);
+  yield* agentEvents(`/api/sessions/${session}/messages`, { text, ...choice, ...(attachments?.length ? { attachments } : {}) }, signal);
 }
+
+/** The Image chip and the picture card's actions: a picture made with no chat-model step, streamed like a reply. */
+export async function* generateImage(session: number, ask: ImageAsk, signal: AbortSignal): AsyncGenerator<AgentEvent> {
+  yield* agentEvents(`/api/sessions/${session}/images`, ask, signal);
+}
+
+/** Save to folder for a picture: `images/<name>.<ext>` in the working folder, after his approval. */
+export async function* saveImage(session: number, image: string, name: string | undefined, signal: AbortSignal): AsyncGenerator<AgentEvent> {
+  yield* agentEvents(`/api/sessions/${session}/images/${encodeURIComponent(image)}/save`, name ? { name } : {}, signal);
+}
+
+/** Where a stored picture is served: the original, the 640 px preview, or the tiny blur-up. */
+export const imageUrl = (session: number, image: string, size?: "preview" | "tiny") =>
+  `/api/sessions/${session}/images/${encodeURIComponent(image)}${size ? `?size=${size}` : ""}`;
 
 /** Carries on the session's last reply where the output limit cut it off, yielding its events. */
 /** Save to folder: an artifact's files written through write_file, streamed like a reply (its permission questions show). */
@@ -1291,7 +1396,7 @@ async function* agentEvents(url: string, body: object, signal: AbortSignal): Asy
   });
   if (!response.ok || !response.body) {
     const body = await response.text();
-    throw new ApiError(errorMessage(body) ?? response.statusText);
+    throw new ApiError(errorMessage(body) ?? response.statusText, response.status, errorCode(body));
   }
   yield* readEvents(response);
 }

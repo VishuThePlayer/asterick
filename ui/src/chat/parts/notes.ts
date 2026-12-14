@@ -1,0 +1,113 @@
+// Quiet notes under an answer, typed failures as action cards, and the drift banner's sentence. Pure, for the tests.
+import type { AgentEvent, FailureAction, NeonHealth, ReplyNote } from "../../api";
+import type { Part } from "../turns";
+
+export type NotePart = { kind: "note"; code: string; text: string };
+
+/** A `note` event adds one line; the same code twice in a reply keeps the newer words. */
+export function noteReducer(parts: Part[], event: AgentEvent): Part[] {
+  if (event.type !== "note") return parts;
+  const line: NotePart = { kind: "note", code: event.code, text: event.text };
+  if (parts.some((part) => part.kind === "note" && part.code === event.code)) {
+    return parts.map((part) => (part.kind === "note" && part.code === event.code ? line : part));
+  }
+  return [...parts, line];
+}
+
+/** A stored reply's notes, as parts after its words. */
+export const noteParts = (notes: ReplyNote[] | undefined): NotePart[] => (notes ?? []).map((note) => ({ kind: "note", code: note.code, text: note.text }));
+
+/** A failure with the server's code and what it asks him to do. */
+export type TypedFailure = { message: string; code: string | null; action: FailureAction | null; retryAt: string | null; choices: string[] };
+
+export const failureOfEvent = (event: Extract<AgentEvent, { type: "error" }>): TypedFailure => ({
+  message: event.message,
+  code: event.code ?? null,
+  action: event.action ?? null,
+  retryAt: event.retry_at ?? null,
+  choices: event.choices ?? [],
+});
+
+export const GEMINI_APP = "https://gemini.google.com/u/1/app";
+
+export type CardButton =
+  | { kind: "link"; label: string; href: string; external: boolean }
+  | { kind: "retry"; label: string }
+  | { kind: "model"; label: string; model: string };
+
+export type ActionCard = { title: string; body: string | null; buttons: CardButton[]; banner: boolean };
+
+/** "6:40 pm" from an ISO time; null when there is none. */
+function clockOf(iso: string | null): string | null {
+  if (!iso) return null;
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? null : at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** A model name from Gemini's picker as a route step the chat can be set to. */
+export const neonStep = (name: string) => `relay:gemini-web:${name}`;
+
+/** The card for a typed failure; null for a plain error, which stays one line. */
+export function actionCard(failure: TypedFailure): ActionCard | null {
+  const retry: CardButton = { kind: "retry", label: "Retry" };
+  switch (failure.action) {
+    case "sign_in":
+      return { title: "Gemini is signed out in Edge. Sign in, then Retry.", body: null, buttons: [{ kind: "link", label: "Open Gemini", href: GEMINI_APP, external: true }, retry], banner: false };
+    case "captcha":
+      return { title: "Gemini needs you: tick the check in the Gemini tab.", body: "Nothing was sent. It clears itself once the check is done.", buttons: [{ kind: "link", label: "Open the tab", href: GEMINI_APP, external: true }, retry], banner: true };
+    case "start_comma":
+      return { title: "Comma is not connected. Open Edge (the Comma side panel), then Retry.", body: null, buttons: [retry], banner: false };
+    case "start_relay":
+      return { title: failure.message, body: null, buttons: [{ kind: "link", label: "Settings, System", href: "/settings#system", external: false }, retry], banner: false };
+    case "pick_model": {
+      const names = failure.choices;
+      return {
+        title: failure.message,
+        body: names.length ? "Pick one:" : null,
+        buttons: names.map((name) => ({ kind: "model", label: name, model: neonStep(name) })),
+        banner: false,
+      };
+    }
+    case "wait": {
+      const at = clockOf(failure.retryAt);
+      return { title: failure.message, body: at ? `It can try again at ${at}.` : null, buttons: [retry], banner: false };
+    }
+    case "allow_site":
+      return { title: failure.message, body: "Allow gemini.google.com in Comma's site list, then Retry.", buttons: [retry], banner: false };
+    default:
+      return null;
+  }
+}
+
+/** The parts of Gemini's page Comma could not find, in his words. */
+const CONTROLS: Record<string, string> = {
+  composer: "the prompt box",
+  send: "the send button",
+  stop: "the stop button",
+  response: "the answer area",
+  picker: "the model picker",
+  "model-item": "the model list",
+  "thinking-item": "the thinking levels",
+  notice: "notices",
+  "canvas-chip": "Canvas chips",
+  "canvas-panel": "the Canvas panel",
+};
+
+const NOTES: Record<string, string> = {
+  "stream-indicator:absent": "the answer's progress indicator",
+  "response:fallback-selector": "the answer area",
+  "send:cdp-enter": "the send button",
+  "thinking:absent": "the thinking levels",
+  "canvas:unread": "Canvas content",
+};
+
+/** The banner's sentence, or null when Gemini's page looks as Neon expects. */
+export function driftText(health: NeonHealth | null | undefined): string | null {
+  if (!health) return null;
+  const broke = [...new Set([...health.missing.map((name) => CONTROLS[name] ?? name), ...health.drift.map((item) => NOTES[item.note] ?? item.note)])];
+  if (!broke.length) return null;
+  return `Gemini's page changed: ${broke.join(", ")}. Neon is degraded.`;
+}
+
+/** The chats the drift banner looks at: Auto (which may use Neon) and any Gemini web model. */
+export const watchesNeon = (model: string) => model === "auto" || /^relay:gemini-web(:|$)/.test(model);

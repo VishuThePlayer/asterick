@@ -1,4 +1,6 @@
-import type { AgentEvent, Message, PermissionChoice, ReplyMeta, ToolSource } from "../api";
+import type { AgentEvent, BatchFile, BuildMode, Message, PermissionChoice, ReplyMeta, ToolSource } from "../api";
+import { IMAGE_TOOL, imageFromStored, type ImagePart } from "./parts/imageReducer.ts";
+import { noteParts, type NotePart } from "./parts/notes.ts";
 import { PLAN_TOOL, type PlanPart } from "./parts/plan.ts";
 import { PART_REDUCERS } from "./parts/reducers.ts";
 
@@ -30,6 +32,8 @@ export type PermissionPart = {
   detail: string;
   choices: PermissionChoice[];
   warning: string | null;
+  /** Several files in one question (Save to folder): every path, the existing ones marked, with their diffs. */
+  files?: BatchFile[] | null;
   settled: { choice: PermissionChoice; label: string } | null;
 };
 
@@ -39,10 +43,10 @@ export type CommandPart = { kind: "command"; id: string; output: string };
 /** An inline "Pick a folder" action: he asked for files or commands with no working folder set. */
 export type NoFolderPart = { kind: "no_folder" };
 
-export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart | NoFolderPart;
+export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart | NoFolderPart | ImagePart | NotePart;
 
-/** The model that answered, as the server's `served` event names it. */
-export type Served = { model: string; tools: boolean };
+/** The model that answered, as the server's `served` event names it, and the build mode it used. */
+export type Served = { model: string; tools: boolean; build?: BuildMode };
 
 /** How a reply went: measured by this page for a live run, or read back from the stored log. */
 export type ReplyStats = { tokensPerSecond: number | null; seconds: number; served: Served | null };
@@ -60,7 +64,7 @@ export type Turn =
 /** A stored reply's footer, in the shape the live one has. */
 export function statsOf(reply: ReplyMeta | null): ReplyStats | undefined {
   if (!reply) return undefined;
-  return { tokensPerSecond: reply.tokens_per_second ?? null, seconds: reply.seconds, served: { model: reply.model, tools: reply.tools } };
+  return { tokensPerSecond: reply.tokens_per_second ?? null, seconds: reply.seconds, served: { model: reply.model, tools: reply.tools, ...(reply.build ? { build: reply.build } : {}) } };
 }
 
 /** A run in flight, as far as deciding what to show of it goes. */
@@ -128,6 +132,11 @@ export function toTurns(messages: Message[]): Turn[] {
       if (message.content) parts.push({ kind: "text", text: message.content });
       for (const call of message.tool_calls ?? []) {
         const result = results.get(call.id);
+        // A picture is drawn as its card, not as a tool row.
+        if (call.name === IMAGE_TOOL) {
+          parts.push(imageFromStored(call.id, call.arguments, result?.output, message.created_at ?? null));
+          continue;
+        }
         parts.push({
           kind: "tool",
           id: call.id,
@@ -151,6 +160,8 @@ export function toTurns(messages: Message[]): Turn[] {
       } else turns.push({ role: "assistant", parts, at: message.created_at ?? null, reply });
     }
   }
+  // A reply's notes go under its words, once, from the meta that ended it.
+  for (const turn of turns) if (turn.role === "assistant" && turn.reply?.notes?.length) turn.parts.push(...noteParts(turn.reply.notes));
   return turns;
 }
 
@@ -164,6 +175,8 @@ export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
         : [...parts, { kind: "text", text: event.text }];
     }
     case "tool_started":
+      // A picture's call is drawn by its image events as a card, not as a tool row.
+      if (event.name === IMAGE_TOOL) return parts;
       return [
         ...parts,
         {
@@ -184,7 +197,14 @@ export function applyEvent(parts: Part[], event: AgentEvent): Part[] {
         (part) => part.kind === "tool" && part.state === "running" && (event.id ? part.id === event.id : part.name === event.name),
       );
       const settled = parts[index];
-      if (settled?.kind !== "tool") return parts;
+      if (settled?.kind !== "tool") {
+        // A picture whose events stopped short still ends with its call's result.
+        const image = parts.findIndex((part) => part.kind === "image" && part.status === "running" && part.id === event.id);
+        const card = parts[image];
+        if (card?.kind !== "image" || !event.output) return parts;
+        const stored = imageFromStored(card.id, JSON.stringify({ prompt: card.prompt, aspect: card.aspect, count: card.count }), event.output, card.startedAt);
+        return parts.map((part, at) => (at === image ? { ...stored, eventId: card.eventId, fromImage: card.fromImage, versionOf: card.versionOf, source: card.source, typicalMs: card.typicalMs, images: stored.images.length ? stored.images : card.images } : part));
+      }
       const ms = settled.startedAt ? Math.max(Date.now() - new Date(settled.startedAt).getTime(), 0) : null;
       if (ms !== null && event.id) watched.set(event.id, ms);
       return parts.map((part, at) =>
