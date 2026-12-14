@@ -15,7 +15,9 @@ import { Pairing } from "./phone/Pairing";
 import { PhoneApp } from "./phone/PhoneApp";
 import { Settings } from "./screens/Settings";
 import { ShotPage } from "./screens/ShotPage";
+import { SESSION_KEY } from "./shell/authSession";
 import { Booting } from "./shell/Booting";
+import { RemoteBanner } from "./shell/RemoteBanner";
 import { Shell } from "./shell/Shell";
 import { SkillsPage } from "./skills/SkillsPage";
 import { Posts } from "./x/Posts";
@@ -23,9 +25,10 @@ import { Setup } from "./x/Setup";
 import { Today } from "./x/Today";
 import { XLayout } from "./x/XLayout";
 
-const SESSION_KEY = ["auth-session"];
-
-/** The laptop gets the whole app. A phone on the tunnel gets the pairing page, then the phone app. */
+/**
+ * The laptop gets the whole app. A phone on the tunnel gets the pairing page, then the phone app.
+ * A show-mode session gets the whole app too, under a banner that says when it ends.
+ */
 export function App() {
   const queryClient = useQueryClient();
   const session = useQuery({ queryKey: SESSION_KEY, queryFn: api.authSession, staleTime: Infinity, retry: 1 });
@@ -42,7 +45,16 @@ export function App() {
     return <Booting error={session.isError ? session.error : null} retrying={session.isError && session.isFetching} onRetry={() => void session.refetch()} />;
   }
   if (session.data?.remote) {
-    return session.data.authed ? <PhoneApp /> : <Pairing onPaired={() => void session.refetch()} />;
+    if (!session.data.authed) return <Pairing onPaired={() => void session.refetch()} />;
+    if (session.data.kind === "show") {
+      return (
+        <>
+          <RemoteBanner endsAt={session.data.ends_at ?? Date.now()} onEnded={() => void session.refetch()} />
+          <Laptop />
+        </>
+      );
+    }
+    return <PhoneApp />;
   }
   return <Laptop />;
 }

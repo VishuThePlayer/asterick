@@ -1063,7 +1063,8 @@ export type Publication = { attempt: PublishInfo | null } & ComposeResult;
 
 export type ReplyOpened = { attempt: ReplyAttempt | null } & ComposeResult;
 
-export type AuthSession = { remote: boolean; authed: boolean };
+/** `kind` is "show" for a show-mode session, which gets the whole desktop app until `ends_at` (Unix ms). */
+export type AuthSession = { remote: boolean; authed: boolean; kind?: "laptop" | "phone" | "show"; ends_at?: number | null };
 
 export type VoiceSourceName = "x_post" | "x_reply" | "x_dm" | "linkedin" | "whatsapp";
 export type VoiceSource = {

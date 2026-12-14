@@ -100,12 +100,14 @@ export function createApp(services: Services) {
   app.post("/v1/remote/exchange", async (context) => {
     const body = (await context.req.json().catch(() => ({}))) as {
       code?: unknown;
+      ip?: unknown;
     };
     try {
-      const token = await services.remote.login(
+      const paired = await services.remote.pair(
         typeof body.code === "string" ? body.code : "",
+        typeof body.ip === "string" && body.ip ? body.ip.slice(0, 64) : "unknown",
       );
-      return context.json({ token });
+      return context.json(paired);
     } catch (error) {
       return context.json(
         {
@@ -119,11 +121,23 @@ export function createApp(services: Services) {
   app.post("/v1/remote/verify", async (context) => {
     const body = (await context.req.json().catch(() => ({}))) as {
       token?: unknown;
+      ip?: unknown;
+      action?: unknown;
     };
     const token = typeof body.token === "string" ? body.token : undefined;
+    const session = await services.remote.session(token);
+    // Asterick names each change a show session makes, for show mode's audit trail.
+    if (token && session?.kind === "show" && typeof body.action === "string")
+      await services.remote.record(
+        token,
+        typeof body.ip === "string" ? body.ip.slice(0, 64) : "unknown",
+        body.action,
+      );
     return context.json({
       running: (await services.remote.status()).running,
-      valid: await services.remote.valid(token),
+      valid: session !== null,
+      kind: session?.kind ?? null,
+      endsAt: session?.endsAt ?? null,
     });
   });
   app.get("/v1/remote/status", async (context) =>
@@ -143,6 +157,23 @@ export function createApp(services: Services) {
     await services.remote.stop();
     return context.json(await services.remote.status());
   });
+  // Show mode: the whole desktop app for a few hours. Like every /v1/remote route, laptop only.
+  app.post("/v1/remote/show/start", async (context) => {
+    const body = (await context.req.json().catch(() => ({}))) as {
+      hours?: unknown;
+    };
+    try {
+      return context.json(await services.remote.startShow(body.hours));
+    } catch (error) {
+      return context.json(
+        bad(error instanceof Error ? error.message : String(error)),
+        400,
+      );
+    }
+  });
+  app.post("/v1/remote/show/stop", async (context) =>
+    context.json(await services.remote.endShow()),
+  );
   app.post("/v1/remote/revoke", async (context) =>
     context.json(await services.remote.revoke()),
   );

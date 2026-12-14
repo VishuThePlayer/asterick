@@ -315,6 +315,7 @@ async fn a_reply_without_text_is_refused_before_the_post_is_looked_up() {
 struct Engine {
     running: AtomicBool,
     forbidden_calls: AtomicUsize,
+    show_actions: AtomicUsize,
 }
 
 async fn engine_stub(running: bool) -> (String, Arc<Engine>) {
@@ -326,14 +327,32 @@ async fn engine_stub(running: bool) -> (String, Arc<Engine>) {
     let engine = Arc::new(Engine {
         running: AtomicBool::new(running),
         forbidden_calls: AtomicUsize::new(0),
+        show_actions: AtomicUsize::new(0),
     });
     let router = axum::Router::new()
         .route(
             "/remote/verify",
             post(
                 |State(engine): State<Arc<Engine>>, Json(body): Json<Value>| async move {
+                    let now = chrono::Utc::now().timestamp_millis();
+                    let running = engine.running.load(Ordering::SeqCst);
+                    // A show session that is on, and one whose end time has passed (a job
+                    // engine that did not notice yet, so Asterick's own check must stop it).
+                    let show = match body["token"].as_str() {
+                        Some("show-on") => Some(now + 3_600_000),
+                        Some("show-over") => Some(now - 1),
+                        _ => None,
+                    };
+                    if let Some(ends_at) = show {
+                        if body["action"].is_string() {
+                            engine.show_actions.fetch_add(1, Ordering::SeqCst);
+                        }
+                        return Json(json!({
+                            "running": running, "valid": true, "kind": "show", "endsAt": ends_at,
+                        }));
+                    }
                     Json(json!({
-                        "running": engine.running.load(Ordering::SeqCst),
+                        "running": running,
                         "valid": body["token"] == "paired-phone",
                     }))
                 },
@@ -467,6 +486,79 @@ async fn a_phone_needs_the_pairing_session_and_is_kept_out_of_the_laptop_only_ar
         response.json::<Value>().await.unwrap()["code"],
         "REMOTE_OFF"
     );
+}
+
+#[tokio::test]
+async fn a_show_session_gets_the_desktop_app_but_not_the_tunnel_secrets_or_tests() {
+    let (jobs, engine) = engine_stub(true).await;
+    let app = test_app_with_jobs(&jobs).await;
+    let client = reqwest::Client::new();
+    let url = |path: &str| format!("{}{path}", app.base);
+    let show = |method: reqwest::Method, path: &str, token: &str| {
+        through_tunnel(client.request(method, url(path)), Some(token))
+    };
+
+    // The desktop screens' data, chat included, which a phone is refused.
+    for path in ["/api/sessions", "/api/chat/models", "/api/drafts", "/api/jobs/runs"] {
+        let response = show(reqwest::Method::GET, path, "show-on").send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+    }
+    let created = show(reqwest::Method::POST, "/api/sessions", "show-on")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 200);
+    assert_eq!(engine.show_actions.load(Ordering::SeqCst), 1);
+
+    // The hard locks: none of these reaches the job engine.
+    for (method, path) in [
+        ("GET", "/api/jobs/remote/status"),
+        ("POST", "/api/jobs/remote/start"),
+        ("POST", "/api/jobs/remote/show/start"),
+        ("POST", "/api/jobs/remote/revoke"),
+        ("GET", "/api/jobs/vault"),
+        ("GET", "/api/jobs/test/form"),
+        ("POST", "/api/jobs/comma/call"),
+    ] {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let response = show(method.clone(), path, "show-on").send().await.unwrap();
+        assert_eq!(response.status(), 403, "{method} {path}");
+    }
+    assert_eq!(engine.forbidden_calls.load(Ordering::SeqCst), 0);
+
+    // Its session says when it ends, so the banner can.
+    let session: Value = show(reqwest::Method::GET, "/api/auth/session", "show-on")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["kind"], "show");
+    assert!(session["ends_at"].is_i64());
+
+    // Past its end time, nothing answers, even if the job engine still says valid.
+    let over = show(reqwest::Method::GET, "/api/sessions", "show-over")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(over.status(), 401);
+    let session: Value = show(reqwest::Method::GET, "/api/auth/session", "show-over")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session, json!({ "remote": true, "authed": false }));
+
+    // Turning remote access off ends show sessions too.
+    engine.running.store(false, Ordering::SeqCst);
+    let off = show(reqwest::Method::GET, "/api/sessions", "show-on")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(off.status(), 403);
 }
 
 #[tokio::test]

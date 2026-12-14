@@ -128,7 +128,10 @@ export type LlmStatus = {
 export type LocalPreset = { id: string; label: string; detail: string; vision: boolean; needGb: number };
 
 /** Phone access: the tunnel, its link and the pairing code. The code is empty while it is off. */
-export type RemoteStatus = { installed: boolean; running: boolean; url: string | null; code: string; devices: number };
+export type ShowLogEntry = { at: number; event: string; ip?: string; session?: string; action?: string };
+/** Show mode: the whole desktop app over the tunnel until `endsAt` (Unix ms). Absent on an older job engine. */
+export type ShowStatus = { code: string; endsAt: number; devices: number; log: ShowLogEntry[] };
+export type RemoteStatus = { installed: boolean; running: boolean; url: string | null; code: string; devices: number; show?: ShowStatus | null };
 
 export type Watchdog = {
   now: { pressure: "ok" | "warn" | "danger"; reason: string };
@@ -170,6 +173,8 @@ export const jobsApi = {
   startRemote: () => send<RemoteStatus>("/remote/start", "POST", {}),
   stopRemote: () => send<RemoteStatus>("/remote/stop", "POST", {}),
   revokeRemote: () => send<RemoteStatus>("/remote/revoke", "POST", {}),
+  startShow: (hours: number) => send<RemoteStatus>("/remote/show/start", "POST", { hours }),
+  endShow: () => send<RemoteStatus>("/remote/show/stop", "POST", {}),
   globalMemory: async () => (await request<{ content: string }>(`${BASE}/memory/global`)).content,
   resumeFileUrl: `${BASE}/profile/resume/file`,
   eventsUrl: (runId: string, from: number) => `${BASE}/runs/${runId}/events?from=${from}`,
