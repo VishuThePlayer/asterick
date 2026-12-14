@@ -10,7 +10,7 @@ import { readEnv } from "./env.js";
 export const GEMINI_CLIENTS: ReadonlySet<string> = new Set(["asterick", "asterick-auto", "relay"]);
 export const GEMINI_TIMEOUT_MS = 240_000;
 /** Fields of Comma's gemini_status passed on by GET /v1/comma/gemini-status as they are (Comma's STATUS_PASSTHROUGH; the contract test checks both match). */
-export const GEMINI_STATUS_PASSTHROUGH: readonly string[] = ["lanes", "lane_b_place", "cleanup", "split_api"];
+export const GEMINI_STATUS_PASSTHROUGH: readonly string[] = ["lanes", "lane_b_place", "lane_a_warm", "cleanup", "split_api"];
 /** The bridge's wait for one call: 10 s past the deadline the caller gave Comma, so Comma always answers first. */
 export function geminiTimeout(deadlineMs: unknown): number {
   return typeof deadlineMs === "number" && Number.isFinite(deadlineMs) && deadlineMs > 0 ? Math.min(deadlineMs, 900_000) + 10_000 : GEMINI_TIMEOUT_MS;
@@ -216,13 +216,29 @@ export async function shapeReply(client: string, output: { text: string; isError
 
 /** The latest stage of each running gemini_web request, by the caller's request_id, for GET /v1/comma/gemini-progress/:id. */
 export type GeminiProgress = { request_id: string; stage: string; at: string; ahead?: number | undefined; running?: number | undefined };
+export type BoardEvent = { type: "progress"; value: GeminiProgress } | { type: "partial"; seq: number; text: string };
 export class ProgressBoard {
   private entries = new Map<string, { value: GeminiProgress; seen: number }>();
+  /** Listeners per request id (the SSE stream of /v1/gemini/chat), pushed to instead of polled. */
+  private listeners = new Map<string, Set<(event: BoardEvent) => void>>();
   constructor(private readonly keep = 200, private readonly ttlMs = 30 * 60_000, private readonly now: () => number = Date.now) {}
   set(value: GeminiProgress) {
     this.entries.delete(value.request_id);
     this.entries.set(value.request_id, { value, seen: this.now() });
     while (this.entries.size > this.keep) { const oldest = this.entries.keys().next().value; if (oldest === undefined) break; this.entries.delete(oldest); }
+    this.emit(value.request_id, { type: "progress", value });
+  }
+  /** The answer so far of a streaming request: only told to listeners, never stored. */
+  partial(id: string, seq: number, text: string) { this.emit(id, { type: "partial", seq, text }); }
+  /** Listens to one request's stages and partial texts; returns the way to stop. */
+  subscribe(id: string, listener: (event: BoardEvent) => void): () => void {
+    const set = this.listeners.get(id) ?? new Set();
+    set.add(listener);
+    this.listeners.set(id, set);
+    return () => { set.delete(listener); if (!set.size) this.listeners.delete(id); };
+  }
+  private emit(id: string, event: BoardEvent) {
+    for (const listener of [...(this.listeners.get(id) ?? [])]) { try { listener(event); } catch { /* one listener's failure is not the board's */ } }
   }
   get(id: string): GeminiProgress | null {
     const entry = this.entries.get(id);

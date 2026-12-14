@@ -6,7 +6,7 @@ export type NotePart = { kind: "note"; code: string; text: string };
 
 /** A `note` event adds one line; the same code twice in a reply keeps the newer words. */
 export function noteReducer(parts: Part[], event: AgentEvent): Part[] {
-  if (event.type !== "note") return parts;
+  if (event.type !== "note" || HIDDEN_CODES.has(event.code)) return parts;
   const line: NotePart = { kind: "note", code: event.code, text: event.text };
   if (parts.some((part) => part.kind === "note" && part.code === event.code)) {
     return parts.map((part) => (part.kind === "note" && part.code === event.code ? line : part));
@@ -14,13 +14,16 @@ export function noteReducer(parts: Part[], event: AgentEvent): Part[] {
   return [...parts, line];
 }
 
+/** Notes kept with the reply for the record and never drawn: Comma's per-step times. */
+const HIDDEN_CODES = new Set(["timings"]);
+
 /** Stored notes that are the Pick a folder card, not a line. */
 const FOLDER_CODES = new Set(["no_folder", "workdir_missing"]);
 
 /** A stored reply's notes, as parts after its words; the folder notes come back as one Pick a folder card. */
 export function noteParts(notes: ReplyNote[] | undefined): Part[] {
   const list = notes ?? [];
-  const lines: Part[] = list.filter((note) => !FOLDER_CODES.has(note.code)).map((note) => ({ kind: "note", code: note.code, text: note.text }));
+  const lines: Part[] = list.filter((note) => !FOLDER_CODES.has(note.code) && !HIDDEN_CODES.has(note.code)).map((note) => ({ kind: "note", code: note.code, text: note.text }));
   const folder = list.find((note) => note.code === "workdir_missing") ?? list.find((note) => note.code === "no_folder");
   if (!folder) return lines;
   return [folder.code === "workdir_missing" ? { kind: "no_folder", missing: folder.text } : { kind: "no_folder" }, ...lines];
@@ -57,7 +60,7 @@ function clockOf(iso: string | null): string | null {
 }
 
 /** A model name from Gemini's picker as a route step the chat can be set to. */
-export const neonStep = (name: string) => `relay:gemini-web:${name}`;
+export const neonStep = (name: string) => `comma:gemini-web:${name}`;
 
 /** The card for a typed failure; null for a plain error, which stays one line. */
 export function actionCard(failure: TypedFailure): ActionCard | null {
@@ -122,4 +125,4 @@ export function driftText(health: NeonHealth | null | undefined): string | null 
 }
 
 /** The chats the drift banner looks at: Auto (which may use Neon) and any Gemini web model. */
-export const watchesNeon = (model: string) => model === "auto" || /^relay:gemini-web(:|$)/.test(model);
+export const watchesNeon = (model: string) => model === "auto" || /^(relay|comma):gemini-web(:|$)/.test(model);

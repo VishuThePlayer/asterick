@@ -76,6 +76,9 @@ pub struct AppState {
     /// Neon's health, pause state and kept chats.
     pub relay_url: Arc<str>,
     pub relay_caller: Arc<str>,
+    /// `[neon]`: the bridge Neon's health, pause state and kept chats are read from directly,
+    /// unless `via = "relay"`.
+    pub neon: Arc<asterick_core::providers::NeonConfig>,
 }
 
 const LIST_LIMIT: usize = 100;

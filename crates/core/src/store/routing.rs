@@ -66,10 +66,12 @@ pub struct Score {
 }
 
 /// The bake-off of 2026-12-13, replies panel (`docs/design/model-bakeoff.md`, three drafts each).
-const BAKEOFF: [(&str, f64); 5] = [
+/// Neon was measured through Relay; the same score stands for the direct step.
+const BAKEOFF: [(&str, f64); 6] = [
     ("relay:claude:opus", 6.15),
     ("relay:claude:sonnet", 6.0),
     ("relay:gemini-web:Neon", 5.92),
+    ("comma:gemini-web:Neon", 5.92),
     ("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", 5.48),
     ("groq:openai/gpt-oss-120b", 3.35),
 ];

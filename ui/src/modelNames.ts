@@ -32,9 +32,19 @@ export function modelName(step: string): string {
   if (at < 0) return prettyModel(step);
   const provider = step.slice(0, at);
   const model = step.slice(at + 1);
-  if (!["relay", "gemini", "groq", "openrouter"].includes(provider)) return prettyModel(step);
+  if (!["relay", "comma", "gemini", "groq", "openrouter"].includes(provider)) return prettyModel(step);
   return prettyModel(model) || step;
 }
+
+/** A route step on the routing page: Gemini web says how it is reached ("Neon, Gemini web (direct)" or "(via Relay)"). */
+export function routeStepName(step: string): string {
+  const web = /^(relay|comma):gemini-web(?::(.+))?$/.exec(step);
+  if (!web) return modelName(step);
+  return `${web[2] ?? "Default model"}, Gemini web (${web[1] === "comma" ? "direct" : "via Relay"})`;
+}
+
+/** Whether a step is the Relay fallback of Gemini web, listed apart and in no default. */
+export const isRelayFallback = (step: string) => /^relay:gemini-web(:|$)/.test(step);
 
 /** A served row's model as "claude:sonnet > unknown": the asked-for model, plus the one that answered when known and different. */
 export function servedName(model: string): string {
@@ -44,7 +54,7 @@ export function servedName(model: string): string {
   return !by || by === "unknown" || prettyModel(by) === name ? name : `${name} (answered by ${prettyModel(by)})`;
 }
 
-const STEP = /\b(?:relay|gemini|groq|openrouter):[\w.\/-]+(?::[\w.\/-]+)*/g;
+const STEP = /\b(?:relay|comma|gemini|groq|openrouter):[\w.\/-]+(?::[\w.\/-]+)*/g;
 
 /** Free text from the server with route steps in it ("the judge fell back to relay:claude:haiku") reads with names. */
 export function friendlyIds(text: string): string {

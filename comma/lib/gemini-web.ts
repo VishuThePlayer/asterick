@@ -4,8 +4,8 @@ import { canActOn } from './allowed-sites';
 import { prepareTrustedInput as cdpPrepare, trustedClick as cdpClick, trustedKey as cdpKey, trustedType as cdpType, wakePage as cdpWake } from './cdp';
 import { raise } from './requests';
 import { serial } from './serial';
-import { geminiAct, geminiCanvas, geminiCanvasCopy, geminiCanvasModels, geminiCanvasScroll, geminiFetchImages, geminiHealth, geminiRead, geminiSnapshot, geminiWatch, type ClickKind, type GeminiActResult, type GeminiCanvas, type GeminiHealth, type GeminiReading, type GeminiSample, type WatchOutcome } from './gemini-page';
-import { reportProgress } from './gemini-progress';
+import { geminiAct, geminiCanvas, geminiCanvasCopy, geminiCanvasModels, geminiCanvasScroll, geminiFetchImages, geminiHealth, geminiRead, geminiSnapshot, geminiWatch, type ClickKind, type GeminiActResult, type GeminiCanvas, type GeminiPrepared, type GeminiHealth, type GeminiReading, type GeminiSample, type WatchOutcome } from './gemini-page';
+import { hasProgressSink, reportPartial, reportProgress } from './gemini-progress';
 import { BACKGROUND_HOLD_MS, classOf, GeminiQueue, QueueError, type JobSpec, type Lease } from './gemini-queue';
 import {
   ADOPT_ONCE, adoptKnown, afterDeleted, afterDeleteFailed, cleanupSummary, deletable, deleteDrift, dueFor, keepChat as keepRecord, markDone, migrateV1, noteLive, parseRegistry, probeHashOf, probeMatches,
@@ -15,7 +15,7 @@ import { CONTROL_WORDS, GEMINI_SELECTORS, IDLE_CONTROLS, REQUIRED_CONTROLS, type
 import {
   artifactKind, backsOff, documentFile, Backoff, CaptchaPause, canvasBlock, canvasEntry, chatIdOf, chatUrl, classifyNotice, DEGRADED_NOTES, DriftTracker, failurePayload, finishOf, firstSentence,
   GEMINI_CALLERS, GEMINI_HOST, GeminiError, healthDue, HEALTH_EVERY_MS, imagePrompt, interruptedVerdict, isGeminiUrl, isNewChatUrl, isToolPrompt, limitFiles, matchModel, matchThinking,
-  geminiArgsRefusal, modelMissing, newChatUrl, onAccount, Pacer, Timings, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
+  geminiArgsRefusal, labelModel, labelThinking, modelMissing, PREWARM_FRESH_MS, prewarmWanted, newChatUrl, onAccount, Pacer, stablePrefix, Timings, type PickerHint, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
   DEFAULT_POOL, MAX_POOL, type Artifact, type CanvasPart, type CanvasReadBy, type GeminiArgs, type InFlight, type PauseState,
 } from './gemini-web-rules';
 
@@ -241,7 +241,9 @@ async function inPage<T>(tabId: number, func: (...args: never[]) => T | Promise<
   const [result] = await bounded(browser.scripting.executeScript({ target: { tabId }, func: func as (...args: unknown[]) => T, args, ...(world ? { world } : {}) }), ms, func.name || 'page script');
   return result?.result as T | undefined;
 }
-async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms: number, every = 300): Promise<T> {
+/** How often a step polls the page for its result (live 2026-12-14: 250 to 300 ms polls were a good share of the overhead). */
+export const POLL_MS = 100;
+async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms: number, every = POLL_MS): Promise<T> {
   const stop = Date.now() + ms;
   for (let value = await read(); ; value = await read()) {
     if (good(value) || Date.now() >= stop) return value;
@@ -253,12 +255,12 @@ async function until<T>(read: () => Promise<T>, good: (value: T) => boolean, ms:
 async function press(tabId: number, kind: ClickKind, name: string | undefined, worked: () => Promise<boolean>, log: string[]): Promise<boolean> {
   const spec = { kind, ...(name ? { name } : {}) };
   const clicked = await act(tabId, { op: 'click', ...spec });
-  if (clicked.ok && await until(worked, Boolean, 2_500, 250)) { log.push(`${kind}:script`); return true; }
+  if (clicked.ok && await until(worked, Boolean, 2_500)) { log.push(`${kind}:script`); return true; }
   const point = await act(tabId, { op: 'point', ...spec });
   if (!point.ok || point.x === undefined || point.y === undefined) return false;
   await prepareTrustedInput(tabId).catch(() => undefined);
   await trustedClick(tabId, point.x, point.y);
-  const done = await until(worked, Boolean, 3_000, 250);
+  const done = await until(worked, Boolean, 3_000);
   log.push(`${kind}:${done ? 'cdp' : 'failed'}`);
   return done;
 }
@@ -333,8 +335,8 @@ const keepTab = (tabId: number) => browser.tabs.update(tabId, { autoDiscardable:
 async function pressNewChat(tabId: number, user: number, log: string[]): Promise<boolean> {
   const clicked = await act(tabId, { op: 'click', kind: 'new-chat' });
   if (!clicked.ok) return false;
-  const there = await until(async () => isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user), Boolean, 6_000, 250);
-  await sleep(300);
+  const there = await until(async () => isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user), Boolean, 6_000);
+  await sleep(100);
   if (there) log.push('new-chat:click');
   return there;
 }
@@ -345,11 +347,17 @@ const cancelledError = () => new GeminiError('cancelled', 'The caller cancelled 
 /** A control the request cannot do without is missing: the page changed. Fails in seconds, naming the control. */
 const driftError = (control: Control) => new GeminiError('selector_drift', `Gemini's page changed: ${CONTROL_WORDS[control] ?? control} (${control}) was not found. Neon is degraded until Comma is updated.`, { detail: control });
 
-async function newChat(tabId: number, user: number, log: string[], notes: string[]): Promise<GeminiSample> {
+async function newChat(tabId: number, user: number, log: string[], notes: string[]): Promise<GeminiSample & { prepared: GeminiPrepared | null }> {
   // A CAPTCHA already on the page is reported before anything is clicked or loaded.
   const before = await sample(tabId).catch(() => null);
   if (before?.blocked) throw captchaError();
-  const pressed = await pressNewChat(tabId, user, log);
+  // A tab lane A left on a fresh new chat (prewarm), still on it with nothing in it: no New chat click. The account,
+  // CAPTCHA, notice and prompt-box checks below still run on it.
+  const warmAt = prewarmed.get(tabId) ?? 0;
+  prewarmed.delete(tabId);
+  const warm = !!before && Date.now() - warmAt < PREWARM_FRESH_MS && isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user) && before.composer && before.responses === 0 && !before.loginNeeded;
+  if (warm) log.push('new-chat:warm');
+  const pressed = warm ? false : await pressNewChat(tabId, user, log);
   // Only when the tab is not on a new chat and has no "New chat" button (gone or broken) is it navigated: a page load.
   if (!isNewChatUrl((await browser.tabs.get(tabId)).url ?? '', user)) { await browser.tabs.update(tabId, { url: newChatUrl(user) }); log.push('load:navigate'); await sleep(400); await loaded(tabId); }
   await wakePage(tabId).catch(() => undefined);
@@ -368,18 +376,19 @@ async function newChat(tabId: number, user: number, log: string[], notes: string
     const path = (() => { try { return new URL(url).pathname.split('/app')[0] || '/'; } catch { return url; } })();
     throw new GeminiError('wrong_account', `Edge is on a different Google account (${account || path}), not account /u/${user}. Switch to that account in the Gemini tab, or change the Neon account in Settings.`);
   }
-  await closeDialogs(tabId, notes);
-  // A freshly opened tab shows the prompt box before the model picker: wait for the picker too.
-  await until(() => act(tabId, { op: 'picker-current' }), button => button.ok, 10_000);
-  return seen;
+  await closeDialogs(tabId, notes, seen);
+  // A freshly opened tab shows the prompt box before the model picker: wait for the picker too. The same page call
+  // reads what the request looks at next (the picker's label, Temporary chat, tools, account), so they cost no more.
+  const ready = await until(() => act(tabId, { op: 'prepare' }), read => read.ok, 10_000);
+  return { ...seen, prepared: ready.prepare ?? null };
 }
 
 /**
  * A promo or notice over the page is closed with Escape, and only with Escape: no button in it is ever pressed, so no
  * terms are ever accepted for anyone. One that stays is `dialog`, for a person to close.
  */
-async function closeDialogs(tabId: number, notes: string[]) {
-  let seen = await sample(tabId).catch(() => null);
+async function closeDialogs(tabId: number, notes: string[], known: GeminiSample | null = null) {
+  let seen = known ?? await sample(tabId).catch(() => null);
   if (!seen?.dialog) return;
   for (let round = 0; round < 2 && seen?.dialog; round += 1) {
     await act(tabId, { op: 'escape' });
@@ -405,9 +414,9 @@ const readConfig = async (): Promise<GeminiConfig> => ({ temp: 'auto', ...((awai
  * temporary chat", and the page shows "Just stopping by?"). True only when confirmed; anything else is a normal chat for
  * this request, noted `temp:unavailable` (three in a row show as drift in gemini_status).
  */
-async function startTemporary(tabId: number, log: string[], notes: string[]): Promise<boolean> {
+async function startTemporary(tabId: number, log: string[], notes: string[], known = ''): Promise<boolean> {
   const state = async () => (await act(tabId, { op: 'temp-state' })).text;
-  let now = await state();
+  let now = known || await state();
   if (now === 'absent') { notes.push('temp:unavailable'); log.push('temp:no-toggle'); return false; }
   if (now !== 'on') {
     const pressed = await press(tabId, 'temp-toggle', undefined, async () => (await state()) === 'on', log);
@@ -436,7 +445,16 @@ async function closePicker(tabId: number) {
   await trustedKey(tabId, 'Escape').catch(() => undefined);
 }
 
-async function chooseModel(tabId: number, wanted: string, log: string[]): Promise<string> {
+/** What each lane last set its picker to: a hint only (the title-to-name map); the label on the page decides. */
+const laneHint: Array<PickerHint | null> = [null, null];
+
+/**
+ * Sets the model. The picker's label is read first (in the request's one `prepare` call): when it already names the
+ * wanted model, nothing is clicked (`model:same`). Else the picker is opened once. Says the model and the label after.
+ */
+async function chooseModel(tabId: number, wanted: string, log: string[], label = '', lane = 0): Promise<{ model: string; label: string }> {
+  const shown = labelModel(label, wanted, laneHint[lane] ?? null);
+  if (shown) { log.push('model:same'); modelCache.current = label; return { model: shown, label }; }
   const { names, titles, current } = await readPicker(tabId, log);
   if (names.length) Object.assign(modelCache, { names, at: Date.now() });
   // A model can be asked for by its name ("Neon") or by the title the picker shows over it ("Deeper analysis").
@@ -445,9 +463,10 @@ async function chooseModel(tabId: number, wanted: string, log: string[]): Promis
   if (!match) { await closePicker(tabId); throw modelMissing(wanted, names); }
   const chosen = await press(tabId, 'option', match, async () => !(await act(tabId, { op: 'picker-names' })).ok || (await act(tabId, { op: 'picker-current' })).text.toLowerCase().includes(match.toLowerCase()), log);
   if (!chosen) { await closePicker(tabId); throw new GeminiError('failed', `Could not select the model "${match}".`); }
-  await sleep(400);
-  modelCache.current = (await act(tabId, { op: 'picker-current' })).text || current;
-  return match;
+  const after = await until(() => act(tabId, { op: 'picker-current' }), read => read.text.toLowerCase().includes(match.toLowerCase()), 1_500);
+  modelCache.current = after.text || current;
+  laneHint[lane] = { model: match, thinking: laneHint[lane]?.thinking ?? '', names, titles, at: Date.now() };
+  return { model: match, label: modelCache.current };
 }
 
 /**
@@ -455,8 +474,10 @@ async function chooseModel(tabId: number, wanted: string, log: string[]): Promis
  * differs. A level is a wish, not a gate: when the control is missing (Auto has none), locked, or has no such level,
  * nothing fails; the answer just says `thinking_set: false`.
  */
-async function chooseThinking(tabId: number, wanted: string, log: string[]): Promise<boolean> {
+async function chooseThinking(tabId: number, wanted: string, log: string[], label = ''): Promise<boolean> {
   if (!wanted) return false;
+  // The label shows the level too ("Neon High"): the same level needs no click at all.
+  if (labelThinking(label) === wanted.toLowerCase()) { log.push('thinking:same-label'); return true; }
   try {
     const opened = await press(tabId, 'picker', undefined, async () => (await act(tabId, { op: 'picker-names' })).ok, log);
     if (!opened || !(await act(tabId, { op: 'point', kind: 'thinking' })).ok) { log.push('thinking:absent'); await closePicker(tabId); return false; }
@@ -466,7 +487,7 @@ async function chooseThinking(tabId: number, wanted: string, log: string[]): Pro
     if (!read || !match) { log.push('thinking:absent'); await closePicker(tabId); return false; }
     if (read.text.toLowerCase() === match.toLowerCase()) { log.push('thinking:same'); await closePicker(tabId); return true; }
     const set = await press(tabId, 'thinking-option', match, async () => !(await act(tabId, { op: 'thinking-names' })).ok || (await act(tabId, { op: 'thinking-current' })).text.toLowerCase() === match.toLowerCase(), log);
-    await sleep(300);
+    await sleep(100);
     await closePicker(tabId);
     log.push(set ? 'thinking:set' : 'thinking:failed');
     return set;
@@ -486,10 +507,10 @@ const activeTools = async (tabId: number) => (await act(tabId, { op: 'tool-chips
  * Switches off every tool chip the request did not ask for (a Deep Research or Video chip left picked would turn the
  * answer into something else), and picks Canvas when asked. True when Canvas is picked for this request.
  */
-async function settleTools(tabId: number, args: GeminiArgs, prompt: string, log: string[], notes: string[]): Promise<boolean> {
+async function settleTools(tabId: number, args: GeminiArgs, prompt: string, log: string[], notes: string[], known: string[] | null = null): Promise<boolean> {
   const wantCanvas = args.canvas && args.mode === 'text' && !isToolPrompt(prompt);
   const wanted = (name: string) => (wantCanvas && /^canvas$/i.test(name)) || (args.mode === 'image' && /\bimages?\b/i.test(name));
-  for (const name of await activeTools(tabId)) {
+  for (const name of known ?? await activeTools(tabId)) {
     if (wanted(name)) continue;
     const off = await press(tabId, 'tool-off', name, async () => !(await activeTools(tabId)).some(item => item.toLowerCase() === name.toLowerCase()), log);
     notes.push(`tool-chip:${off ? 'off' : 'stuck'}:${toolSlug(name)}`);
@@ -539,16 +560,17 @@ const probeOf = (prompt: string) => prompt.replace(/\s+/g, ' ').slice(0, 24);
 async function typePrompt(tabId: number, prompt: string, log: string[]) {
   const probe = probeOf(prompt);
   const typed = await act(tabId, { op: 'type', text: prompt });
-  await sleep(200);
-  if (typed.ok && (await act(tabId, { op: 'composer-text' })).text.includes(probe)) { log.push(`type:script(${typed.text})`); return; }
+  // No fixed wait: the prompt box is read back at once, and for a moment more only when it does not show the text yet.
+  const shows = async () => (await act(tabId, { op: 'composer-text' })).text.includes(probe);
+  if (typed.ok && await until(shows, Boolean, 600, 50)) { log.push(`type:script(${typed.text})`); return; }
   const point = await act(tabId, { op: 'point', kind: 'composer' });
   if (!point.ok || point.x === undefined || point.y === undefined) throw driftError('composer');
   await prepareTrustedInput(tabId);
   await trustedClick(tabId, point.x, point.y);
   await trustedKey(tabId, 'ctrl+a');
+  // One Input.insertText for the whole prompt (never key by key, never the clipboard).
   await trustedType(tabId, prompt);
-  await sleep(200);
-  if (!(await act(tabId, { op: 'composer-text' })).text.includes(probe)) throw new GeminiError('failed', 'The prompt could not be typed into Gemini.');
+  if (!await until(shows, Boolean, 1_000, 50)) throw new GeminiError('failed', 'The prompt could not be typed into Gemini.');
   log.push('type:cdp');
 }
 
@@ -563,26 +585,26 @@ async function sendPrompt(tabId: number, baseline: number, prompt: string, log: 
   /** The prompt left the box (it was sent) but no answer shows: wait for one, and never send again. */
   const leftBox = async (how: string) => {
     log.push(`send:${how}`);
-    if (await until(started, Boolean, 8_000, 250)) return;
+    if (await until(started, Boolean, 8_000)) return;
     if (await responseMissing(tabId)) throw driftError('response');
     throw new GeminiError('failed', 'Gemini took the prompt but showed no answer. It was not sent again.');
   };
   const clicked = await act(tabId, { op: 'send' });
-  if (clicked.ok && await until(started, Boolean, 3_000, 250)) { log.push('send:script'); return; }
+  if (clicked.ok && await until(started, Boolean, 3_000)) { log.push('send:script'); return; }
   if (!await stillTyped()) return leftBox('script-late');
   const point = await act(tabId, { op: 'point', kind: 'send' });
   if (!point.ok) log.push('send:missing');
   await prepareTrustedInput(tabId);
   if (point.ok && point.x !== undefined && point.y !== undefined) {
     await trustedClick(tabId, point.x, point.y);
-    if (await until(started, Boolean, 3_000, 250)) { log.push('send:cdp-click'); return; }
+    if (await until(started, Boolean, 3_000)) { log.push('send:cdp-click'); return; }
     if (!await stillTyped()) return leftBox('cdp-click-late');
   }
   // The proven manual path: focus the prompt box and press Enter.
   const box = await act(tabId, { op: 'point', kind: 'composer' });
   if (box.ok && box.x !== undefined && box.y !== undefined) await trustedClick(tabId, box.x, box.y);
   await trustedKey(tabId, 'Enter');
-  if (await until(started, Boolean, 4_000, 250)) { log.push('send:cdp-enter'); return; }
+  if (await until(started, Boolean, 4_000)) { log.push('send:cdp-enter'); return; }
   if (!await stillTyped()) return leftBox('enter-late');
   if (!point.ok) throw driftError('send');
   throw new GeminiError('failed', 'Gemini did not start answering after the prompt was sent.');
@@ -606,6 +628,7 @@ type DeleteOutcome = { ok: true } | { ok: false; step: DeleteStep; suspect?: boo
 async function deleteChat(tabId: number, chat: ChatRecord, log: string[], alive: () => boolean = () => true): Promise<DeleteOutcome> {
   /** The lane was taken back mid-delete: stop before the next click (nothing half done is left: each step is one click). */
   const going = () => { if (!alive()) throw new GeminiError('cancelled', 'The lane was taken back.'); };
+  prewarmed.delete(tabId);
   try {
     if (!deletable((await readRegistry())[chat.id], Date.now()) || registryCorrupt) return { ok: false, step: 'entry', suspect: false };
     if (chatIdOf((await browser.tabs.get(tabId)).url ?? '') !== chat.id) {
@@ -788,6 +811,7 @@ export async function geminiReset(context: Context): Promise<Result> {
   dropLaneB();
   const leases = releaseGeminiLeases();
   backoff.clear();
+  prewarmed.clear();
   for (const lane of [0, 1]) {
     // A lane nobody held may still have a stuck tab of a holder that was already taken back: it is closed too.
     if (laneTab[lane] !== null) { await browser.tabs.remove(laneTab[lane]!).catch(() => undefined); laneTab[lane] = null; }
@@ -860,21 +884,54 @@ async function geminiWebOnce(context: Context, args: GeminiArgs, deadlineAt: num
     if (tabId !== null) drift.observe(notesOf(log, notes));
     lease.stage = debt ? 'cleanup' : 'done';
     // Cleanup runs after the caller has its answer; the lane stays held until it is done.
-    if (debt && tabId !== null && notTaken(lease)) void afterAnswer(tabId, owner, lease, log, idle);
+    if (debt && tabId !== null && notTaken(lease)) void afterAnswer(tabId, owner, lease, log, idle, args);
     else { idle(); freeLane(lease); }
   }
 }
 
+/** A normal chat whose id had not shown when the answer was returned: the lane's cleanup registers it first. */
+type LateId = { user: number; owner: string; requestId: string; probeHash: string; until: number };
+const lateIds = new Map<number, LateId>();
+/** The chat id shows in the address 5 to 7 s after the send (live test T1): it is waited for at most this long. */
+export const CHAT_ID_MS = 10_000;
+async function registerLate(tabId: number, late: LateId, log: string[]) {
+  const seen = await until(() => sample(tabId).catch(() => null), value => !!value?.chatId, Math.max(0, late.until - Date.now()), 300).catch(() => null);
+  const id = seen?.chatId ?? '';
+  if (!id) return;
+  const now = Date.now();
+  await changeRegistry(registry => markDone(noteLive(registry, { id, user: late.user, owner: late.owner, requestId: late.requestId, probeHash: late.probeHash }, now), id, now));
+  log.push('chat-id:late');
+}
+
 /** The lane's cleanup after an answer was returned, then the lane is given back (always, whatever cleanup did). */
-async function afterAnswer(tabId: number, owner: string, lease: Lease, log: string[], idle: () => void) {
+async function afterAnswer(tabId: number, owner: string, lease: Lease, log: string[], idle: () => void, args: Pick<GeminiArgs, 'user' | 'mode'> | null = null) {
   try {
     // The answer goes out first: the cleanup starts on the next turn of the event loop.
     await sleep(0);
+    const late = lateIds.get(tabId);
+    lateIds.delete(tabId);
+    if (late && notTaken(lease)) await registerLate(tabId, late, log);
     // Room for one cleanup pass. It is not cut short by a timer (a delete half done would then run on beside the next
     // request); every page call in it has its own end, and a pass that still hangs is taken back by the queue.
     if (lease.state === 'held') lease.expiresAt = Math.max(lease.expiresAt, Date.now() + CLEANUP_HOLD_MS);
     await cleanup(tabId, owner, lease, log);
+    if (args) await prewarm(tabId, lease, args, log);
   } catch { /* the chats stay due; the next cleanup tries them again */ } finally { idle(); freeLane(lease); }
+}
+
+/** Tabs left on a fresh new chat by `prewarm`, and when: the next request there skips its New chat click. */
+const prewarmed = new Map<number, number>();
+/**
+ * Leaves lane A on a fresh new chat after its cleanup, so the next request starts there with no click (see
+ * prewarmWanted for when it does not). It yields: a job that comes meanwhile waits at most LANE_B_GRACE_MS.
+ */
+async function prewarm(tabId: number, lease: Lease, args: Pick<GeminiArgs, 'user' | 'mode'>, log: string[]) {
+  prewarmed.delete(tabId);
+  if (!prewarmWanted({ lane: lease.lane, held: lease.state === 'held', queued: queue.queued, paused: await pause.isPaused(), backoffMs: backoff.remaining(pathOf(args)) })) return;
+  lease.stage = 'prewarm';
+  try {
+    if (await pressNewChat(tabId, args.user, log)) { prewarmed.set(tabId, Date.now()); log.push('prewarm:new-chat'); }
+  } catch { /* not warm: the next request presses New chat itself */ }
 }
 
 /** The request's notes: the ones said on purpose, and the degraded-page marks of its path log. */
@@ -892,6 +949,7 @@ export async function geminiStatus(): Promise<Result> {
     paused: state.paused, reason: state.reason, since: state.since ? new Date(state.since).toISOString() : '', message: state.paused ? NEEDS_YOU : '', selector_drift: selectorDrift, health: health.result,
     // Who holds each lane, for how long, and who waits: a lane that looks stuck says why (gemini_reset frees it).
     lanes: queue.snapshot(), lane_b_place: laneBPlace !== null, cleanup: { ...cleanupState, ...(registryCorrupt ? { registry_reset: true } : {}) }, split_api: split,
+    lane_a_warm: laneTab[0] !== null && prewarmed.has(laneTab[0]!),
   });
 }
 
@@ -1029,20 +1087,28 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
   timings.lap('open');
   if (attempt === 1 && healthDue(health.at, Date.now())) { await checkHealth(tabId).catch(() => undefined); timings.lap('health'); }
   let chat: { id: string; user: number } | null = null;
+  /** After the send: waits (up to 10 s from it) for the chat id to show and registers it. */
+  let waitForId: (() => Promise<void>) | null = null;
   let kept = false;
   try {
     stopIfGone(lease, args.requestId);
     // A plain text one-shot runs in Temporary chat (nothing lands in his history); Canvas, pictures and kept chats in a
     // normal chat that is deleted after the answer is read. Not confirmed: a normal chat, noted `temp:unavailable`.
-    const temp = useTemporary(args, await readConfig()) ? await startTemporary(tabId, log, notes) : false;
+    const prepared = fresh.prepared;
+    const temp = useTemporary(args, await readConfig()) ? await startTemporary(tabId, log, notes, prepared?.temp ?? '') : false;
     timings.lap('temp');
-    const model = await chooseModel(tabId, args.model, log);
+    const lane = lease?.lane ?? 0;
+    const picked = await chooseModel(tabId, args.model, log, prepared?.label ?? '', lane);
+    const model = picked.model;
     timings.lap('model');
-    const thinkingSet = await chooseThinking(tabId, args.thinking, log);
+    const thinkingSet = await chooseThinking(tabId, args.thinking, log, picked.label);
+    if (thinkingSet && laneHint[lane]) laneHint[lane]!.thinking = args.thinking;
     timings.lap('thinking');
+    // No picker was opened: the tool chips read with the label still hold.
+    const untouched = log.includes('model:same') && (!args.thinking || log.includes('thinking:same-label'));
     if (args.images.length) { await attachFiles(tabId, args.images, log); timings.lap('attach'); }
     let prompt = args.mode === 'image' ? imagePrompt(args.prompt, args.images.length > 0, args.aspect) : args.prompt;
-    const canvasSet = await settleTools(tabId, args, prompt, log, notes);
+    const canvasSet = await settleTools(tabId, args, prompt, log, notes, untouched && prepared ? prepared.tools : null);
     // Canvas asked for on a page with no such control: asked for in words instead.
     if (args.canvas && args.mode === 'text' && !canvasSet && !isToolPrompt(prompt) && prompt.length < 29_900) prompt = `${prompt}\n\nUse Canvas for this.`;
     await closeDialogs(tabId, notes);
@@ -1070,10 +1136,27 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
       await markInFlight(args.requestId, 'sent', id);
       if (temp) { notes.push('temp:leaked'); console.warn(`[gemini_web] a Temporary chat got an id (${id}): registered, and deleted like any other`); }
     };
-    // The address shows the chat id 5 to 7 s after the send (live test T1); a Temporary chat has none.
-    if (!temp) await register((await until(() => sample(tabId), value => value.chatId !== '', 10_000, 300)).chatId);
+    // The address shows the chat id 5 to 7 s after the send (live test T1); a Temporary chat has none. It is looked for
+    // beside the watch, not before it (a short answer no longer waits for it), and once more after the answer.
+    let watching = true;
+    const idSeen = temp ? Promise.resolve() : (async () => {
+      const until10s = Date.now() + 10_000;
+      while (watching && !chat && Date.now() < until10s) {
+        const id = (await sample(tabId).catch(() => null))?.chatId ?? '';
+        if (id) { await register(id); return; }
+        await sleep(300);
+      }
+    })().catch(() => undefined);
+    const idBy = sentAt + CHAT_ID_MS;
+    waitForId = async () => {
+      if (temp || chat) return;
+      const seen = await until(() => sample(tabId).catch(() => null), value => !!value?.chatId, Math.max(0, idBy - Date.now()), 300).catch(() => null);
+      await register(seen?.chatId ?? '');
+    };
     timings.lap('chat_id');
-    const outcome = await watchAnswer(tabId, fresh.responses, watchBudget(args.mode, deadlineAt, Date.now()), args.mode === 'image', args.requestId, log, lease);
+    let outcome: WatchOutcome;
+    try { outcome = await watchAnswer(tabId, fresh.responses, watchBudget(args.mode, deadlineAt, Date.now()), args.mode === 'image', args.requestId, log, lease); }
+    finally { watching = false; await idSeen; }
     timings.lap('answer');
     timings.firstText(outcome.firstTextAt ?? 0, sentAt);
     await register((await sample(tabId).catch(() => null))?.chatId ?? '');
@@ -1082,7 +1165,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     if (outcome.reason === 'timeout') throw new GeminiError('timeout', `Gemini did not finish answering in time${outcome.sample.notice ? `: ${outcome.sample.notice}` : ''}.`);
     if (outcome.reason === 'empty') {
       // Retried once, only when the first answer never had any words.
-      if (!outcome.sawText) return { retry: 'empty' };
+      if (!outcome.sawText) { await waitForId(); return { retry: 'empty' }; }
       throw new GeminiError('empty', 'Gemini answered with nothing.');
     }
     const answer = (await inPage<GeminiReading>(tabId, geminiRead, [SEL]))!;
@@ -1090,7 +1173,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     if (answer.video) notes.push('media:video');
     if (answer.audio) notes.push('media:audio');
     // A Deep Research plan waiting for "Start research" is not an answer; Start is never pressed.
-    if (answer.plan) return { retry: 'plan' };
+    if (answer.plan) { await waitForId(); return { retry: 'plan' }; }
     if (outcome.reason === 'words') {
       const refusal = classified('', answer.text);
       if (refusal) throw refusal;
@@ -1114,6 +1197,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
       imageFailures = got?.failed ?? answer.images.length;
     }
     if (args.mode === 'image' && images.length === 0) {
+      if (imageFailures) await waitForId();
       if (imageFailures && chat) {
         // Drawn but not fetchable: the chat is kept so the picture can be opened in Gemini.
         const url = await keep(chat, 'image');
@@ -1126,15 +1210,20 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     // The model the picker shows after the answer: a quiet switch to another model (a limit) is said, not hidden.
     const after = (await act(tabId, { op: 'picker-current' }).catch(() => null))?.text ?? '';
     if (after && model && !after.toLowerCase().includes(model.toLowerCase()) && !model.toLowerCase().includes(after.toLowerCase())) notes.push('model_downgraded');
-    const accountLabel = (await act(tabId, { op: 'account' }).catch(() => null))?.text.replace(/^google account:?\s*/i, '') ?? '';
+    const accountLabel = (prepared?.account || (await act(tabId, { op: 'account' }).catch(() => null))?.text || '').replace(/^google account:?\s*/i, '');
     // A chat with a Canvas (read or not) or one the caller keeps stays for "Open in Gemini"; any other is deleted.
     const keptReason: ChatReason | null = args.keepChat ? 'caller' : canvas ? 'canvas' : null;
+    // A kept chat needs its id now (for "Open in Gemini"); any other may get it after the answer is returned.
+    if (keptReason) await waitForId();
     let keptId = '';
     let url = '';
     const made = chat as { id: string; user: number } | null;
     if (made && keptReason) { keptId = made.id; url = await keep(made, keptReason); kept = true; }
+    // No id yet: the lane's cleanup waits for it (up to 10 s from the send), registers it and deletes the chat.
+    const late = !temp && !made;
+    if (late) lateIds.set(tabId, { user: args.user, owner, requestId: args.requestId, probeHash, until: idBy });
     // Deleted after the answer is returned (the lane's cleanup), so the caller never waits for it.
-    const cleanupWord = temp && !made ? 'temporary' : kept ? 'kept' : made ? 'after' : 'none';
+    const cleanupWord = temp && !made ? 'temporary' : kept ? 'kept' : made || late ? 'after' : 'none';
     let text = answer.text;
     timings.lap('read');
     let artifacts: Artifact[] = [];
@@ -1160,6 +1249,8 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
       },
     };
   } catch (error) {
+    // A request that fails after its send still has its chat registered (and deleted), as when the id was awaited first.
+    if (!kept) await waitForId?.().catch(() => undefined);
     const made = chat as { id: string; user: number } | null;
     if (made && !kept && args.keepChat && error instanceof GeminiError) {
       const url = await keep(made, 'caller');
@@ -1174,6 +1265,33 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
   }
 }
 
+/** The quiet that ends an answer once its stop button went away and its action row shows (else 1.5 s; 6 s with no indicator). */
+export const ACTION_QUIET_MS = 500;
+/** How often the answer so far is read while a text answer streams. */
+export const PARTIAL_EVERY_MS = 250;
+/**
+ * While a text answer streams, reads it every PARTIAL_EVERY_MS and sends its stable prefix when it grew
+ * (`partial`, for the bridge's SSE deltas). Reads only; a read that fails or is slow is skipped, never the request.
+ * Returns the way to stop it (the watch ended, the lane was taken back, or the request was cancelled).
+ */
+function streamPartials(tabId: number, baseline: number, requestId: string, alive: () => boolean): () => void {
+  if (!requestId || !hasProgressSink()) return () => undefined;
+  let stopped = false;
+  let sent = '';
+  let seq = 0;
+  void (async () => {
+    while (!stopped) {
+      await sleep(PARTIAL_EVERY_MS);
+      if (stopped || !alive() || requests.cancelled(requestId)) return;
+      const read = await inPage<GeminiReading>(tabId, geminiRead, [SEL], undefined, 5_000).catch(() => undefined);
+      if (stopped || !read || (read.responses ?? 0) <= baseline) continue;
+      const stable = stablePrefix(read.text);
+      if (stable.length > sent.length && stable.startsWith(sent)) { sent = stable; seq += 1; reportPartial(requestId, seq, stable); }
+    }
+  })().catch(() => undefined);
+  return () => { stopped = true; };
+}
+
 /**
  * Waits for the answer in short page watches, so the debugger is refreshed and the page woken between them
  * (the debugger detaches after 90 s idle, which would drop the focus emulation a background tab needs).
@@ -1184,7 +1302,8 @@ async function watchAnswer(tabId: number, baseline: number, totalMs: number, wan
   let sawText = false;
   let firstTextAt = 0;
   let quietMs = 1_500;
-  for (;;) {
+  const stopPartials = wantPicture ? () => undefined : streamPartials(tabId, baseline, requestId, () => !lease || stillMine(lease));
+  try { for (;;) {
     // A CAPTCHA on another lane stops new sends, not this read (reading the DOM sends nothing); one on this tab stops it.
     if (await pause.isPaused() && (await sample(tabId).catch(() => null))?.blocked !== false) throw pausedError();
     stopIfGone(lease, requestId);
@@ -1192,7 +1311,7 @@ async function watchAnswer(tabId: number, baseline: number, totalMs: number, wan
     // Short rounds, so a cancel is seen within one (and the holder lets go well inside the queue's FORCE_AFTER_MS).
     const watchMs = Math.min(WATCH_ROUND_MS, Math.max(1_000, stop - Date.now()));
     // The in-page watch runs on page timers, which a hidden tab may delay: the service worker's own timer ends it.
-    const [watched] = await bounded(browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, watchMs, quietMs, wantPicture, SEL, EMPTY_MS] }), watchMs + WATCH_LATE_MS, 'answer watch');
+    const [watched] = await bounded(browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, watchMs, quietMs, wantPicture, SEL, EMPTY_MS, ACTION_QUIET_MS, sawIndicator] }), watchMs + WATCH_LATE_MS, 'answer watch');
     const outcome = watched?.result as WatchOutcome | undefined;
     if (!outcome) throw new GeminiError('failed', `The page stopped answering (${JSON.stringify(watched ?? null).slice(0, 300)}).`);
     sawIndicator ||= outcome.sawIndicator === true;
@@ -1203,7 +1322,7 @@ async function watchAnswer(tabId: number, baseline: number, totalMs: number, wan
     // The tab is on the new chat and nothing streams, but no answer element is found: the answer selector drifted.
     if (outcome.reason === 'timeout' && outcome.sample.chatId && outcome.sample.responseVia === 'none' && !outcome.sample.streaming) throw driftError('response');
     if (outcome.reason !== 'timeout' || Date.now() >= stop) return { ...outcome, sawIndicator, sawText, firstTextAt };
-  }
+  } } finally { stopPartials(); }
 }
 
 const classified = (notice: string, answer: string) => { const found = classifyNotice(notice, answer); return found ? new GeminiError(found.code, found.message, found.extra ?? (found.code === 'refused' ? { detail: firstSentence(answer) } : {})) : null; };

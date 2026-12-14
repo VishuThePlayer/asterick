@@ -71,7 +71,8 @@ chat_to_cloud = true
 [providers.relay]
 base_url = "http://127.0.0.1:8799/v1"
 caller = "asterick"
-# Sent as Relay's `thinking` with a relay:gemini-web:<name> step (the bake-off ran Neon at high).
+# The thinking level sent with a Gemini web step (comma:gemini-web:<name>, or relay:gemini-web:<name>)
+# when the chat picked none (the bake-off ran Neon at high).
 gemini_thinking = "high"
 
 # Optional caps on any route step, counted from the provider ledger. None is set, so every step is
@@ -104,7 +105,7 @@ timeout_seconds = 60
 "nvidia/nemotron-3.5-super-vl:free" = { rpm = 15, tpm = 0, rpd = 45 }
 
 # For each kind of work, the providers to try in order. "glm" is the local model above; the others
-# are "gemini:<model>", "groq:<model>", "openrouter:<model>", "relay:claude:<haiku|sonnet|opus>" and "relay:gemini-web:<name>". A provider is skipped when it fails (429, 5xx, a timeout,
+# are "gemini:<model>", "groq:<model>", "openrouter:<model>", "relay:claude:<haiku|sonnet|opus>", "comma:gemini-web:<name>" (Gemini web straight to Comma) and "relay:gemini-web:<name>" (the same through Relay). A provider is skipped when it fails (429, 5xx, a timeout,
 # a model that is down) or is at its own limit above, and the next one is tried.
 #
 # The privacy rule is enforced in code, not here. Only study, reply, quote, vision and check work may
@@ -128,9 +129,9 @@ shiplog = ["relay:claude:sonnet", "relay:claude:haiku"]
 # Bake-off 2026-12-13: Sonnet 6.0, Opus 6.15, Neon 5.92, Nemotron 5.48, gpt-oss 3.35. Sonnet first; then
 # Gemini web Neon through Relay; then Nemotron.
 # 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
-reply = ["relay:claude:sonnet", "relay:gemini-web:Neon", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite"]
+reply = ["relay:claude:sonnet", "comma:gemini-web:Neon", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite"]
 # 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
-quote = ["relay:claude:sonnet", "relay:gemini-web:Neon", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite"]
+quote = ["relay:claude:sonnet", "comma:gemini-web:Neon", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite"]
 # Public posts only: the description of how he writes, built about once a week.
 study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
 # The second reader ("check"): decides whether a post is worth a reply at all, then fact-checks
@@ -151,11 +152,11 @@ vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "gemin
 # The chat page's model picker: every model he may pick for one chat, in the picker's order. Every
 # other model on a route above is offered after these. Auto (the default) walks the chat route; a
 # picked model is asked alone and its error is shown, never swapped for another. A Gemini web model
-# is any name in Gemini's own picker ("relay:gemini-web:<name>"); it is paced by Comma's limit, not
+# is any name in Gemini's own picker ("comma:gemini-web:<name>"); it is paced by Comma's limit, not
 # here. A chat locked to this machine uses the private_chat route, which may only be ["glm"].
 # Caps on a model's chat calls are set in the picker; [[providers.caps]] above apply as well.
 [chat]
-models = ["relay:claude:sonnet", "relay:claude:opus", "relay:claude:haiku", "relay:gemini-web:Neon", "relay:gemini-web:Hydrogen", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
+models = ["relay:claude:sonnet", "relay:claude:opus", "relay:claude:haiku", "comma:gemini-web:Neon", "comma:gemini-web:Hydrogen", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
 
 [x]
 handle = "vishubissa1"
@@ -171,6 +172,12 @@ skills_dir = "jobs/skills"
 # Comma, the browser extension, through the job engine.
 [comma]
 endpoint = "http://127.0.0.1:8787/v1/comma/call"
+
+# Neon (Gemini web) for Asterick's own work: straight to Comma through the jobs API's
+# /v1/gemini/chat (streamed; the bridge is taken from [comma] endpoint). via = "relay" sends the
+# comma:gemini-web steps through Relay as before: the switch if the direct client misbehaves.
+[neon]
+via = "comma"
 
 # The reply loop reads the accounts pinned on /x/replies for fresh posts to answer, all day, aiming at
 # every 2 hours per account; it stretches the gap to stay inside its share of the read budget

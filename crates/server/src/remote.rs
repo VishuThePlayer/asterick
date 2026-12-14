@@ -41,6 +41,9 @@ const PHONE_PREFIXES: &[&str] = &[
 const JOBS_LOCAL_ONLY: &[&str] = &[
     "vault",
     "comma",
+    // Gemini web straight to Comma (`/v1/gemini/chat`, `/v1/gemini/cancel`): the owner's Google
+    // account, the same as a raw Comma call.
+    "gemini",
     "local",
     "extension",
     "bridge",
@@ -588,6 +591,9 @@ mod tests {
         }
         for (method, path) in [
             (&post, "/api/jobs/comma/call"),
+            (&post, "/api/jobs/gemini/chat"),
+            (&post, "/api/jobs/gemini/cancel"),
+            (&post, "/api/jobs/GEMINI/chat"),
             (&post, "/api/jobs/local/start"),
             (&post, "/api/jobs/local/stop"),
             (&get, "/api/jobs/vault"),

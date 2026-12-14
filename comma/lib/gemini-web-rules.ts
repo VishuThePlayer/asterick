@@ -478,8 +478,56 @@ export function recordInFlight<R>(list: Array<InFlight<R>>, entry: InFlight<R>):
   return [...list.filter(item => item.id !== entry.id), entry].slice(-20);
 }
 
+/**
+ * The part of a streaming answer that will not change: up to its last finished block (the last blank line outside an
+ * open code fence). Rendered markdown is rewritten while it streams, so the block still being written is held back;
+ * the final answer's text is authoritative.
+ */
+export function stablePrefix(text: string): string {
+  let inFence = false;
+  let cut = 0;
+  let at = 0;
+  const lines = text.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    else if (!inFence && index > 0 && line.trim() === '') cut = at - 1;
+    at += line.length + 1;
+  }
+  return text.slice(0, Math.max(0, cut)).replace(/\s+$/, '');
+}
+
+/** What a lane last set its picker to: a hint only (the label on the page decides; the page can reset the model). */
+export type PickerHint = { model: string; thinking: string; names: string[]; titles: string[]; at: number };
+const wordIn = (text: string, word: string) => !!word && new RegExp(`(^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'iu').test(text);
+/**
+ * The model the picker's label already shows, when it is the one wanted, or null (then the picker is opened). A model
+ * asked for by its title ("Deeper analysis") is found through the lane's hint, which only maps titles to names: the
+ * label alone decides whether the model is set.
+ */
+export function labelModel(label: string, wanted: string, hint: PickerHint | null = null): string | null {
+  if (!label || !wanted) return null;
+  if (wordIn(label, wanted)) return hint?.names.find(name => name.toLowerCase() === wanted.toLowerCase()) ?? wanted;
+  const title = hint ? matchModel(hint.titles, wanted) : null;
+  const name = title && hint ? hint.names[hint.titles.indexOf(title)] ?? '' : '';
+  return name && wordIn(label, name) ? name : null;
+}
+/** The thinking level the picker's label shows ("Neon High"), or ''. */
+export const labelThinking = (label: string): string => /(^|\s)(low|medium|high)(\s|$)/i.exec(label)?.[2]?.toLowerCase() ?? '';
+
+/** A pre-warmed new chat older than this is pressed again (the page may have moved on by itself). */
+export const PREWARM_FRESH_MS = 10 * 60_000;
+/**
+ * Whether lane A is left on a fresh new chat after an answer (one New chat click; nothing is sent to Gemini and
+ * nothing is counted): only lane A, only while it is still held, never while paused for a CAPTCHA, while its path
+ * backs off, or while a job waits (that job takes the lane at once instead).
+ */
+export function prewarmWanted(look: { lane: number; held: boolean; queued: number; paused: boolean; backoffMs: number }): boolean {
+  return look.lane === 0 && look.held && look.queued === 0 && !look.paused && look.backoffMs <= 0;
+}
+
 /** Fields of Comma's gemini_status the bridge's GET /v1/comma/gemini-status passes on as they are (the contract test checks it). */
-export const STATUS_PASSTHROUGH = ['lanes', 'lane_b_place', 'cleanup', 'split_api'] as const;
+export const STATUS_PASSTHROUGH = ['lanes', 'lane_b_place', 'lane_a_warm', 'cleanup', 'split_api'] as const;
 
 /** The steps of one request whose time is measured (ms), in the order they run. `first_text` is from the send. */
 export const TIMING_STEPS = ['queued', 'pace', 'open', 'health', 'temp', 'model', 'thinking', 'attach', 'tools', 'type', 'send', 'chat_id', 'answer', 'read'] as const;

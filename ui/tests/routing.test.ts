@@ -123,3 +123,12 @@ test("an unmeasured model says so, and a measured one shows its number", () => {
   assert.equal(scoreText(score(5.92)), "5.92");
   assert.equal(scoreText(score(6.15)), "6.15");
 });
+
+test("Gemini web on the routing page says whether it is direct or through Relay", async () => {
+  const { routeStepName, isRelayFallback, modelName } = await import("../src/modelNames.ts");
+  assert.equal(routeStepName("comma:gemini-web:Neon"), "Neon, Gemini web (direct)");
+  assert.equal(routeStepName("relay:gemini-web:Neon"), "Neon, Gemini web (via Relay)");
+  assert.equal(routeStepName("relay:claude:sonnet"), "Claude Sonnet");
+  assert.ok(isRelayFallback("relay:gemini-web") && !isRelayFallback("comma:gemini-web:Neon"));
+  assert.equal(modelName("comma:gemini-web:Neon"), "Neon");
+});

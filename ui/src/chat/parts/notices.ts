@@ -23,7 +23,7 @@ export function folderCardState(part: { missing?: string }, workdir: { workdir: 
 }
 
 /** Route steps that answer without tools at thinking High (Gemini web: a slow tool turn spends its hourly allowance). */
-const NO_TOOLS_ON_HIGH = /^relay:gemini-web(:|$)/;
+const NO_TOOLS_ON_HIGH = /^(relay|comma):gemini-web(:|$)/;
 
 /**
  * The hint by the thinking control when the picked model answers without tools at this level:

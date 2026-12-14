@@ -6,10 +6,20 @@ import type { ProgressStage } from './gemini-web-rules';
  * none (offline, or in tests that do not listen) a stage is simply not reported. Reporting never fails a request.
  */
 export type ProgressMessage = { kind: 'progress'; request_id: string; stage: ProgressStage; at: string; ahead?: number; running?: number };
-type Sink = (message: ProgressMessage) => void;
+/** The answer so far of a streaming text request (its stable prefix, cumulative), as `{ kind: "partial", request_id, seq, text }`. */
+export type PartialMessage = { kind: 'partial'; request_id: string; seq: number; text: string };
+type Sink = (message: ProgressMessage | PartialMessage) => void;
 let sink: Sink | null = null;
 
 export function setProgressSink(next: Sink | null) { sink = next; }
+/** Whether anything listens (no bridge: partials are not even read from the page). */
+export const hasProgressSink = () => sink !== null;
+
+/** Sends the answer so far. Never fails a request: with no sink, or a send that throws, it is dropped. */
+export function reportPartial(requestId: string, seq: number, text: string) {
+  if (!requestId || !sink) return;
+  try { sink({ kind: 'partial', request_id: requestId, seq, text }); } catch { /* a partial that cannot be sent is not a failure */ }
+}
 
 export function reportProgress(requestId: string, stage: ProgressStage, queue?: { ahead: number; running: number }) {
   if (!requestId || !sink) return;

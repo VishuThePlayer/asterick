@@ -15,7 +15,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
-import { bridgeRequestId, GEMINI_CLIENTS, GEMINI_STATUS_PASSTHROUGH, GeminiStatus, geminiTimeout, isBridgeTimeout, capReply, capsFromEnv, geminiDefaults, isNotAttempted, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
+import { GEMINI_CLIENTS, GEMINI_STATUS_PASSTHROUGH, GeminiStatus, geminiTimeout, capsFromEnv, geminiDefaults, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
+import { DeltaFeed, parseChatBody, PING_MS, runGeminiWeb, SeenIds, withBridgeTime, type GeminiDeps } from "./gemini-chat.js";
 import { RunManager } from "./runs.js";
 import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
@@ -68,6 +69,8 @@ export function createApp(services: Services) {
   const geminiStatus = new GeminiStatus();
   /** What Comma last said about the page itself: degraded notes in a row, and its last health read. */
   const geminiPage: { drift: unknown[]; health: unknown; live: Record<string, unknown> } = { drift: [], health: null, live: {} };
+  const geminiDeps: GeminiDeps = { bridge: services.bridge, caps: geminiCaps, status: geminiStatus };
+  const chatIds = new SeenIds();
 
   app.use(
     "*",
@@ -281,21 +284,11 @@ export function createApp(services: Services) {
       const given = { ...(body.args ?? {}) };
       try { if (body.tool === "gemini_web") given.images = await resolveImages(client, given.images); }
       catch (error) { return context.json({ ok: false, error: { code: "bad_args", message: errorText(error) } }, 400); }
-      // Hourly and daily caps for web requests (the models list is read from the cache and not counted).
-      const counted = body.tool === "gemini_web";
-      const stopped = counted ? geminiCaps.take(client) : null;
-      if (stopped) return context.json(capReply(stopped, geminiCaps));
-      const args = body.tool === "gemini_models" ? accountArgs(given) : { ...geminiDefaults(), ...given };
-      // Every web request has an id, so the bridge can cancel it when it stops waiting (below).
-      if (body.tool === "gemini_web" && !args.request_id) args.request_id = bridgeRequestId();
-      const output = await services.bridge.call(`caller:${client}`, body.tool, args, geminiTimeout(given.deadline_ms));
-      // The bridge gave up waiting: the caller has hung up, so Comma stops the request and frees its lane at once
-      // (it would also end at its own deadline; this way a lane is never held for an answer nobody reads).
-      if (body.tool === "gemini_web" && isBridgeTimeout(output)) {
-        void services.bridge.call(`caller:${client}`, "gemini_cancel", { request_id: args.request_id }, 10_000).catch(() => undefined);
-      }
+      // Hourly and daily caps, the id, the cancel when the bridge stops waiting: shared with /v1/gemini/chat.
+      if (body.tool === "gemini_web") return context.json(await runGeminiWeb(geminiDeps, client, given, geminiTimeout(given.deadline_ms)));
+      // The models list is read from the cache and not counted.
+      const output = await services.bridge.call(`caller:${client}`, body.tool, accountArgs(given), geminiTimeout(given.deadline_ms));
       const reply = await shapeReply(client, output);
-      if (counted && isNotAttempted(reply)) geminiCaps.refund(client);
       geminiStatus.observe(reply);
       return context.json(reply);
     }
@@ -358,6 +351,63 @@ export function createApp(services: Services) {
     const output = await services.bridge.call("system", "gemini_reset", {}, 15_000);
     console.warn(`[gemini] lanes reset from the laptop: ${output.text.slice(0, 400)}`);
     return context.json(await shapeReply("system", output), output.isError ? 502 : 200);
+  });
+  // Gemini's web chat for Asterick and Relay (docs/design/neon-direct-and-fast.md 3): messages or a prompt in, the
+  // answer out, as one JSON reply or as SSE (progress, delta, done, error). Closing the stream cancels the request.
+  app.post("/v1/gemini/chat", async (context) => {
+    const startedAt = Date.now();
+    const decoded = decodeUtf8Json(await context.req.arrayBuffer());
+    if ("error" in decoded) return context.json({ ok: false, error: { code: "bad_args", message: decoded.error } }, 400);
+    const parsed = parseChatBody(decoded.value, GEMINI_CLIENTS);
+    if ("status" in parsed) return context.json({ ok: false, error: parsed.error }, parsed.status);
+    const { client, requestId } = parsed;
+    const args = { ...parsed.args };
+    try { args.images = await resolveImages(client, parsed.images); }
+    catch (error) { return context.json({ ok: false, error: { code: "bad_args", message: errorText(error) } }, 400); }
+    // A repeat of an id is answered by Comma from its first run, and not counted again.
+    const counted = chatIds.first(requestId);
+    const run = () => runGeminiWeb(geminiDeps, client, args, parsed.waitMs, counted).then((reply) => withBridgeTime(reply, startedAt));
+    if (!parsed.stream) return context.json(await run());
+    return streamSSE(context, async (stream) => {
+      let finished = false;
+      let chain: Promise<unknown> = Promise.resolve();
+      const send = (event: string, data: unknown) => { chain = chain.then(() => stream.writeSSE({ event, data: JSON.stringify(data) })).catch(() => undefined); };
+      const feed = new DeltaFeed();
+      const board = services.bridge.progress;
+      const unsubscribe = board?.subscribe(requestId, (event) => {
+        if (event.type === "progress") { const { request_id: _id, ...stage } = event.value; send("progress", stage); return; }
+        const delta = feed.next(event.text);
+        if (delta) send("delta", delta);
+      }) ?? (() => undefined);
+      const ping = setInterval(() => { chain = chain.then(() => stream.write(": ping\n\n")).catch(() => undefined); }, PING_MS);
+      // The caller hung up before the answer: Comma stops the request and frees its lane.
+      stream.onAbort(() => {
+        clearInterval(ping);
+        unsubscribe();
+        if (!finished) void services.bridge.call(`caller:${client}`, "gemini_cancel", { request_id: requestId }, 10_000).catch(() => undefined);
+      });
+      try {
+        const known = board?.get(requestId);
+        if (known) { const { request_id: _id, ...stage } = known; send("progress", stage); }
+        const reply = await run();
+        finished = true;
+        unsubscribe();
+        if (reply.ok) send("done", reply.result ?? {});
+        else send("error", reply.error ?? { code: "failed", message: "Gemini failed." });
+        await chain;
+      } finally { finished = true; clearInterval(ping); unsubscribe(); }
+    });
+  });
+  // Stops a running /v1/gemini/chat (or gemini_web) request by its id: a queued one leaves the queue, a running one stops.
+  app.post("/v1/gemini/cancel", async (context) => {
+    const decoded = decodeUtf8Json(await context.req.arrayBuffer());
+    if ("error" in decoded) return context.json({ ok: false, error: { code: "bad_args", message: decoded.error } }, 400);
+    const body = (decoded.value ?? {}) as { client?: unknown; request_id?: unknown };
+    const client = typeof body.client === "string" ? body.client : "";
+    if (!GEMINI_CLIENTS.has(client)) return context.json({ ok: false, error: { code: "forbidden_caller", message: "gemini_web is only for Asterick and Relay." } }, 403);
+    if (typeof body.request_id !== "string" || !body.request_id) return context.json({ ok: false, error: { code: "bad_args", message: "request_id is required." } }, 400);
+    const output = await services.bridge.call(`caller:${client}`, "gemini_cancel", { request_id: body.request_id }, 10_000);
+    return context.json(await shapeReply(client, output));
   });
   // Is Gemini web paused for a CAPTCHA the user must tick? Asterick's UI can show a banner from this.
   app.get("/v1/comma/gemini-status", async (context) => {

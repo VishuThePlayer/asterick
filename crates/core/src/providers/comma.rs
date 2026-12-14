@@ -1,0 +1,931 @@
+//! Gemini's web chat straight through the jobs API's bridge to Comma (`comma:gemini-web:<name>`),
+//! with no Relay in between. One `POST /v1/gemini/chat` per request, streamed as server-sent
+//! events: `progress` (where the request is), `delta` (text as it is written), then `done` (the
+//! whole answer, authoritative) or `error`. Closing the connection cancels the request in Comma.
+//!
+//! The bridge owns turning messages into one prompt and the deadline ladder; this client sends
+//! the messages and the whole budget, and waits 10 s longer than it.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use base64::Engine;
+use eventsource_stream::{Event, Eventsource};
+use futures_util::{Stream, StreamExt, stream};
+use serde_json::{Value, json};
+
+use super::config::NeonConfig;
+use super::gemini_reply::{answer_text, gemini_notes, timings_line, typed_error};
+use super::image::{
+    Drawn, ImageAsk, ImageBytes, ImageClient, InputImage, MAX_COUNT, MAX_IMAGE_BYTES, Progress,
+    checked,
+};
+use super::relay::wire_messages;
+use crate::model::{
+    ChatEvent, ChatRequest, ChatStream, FinishReason, ModelClient, ModelError, ProviderError,
+    Thinking,
+};
+
+/// How one chat request is sent and read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct How {
+    /// Hand the stream back at once, so progress and text show as they come. Otherwise the
+    /// first text (or the failure) is waited for, so a failure before any text lets the route
+    /// try its next step.
+    pub live: bool,
+    /// Show no text until the end: the prompt carried the tool protocol, and a final answer
+    /// that differs from the streamed one must not slip a tool block past the reader.
+    pub buffered: bool,
+    /// `user` for a chat, `auto` for work nobody watches. Comma can only lower a caller's own.
+    pub priority: &'static str,
+}
+
+/// One Gemini web model through the bridge, such as `gemini-web:Neon`.
+pub struct CommaClient {
+    http: reqwest::Client,
+    /// The jobs API root, `http://127.0.0.1:8787/v1`.
+    base: String,
+    client: String,
+    /// The name in Gemini's picker; empty leaves the bridge's default.
+    model: String,
+    /// The level sent when the chat picked none.
+    thinking: Option<&'static str>,
+    deadline_ms: u64,
+}
+
+/// Gemini web's levels for a configured or picked word; `None` leaves the tab's own.
+fn level_word(word: &str) -> Option<&'static str> {
+    match word.trim() {
+        "low" | "minimal" => Some("low"),
+        "medium" => Some("medium"),
+        "high" | "xhigh" => Some("high"),
+        _ => None,
+    }
+}
+
+/// The step's model as Gemini's picker names it: `gemini-web:Neon` is `Neon`.
+fn picker_name(target: &str) -> String {
+    target
+        .strip_prefix("gemini-web")
+        .map_or(target, |rest| rest.trim_start_matches(':'))
+        .to_owned()
+}
+
+/// Where the bridge serves a picture it saved under `client`: by its file name only.
+fn file_url(base: &str, client: &str, path: &str) -> String {
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path);
+    format!("{base}/comma/gemini-files/{client}/{name}")
+}
+
+/// A new id for one request, end to end: a repeat is answered from Comma's record, never typed
+/// into Gemini twice, and the bridge cancels by it.
+fn request_id(prefix: &str) -> String {
+    format!("{prefix}-{}", uuid::Uuid::new_v4().simple())
+}
+
+/// The bridge not answering at all: it carries Neon to Comma, so say so.
+fn bridge_down(error: &reqwest::Error, base: &str) -> ModelError {
+    if error.is_timeout() {
+        return ModelError::Timeout(0);
+    }
+    if !error.is_connect() {
+        return ModelError::Stream(error.to_string());
+    }
+    let at = reqwest::Url::parse(base)
+        .ok()
+        .and_then(|url| {
+            Some(format!(
+                "{}:{}",
+                url.host_str()?,
+                url.port_or_known_default()?
+            ))
+        })
+        .unwrap_or_else(|| base.to_owned());
+    ModelError::Provider(Box::new(ProviderError {
+        status: 503,
+        code: "bridge_down".to_owned(),
+        message: format!(
+            "The jobs API is not running ({at}); it carries Neon to Comma. Start it from Settings \u{2192} System."
+        ),
+        action: Some("start_comma".to_owned()),
+        ..ProviderError::default()
+    }))
+}
+
+/// A refused request: the bridge's typed `{ ok: false, error }` body, an older bridge with no
+/// such route, or the status and words.
+fn refused(status: u16, body: &str) -> ModelError {
+    if let Ok(value) = serde_json::from_str::<Value>(body)
+        && value["error"]["code"].is_string()
+    {
+        let mut typed = typed_error(&value["error"]);
+        typed.status = status;
+        return ModelError::Provider(Box::new(typed));
+    }
+    if status == 404 {
+        return ModelError::Provider(Box::new(ProviderError {
+            status,
+            code: "bridge_old".to_owned(),
+            message: "The jobs API has no /v1/gemini/chat (an older build). Restart it on the new build, or set [neon] via = \"relay\".".to_owned(),
+            ..ProviderError::default()
+        }));
+    }
+    ModelError::Status {
+        status,
+        body: body.chars().take(400).collect(),
+    }
+}
+
+impl CommaClient {
+    #[must_use]
+    pub fn new(http: reqwest::Client, neon: &NeonConfig, target: &str) -> Self {
+        Self {
+            http,
+            base: neon.bridge.trim_end_matches('/').to_owned(),
+            client: neon.client.clone(),
+            model: picker_name(target),
+            thinking: None,
+            deadline_ms: neon.deadline_ms(),
+        }
+    }
+
+    /// Sends `level` when the chat picked none (`[providers.relay] gemini_thinking`).
+    #[must_use]
+    pub fn with_thinking(mut self, level: &str) -> Self {
+        self.thinking = level_word(level);
+        self
+    }
+
+    /// How long this client waits for one request: the bridge's budget and 10 s.
+    #[must_use]
+    pub fn wait(&self) -> Duration {
+        Duration::from_millis(self.deadline_ms + 10_000)
+    }
+
+    /// The level a request carries: the chat's own (off leaves the tab's), else the default.
+    fn level(&self, picked: Option<Thinking>) -> Option<&'static str> {
+        match picked {
+            Some(Thinking::Off) => None,
+            Some(level) => level_word(level.as_str()),
+            None => self.thinking,
+        }
+    }
+
+    /// A saved picture's path as the address the bridge serves it at, for this client.
+    fn files(&self) -> impl Fn(&str) -> String + Send + 'static {
+        let (base, client) = (self.base.clone(), self.client.clone());
+        move |path: &str| file_url(&base, &client, path)
+    }
+
+    /// The request body for `/v1/gemini/chat`.
+    fn body(&self, request: &ChatRequest<'_>, how: How, id: &str) -> Value {
+        let mut body = json!({
+            "client": self.client,
+            "request_id": id,
+            "messages": wire_messages(request.messages),
+            "mode": "text",
+            "priority": how.priority,
+            "deadline_ms": self.deadline_ms,
+            "stream": true,
+        });
+        if !self.model.is_empty() {
+            body["model"] = json!(self.model);
+        }
+        if let Some(level) = self.level(request.thinking) {
+            body["thinking"] = json!(level);
+        }
+        body
+    }
+
+    /// Opens the request; the response is the event stream (or the bridge's refusal).
+    async fn open(&self, body: &Value) -> Result<reqwest::Response, ModelError> {
+        let url = format!("{}/gemini/chat", self.base);
+        let response = self
+            .http
+            .post(&url)
+            .header("accept", "text/event-stream")
+            .timeout(self.wait())
+            .json(body)
+            .send()
+            .await
+            .map_err(|error| match bridge_down(&error, &self.base) {
+                ModelError::Timeout(_) => ModelError::Timeout(self.wait().as_secs()),
+                other => other,
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(refused(status.as_u16(), &text));
+        }
+        Ok(response)
+    }
+
+    /// One chat request, read as `how` says.
+    ///
+    /// # Errors
+    ///
+    /// The bridge's or Comma's typed failure, a timeout, or a stream that broke off.
+    pub async fn chat_with(
+        &self,
+        request: ChatRequest<'_>,
+        how: How,
+    ) -> Result<ChatStream, ModelError> {
+        let id = request_id("ast");
+        let body = self.body(&request, how, &id);
+        let response = self.open(&body).await?;
+        let json_reply = !response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|kind| kind.starts_with("text/event-stream"));
+        let reader = Reader {
+            streamed: String::new(),
+            buffered: how.buffered,
+            asked: self.level(request.thinking).map(str::to_owned),
+            files: self.files(),
+            ended: false,
+        };
+        let stream: ChatStream = if json_reply {
+            // A bridge that answered in one body (stream refused): read it whole.
+            let value: Value = response.json().await?;
+            let events = reader.whole(&value);
+            Box::pin(stream::iter(events))
+        } else {
+            let wait = self.wait();
+            Box::pin(read_events(
+                response.bytes_stream().eventsource(),
+                reader,
+                tokio::time::Instant::now() + wait,
+                wait.as_secs(),
+            ))
+        };
+        if how.live {
+            return Ok(stream);
+        }
+        first_text(stream).await
+    }
+}
+
+/// Waits for the first text, end or failure, dropping the progress before it: a failure before
+/// any text comes back as the error, so the route can try its next step.
+async fn first_text(mut stream: ChatStream) -> Result<ChatStream, ModelError> {
+    loop {
+        match stream.next().await {
+            None => {
+                return Err(ModelError::Stream(
+                    "the bridge ended the stream with no answer".to_owned(),
+                ));
+            }
+            Some(Err(error)) => return Err(error),
+            Some(Ok(ChatEvent::Progress { .. })) => {}
+            Some(Ok(event)) => {
+                return Ok(Box::pin(stream::iter([Ok(event)]).chain(stream)));
+            }
+        }
+    }
+}
+
+/// What has been read of one answer.
+struct Reader<F> {
+    /// The text shown so far.
+    streamed: String,
+    buffered: bool,
+    /// The thinking level the request named, for the "not applied" note.
+    asked: Option<String>,
+    /// A saved picture's path as the address to fetch it from.
+    files: F,
+    ended: bool,
+}
+
+impl<F: Fn(&str) -> String> Reader<F> {
+    /// One server-sent event as chat events.
+    fn absorb(&mut self, event: &Event) -> Vec<Result<ChatEvent, ModelError>> {
+        let data: Value = serde_json::from_str(&event.data).unwrap_or(Value::Null);
+        match event.event.as_str() {
+            "progress" => data["stage"]
+                .as_str()
+                .map(|stage| {
+                    Ok(ChatEvent::Progress {
+                        stage: stage.to_owned(),
+                        ahead: data["ahead"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                    })
+                })
+                .into_iter()
+                .collect(),
+            "delta" => {
+                let text = data["text"].as_str().unwrap_or_default();
+                if self.buffered || text.is_empty() {
+                    return Vec::new();
+                }
+                self.streamed.push_str(text);
+                vec![Ok(ChatEvent::TextDelta(text.to_owned()))]
+            }
+            "done" => {
+                self.ended = true;
+                self.finish(&data)
+            }
+            "error" => {
+                self.ended = true;
+                vec![Err(ModelError::Provider(Box::new(typed_error(&data))))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The end of an answer from the bridge's result: the rest of the text (or all of it again
+    /// when it was rewritten), the notes, the pictures, then `Done`.
+    fn finish(&mut self, result: &Value) -> Vec<Result<ChatEvent, ModelError>> {
+        let text = answer_text(result);
+        let pictures: Vec<String> = result["images"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(&self.files)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if text.trim().is_empty() && pictures.is_empty() {
+            return vec![Err(ModelError::Stream(
+                "Gemini web answered with no text".to_owned(),
+            ))];
+        }
+        let mut out = Vec::new();
+        if let Some(rest) = text.strip_prefix(self.streamed.as_str()) {
+            if !rest.is_empty() {
+                out.push(Ok(ChatEvent::TextDelta(rest.to_owned())));
+            }
+        } else {
+            out.push(Ok(ChatEvent::TextReplace(text.clone())));
+        }
+        self.streamed = text;
+        out.extend(
+            gemini_notes(result, self.asked.as_deref())
+                .into_iter()
+                .map(Ok),
+        );
+        if let Some(line) = timings_line(result) {
+            tracing::info!(
+                timings = line,
+                request = result["request_id"].as_str().unwrap_or_default(),
+                "neon timings"
+            );
+            out.push(Ok(ChatEvent::Note {
+                code: "timings".to_owned(),
+                text: line,
+            }));
+        }
+        if !pictures.is_empty() {
+            out.push(Ok(ChatEvent::Images(pictures)));
+        }
+        let finish = if result["finish"] == "length" {
+            FinishReason::Length
+        } else {
+            FinishReason::Stop
+        };
+        out.push(Ok(ChatEvent::Done {
+            finish,
+            usage: None,
+        }));
+        out
+    }
+
+    /// A whole `{ ok, result | error }` body.
+    fn whole(mut self, value: &Value) -> Vec<Result<ChatEvent, ModelError>> {
+        if value["ok"] == true && value["result"].is_object() {
+            return self.finish(&value["result"]);
+        }
+        vec![Err(ModelError::Provider(Box::new(typed_error(
+            &value["error"],
+        ))))]
+    }
+}
+
+/// The bridge's events as chat events, until `done` or `error`, or the client's own deadline.
+fn read_events<S, E, F>(
+    events: S,
+    reader: Reader<F>,
+    deadline: tokio::time::Instant,
+    wait_secs: u64,
+) -> impl Stream<Item = Result<ChatEvent, ModelError>> + Send
+where
+    S: Stream<Item = Result<Event, eventsource_stream::EventStreamError<E>>>
+        + Send
+        + Unpin
+        + 'static,
+    E: std::fmt::Display,
+    F: Fn(&str) -> String + Send + 'static,
+{
+    let state = (events, reader, VecDeque::new());
+    stream::unfold(Some(state), move |state| async move {
+        let (mut events, mut reader, mut ready) = state?;
+        loop {
+            if let Some(event) = ready.pop_front() {
+                return Some((event, Some((events, reader, ready))));
+            }
+            if reader.ended {
+                return None;
+            }
+            match tokio::time::timeout_at(deadline, events.next()).await {
+                Err(_) => return Some((Err(ModelError::Timeout(wait_secs)), None)),
+                Ok(None) => {
+                    return Some((
+                        Err(ModelError::Stream(
+                            "the bridge closed the stream before the answer ended".to_owned(),
+                        )),
+                        None,
+                    ));
+                }
+                Ok(Some(Err(error))) => {
+                    return Some((Err(ModelError::Stream(error.to_string())), None));
+                }
+                Ok(Some(Ok(event))) => ready.extend(reader.absorb(&event)),
+            }
+        }
+    })
+}
+
+#[async_trait]
+impl ModelClient for CommaClient {
+    async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        let how = How {
+            live: false,
+            buffered: !request.task.is_chat(),
+            priority: if request.task.is_chat() {
+                "user"
+            } else {
+                "auto"
+            },
+        };
+        self.chat_with(request, how).await
+    }
+}
+
+/// Pictures on Gemini web through the bridge (`comma:gemini-web` on the image route): one
+/// request per picture, each `mode: "image"`; the files are read from the bridge, where Comma's
+/// pictures were saved, with no copy in between.
+pub struct CommaImages {
+    http: reqwest::Client,
+    base: String,
+    client: String,
+    model: String,
+    /// The last stage of each running request, by its id, from its event stream.
+    stages: Arc<Mutex<HashMap<String, Progress>>>,
+}
+
+impl CommaImages {
+    #[must_use]
+    pub fn new(http: reqwest::Client, neon: &NeonConfig, target: &str) -> Self {
+        Self {
+            http,
+            base: neon.bridge.trim_end_matches('/').to_owned(),
+            client: neon.client.clone(),
+            model: picker_name(target),
+            stages: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn data_url(image: &InputImage) -> String {
+        let data = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+        format!("data:{};base64,{data}", image.mime)
+    }
+
+    /// One picture: its address, or why it was not made.
+    async fn draw_one(&self, ask: &ImageAsk, id: String) -> Result<String, ModelError> {
+        let images: Vec<String> = ask
+            .from
+            .iter()
+            .chain(&ask.references)
+            .map(Self::data_url)
+            .collect();
+        let mut body = json!({
+            "client": self.client,
+            "request_id": id,
+            "prompt": ask.prompt,
+            "mode": "image",
+            "images": images,
+            "priority": "user",
+            "deadline_ms": ask.deadline_ms.max(40_000),
+            "stream": true,
+        });
+        if !self.model.is_empty() {
+            body["model"] = json!(self.model);
+        }
+        if let Some(aspect) = &ask.aspect {
+            body["aspect_ratio"] = json!(aspect);
+        }
+        let client = CommaClient {
+            http: self.http.clone(),
+            base: self.base.clone(),
+            client: self.client.clone(),
+            model: self.model.clone(),
+            thinking: None,
+            deadline_ms: ask.deadline_ms.max(40_000),
+        };
+        let response = client.open(&body).await?;
+        let wait = client.wait();
+        let reader = Reader {
+            streamed: String::new(),
+            buffered: true,
+            asked: None,
+            files: client.files(),
+            ended: false,
+        };
+        let mut events = Box::pin(read_events(
+            response.bytes_stream().eventsource(),
+            reader,
+            tokio::time::Instant::now() + wait,
+            wait.as_secs(),
+        ));
+        let mut said = String::new();
+        let mut path = None;
+        while let Some(event) = events.next().await {
+            match event? {
+                ChatEvent::Progress { stage, ahead } => {
+                    self.stages
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(id.clone(), Progress { stage, ahead });
+                }
+                ChatEvent::TextDelta(text) | ChatEvent::TextReplace(text) => said = text,
+                ChatEvent::Images(paths) => path = paths.into_iter().next(),
+                _ => {}
+            }
+        }
+        self.stages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+        path.ok_or_else(|| {
+            ModelError::Provider(Box::new(ProviderError {
+                status: 422,
+                code: "no_image".to_owned(),
+                message: "Gemini made no picture.".to_owned(),
+                detail: Some(said.trim().to_owned()).filter(|said| !said.is_empty()),
+                ..ProviderError::default()
+            }))
+        })
+    }
+}
+
+#[async_trait]
+impl ImageClient for CommaImages {
+    async fn generate(&self, ask: &ImageAsk) -> Result<Drawn, ModelError> {
+        let count = ask.count.clamp(1, MAX_COUNT);
+        let draws = (0..count).map(|n| self.draw_one(ask, format!("{}-{n}", ask.request_id)));
+        let results = futures_util::future::join_all(draws).await;
+        let mut urls = Vec::new();
+        let mut missing = Vec::new();
+        let mut first_error = None;
+        for result in results {
+            match result {
+                Ok(url) => urls.push(url),
+                Err(error) => {
+                    if let Some(typed) = error.typed() {
+                        missing.push(typed);
+                    }
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        if urls.is_empty() {
+            return Err(first_error.unwrap_or_else(|| ModelError::Stream("no picture".to_owned())));
+        }
+        Ok(Drawn {
+            urls,
+            missing,
+            model: if self.model.is_empty() {
+                "comma:gemini-web".to_owned()
+            } else {
+                format!("comma:gemini-web:{}", self.model)
+            },
+        })
+    }
+
+    async fn fetch(&self, url: &str) -> Result<ImageBytes, ModelError> {
+        let response = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .map_err(|error| bridge_down(&error, &self.base))?;
+        if !response.status().is_success() {
+            return Err(ModelError::Provider(Box::new(ProviderError {
+                status: 502,
+                code: "image_unreadable".to_owned(),
+                message: "Gemini drew it but the picture could not be read from the jobs API."
+                    .to_owned(),
+                ..ProviderError::default()
+            })));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_IMAGE_BYTES as u64)
+        {
+            return Err(ModelError::Provider(Box::new(ProviderError {
+                status: 502,
+                code: "bad_file".to_owned(),
+                message: "Gemini sent a picture over 20 MB; it was not kept.".to_owned(),
+                ..ProviderError::default()
+            })));
+        }
+        let bytes = response.bytes().await?.to_vec();
+        checked(bytes).map_err(ModelError::Provider)
+    }
+
+    async fn progress(&self, request_id: &str) -> Option<Progress> {
+        self.stages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(request_id)
+            .cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::TryStreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    fn event(name: &str, data: &Value) -> Event {
+        Event {
+            event: name.to_owned(),
+            data: data.to_string(),
+            id: String::new(),
+            retry: None,
+        }
+    }
+
+    fn reader(buffered: bool) -> Reader<impl Fn(&str) -> String> {
+        Reader {
+            streamed: String::new(),
+            buffered,
+            asked: Some("high".to_owned()),
+            files: |path: &str| file_url("http://b/v1", "asterick", path),
+            ended: false,
+        }
+    }
+
+    /// The chat events for `events`, read as the stream would.
+    async fn read(events: Vec<Event>, buffered: bool) -> Result<Vec<ChatEvent>, ModelError> {
+        let source = stream::iter(
+            events
+                .into_iter()
+                .map(Ok::<_, eventsource_stream::EventStreamError<std::io::Error>>),
+        );
+        read_events(
+            source,
+            reader(buffered),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            5,
+        )
+        .try_collect()
+        .await
+    }
+
+    #[tokio::test]
+    async fn deltas_then_the_rest_at_done() {
+        let events = vec![
+            event("progress", &json!({ "stage": "queued", "ahead": 1 })),
+            event("delta", &json!({ "seq": 1, "text": "Hello " })),
+            event(
+                "done",
+                &json!({ "text": "Hello world", "model": "Neon", "model_after": "Neon", "thinking_set": false, "images": ["C:\\data\\gemini-web\\asterick\\a-1.png"], "timings": { "send": 40, "total": 900 } }),
+            ),
+        ];
+        let got = read(events, false).await.unwrap();
+        assert_eq!(
+            got[0],
+            ChatEvent::Progress {
+                stage: "queued".into(),
+                ahead: Some(1)
+            }
+        );
+        assert_eq!(got[1], ChatEvent::TextDelta("Hello ".into()));
+        assert_eq!(got[2], ChatEvent::TextDelta("world".into()));
+        assert!(
+            got.iter()
+                .any(|e| matches!(e, ChatEvent::Note { code, .. } if code == "thinking_unset"))
+        );
+        assert!(got.iter().any(|e| matches!(e, ChatEvent::Note { code, text } if code == "timings" && text == "send 40 ms, total 900 ms")));
+        assert!(got.contains(&ChatEvent::Images(vec![
+            "http://b/v1/comma/gemini-files/asterick/a-1.png".into()
+        ])));
+        assert!(matches!(
+            got.last(),
+            Some(ChatEvent::Done {
+                finish: FinishReason::Stop,
+                usage: None
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_rewritten_answer_replaces_what_was_streamed() {
+        let events = vec![
+            event("delta", &json!({ "seq": 1, "text": "Draft one" })),
+            event(
+                "done",
+                &json!({ "text": "Final answer", "finish": "length" }),
+            ),
+        ];
+        let got = read(events, false).await.unwrap();
+        assert_eq!(got[1], ChatEvent::TextReplace("Final answer".into()));
+        assert!(matches!(
+            got.last(),
+            Some(ChatEvent::Done {
+                finish: FinishReason::Length,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn held_back_text_and_canvas_fences_come_at_the_end() {
+        let events = vec![
+            event("delta", &json!({ "seq": 1, "text": "```tool" })),
+            event(
+                "done",
+                &json!({ "text": "Here.", "artifacts": [{ "title": "Hi", "files": [{ "path": "index.html", "language": "html", "content": "<p>hi</p>" }] }] }),
+            ),
+        ];
+        let got = read(events, true).await.unwrap();
+        let ChatEvent::TextDelta(text) = &got[0] else {
+            panic!("{got:?}")
+        };
+        assert!(
+            text.starts_with("Here.\n\n> Made in Gemini Canvas (\"Hi\")"),
+            "{text}"
+        );
+        assert!(
+            text.contains("```html file=\"index.html\"\n<p>hi</p>\n```"),
+            "{text}"
+        );
+        assert!(
+            !got.iter()
+                .any(|e| matches!(e, ChatEvent::TextDelta(t) if t == "```tool"))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_event_is_typed_and_a_cut_stream_is_said() {
+        let failed = read(
+            vec![event(
+                "error",
+                &json!({ "code": "captcha", "message": "tick" }),
+            )],
+            false,
+        )
+        .await;
+        assert!(
+            matches!(&failed, Err(ModelError::Provider(typed)) if typed.code == "captcha" && typed.action.as_deref() == Some("captcha")),
+            "{failed:?}"
+        );
+        let cut = read(vec![event("delta", &json!({ "text": "half" }))], false).await;
+        assert!(matches!(cut, Err(ModelError::Stream(_))));
+        let empty = read(vec![event("done", &json!({ "text": "  " }))], false).await;
+        assert!(matches!(empty, Err(ModelError::Stream(words)) if words.contains("no text")));
+    }
+
+    #[tokio::test]
+    async fn on_a_route_a_failure_before_text_is_the_call_s_error() {
+        let failing: ChatStream = Box::pin(stream::iter([
+            Ok(ChatEvent::Progress {
+                stage: "queued".into(),
+                ahead: None,
+            }),
+            Err(ModelError::Provider(Box::new(typed_error(
+                &json!({ "code": "busy", "message": "busy" }),
+            )))),
+        ]));
+        assert!(
+            matches!(first_text(failing).await, Err(ModelError::Provider(typed)) if typed.status == 503)
+        );
+        let fine: ChatStream = Box::pin(stream::iter([
+            Ok(ChatEvent::Progress {
+                stage: "typing".into(),
+                ahead: None,
+            }),
+            Ok(ChatEvent::TextDelta("hi".into())),
+            Ok(ChatEvent::Done {
+                finish: FinishReason::Stop,
+                usage: None,
+            }),
+        ]));
+        let events: Vec<_> = first_text(fine).await.unwrap().try_collect().await.unwrap();
+        assert_eq!(
+            events[0],
+            ChatEvent::TextDelta("hi".into()),
+            "progress before it is dropped"
+        );
+        assert_eq!(events.len(), 2);
+    }
+
+    #[test]
+    fn refusals_read_as_typed_failures() {
+        let typed = refused(
+            403,
+            r#"{"ok":false,"error":{"code":"forbidden_caller","message":"gemini_web is only for Asterick and Relay."}}"#,
+        );
+        assert!(
+            matches!(typed, ModelError::Provider(error) if error.code == "forbidden_caller" && error.status == 403)
+        );
+        assert!(
+            matches!(refused(404, "404 Not Found"), ModelError::Provider(error) if error.code == "bridge_old")
+        );
+        assert!(matches!(
+            refused(500, "boom"),
+            ModelError::Status { status: 500, .. }
+        ));
+        assert_eq!(picker_name("gemini-web:Neon"), "Neon");
+        assert_eq!(picker_name("gemini-web"), "");
+        assert_eq!(
+            (level_word("xhigh"), level_word("none")),
+            (Some("high"), None)
+        );
+        assert_eq!(
+            NeonConfig::bridge_of("http://127.0.0.1:8787/v1/comma/call"),
+            "http://127.0.0.1:8787/v1"
+        );
+        assert_eq!(NeonConfig::default().deadline_ms(), 320_000);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_stream_closes_the_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0u8; 16 * 1024];
+            let _ = socket.read(&mut buffer).await.unwrap();
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+            socket.write_all(head.as_bytes()).await.unwrap();
+            let chunk = "event: delta\ndata: {\"seq\":1,\"text\":\"hi\"}\n\n";
+            socket
+                .write_all(format!("{:x}\r\n{chunk}\r\n", chunk.len()).as_bytes())
+                .await
+                .unwrap();
+            // Wait for the client to hang up: a read of 0 bytes (or an error) is the close.
+            let gone = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return true,
+                        Ok(_) => {}
+                    }
+                }
+            })
+            .await
+            .unwrap_or(false);
+            let _ = closed_tx.send(gone);
+        });
+        let neon = NeonConfig {
+            bridge: format!("http://127.0.0.1:{port}/v1"),
+            ..NeonConfig::default()
+        };
+        let client = CommaClient::new(reqwest::Client::new(), &neon, "gemini-web:Neon");
+        let messages = [crate::model::Message::User {
+            content: "hi".into(),
+        }];
+        let request = ChatRequest {
+            messages: &messages,
+            tools: &[],
+            max_tokens: 10,
+            json: false,
+            lane: crate::model::Lane::Interactive,
+            label: "test",
+            task: crate::model::Purpose::Chat,
+            pin: None,
+            thinking: None,
+        };
+        let mut stream = client
+            .chat_with(
+                request,
+                How {
+                    live: true,
+                    buffered: false,
+                    priority: "user",
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            ChatEvent::TextDelta("hi".into())
+        );
+        drop(stream);
+        assert!(
+            closed_rx.await.unwrap(),
+            "the bridge saw the connection close, and cancels"
+        );
+    }
+}

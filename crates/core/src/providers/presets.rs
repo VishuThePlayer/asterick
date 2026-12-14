@@ -86,8 +86,11 @@ pub enum CostClass {
 pub fn cost_class(spec: &HopSpec) -> CostClass {
     match spec.provider {
         Provider::Glm => CostClass::Local,
-        Provider::Relay if spec.model.starts_with("gemini-web") => CostClass::Paced,
+        Provider::Relay | Provider::Comma if spec.model.starts_with("gemini-web") => {
+            CostClass::Paced
+        }
         Provider::Relay => CostClass::Plan,
+        Provider::Comma => CostClass::Paced,
         Provider::Gemini | Provider::Groq | Provider::OpenRouter => CostClass::Free,
     }
 }

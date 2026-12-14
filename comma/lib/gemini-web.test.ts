@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
 import * as page from './gemini-page';
 import { GEMINI_SELECTORS as S } from './gemini-selectors';
-import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, slotOwner, type PauseState } from './gemini-web-rules';
+import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, slotOwner, stablePrefix, Timings, labelModel, labelThinking, prewarmWanted, type PauseState } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
 import quota from './fixtures/gemini-quota.html?raw';
@@ -453,5 +453,60 @@ describe('answer integrity', () => {
     const result = await geminiWatch(0, 3_000, 50);
     expect(result.reason).toBe('done');
     expect(result.sawIndicator).toBe(false);
+  });
+});
+
+describe('the stable prefix of a streaming answer', () => {
+  it('ends at the last blank line outside a code fence; the block being written is held back', () => {
+    expect(stablePrefix('One')).toBe('');
+    expect(stablePrefix('One\n\nTw')).toBe('One');
+    expect(stablePrefix('One\n\nTwo\n\nThr')).toBe('One\n\nTwo');
+    expect(stablePrefix('One\n\n```js\nlet a\n\nlet b')).toBe('One');
+    expect(stablePrefix('One\n\n```js\nlet a\n\nlet b\n```\n\nNext')).toBe('One\n\n```js\nlet a\n\nlet b\n```');
+    expect(stablePrefix('- a\n- b\n\n')).toBe('- a\n- b');
+  });
+});
+
+describe('Timings', () => {
+  it('gives each step the time since the last lap, adds a retry to the same step, and the steps add up to the total', () => {
+    let now = 1_000;
+    const timings = new Timings(1_000, () => now);
+    now += 200; timings.lap('queued');
+    now += 50; timings.lap('open');
+    now += 30; timings.lap('open');
+    timings.firstText(1_500, 1_300);
+    timings.firstText(1_900, 1_300);
+    now += 20;
+    expect(timings.report()).toEqual({ queued: 200, open: 80, first_text: 200, total: 300 });
+  });
+});
+
+describe('the picker label', () => {
+  const hint = { model: 'Neon', thinking: '', names: ['Auto', 'Neon'], titles: ['Auto', 'Deeper analysis'], at: 0 };
+  it('names the wanted model as a whole word; a title is mapped through the hint; anything else opens the picker', () => {
+    expect(labelModel('Neon', 'Neon')).toBe('Neon');
+    expect(labelModel('Neon High', 'neon', hint)).toBe('Neon');
+    expect(labelModel('Neon', 'Deeper analysis', hint)).toBe('Neon');
+    expect(labelModel('Neon', 'Deeper analysis')).toBeNull();
+    expect(labelModel('Neonate', 'Neon')).toBeNull();
+    expect(labelModel('Auto', 'Neon', hint)).toBeNull();
+    expect(labelModel('', 'Neon', hint)).toBeNull();
+  });
+  it('reads the level from the label, or nothing', () => {
+    expect(labelThinking('Neon High')).toBe('high');
+    expect(labelThinking('Neon')).toBe('');
+    expect(labelThinking('Highlands')).toBe('');
+  });
+});
+
+describe('pre-warm', () => {
+  const idle = { lane: 0, held: true, queued: 0, paused: false, backoffMs: 0 };
+  it('only lane A, still held, with nothing queued, not paused and not backing off', () => {
+    expect(prewarmWanted(idle)).toBe(true);
+    expect(prewarmWanted({ ...idle, lane: 1 })).toBe(false);
+    expect(prewarmWanted({ ...idle, held: false })).toBe(false);
+    expect(prewarmWanted({ ...idle, queued: 1 })).toBe(false);
+    expect(prewarmWanted({ ...idle, paused: true })).toBe(false);
+    expect(prewarmWanted({ ...idle, backoffMs: 60_000 })).toBe(false);
   });
 });

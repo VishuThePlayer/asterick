@@ -26,6 +26,8 @@ export type GeminiSample = {
   responseVia: 'primary' | 'fallback' | 'none';
   /** Whether the page has any Gemini control besides the prompt box (the model picker or New chat). */
   appShown: boolean;
+  /** The last answer's action row (copy, rate) is there: Gemini shows it once an answer is finished. */
+  actions: boolean;
 };
 export type WatchReason = 'done' | 'timeout' | 'notice' | 'login' | 'empty' | 'words';
 export type WatchOutcome = { done: boolean; reason: WatchReason; sample: GeminiSample; sawIndicator: boolean; sawText: boolean; firstTextAt?: number };
@@ -37,7 +39,7 @@ export type WatchOutcome = { done: boolean; reason: WatchReason; sample: GeminiS
  * (`empty`), or, when a picture was wanted, words and no picture frame for 15 s (`words`). Watches with a
  * MutationObserver and a slow tick, so it never needs screenshots.
  */
-export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number, wantPicture: boolean, sel: GeminiSelectors, emptyMs = 10_000): GeminiSample & Promise<WatchOutcome> {
+export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number, wantPicture: boolean, sel: GeminiSelectors, emptyMs = 10_000, actionQuietMs = 0, indicatorBefore = false): GeminiSample & Promise<WatchOutcome> {
   const geminiSample = (): GeminiSample => {
     // A page without layout (a test document) shows everything; a real one hides what has no size.
     const laidOut = document.documentElement.getBoundingClientRect().width > 0;
@@ -89,10 +91,12 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
     const plan = !!last && pick('research-plan', last).els.length > 0;
     const dialog = norm(pick('dialog').els.filter(visible).map(el => el.textContent ?? '').filter(words => !/delete chat/i.test(words)).join(' ')).slice(0, 300);
     const appShown = pick('picker').els.length > 0 || pick('new-chat').els.length > 0;
+    const turn = last ? (last.closest('.conversation-container') ?? last) : null;
+    const actions = !!turn && pick('answer-actions', turn).els.length > 0;
     return {
       blocked, pictures, picturePending, url: location.href, chatId: /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname)?.[1] ?? '', composer: !!composer, loginNeeded, streaming, thinking,
       responses: list.length, textLength: text.length, text: text.slice(0, 400), attached, notice, canvasChips: chips.length, canvasBusy, plan, dialog,
-      responseVia: responses.index === 0 ? 'primary' : responses.index > 0 ? 'fallback' : 'none', appShown,
+      responseVia: responses.index === 0 ? 'primary' : responses.index > 0 ? 'fallback' : 'none', appShown, actions,
     };
   };
   if (timeoutMs <= 0) return geminiSample() as never;
@@ -126,7 +130,10 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
       if (sample.textLength !== lastLength || busy) { lastLength = sample.textLength; stableSince = Date.now(); }
       const quiet = Date.now() - stableSince;
       if (answered && !busy) {
-        if ((wantPicture ? sample.pictures > 0 : content) && quiet >= quietMs) return finish('done', sample);
+        const ready = wantPicture ? sample.pictures > 0 : content;
+        // Two positive signals: the stop button (or thinking mark) was seen and is gone, and the action row is there.
+        if (ready && actionQuietMs > 0 && sample.actions && (sawIndicator || indicatorBefore) && quiet >= actionQuietMs) return finish('done', sample);
+        if (ready && quiet >= quietMs) return finish('done', sample);
         if (wantPicture && sample.pictures === 0 && !sample.picturePending && sample.textLength > 0 && quiet >= Math.max(quietMs, 15_000)) return finish('words', sample);
         if (!content && quiet >= emptyMs) return finish('empty', sample);
       }
@@ -143,7 +150,7 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
 /** What the page shows right now, for tests and callers that only look. */
 export const geminiSample = (sel: GeminiSelectors): GeminiSample => geminiWatch(0, 0, 0, false, sel);
 
-export type GeminiReading = { text: string; images: string[]; stopped: boolean; plan: boolean; video: number; audio: number; responseVia: 'primary' | 'fallback' | 'none' };
+export type GeminiReading = { text: string; images: string[]; stopped: boolean; plan: boolean; video: number; audio: number; responseVia: 'primary' | 'fallback' | 'none'; responses?: number };
 
 /**
  * The last answer as markdown, and the addresses of the pictures in it. With `scope` "canvas-doc", the open Canvas
@@ -174,7 +181,7 @@ export function geminiRead(sel: GeminiSelectors, scope: 'answer' | 'canvas-doc' 
   };
   const responses = pick('response');
   const responseVia = responses.index === 0 ? 'primary' : responses.index > 0 ? 'fallback' : 'none';
-  const nothing: GeminiReading = { text: '', images: [], stopped: false, plan: false, video: 0, audio: 0, responseVia };
+  const nothing: GeminiReading = { text: '', images: [], stopped: false, plan: false, video: 0, audio: 0, responseVia, responses: responses.els.length };
   let last: Element | null;
   let body: Element | null;
   if (scope === 'canvas-doc') {
@@ -230,7 +237,7 @@ export function geminiRead(sel: GeminiSelectors, scope: 'answer' | 'canvas-doc' 
     // Gemini puts a made picture in <generated-image> (the picture is inside a button there); anything else must be a real picture, not a control.
     .filter(img => /^(https?:|blob:|data:image)/.test(img.getAttribute('src') ?? '') && (img.closest('generated-image, single-image') || (!img.closest('button') && !/avatar|logo|icon/i.test(`${img.className} ${img.alt}`) && (img.naturalWidth || 256) >= 128)))
     .map(img => img.getAttribute('src') as string);
-  return { text, images: [...new Set(images)], stopped, plan: pick('research-plan', last!).els.length > 0, video: pick('video', last!).els.length, audio: pick('audio', last!).els.length, responseVia };
+  return { text, images: [...new Set(images)], stopped, plan: pick('research-plan', last!).els.length > 0, video: pick('video', last!).els.length, audio: pick('audio', last!).els.length, responseVia, responses: responses.els.length };
 }
 
 /** A file of a Canvas artifact: its name (from the panel or the title), language and code. */
@@ -562,8 +569,10 @@ export function geminiHealth(sel: GeminiSelectors, idle: string[], required: str
 }
 
 export type ClickKind = 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option' | 'canvas' | 'canvas-off' | 'canvas-close' | 'canvas-code-tab' | 'tool-off' | 'tools-menu' | 'tool-item' | 'temp-toggle' | 'sidebar-toggle';
-type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' } | { op: 'temp-state' } | { op: 'first-turn' } | { op: 'sidebar-state' };
-export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[] };
+type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' } | { op: 'temp-state' } | { op: 'first-turn' } | { op: 'sidebar-state' } | { op: 'prepare' };
+/** What a fresh new-chat page shows, read in one page call (`prepare`) instead of one call per control. */
+export type GeminiPrepared = { label: string; temp: string; account: string; tools: string[]; dialog: boolean; composer: boolean; blocked: boolean };
+export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[]; prepare?: GeminiPrepared };
 
 /** One small action on the page. `click` presses from script; `point` says where a real click would land. */
 export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
@@ -640,6 +649,15 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
     return anchor.parentElement ?? anchor;
   };
   const panel = panelOf;
+  /** 'on' needs both signals (the toggle offers to turn it off, and the page's marker); one alone is not enough. */
+  const tempState = () => {
+    const toggle = pick('temp-toggle')[0];
+    if (!toggle) return 'absent';
+    const on = /turn off temporary chat/i.test(named(toggle));
+    const marker = pick('temp-marker').length > 0;
+    return on && marker ? 'on' : on ? 'toggle-only' : marker ? 'marker-only' : 'off';
+  };
+  const pickerLabel = () => { const button = pickerButton(); const text = button ? named(button) : ''; return /currently (.+)$/i.exec(text)?.[1]?.trim() ?? text; };
   const target = (kind: string, name?: string, chatId = ''): Element | null => {
     switch (kind) {
       case 'composer': return composer();
@@ -710,23 +728,21 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
       const open = models().filter(m => !m.locked);
       return { ok: open.length > 0, text: open.map(m => m.name).join(', '), names: open.map(m => m.name), titles: open.map(m => m.title) };
     }
-    case 'picker-current': {
-      const button = pickerButton();
-      const text = button ? named(button) : '';
-      return { ok: !!button, text: /currently (.+)$/i.exec(text)?.[1]?.trim() ?? text };
-    }
+    case 'picker-current': return { ok: !!pickerButton(), text: pickerLabel() };
     case 'thinking-names': { const found = levels(); return { ok: found.length > 0, text: found.map(l => l.name).join(', '), names: found.map(l => l.name) }; }
     case 'thinking-current': { const found = levels(); return { ok: found.length > 0, text: found.find(l => l.checked)?.name ?? '', names: found.map(l => l.name) }; }
     case 'chat-menu': return { ok: !!moreFor(action.chatId), text: moreFor(action.chatId)?.getAttribute('aria-label') ?? '' };
     case 'chat-listed': return { ok: !!chatLink(action.chatId), text: '' };
     case 'tool-chips': { const names = toolChips().map(chip => chip.name); return { ok: true, text: names.join(', '), names }; }
-    case 'temp-state': {
-      // 'on' needs both signals (the toggle offers to turn it off, and the page's marker); one alone is not enough.
-      const toggle = pick('temp-toggle')[0];
-      if (!toggle) return { ok: false, text: 'absent' };
-      const on = /turn off temporary chat/i.test(named(toggle));
-      const marker = pick('temp-marker').length > 0;
-      return { ok: true, text: on && marker ? 'on' : on ? 'toggle-only' : marker ? 'marker-only' : 'off' };
+    case 'temp-state': { const state = tempState(); return { ok: state !== 'absent', text: state }; }
+    // One read of everything a request looks at before it types: the picker's label, Temporary chat, the account, the
+    // picked tools, a notice over the page, the prompt box and a CAPTCHA. `ok` once the model picker is there.
+    case 'prepare': {
+      const account = pick('account-button')[0];
+      const dialog = pick('dialog').some(el => !/delete (this )?(chat|conversation)/i.test(el.textContent ?? ''));
+      const blocked = pick('captcha').length > 0 || (!composer() && /unusual traffic|not a robot/i.test(document.body?.textContent ?? ''));
+      const prepared = { label: pickerLabel(), temp: tempState(), account: account ? named(account) : '', tools: toolChips().map(chip => chip.name), dialog, composer: !!composer(), blocked };
+      return { ok: !!pickerButton(), text: prepared.label, prepare: prepared };
     }
     case 'first-turn': {
       const turn = pick('user-turn')[0];

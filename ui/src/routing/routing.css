@@ -107,6 +107,7 @@
 .route-picker-name { font: var(--t-ui); font-weight: 500; }
 .route-picker code { color: var(--text-3); font: var(--t-code); font-size: 11px; }
 .route-picker-why { color: var(--text-3); font: var(--t-meta); }
+.route-picker-heading { color: var(--text-3); font: var(--t-meta); margin: 8px 10px 2px; }
 
 .route-locked-list { display: grid; gap: var(--s-2); padding-bottom: var(--s-2); }
 .route-locked-list > div { display: grid; grid-template-columns: 9rem minmax(0, 1fr); column-gap: var(--s-3); font: var(--t-caption); }

@@ -11,8 +11,14 @@ export type Answer = {
   html: string;
   /** How long the answer streams (the stop button shows meanwhile). */
   streamMs?: number;
+  /** The chat id shows in the address this long after the answer starts (live: 5 to 7 s after the send). */
+  idDelayMs?: number;
+  /** No action row (copy, rate) under the finished answer (a page where it drifted). */
+  noActions?: boolean;
   /** No stop button at all while streaming (a page whose indicator drifted). */
   noStop?: boolean;
+  /** What the answer shows while it streams, in order, spread over `streamMs` (each the inside of <model-response>). */
+  steps?: string[];
   /** Panels the Canvas chips open, by chip index. */
   panels?: string[];
 };
@@ -62,6 +68,10 @@ export class FakeGemini {
   turnLabel: '' | 'hidden' | 'plain' = '';
   /** The sidebar starts collapsed: its chat rows are not in the page until "Main menu" is pressed. */
   sidebarCollapsed = false;
+  /** Times the model picker was opened. */
+  pickerOpens = 0;
+  /** Times New chat was pressed. */
+  newChatClicks = 0;
   /** Times "Main menu" was pressed. */
   sidebarOpens = 0;
   /** Chats the owner made himself, listed in the sidebar of every page (id -> title). */
@@ -164,6 +174,7 @@ export class FakeGemini {
       const name = el.getAttribute('aria-label') ?? el.textContent?.trim() ?? '';
       if (el.closest('[role="dialog"]') && !el.closest('#delete-dialog')) { this.dialogClicks.push(name); return; }
       if (/^main menu$/i.test(name)) { this.sidebarOpens += 1; if (!page.chatsEl.parentNode) doc.querySelector('side-navigation')!.appendChild(page.chatsEl); return; }
+      if (/^new chat$/i.test(name)) { this.newChatClicks += 1; }
       if (/^new chat$/i.test(name)) { this.navigate(tabId, `https://gemini.google.com/u/1/app`); return; }
       if (/^turn (on|off) temporary chat$/i.test(name)) {
         page.temp = !page.temp;
@@ -172,7 +183,7 @@ export class FakeGemini {
         if (page.temp && !this.tempNoMarker) doc.querySelector('#main')!.insertAdjacentHTML('afterbegin', '<h1 id="temp-heading">Just stopping by?</h1>');
         return;
       }
-      if (/mode picker/i.test(name)) { if (!doc.querySelector('#picker-menu')) doc.body.insertAdjacentHTML('beforeend', MENU); return; }
+      if (/mode picker/i.test(name)) { this.pickerOpens += 1; if (!doc.querySelector('#picker-menu')) doc.body.insertAdjacentHTML('beforeend', MENU); return; }
       if (el.getAttribute('role') === 'menuitemradio') {
         const picked = el.textContent?.includes('Neon') ? 'Neon' : 'Auto';
         doc.querySelector('[data-test-id="bard-mode-menu-button"]')!.setAttribute('aria-label', `Open mode picker, currently ${picked}`);
@@ -206,6 +217,9 @@ export class FakeGemini {
     });
   }
 
+  /** What the picker's label says on every tab (the page can reset the model by itself). */
+  setLabel(text: string) { for (const page of this.pages.values()) page.document.querySelector('[data-test-id="bard-mode-menu-button"]')!.setAttribute('aria-label', `Open mode picker, currently ${text}`); }
+
   private label() { return this.turnLabel === 'hidden' ? '<span class="cdk-visually-hidden">You said </span>' : this.turnLabel === 'plain' ? '<span>You said </span>' : ''; }
 
   private current: Answer | null = null;
@@ -233,13 +247,18 @@ export class FakeGemini {
         this.setUrl(tabId, page, `https://gemini.google.com/u/1/app/${id}`);
         page.chatsEl.insertAdjacentHTML('beforeend', `<div class="conversation"><a href="/u/1/app/${id}" title="Chat ${id}">Chat ${id}</a><button aria-label="More options for Chat ${id}">more_vert</button></div>`);
       }
+    }, 300 + (answer.idDelayMs ?? 0));
+    setTimeout(() => {
       doc.querySelector('#main')!.insertAdjacentHTML('beforeend', '<model-response><message-content><div class="markdown"></div></message-content></model-response>');
       if (!answer.noStop) doc.body.insertAdjacentHTML('beforeend', '<button aria-label="Stop response" id="stop">stop</button>');
     }, 300);
+    for (const [index, html] of (answer.steps ?? []).entries()) {
+      setTimeout(() => { const all = doc.querySelectorAll('model-response'); const last = all[all.length - 1]; if (last) last.innerHTML = html; }, 300 + Math.round(((index + 0.5) * (answer.streamMs ?? 1_000)) / (answer.steps!.length + 1)));
+    }
     setTimeout(() => {
       const responses = doc.querySelectorAll('model-response');
       const last = responses[responses.length - 1];
-      if (last) last.innerHTML = answer.html;
+      if (last) last.innerHTML = answer.html + (answer.noActions ? '' : '<message-actions><button aria-label="Copy response">copy</button></message-actions>');
       doc.querySelector('#stop')?.remove();
     }, 300 + (answer.streamMs ?? 1_000));
   }

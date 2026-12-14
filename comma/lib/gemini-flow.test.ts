@@ -13,7 +13,7 @@ vi.mock('wxt/browser', async () => ({ browser: (await import('./fake-chrome')).f
 const web = await import('./gemini-web');
 const { setProgressSink } = await import('./gemini-progress');
 
-const caller = { runId: 'caller:relay', runTitle: 'test' };
+const caller = { runId: 'caller:asterick', runTitle: 'test' };
 let sim: FakeGemini;
 let clock = Date.UTC(2026, 11, 14, 8);
 let ids = 0;
@@ -89,7 +89,7 @@ describe('a plain answer', () => {
 describe('stages and cancel', () => {
   it('reports the stages of a picture in order', async () => {
     const stages: string[] = [];
-    setProgressSink(message => stages.push(message.stage));
+    setProgressSink(message => { if (message.kind === 'progress') stages.push(message.stage); });
     sim.answers = [{ html: answerOf(imageFixture) }];
     const { value } = await drive(ask({ mode: 'image', prompt: 'a red fox', aspect_ratio: '16:9' }));
     expect(value.ok).toBe(true);
@@ -219,6 +219,7 @@ describe('Canvas', () => {
     sim.monaco = null;
     await drive(ask());
     expect(deletedEverywhere()).not.toContain(result.kept_chat_id);
+    await lanesIdle();
     const forgot = await drive(web.geminiForget(caller, { chat_id: result.kept_chat_id }));
     expect(body(forgot.value)).toMatchObject({ known: true, deleted: true });
     expect(deletedEverywhere()).toContain(result.kept_chat_id);
@@ -395,6 +396,176 @@ describe('lane A is reused right after an answer', () => {
     await lanesIdle();
     // The first chat's delete waited for the second request; both are gone in the end.
     expect(deletedEverywhere()).toHaveLength(2);
+  });
+});
+
+describe('the answer so far, while it streams', () => {
+  const steps = ['<p>First block.</p>', '<p>First block.</p><p>Second bl</p>', '<p>First block.</p><p>Second block.</p><pre><code>let a', '<p>First block.</p><p>Second block.</p><pre><code>let a = 1;</code></pre><p>Tail</p>'].map(html => `<message-content><div class="markdown">${html}</div></message-content>`);
+  const final = '<message-content><div class="markdown"><p>First block.</p><p>Second block.</p><pre><code>let a = 1;</code></pre><p>Tail done.</p></div></message-content>';
+  it('sends only finished blocks, cumulative and growing, each a prefix of the final answer', async () => {
+    const partials: Array<{ seq: number; text: string }> = [];
+    setProgressSink(message => { if (message.kind === 'partial') partials.push({ seq: message.seq, text: message.text }); });
+    sim.answers = [{ html: final, streamMs: 4_000, steps }];
+    const result = body((await drive(ask())).value);
+    expect(partials.length).toBeGreaterThanOrEqual(2);
+    expect(partials.map(item => item.seq)).toEqual(partials.map((_, index) => index + 1));
+    for (const [index, item] of partials.entries()) {
+      expect(result.text.startsWith(item.text)).toBe(true);
+      if (index) expect(item.text.startsWith(partials[index - 1]!.text) && item.text.length > partials[index - 1]!.text.length).toBe(true);
+    }
+    expect(partials[0]!.text).toBe('First block.');
+    // The block still being written (an open code fence, a half paragraph) is never sent.
+    expect(partials.some(item => item.text.includes('let a\n'))).toBe(false);
+    expect(partials.some(item => item.text.includes('Second bl') && !item.text.includes('Second block.'))).toBe(false);
+  });
+  it('nothing listening: the page is not read for partials, and the answer is the same', async () => {
+    sim.answers = [{ html: final, streamMs: 4_000, steps }];
+    expect(body((await drive(ask())).value).text).toContain('Tail done.');
+  });
+  it('a sink that throws never fails the request, and a cancel stops the partials', async () => {
+    let sent = 0;
+    setProgressSink(message => { if (message.kind === 'partial') { sent += 1; throw new Error('socket gone'); } });
+    sim.answers = [{ html: final, streamMs: 4_000, steps }];
+    expect((await drive(ask())).value.ok).toBe(true);
+    expect(sent).toBeGreaterThan(0);
+    sent = 0;
+    sim.answers = [{ html: final, streamMs: 60_000, steps }];
+    const id = `partial-cancel-${(ids += 1)}`;
+    const running = web.geminiWeb(caller, { prompt: 'Say hello', request_id: id });
+    await drive(running, () => sim.sent.length === 2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await web.geminiCancel({ request_id: id });
+    const before = sent;
+    await drive(running);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sent - before).toBeLessThanOrEqual(1);
+  });
+  it('a picture request sends no partials', async () => {
+    const partials: unknown[] = [];
+    setProgressSink(message => { if (message.kind === 'partial') partials.push(message); });
+    sim.answers = [{ html: answerOf(imageFixture) }];
+    await drive(ask({ mode: 'image', prompt: 'a red fox' }));
+    expect(partials).toEqual([]);
+  });
+});
+
+describe('the picker, read from its label first', () => {
+  it('a label that already names the model: no picker click; another model: the picker opens once', async () => {
+    const first = body((await drive(ask({ model: 'Neon' }))).value);
+    expect(first.model).toBe('Neon');
+    expect(sim.pickerOpens).toBe(1);
+    await lanesIdle();
+    const again = body((await drive(ask({ model: 'Neon' }))).value);
+    expect(again).toMatchObject({ model: 'Neon', model_after: 'Neon' });
+    expect(again.paths).toContain('model:same');
+    expect(sim.pickerOpens).toBe(1);
+    await lanesIdle();
+    expect(body((await drive(ask({ model: 'Auto' }))).value).model).toBe('Auto');
+    expect(sim.pickerOpens).toBe(2);
+  });
+  it('a label the lane\'s hint disagrees with: the label wins (the page reset the model)', async () => {
+    await drive(ask({ model: 'Neon' }));
+    await lanesIdle();
+    sim.setLabel('Auto');
+    const again = body((await drive(ask({ model: 'Neon' }))).value);
+    expect(again.paths).not.toContain('model:same');
+    expect(sim.pickerOpens).toBe(2);
+    expect(again.model).toBe('Neon');
+  });
+  it('a model asked for by its title is matched to the label through the hint; the level in the label skips the submenu', async () => {
+    await drive(ask({ model: 'Deeper analysis' }));
+    await lanesIdle();
+    sim.setLabel('Neon High');
+    const same = body((await drive(ask({ model: 'Deeper analysis', thinking: 'high' }))).value);
+    expect(same.paths).toEqual(expect.arrayContaining(['model:same', 'thinking:same-label']));
+    expect(same.thinking_set).toBe(true);
+    expect(sim.pickerOpens).toBe(1);
+    await lanesIdle();
+    // Another level only: the model stays, the picker opens for the level (this page has no level submenu).
+    const other = body((await drive(ask({ model: 'Neon', thinking: 'low' }))).value);
+    expect(other.paths).toEqual(expect.arrayContaining(['model:same', 'thinking:absent']));
+    expect(sim.pickerOpens).toBe(2);
+  });
+});
+
+describe('when an answer is done', () => {
+  const html = '<message-content><div class="markdown"><p>Done soon.</p></div></message-content>';
+  const answerMs = async (answer: Record<string, unknown>) => {
+    sim.answers = [{ html, streamMs: 1_000, ...answer }];
+    const result = body((await drive(ask())).value);
+    await lanesIdle();
+    return result.timings.chat_id + result.timings.answer as number;
+  };
+  it('stop seen and gone plus the action row: 500 ms of quiet; no action row: 1.5 s; no indicator at all: 6 s', async () => {
+    const fast = await answerMs({});
+    const plain = await answerMs({ noActions: true });
+    const blind = await answerMs({ noStop: true });
+    // The answer is finished 1.3 s after the send in every case.
+    expect(fast).toBeGreaterThanOrEqual(1_300 + 500);
+    expect(fast).toBeLessThan(1_300 + 1_000);
+    expect(plain).toBeGreaterThanOrEqual(1_300 + 1_500);
+    expect(plain).toBeLessThan(1_300 + 2_200);
+    expect(blind).toBeGreaterThanOrEqual(1_300 + 6_000);
+  });
+});
+
+describe('lane A pre-warmed after an answer', () => {
+  it('the next request starts on the fresh new chat with no New chat click; the checks still run', async () => {
+    await drive(ask());
+    await lanesIdle();
+    expect((await status()).lane_a_warm).toBe(true);
+    const clicks = sim.newChatClicks;
+    const again = body((await drive(ask())).value);
+    expect(again.paths).toContain('new-chat:warm');
+    expect(sim.newChatClicks).toBe(clicks);
+    expect(again).toMatchObject({ text: 'Hello there.', account: 1 });
+  });
+  it('a CAPTCHA on the pre-warmed tab is still seen before anything is typed', async () => {
+    await drive(ask());
+    await lanesIdle();
+    for (const page of sim.pages.values()) page.document.body.insertAdjacentHTML('beforeend', '<iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe>');
+    expect(body((await drive(ask())).value).error).toBe('captcha');
+    expect(sim.sent).toHaveLength(1);
+    await web.geminiReset({ runId: 'system', runTitle: 'test' });
+    await fake.storage.local.remove('commaGeminiPause');
+  });
+  it('not after a failure that backs its path off, and not while a job waits for the lane', async () => {
+    sim.answers = [{ html: '<message-content><div class="markdown"></div></message-content>' }];
+    await drive(ask());
+    await lanesIdle();
+    expect((await status()).lane_a_warm).toBe(false);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    sim.answers = [{ html: '<message-content><div class="markdown"><p>Hello there.</p></div></message-content>' }];
+    const first = ask({ pool: 1 });
+    await drive(first, () => sim.sent.length >= 3);
+    const second = ask({ pool: 1 });
+    const done = await drive(second);
+    expect(body(done.value).paths).not.toContain('new-chat:warm');
+    await drive(first);
+  });
+});
+
+describe('the chat id, beside the watch', () => {
+  const quick = '<message-content><div class="markdown"><p>Quick.</p></div></message-content>';
+  it('a short answer is returned before its chat id shows; the id is registered after and the chat deleted', async () => {
+    sim.answers = [{ html: quick, streamMs: 500, idDelayMs: 6_000 }];
+    const { value, ms } = await drive(ask());
+    expect(body(value)).toMatchObject({ text: 'Quick.', chat_cleanup: 'after' });
+    expect(ms).toBeLessThan(5_000);
+    await lanesIdle();
+    expect(deletedEverywhere()).toEqual(['chat1x1']);
+  });
+  it('a kept chat waits for its id, so "Open in Gemini" has it', async () => {
+    sim.answers = [{ html: quick, streamMs: 500, idDelayMs: 4_000 }];
+    const result = body((await drive(ask({ keep_chat: true }))).value);
+    expect(result).toMatchObject({ kept_chat_id: 'chat1x1', chat_cleanup: 'kept' });
+  });
+  it('an id that never shows leaves nothing behind and does not hold the answer', async () => {
+    sim.answers = [{ html: quick, streamMs: 500, idDelayMs: 60_000 }];
+    const { ms } = await drive(ask());
+    expect(ms).toBeLessThan(5_000);
+    await lanesIdle();
+    expect((await status()).cleanup.pending).toBe(0);
   });
 });
 
