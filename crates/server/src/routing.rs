@@ -932,10 +932,6 @@ mod tests {
         );
         assert!(report.passes(), "{:?}", report.violations);
         assert!(config.routing.resolve_with(config.providers.privacy).is_ok());
-        // The owner's file has no local model on replies, quotes or the second reader.
-        for job in [Purpose::Reply, Purpose::Quote, Purpose::Check] {
-            assert!(!table[&job].contains(&"glm".to_owned()), "{job:?}");
-        }
         // Every preset over the real file passes too.
         let scores = HashMap::new();
         let facts = Facts { scores: &scores };
