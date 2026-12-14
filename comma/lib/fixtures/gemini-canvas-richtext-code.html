@@ -1,0 +1,17 @@
+<html><body>
+<!-- The live page's rich-text Canvas (see gemini-canvas-richtext.html) holding prose and a code block: a document whose
+     code block becomes fenced code, title not run into the Export button. -->
+<main><model-response><message-content><div class="markdown"><p>Here is the guide.</p></div></message-content>
+  <immersive-entry-chip><div class="title-text">Setup guide</div><span>Document</span><button aria-label="Open">Open</button></immersive-entry-chip></model-response></main>
+<div class="side-sheet" data-panel>
+  <div class="toolbar">
+    <div class="toolbar-title">Setup guide<button aria-label="Export">Export</button></div>
+    <button aria-label="Share">Share</button>
+    <button aria-label="Close"><mat-icon>close</mat-icon></button>
+  </div>
+  <div aria-label="Canvas editor">
+    <div class="doc-surface"><h1>Setup guide</h1><p>Install it, then run:</p><pre><code class="language-python">import sys
+print(sys.argv)</code></pre><p>That is all.</p></div>
+  </div>
+</div>
+</body></html>
