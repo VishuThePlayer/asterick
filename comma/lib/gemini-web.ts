@@ -5,7 +5,7 @@ import { prepareTrustedInput as cdpPrepare, trustedClick as cdpClick, trustedKey
 import { raise } from './requests';
 import { serial } from './serial';
 import { geminiAct, geminiCanvas, geminiCanvasCopy, geminiCanvasModels, geminiCanvasScroll, geminiFetchImages, geminiHealth, geminiRead, geminiSnapshot, geminiWatch, type ClickKind, type GeminiActResult, type GeminiCanvas, type GeminiHealth, type GeminiReading, type GeminiSample, type WatchOutcome } from './gemini-page';
-import { reportProgress } from './gemini-progress';
+import { hasProgressSink, reportPartial, reportProgress } from './gemini-progress';
 import { BACKGROUND_HOLD_MS, classOf, GeminiQueue, QueueError, type JobSpec, type Lease } from './gemini-queue';
 import {
   ADOPT_ONCE, adoptKnown, afterDeleted, afterDeleteFailed, cleanupSummary, deletable, deleteDrift, dueFor, keepChat as keepRecord, markDone, migrateV1, noteLive, parseRegistry, probeHashOf, probeMatches,
@@ -15,7 +15,7 @@ import { CONTROL_WORDS, GEMINI_SELECTORS, IDLE_CONTROLS, REQUIRED_CONTROLS, type
 import {
   artifactKind, backsOff, documentFile, Backoff, CaptchaPause, canvasBlock, canvasEntry, chatIdOf, chatUrl, classifyNotice, DEGRADED_NOTES, DriftTracker, failurePayload, finishOf, firstSentence,
   GEMINI_CALLERS, GEMINI_HOST, GeminiError, healthDue, HEALTH_EVERY_MS, imagePrompt, interruptedVerdict, isGeminiUrl, isNewChatUrl, isToolPrompt, limitFiles, matchModel, matchThinking,
-  geminiArgsRefusal, modelMissing, newChatUrl, onAccount, Pacer, Timings, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
+  geminiArgsRefusal, modelMissing, newChatUrl, onAccount, Pacer, stablePrefix, Timings, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
   DEFAULT_POOL, MAX_POOL, type Artifact, type CanvasPart, type CanvasReadBy, type GeminiArgs, type InFlight, type PauseState,
 } from './gemini-web-rules';
 
@@ -1174,6 +1174,31 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
   }
 }
 
+/** How often the answer so far is read while a text answer streams. */
+export const PARTIAL_EVERY_MS = 250;
+/**
+ * While a text answer streams, reads it every PARTIAL_EVERY_MS and sends its stable prefix when it grew
+ * (`partial`, for the bridge's SSE deltas). Reads only; a read that fails or is slow is skipped, never the request.
+ * Returns the way to stop it (the watch ended, the lane was taken back, or the request was cancelled).
+ */
+function streamPartials(tabId: number, baseline: number, requestId: string, alive: () => boolean): () => void {
+  if (!requestId || !hasProgressSink()) return () => undefined;
+  let stopped = false;
+  let sent = '';
+  let seq = 0;
+  void (async () => {
+    while (!stopped) {
+      await sleep(PARTIAL_EVERY_MS);
+      if (stopped || !alive() || requests.cancelled(requestId)) return;
+      const read = await inPage<GeminiReading>(tabId, geminiRead, [SEL], undefined, 5_000).catch(() => undefined);
+      if (stopped || !read || (read.responses ?? 0) <= baseline) continue;
+      const stable = stablePrefix(read.text);
+      if (stable.length > sent.length && stable.startsWith(sent)) { sent = stable; seq += 1; reportPartial(requestId, seq, stable); }
+    }
+  })().catch(() => undefined);
+  return () => { stopped = true; };
+}
+
 /**
  * Waits for the answer in short page watches, so the debugger is refreshed and the page woken between them
  * (the debugger detaches after 90 s idle, which would drop the focus emulation a background tab needs).
@@ -1184,7 +1209,8 @@ async function watchAnswer(tabId: number, baseline: number, totalMs: number, wan
   let sawText = false;
   let firstTextAt = 0;
   let quietMs = 1_500;
-  for (;;) {
+  const stopPartials = wantPicture ? () => undefined : streamPartials(tabId, baseline, requestId, () => !lease || stillMine(lease));
+  try { for (;;) {
     // A CAPTCHA on another lane stops new sends, not this read (reading the DOM sends nothing); one on this tab stops it.
     if (await pause.isPaused() && (await sample(tabId).catch(() => null))?.blocked !== false) throw pausedError();
     stopIfGone(lease, requestId);
@@ -1203,7 +1229,7 @@ async function watchAnswer(tabId: number, baseline: number, totalMs: number, wan
     // The tab is on the new chat and nothing streams, but no answer element is found: the answer selector drifted.
     if (outcome.reason === 'timeout' && outcome.sample.chatId && outcome.sample.responseVia === 'none' && !outcome.sample.streaming) throw driftError('response');
     if (outcome.reason !== 'timeout' || Date.now() >= stop) return { ...outcome, sawIndicator, sawText, firstTextAt };
-  }
+  } } finally { stopPartials(); }
 }
 
 const classified = (notice: string, answer: string) => { const found = classifyNotice(notice, answer); return found ? new GeminiError(found.code, found.message, found.extra ?? (found.code === 'refused' ? { detail: firstSentence(answer) } : {})) : null; };

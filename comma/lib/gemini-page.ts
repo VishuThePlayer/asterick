@@ -143,7 +143,7 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
 /** What the page shows right now, for tests and callers that only look. */
 export const geminiSample = (sel: GeminiSelectors): GeminiSample => geminiWatch(0, 0, 0, false, sel);
 
-export type GeminiReading = { text: string; images: string[]; stopped: boolean; plan: boolean; video: number; audio: number; responseVia: 'primary' | 'fallback' | 'none' };
+export type GeminiReading = { text: string; images: string[]; stopped: boolean; plan: boolean; video: number; audio: number; responseVia: 'primary' | 'fallback' | 'none'; responses?: number };
 
 /**
  * The last answer as markdown, and the addresses of the pictures in it. With `scope` "canvas-doc", the open Canvas
@@ -174,7 +174,7 @@ export function geminiRead(sel: GeminiSelectors, scope: 'answer' | 'canvas-doc' 
   };
   const responses = pick('response');
   const responseVia = responses.index === 0 ? 'primary' : responses.index > 0 ? 'fallback' : 'none';
-  const nothing: GeminiReading = { text: '', images: [], stopped: false, plan: false, video: 0, audio: 0, responseVia };
+  const nothing: GeminiReading = { text: '', images: [], stopped: false, plan: false, video: 0, audio: 0, responseVia, responses: responses.els.length };
   let last: Element | null;
   let body: Element | null;
   if (scope === 'canvas-doc') {
@@ -230,7 +230,7 @@ export function geminiRead(sel: GeminiSelectors, scope: 'answer' | 'canvas-doc' 
     // Gemini puts a made picture in <generated-image> (the picture is inside a button there); anything else must be a real picture, not a control.
     .filter(img => /^(https?:|blob:|data:image)/.test(img.getAttribute('src') ?? '') && (img.closest('generated-image, single-image') || (!img.closest('button') && !/avatar|logo|icon/i.test(`${img.className} ${img.alt}`) && (img.naturalWidth || 256) >= 128)))
     .map(img => img.getAttribute('src') as string);
-  return { text, images: [...new Set(images)], stopped, plan: pick('research-plan', last!).els.length > 0, video: pick('video', last!).els.length, audio: pick('audio', last!).els.length, responseVia };
+  return { text, images: [...new Set(images)], stopped, plan: pick('research-plan', last!).els.length > 0, video: pick('video', last!).els.length, audio: pick('audio', last!).els.length, responseVia, responses: responses.els.length };
 }
 
 /** A file of a Canvas artifact: its name (from the panel or the title), language and code. */

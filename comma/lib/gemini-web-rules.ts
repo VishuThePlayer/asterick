@@ -478,6 +478,25 @@ export function recordInFlight<R>(list: Array<InFlight<R>>, entry: InFlight<R>):
   return [...list.filter(item => item.id !== entry.id), entry].slice(-20);
 }
 
+/**
+ * The part of a streaming answer that will not change: up to its last finished block (the last blank line outside an
+ * open code fence). Rendered markdown is rewritten while it streams, so the block still being written is held back;
+ * the final answer's text is authoritative.
+ */
+export function stablePrefix(text: string): string {
+  let inFence = false;
+  let cut = 0;
+  let at = 0;
+  const lines = text.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    else if (!inFence && index > 0 && line.trim() === '') cut = at - 1;
+    at += line.length + 1;
+  }
+  return text.slice(0, Math.max(0, cut)).replace(/\s+$/, '');
+}
+
 /** Fields of Comma's gemini_status the bridge's GET /v1/comma/gemini-status passes on as they are (the contract test checks it). */
 export const STATUS_PASSTHROUGH = ['lanes', 'lane_b_place', 'cleanup', 'split_api'] as const;
 

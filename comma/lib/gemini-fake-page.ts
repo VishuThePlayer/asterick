@@ -13,6 +13,8 @@ export type Answer = {
   streamMs?: number;
   /** No stop button at all while streaming (a page whose indicator drifted). */
   noStop?: boolean;
+  /** What the answer shows while it streams, in order, spread over `streamMs` (each the inside of <model-response>). */
+  steps?: string[];
   /** Panels the Canvas chips open, by chip index. */
   panels?: string[];
 };
@@ -236,6 +238,9 @@ export class FakeGemini {
       doc.querySelector('#main')!.insertAdjacentHTML('beforeend', '<model-response><message-content><div class="markdown"></div></message-content></model-response>');
       if (!answer.noStop) doc.body.insertAdjacentHTML('beforeend', '<button aria-label="Stop response" id="stop">stop</button>');
     }, 300);
+    for (const [index, html] of (answer.steps ?? []).entries()) {
+      setTimeout(() => { const all = doc.querySelectorAll('model-response'); const last = all[all.length - 1]; if (last) last.innerHTML = html; }, 300 + Math.round(((index + 0.5) * (answer.streamMs ?? 1_000)) / (answer.steps!.length + 1)));
+    }
     setTimeout(() => {
       const responses = doc.querySelectorAll('model-response');
       const last = responses[responses.length - 1];

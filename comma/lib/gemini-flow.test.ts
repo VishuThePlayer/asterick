@@ -89,7 +89,7 @@ describe('a plain answer', () => {
 describe('stages and cancel', () => {
   it('reports the stages of a picture in order', async () => {
     const stages: string[] = [];
-    setProgressSink(message => stages.push(message.stage));
+    setProgressSink(message => { if (message.kind === 'progress') stages.push(message.stage); });
     sim.answers = [{ html: answerOf(imageFixture) }];
     const { value } = await drive(ask({ mode: 'image', prompt: 'a red fox', aspect_ratio: '16:9' }));
     expect(value.ok).toBe(true);
@@ -395,6 +395,56 @@ describe('lane A is reused right after an answer', () => {
     await lanesIdle();
     // The first chat's delete waited for the second request; both are gone in the end.
     expect(deletedEverywhere()).toHaveLength(2);
+  });
+});
+
+describe('the answer so far, while it streams', () => {
+  const steps = ['<p>First block.</p>', '<p>First block.</p><p>Second bl</p>', '<p>First block.</p><p>Second block.</p><pre><code>let a', '<p>First block.</p><p>Second block.</p><pre><code>let a = 1;</code></pre><p>Tail</p>'].map(html => `<message-content><div class="markdown">${html}</div></message-content>`);
+  const final = '<message-content><div class="markdown"><p>First block.</p><p>Second block.</p><pre><code>let a = 1;</code></pre><p>Tail done.</p></div></message-content>';
+  it('sends only finished blocks, cumulative and growing, each a prefix of the final answer', async () => {
+    const partials: Array<{ seq: number; text: string }> = [];
+    setProgressSink(message => { if (message.kind === 'partial') partials.push({ seq: message.seq, text: message.text }); });
+    sim.answers = [{ html: final, streamMs: 4_000, steps }];
+    const result = body((await drive(ask())).value);
+    expect(partials.length).toBeGreaterThanOrEqual(2);
+    expect(partials.map(item => item.seq)).toEqual(partials.map((_, index) => index + 1));
+    for (const [index, item] of partials.entries()) {
+      expect(result.text.startsWith(item.text)).toBe(true);
+      if (index) expect(item.text.startsWith(partials[index - 1]!.text) && item.text.length > partials[index - 1]!.text.length).toBe(true);
+    }
+    expect(partials[0]!.text).toBe('First block.');
+    // The block still being written (an open code fence, a half paragraph) is never sent.
+    expect(partials.some(item => item.text.includes('let a\n'))).toBe(false);
+    expect(partials.some(item => item.text.includes('Second bl') && !item.text.includes('Second block.'))).toBe(false);
+  });
+  it('nothing listening: the page is not read for partials, and the answer is the same', async () => {
+    sim.answers = [{ html: final, streamMs: 4_000, steps }];
+    expect(body((await drive(ask())).value).text).toContain('Tail done.');
+  });
+  it('a sink that throws never fails the request, and a cancel stops the partials', async () => {
+    let sent = 0;
+    setProgressSink(message => { if (message.kind === 'partial') { sent += 1; throw new Error('socket gone'); } });
+    sim.answers = [{ html: final, streamMs: 4_000, steps }];
+    expect((await drive(ask())).value.ok).toBe(true);
+    expect(sent).toBeGreaterThan(0);
+    sent = 0;
+    sim.answers = [{ html: final, streamMs: 60_000, steps }];
+    const id = `partial-cancel-${(ids += 1)}`;
+    const running = web.geminiWeb(caller, { prompt: 'Say hello', request_id: id });
+    await drive(running, () => sim.sent.length === 2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await web.geminiCancel({ request_id: id });
+    const before = sent;
+    await drive(running);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sent - before).toBeLessThanOrEqual(1);
+  });
+  it('a picture request sends no partials', async () => {
+    const partials: unknown[] = [];
+    setProgressSink(message => { if (message.kind === 'partial') partials.push(message); });
+    sim.answers = [{ html: answerOf(imageFixture) }];
+    await drive(ask({ mode: 'image', prompt: 'a red fox' }));
+    expect(partials).toEqual([]);
   });
 });
 
