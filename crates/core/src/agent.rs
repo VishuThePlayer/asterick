@@ -330,6 +330,43 @@ impl Agent {
         self.finish(events, &generated, truncated).await
     }
 
+    /// Writes an artifact's files into the chat's working folder, as a turn of its own: one
+    /// `write_file` call per file, through the same permissions as any edit, stored as calls and
+    /// results so the model knows the files now exist. `files` are (path, content).
+    pub async fn save_files(
+        &self,
+        session: SessionId,
+        files: Vec<(String, String)>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(), AgentError> {
+        let mut generated = Generated::new();
+        let mut route = Route::of(&self.store.chat_choice(session).await?);
+        route.setup = self.store.chat_setup(session).await?;
+        let batch = uuid::Uuid::new_v4().simple().to_string();
+        let calls: Vec<ToolCall> = files
+            .into_iter()
+            .enumerate()
+            .map(|(index, (path, content))| ToolCall {
+                id: format!("save-{}-{index}", &batch[..8]),
+                name: "write_file".to_owned(),
+                arguments: serde_json::json!({ "path": path, "content": content }).to_string(),
+            })
+            .collect();
+        let text = match calls.len() {
+            1 => "Saving the artifact's file to the working folder.".to_owned(),
+            count => format!("Saving the artifact's {count} files to the working folder."),
+        };
+        emit(events, AgentEvent::TextDelta { text: text.clone() }).await?;
+        let message = Message::Assistant {
+            content: text,
+            tool_calls: calls.clone(),
+        };
+        self.store.append(session, message).await?;
+        self.run_calls(session, &route, calls, events, &mut generated)
+            .await?;
+        self.finish(events, &generated, false).await
+    }
+
     async fn run_with(
         &self,
         session: SessionId,
@@ -1455,5 +1492,28 @@ mod tests {
         let events = answered(&agent, session).await;
         assert!(!events.contains(&AgentEvent::NoFolder));
         assert!(!notes(&model.seen.lock().unwrap()[1]).contains(claims::NO_FOLDER));
+    }
+
+    #[tokio::test]
+    async fn save_files_is_a_turn_of_write_file_calls_that_the_log_keeps() {
+        let (agent, session) = setup(Vec::new()).await;
+        let (sender, mut receiver) = mpsc::channel(64);
+        let files = vec![("src/App.jsx".to_owned(), "export default 1;".to_owned())];
+        agent.save_files(session, files, &sender).await.unwrap();
+        drop(sender);
+        let mut events = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            events.push(event);
+        }
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::ToolStarted { name, .. } if name == "write_file")));
+        assert!(matches!(events.last(), Some(AgentEvent::Finished { .. })));
+        let log = agent.store.session_messages(session).await.unwrap();
+        let Some(Message::Assistant { tool_calls, .. }) = log.iter().rev().find(|message| matches!(message, Message::Assistant { .. })) else {
+            panic!("no assistant message");
+        };
+        assert_eq!(tool_calls.len(), 1);
+        assert!(tool_calls[0].arguments.contains("src/App.jsx"));
+        // Its result is stored, so the next request sees what happened.
+        assert!(matches!(log.last(), Some(Message::Tool { .. })));
     }
 }

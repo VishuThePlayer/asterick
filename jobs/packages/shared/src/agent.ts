@@ -41,6 +41,8 @@ export const BrowserToolNameSchema = z.enum([
   'gemini_models',
   /** Whether Gemini web is paused for a CAPTCHA (reads storage only; touches no page). */
   'gemini_status',
+  /** Cancel a running gemini_web request by its request_id (its watch stops; nothing new is typed). */
+  'gemini_cancel',
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 

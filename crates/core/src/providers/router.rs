@@ -119,6 +119,7 @@ fn failure_words(provider: Provider, error: &ModelError) -> String {
             "is not running".to_owned()
         }
         ModelError::Transport(_) => "could not be reached".to_owned(),
+        ModelError::Down { .. } => "is not running".to_owned(),
         ModelError::Stream(_) => "broke off its answer".to_owned(),
         ModelError::Decode(_) => "answered something unreadable".to_owned(),
         ModelError::Unavailable(reason) => reason.clone(),
@@ -143,10 +144,18 @@ fn hold_words(hold: &Hold, now: DateTime<Utc>) -> String {
     }
 }
 
+/// A step that is Gemini's web chat through Relay and Comma.
+fn is_gemini_web(hop: &Hop) -> bool {
+    hop.provider == Provider::Relay && hop.model.starts_with("gemini-web")
+}
+
 /// Whether the next provider should get a go when this one failed.
 fn falls_back(error: &ModelError) -> bool {
     match error {
-        ModelError::Transport(_) | ModelError::Stream(_) | ModelError::Timeout(_) => true,
+        ModelError::Transport(_)
+        | ModelError::Down { .. }
+        | ModelError::Stream(_)
+        | ModelError::Timeout(_) => true,
         // 429 and 5xx are the cases that matter. A key or model the provider refuses is just as
         // unusable today, so the next one gets the request too.
         ModelError::Status { status, .. } => {
@@ -162,7 +171,7 @@ fn outcome_of(error: &ModelError) -> Outcome {
         ModelError::Status { status, .. } if *status >= 500 => Outcome::ServerError,
         ModelError::Timeout(_) => Outcome::Timeout,
         ModelError::Transport(error) if error.is_timeout() => Outcome::Timeout,
-        ModelError::Transport(_) => Outcome::Down,
+        ModelError::Transport(_) | ModelError::Down { .. } => Outcome::Down,
         _ => Outcome::Error,
     }
 }
@@ -270,7 +279,8 @@ impl Router {
                                 &config.relay.caller,
                                 &model,
                             )
-                            .with_thinking(&config.relay.gemini_thinking),
+                            .with_thinking(&config.relay.gemini_thinking)
+                            .with_deadline(config.relay.timeout_seconds),
                         )
                     });
                     let base_url = cloud.map_or("", |cloud| cloud.base_url.as_str());
@@ -735,8 +745,7 @@ impl Router {
             .filter(|level| hop_spec(hop).thinking_levels().contains(level));
         // A chat step whose client sends no tools gets them in the prompt. Gemini web at thinking
         // high answers without them: a turn of slow tool steps spends its hourly allowance.
-        let answer_only = hop.provider == Provider::Relay
-            && hop.model.starts_with("gemini-web")
+        let answer_only = is_gemini_web(hop)
             && thinking.map_or_else(
                 || matches!(self.relay.gemini_thinking.trim(), "high" | "xhigh"),
                 |level| level == Thinking::High,
@@ -748,7 +757,13 @@ impl Router {
             && !answer_only;
         let rendered;
         let (messages, tools): (&[Message], &[ToolSpec]) = if text {
-            rendered = text_tools::render(&messages, request.tools, &text_tools::code());
+            rendered = {
+                let mut rendered = text_tools::render(&messages, request.tools, &text_tools::code());
+                if is_gemini_web(hop) {
+                    text_tools::fit(&mut rendered, text_tools::WEB_PROMPT_CHARS);
+                }
+                rendered
+            };
             (&rendered, &[])
         } else if tool_use == ToolUse::Native || !request.task.is_chat() {
             (&messages, request.tools)
@@ -781,6 +796,11 @@ impl Router {
                 }
             })
             .await?;
+        // Relay's Gemini API standing in for the web chat is said in the footer, never hidden.
+        let stood_in = served
+            .as_deref()
+            .filter(|served| served.starts_with("gemini-api:"))
+            .map(|served| format!("{} > {served}", hop_key(hop)));
         if let (Some(id), Some(served)) = (id, served) {
             self.note_served(id, served);
         }
@@ -794,7 +814,7 @@ impl Router {
             stream
         };
         let served = ChatEvent::Served {
-            model: hop_key(hop),
+            model: stood_in.unwrap_or_else(|| hop_key(hop)),
             tools: text || !tools.is_empty(),
         };
         Ok(Box::pin(
@@ -888,7 +908,8 @@ impl Router {
                 &self.relay.caller,
                 target,
             )
-            .with_thinking(&self.relay.gemini_thinking),
+            .with_thinking(&self.relay.gemini_thinking)
+            .with_deadline(self.relay.timeout_seconds),
         );
         Arc::new(Hop {
             provider: Provider::Relay,

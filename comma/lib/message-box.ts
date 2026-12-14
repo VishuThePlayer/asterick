@@ -15,7 +15,8 @@ const KNOWN: Record<string, string[]> = {
   scroll: ['direction', 'amount', 'ref', 'x', 'y'],
   video_frames: ['ref', 'count', 'from', 'to', 'at'],
   download: ['url'],
-  gemini_web: ['prompt', 'model', 'images', 'mode', 'keep_chat', 'user', 'pool', 'thinking', 'aspect_ratio'],
+  gemini_web: ['prompt', 'model', 'images', 'mode', 'keep_chat', 'user', 'pool', 'thinking', 'aspect_ratio', 'request_id', 'deadline_ms'],
+  gemini_cancel: ['request_id'],
   gemini_models: ['refresh', 'user', 'pool'],
   gemini_status: [],
 };

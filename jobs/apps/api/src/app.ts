@@ -15,7 +15,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
-import { GEMINI_CLIENTS, GEMINI_TIMEOUT_MS, GeminiStatus, capReply, capsFromEnv, geminiDefaults, isNotAttempted, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
+import { GEMINI_CLIENTS, GeminiStatus, geminiTimeout, capReply, capsFromEnv, geminiDefaults, isNotAttempted, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
 import { RunManager } from "./runs.js";
 import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
@@ -253,6 +253,11 @@ export function createApp(services: Services) {
     if (!client)
       return context.json({ error: 'client is required: a short name of 1-40 lowercase letters, digits or dashes.' }, 400);
     // Gemini's web chat: only Asterick and Relay, and a long timeout (an answer or a picture can take minutes).
+    if (body.tool === "gemini_cancel") {
+      if (!GEMINI_CLIENTS.has(client)) return context.json({ error: "gemini_web is only for Asterick and Relay." }, 403);
+      const output = await services.bridge.call(`caller:${client}`, "gemini_cancel", { request_id: body.args?.request_id }, 10_000);
+      return context.json(await shapeReply(client, output));
+    }
     if (body.tool === "gemini_web" || body.tool === "gemini_models") {
       if (!GEMINI_CLIENTS.has(client)) return context.json({ error: "gemini_web is only for Asterick and Relay." }, 403);
       const given = { ...(body.args ?? {}) };
@@ -262,7 +267,7 @@ export function createApp(services: Services) {
       const counted = body.tool === "gemini_web";
       const stopped = counted ? geminiCaps.take(client) : null;
       if (stopped) return context.json(capReply(stopped, geminiCaps));
-      const output = await services.bridge.call(`caller:${client}`, body.tool, { ...geminiDefaults(), ...given }, GEMINI_TIMEOUT_MS);
+      const output = await services.bridge.call(`caller:${client}`, body.tool, { ...geminiDefaults(), ...given }, geminiTimeout(given.deadline_ms));
       const reply = await shapeReply(client, output);
       if (counted && isNotAttempted(reply)) geminiCaps.refund(client);
       geminiStatus.observe(reply);

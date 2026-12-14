@@ -280,6 +280,7 @@ fn write_error(error: &WriteError) -> TaskError {
     match error {
         WriteError::Model(CompleteError::Model(
             ModelError::Transport(_)
+            | ModelError::Down { .. }
             | ModelError::Stream(_)
             | ModelError::Status { status: 500.., .. },
         )) => TaskError::Retry(error.to_string()),

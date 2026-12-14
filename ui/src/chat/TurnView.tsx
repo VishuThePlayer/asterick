@@ -13,6 +13,9 @@ import { useNow } from "../jobs/hooks";
 import { ChatWait } from "./ChatWait";
 import type { ReplyStats, Served } from "./runs";
 import { PART_VIEWS } from "./parts";
+import { servedText } from "./parts/notices";
+import { splitArtifacts } from "./parts/artifact";
+import { ArtifactCard } from "./parts/ArtifactCard";
 import { ToolCalls } from "./ToolRow";
 import { waitFor, type Part, type ToolPart, type Turn } from "./turns";
 import { modelName } from "../modelNames";
@@ -72,9 +75,7 @@ export function AssistantReply({ parts, at, pending = false, error, live = false
     <ConversationBubble variant="ghost" className="reply" animated={live} data-ui-message="">
       {blocks.map((block, index) =>
         block.kind === "text" ? (
-          <Markdown key={index} streaming={pending && !error && index === blocks.length - 1}>
-            {block.text}
-          </Markdown>
+          <TextBlock key={index} text={block.text} streaming={pending && !error && index === blocks.length - 1} />
         ) : block.kind === "tools" ? (
           <ToolCalls key={block.tools[0]?.id ?? index} tools={block.tools} />
         ) : (
@@ -195,7 +196,19 @@ function plausibleRate(rate: number | null): rate is number {
 
 /** The footer's model, as "Claude Sonnet, without tools" when it answered without them. */
 function servedLabel(served: Served): string {
-  return served.tools ? modelName(served.model) : `${modelName(served.model)}, without tools`;
+  return servedText(served.model, served.tools, modelName);
+}
+
+/** Words, with any artifact in them drawn as a card in its place. While it streams it is plain markdown. */
+function TextBlock({ text, streaming }: { text: string; streaming: boolean }) {
+  if (streaming) return <Markdown streaming>{text}</Markdown>;
+  return (
+    <>
+      {splitArtifacts(text).map((segment, index) =>
+        segment.kind === "text" ? <Markdown key={index}>{segment.text}</Markdown> : <ArtifactCard key={index} artifact={segment.artifact} />,
+      )}
+    </>
+  );
 }
 
 /** A part of a kind drawn by a later level, from `PART_VIEWS`; nothing when no view is listed for it. */

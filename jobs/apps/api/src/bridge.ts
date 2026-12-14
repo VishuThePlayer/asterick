@@ -53,7 +53,7 @@ export class ExtensionBridge {
   }
 
   call(runId: string, tool: BrowserToolName, args: Record<string, unknown>, timeoutMs = 45_000): Promise<ToolOutput> {
-    if (!this.socket) return Promise.resolve({ text: 'The Asterick Chrome extension is not connected. Ask the user to open the Asterick side panel in Chrome.', isError: true });
+    if (!this.socket) return Promise.resolve({ text: 'Comma is not connected (comma_offline). Open Edge with the Comma side panel, then try again.', isError: true });
     const id = randomUUID();
     return new Promise(resolve => {
       const timer = setTimeout(() => { this.pending.delete(id); resolve({ text: `Browser tool "${tool}" timed out after ${timeoutMs / 1000}s.`, isError: true }); }, timeoutMs);

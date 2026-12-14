@@ -5,6 +5,7 @@
 
 pub mod ability;
 pub mod agent;
+pub mod artifacts;
 pub mod autopilot;
 pub mod bridge;
 pub mod chat;

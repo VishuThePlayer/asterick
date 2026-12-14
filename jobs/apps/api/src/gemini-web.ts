@@ -9,6 +9,10 @@ import { readEnv } from "./env.js";
  */
 export const GEMINI_CLIENTS: ReadonlySet<string> = new Set(["asterick", "asterick-auto", "relay"]);
 export const GEMINI_TIMEOUT_MS = 240_000;
+/** The bridge's wait for one call: 10 s past the deadline the caller gave Comma, so Comma always answers first. */
+export function geminiTimeout(deadlineMs: unknown): number {
+  return typeof deadlineMs === "number" && Number.isFinite(deadlineMs) && deadlineMs > 0 ? Math.min(deadlineMs, 900_000) + 10_000 : GEMINI_TIMEOUT_MS;
+}
 export const GEMINI_DEFAULT_POOL = 2;
 export const GEMINI_DEFAULT_MODEL = "Auto";
 export const GEMINI_HOURLY_CAP = 20;

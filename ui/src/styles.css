@@ -263,3 +263,16 @@ details[open] > summary:not(.log-line, .step-head)::before { rotate: 45deg; }
 .choice-cap-form input { width: 4.5rem; margin-left: 4px; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--bg); color: var(--text); font: var(--t-meta); }
 .choice-note { padding: var(--s-2); color: var(--text-3); }
 .private-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.artifact { margin: var(--s-3) 0; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; }
+.artifact-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); padding: var(--s-2) var(--s-3); border-bottom: 1px solid var(--line); }
+.artifact-title { font: var(--t-ui); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-badge { color: var(--text-2); font: var(--t-caption); white-space: nowrap; }
+.artifact-files { display: flex; flex-wrap: wrap; gap: 2px; padding: var(--s-1) var(--s-2); border-bottom: 1px solid var(--line); }
+.artifact-file { border: 0; border-radius: var(--r-sm); padding: 2px var(--s-2); background: none; color: var(--text-2); font: var(--t-caption); cursor: pointer; }
+.artifact-file[aria-selected="true"] { background: var(--accent-soft); color: var(--text); }
+.artifact-code { margin: 0; max-height: 420px; overflow: auto; padding: var(--s-3); font: 12.5px/1.5 var(--font-mono, monospace); white-space: pre; }
+.artifact-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); padding: var(--s-2) var(--s-3); border-top: 1px solid var(--line); }
+.artifact-action { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--s-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: none; color: var(--text-2); font: var(--t-caption); cursor: pointer; }
+.artifact-action svg { width: 14px; height: 14px; }
+.artifact-action:disabled { opacity: 0.5; cursor: default; }
+.artifact-note { margin: 0; padding: var(--s-2) var(--s-3); color: var(--text-2); font: var(--t-caption); }

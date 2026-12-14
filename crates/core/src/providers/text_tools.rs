@@ -156,6 +156,60 @@ pub fn render(messages: &[Message], tools: &[ToolSpec], code: &str) -> Vec<Messa
     out
 }
 
+/// The most a Gemini web prompt may hold: Comma refuses one over 30,000 characters, and Relay adds
+/// a "User: " or "Assistant: " before each turn.
+pub const WEB_PROMPT_CHARS: usize = 28_000;
+
+/// What a shortened result keeps of its start and its end.
+const KEEP_HEAD: usize = 1_200;
+const KEEP_TAIL: usize = 400;
+
+fn chars(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .map(|message| message.text().chars().count() + 12)
+        .sum()
+}
+
+/// `text` cut to its first and last characters with a line saying how much was left out.
+fn shorten(text: &str) -> String {
+    let count = text.chars().count();
+    if count <= KEEP_HEAD + KEEP_TAIL + 100 {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(KEEP_HEAD).collect();
+    let tail: String = text.chars().skip(count - KEEP_TAIL).collect();
+    let left = count - KEEP_HEAD - KEEP_TAIL;
+    format!("{head}\n[... {left} characters left out; read it again for more]\n{tail}")
+}
+
+/// Fits a rendered log into `limit` characters: older tool results are cut to a head and a tail
+/// first (oldest first, the newest last), then the oldest turns are left out. The system message
+/// and the last message stay whole. True when anything was shortened.
+pub fn fit(messages: &mut Vec<Message>, limit: usize) -> bool {
+    if chars(messages) <= limit {
+        return false;
+    }
+    let last = messages.len().saturating_sub(1);
+    let results: Vec<usize> = (0..messages.len())
+        .filter(|&at| matches!(&messages[at], Message::User { content } if content.starts_with(RESULT)))
+        .collect();
+    // Older results first; the newest is cut only if that is still not enough.
+    for &at in results.iter().filter(|&&at| at != last).chain(results.iter().filter(|&&at| at == last)) {
+        if let Message::User { content } = &mut messages[at] {
+            *content = shorten(content);
+        }
+        if chars(messages) <= limit {
+            return true;
+        }
+    }
+    let first = usize::from(matches!(messages.first(), Some(Message::System { .. })));
+    while chars(messages) > limit && messages.len() > first + 1 {
+        messages.remove(first);
+    }
+    true
+}
+
 enum State {
     Outside,
     /// A fenced block, under any label or none: kept back until it closes, then shown unless it
@@ -761,6 +815,38 @@ mod tests {
         shown.push_str(&rest);
         assert_eq!(shown, "Looking.\nThere you go, `x`.");
         assert_eq!(calls.len(), 1);
+    }
+
+    #[test]
+    fn a_long_log_fits_the_web_prompt_keeping_the_newest_result_whole() {
+        let result = |n: usize| Message::User {
+            content: format!("{RESULT} read_file #c0de\n{}\nEND RESULT #c0de", "x".repeat(n)),
+        };
+        let mut messages = vec![
+            Message::System { content: "rules".into() },
+            Message::User { content: "read both".into() },
+            result(24_000),
+            result(6_000),
+        ];
+        assert!(fit(&mut messages, WEB_PROMPT_CHARS));
+        assert!(chars(&messages) <= WEB_PROMPT_CHARS);
+        assert!(messages[2].text().contains("characters left out"));
+        assert!(!messages[3].text().contains("characters left out"));
+        assert_eq!(messages.len(), 4);
+        // Small logs are left alone.
+        let mut small = vec![Message::User { content: "hi".into() }];
+        assert!(!fit(&mut small, WEB_PROMPT_CHARS));
+        // Turns with no results to cut give way, oldest first; the system message stays.
+        let mut turns = vec![
+            Message::System { content: "rules".into() },
+            Message::User { content: "a".repeat(20_000) },
+            Message::Assistant { content: "b".repeat(20_000), tool_calls: Vec::new() },
+            Message::User { content: "now".into() },
+        ];
+        assert!(fit(&mut turns, WEB_PROMPT_CHARS));
+        assert!(matches!(&turns[0], Message::System { .. }));
+        assert_eq!(turns.last().map(Message::text), Some("now"));
+        assert!(chars(&turns) <= WEB_PROMPT_CHARS);
     }
 
     #[test]

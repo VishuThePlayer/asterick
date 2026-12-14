@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { api, continueReply, sendMessage, watchRun, type AgentEvent, type ChatChoice } from "../api";
+import { api, continueReply, saveArtifact, sendMessage, watchRun, type AgentEvent, type ChatChoice } from "../api";
 import { applyEvent, type Part, type ReplyStats, type Served } from "./turns";
 
 export type { ReplyStats, Served } from "./turns";
@@ -22,6 +22,8 @@ type RunsValue = {
   ask: (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">) => Promise<void>;
   /** Carries on the last reply where the output limit cut it off. */
   resume: (session: number) => Promise<void>;
+  /** Writes an artifact's files into the chat's working folder, through write_file and its permissions. */
+  save: (session: number, files: { path: string; content: string }[]) => Promise<void>;
   stop: (session: number) => void;
   /** Watches the run in flight on a session this page did not start, if there is one. */
   attach: (session: number) => Promise<void>;
@@ -116,6 +118,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     [run],
   );
   const resume = useCallback((session: number) => run(session, null, (signal) => continueReply(session, signal)), [run]);
+  const save = useCallback((session: number, files: { path: string; content: string }[]) => run(session, null, (signal) => saveArtifact(session, files, signal)), [run]);
   const attach = useCallback(
     async (session: number) => {
       if (aborts.current.has(session)) return;
@@ -134,6 +137,6 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
-  const value = useMemo(() => ({ live, stats, ask, resume, stop, attach }), [live, stats, ask, resume, stop, attach]);
+  const value = useMemo(() => ({ live, stats, ask, resume, save, stop, attach }), [live, stats, ask, resume, save, stop, attach]);
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>;
 }

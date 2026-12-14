@@ -23,3 +23,12 @@ test("Pick a folder is offered once per reply", () => {
   assert.deepEqual(parts.map((part) => part.kind), ["text", "no_folder"]);
   assert.equal(noFolder(parts, { type: "truncated" }), parts);
 });
+
+test("a Gemini API stand-in is said in the footer", async () => {
+  const { servedText } = await import("../src/chat/parts/notices.ts");
+  const name = (id: string) => (id === "relay:gemini-web:Neon" ? "Neon" : id);
+  assert.equal(servedText("relay:gemini-web:Neon > gemini-api:gemini-3.1-flash-lite (gemini-web failed: timeout)", true, name), "answered by Gemini API: Neon was too slow");
+  assert.equal(servedText("relay:gemini-web:Neon > gemini-api:x (gemini-web paused)", true, name), "answered by Gemini API: Neon was waiting for a CAPTCHA");
+  assert.equal(servedText("relay:gemini-web:Neon", false, name), "Neon, without tools");
+  assert.equal(servedText("relay:gemini-web:Neon", true, name), "Neon");
+});

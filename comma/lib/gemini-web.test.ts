@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
 import { geminiAct, geminiCanvas, geminiCanvasModels, geminiFetchImages, geminiRead, geminiSample, geminiWatch } from './gemini-page';
-import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, isToolPrompt, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, type PauseState } from './gemini-web-rules';
+import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, type PauseState } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
 import quota from './fixtures/gemini-quota.html?raw';
@@ -224,7 +224,7 @@ describe('back-off after failures', () => {
     expect(backoff.failed('p')).toBe(60_000);
   });
   it('is for failures of the page, not of the request', () => {
-    expect(['timeout', 'failed', 'quota', 'no_composer', 'not_logged_in'].every(backsOff)).toBe(true);
+    expect(['timeout', 'failed', 'quota', 'no_composer'].every(backsOff)).toBe(true);
     expect(['bad_args', 'refused', 'model_not_found', 'captcha', 'captcha_paused', 'backoff', 'forbidden_caller'].some(backsOff)).toBe(false);
     expect(pathOf({ mode: 'image', user: 1 })).toBe('image:1');
   });
@@ -395,5 +395,78 @@ describe('Canvas as text', () => {
   it('knows a tool turn by its protocol', () => {
     expect(isToolPrompt('# Tools\n\nTo use one, reply with a fenced block of exactly this form, one block per call:\n\n```tool\n{}\n```')).toBe(true);
     expect(isToolPrompt('Build me a landing page in Canvas')).toBe(false);
+  });
+});
+
+describe('request ids, deadlines and cancel', () => {
+  it('runs one id once: a repeat waits for the same result', async () => {
+    const log = new RequestLog<{ ok: boolean; text: string }>();
+    let typed = 0;
+    const work = async () => { typed += 1; await new Promise(resolve => setTimeout(resolve, 20)); return { ok: true, text: 'answer' }; };
+    const first = log.run('ast-1', work);
+    const again = log.run('ast-1', work);
+    expect(again.repeat).toBe(true);
+    expect(await again.result).toEqual(await first.result);
+    expect((await log.run('ast-1', work).result).text).toBe('answer');
+    expect(typed).toBe(1);
+    // No id: every call is its own.
+    await log.run('', work).result; await log.run('', work).result;
+    expect(typed).toBe(3);
+  });
+  it('cancels a known id, forgets the oldest past its size', () => {
+    const log = new RequestLog<number>(2);
+    for (const id of ['a', 'b', 'c']) log.run(id, async () => 1);
+    expect(log.cancel('a')).toBe(false);
+    expect(log.cancel('c')).toBe(true);
+    expect(log.cancelled('c')).toBe(true);
+    expect(log.cancelled('b')).toBe(false);
+    expect(log.cancelled('')).toBe(false);
+  });
+  it('takes request_id and deadline_ms, and checks them', () => {
+    const args = parseGeminiArgs({ prompt: 'hi', request_id: 'ast-0f3a', deadline_ms: 300_000 });
+    expect(typeof args !== 'string' && [args.requestId, args.deadlineMs]).toEqual(['ast-0f3a', 300_000]);
+    expect(parseGeminiArgs({ prompt: 'hi', deadline_ms: 5 })).toContain('deadline_ms');
+    expect(parseGeminiArgs({ prompt: 'hi', request_id: 'a b' })).toContain('request_id');
+    const plain = parseGeminiArgs({ prompt: 'hi' });
+    expect(typeof plain !== 'string' && [plain.requestId, plain.deadlineMs]).toEqual(['', 0]);
+  });
+  it('watches inside the deadline, leaving room to delete the chat', () => {
+    expect(watchBudget('text', 0, 1_000)).toBe(170_000);
+    expect(watchBudget('text', 301_000, 1_000)).toBe(285_000);
+    expect(watchBudget('image', 10_000, 9_000)).toBe(5_000);
+  });
+  it('does not back a signed-out or wrong-account path off: the next call looks again', () => {
+    expect(backsOff('not_logged_in')).toBe(false);
+    expect(backsOff('wrong_account')).toBe(false);
+    expect(backsOff('cancelled')).toBe(false);
+    expect(backsOff('timeout')).toBe(true);
+  });
+});
+
+describe('answer integrity', () => {
+  it('knows the account from the address', () => {
+    expect(onAccount('https://gemini.google.com/u/1/app', 1)).toBe(true);
+    expect(onAccount('https://gemini.google.com/u/1/app/abc', 1)).toBe(true);
+    expect(onAccount('https://gemini.google.com/u/0/app', 1)).toBe(false);
+    expect(onAccount('https://gemini.google.com/app', 1)).toBe(false);
+    expect(onAccount('https://gemini.google.com/app', 0)).toBe(true);
+    expect(onAccount('not a url', 1)).toBe(false);
+  });
+  it('calls an open fence or a stopped answer cut off', () => {
+    expect(finishOf('Here:\n```js\nconst a = 1;', false)).toBe('length');
+    expect(finishOf('Here:\n```js\nconst a = 1;\n```', false)).toBe('stop');
+    expect(finishOf('All done.', true)).toBe('length');
+  });
+  it('reads a stopped answer from the page', () => {
+    load('<html><body><model-response><message-content><div class="markdown"><p>Half an answer</p></div></message-content><div class="response-footer">You stopped this response</div></model-response></body></html>');
+    expect(geminiRead().stopped).toBe(true);
+    load(done, '/u/1/app/bbb222');
+    expect(geminiRead().stopped).toBe(false);
+  });
+  it('says whether a stream indicator was ever seen', async () => {
+    load(done, '/u/1/app/bbb222');
+    const result = await geminiWatch(0, 3_000, 50);
+    expect(result.reason).toBe('done');
+    expect(result.sawIndicator).toBe(false);
   });
 });

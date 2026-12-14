@@ -22,7 +22,7 @@ import { downloadUrl, watchDownloads } from './downloads';
 import { formatXPost, statusIdOf } from './x-post';
 import { grantFor, isComposerUrl, parseComposeArgs } from './x-compose-rules';
 import { fillComposer, type ComposeOutcome } from './x-compose';
-import { geminiModels, geminiStatus, geminiWeb } from './gemini-web';
+import { geminiCancel, geminiModels, geminiStatus, geminiWeb } from './gemini-web';
 import { pageIdOf, pageRefFor, pageRoleOf, pageSubmitLike, pageEnterSubmits, pageSensitiveField } from './page-scripts';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -528,7 +528,7 @@ const ACTING_TOOLS = new Set(['click', 'type', 'key', 'form_input', 'click_seque
 /** Element lines of a read_page result start with a ref ("k3x-12 "). */
 const REF_LINE = new RegExp(`^\\s*${REF_SOURCE} `);
 /** Tools that never touch the owner's tab (own temporary tab, passive look, extension itself): no need to queue. */
-const UNQUEUED_TOOLS = new Set(['web_search', 'linkedin_search', 'reload_extension', 'tabs_list', 'gemini_web', 'gemini_models', 'gemini_status']);
+const UNQUEUED_TOOLS = new Set(['web_search', 'linkedin_search', 'reload_extension', 'tabs_list', 'gemini_web', 'gemini_models', 'gemini_status', 'gemini_cancel']);
 
 /**
  * One call at a time per owner. Two calls in one tab trip over each other (a navigate while a
@@ -1094,6 +1094,7 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
       case 'gemini_web': result = await geminiWeb(context, a); break;
       case 'gemini_models': result = await geminiModels(context, a); break;
       case 'gemini_status': result = await geminiStatus(); break;
+      case 'gemini_cancel': result = await geminiCancel(a); break;
       case 'focus_tab': {
         // Only when a human is needed (CAPTCHA, approval, login): bring this run's tab to the front.
         result = (await focusRunTab(context.runId)) ? { ok: true, text: 'Tab is in front.' } : { ok: false, text: 'No tab to show.' };

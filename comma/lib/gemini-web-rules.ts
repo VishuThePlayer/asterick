@@ -16,11 +16,24 @@ export const THINKING_LEVELS: readonly Thinking[] = ['low', 'medium', 'high'];
 export const ASPECT_RATIOS: readonly string[] = ['16:9', '1:1', '4:5', '3:2', '2:3'];
 /** The model used when a request names none: never "whatever the tab had last". */
 export const DEFAULT_MODEL = 'Auto';
-export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string };
-export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed';
+/** `requestId`: the caller's id for this request ('' when none), so a repeat is never typed twice. `deadlineMs`: the time the caller gives the whole request (0: the defaults). */
+export type GeminiArgs = { prompt: string; model: string; images: string[]; mode: GeminiMode; keepChat: boolean; user: number; pool: number; thinking: Thinking | ''; aspect: string; requestId: string; deadlineMs: number };
+export type GeminiCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed' | 'wrong_account' | 'cancelled' | 'empty';
 
 export class GeminiError extends Error {
   constructor(readonly code: GeminiCode, message: string) { super(message); }
+}
+
+/** The shortest and longest time a caller may give one request. */
+export const MIN_DEADLINE_MS = 30_000;
+export const MAX_DEADLINE_MS = 900_000;
+/** Kept back from a deadline for deleting the chat and answering. */
+export const DEADLINE_MARGIN_MS = 15_000;
+/** How long the answer may be watched: the default for the mode, or what the deadline leaves after setup and the margin. */
+export function watchBudget(mode: GeminiMode, deadlineAt: number, now: number): number {
+  const fallback = mode === 'image' ? 200_000 : 170_000;
+  if (!deadlineAt) return fallback;
+  return Math.max(5_000, deadlineAt - now - DEADLINE_MARGIN_MS);
 }
 
 /** The tool's arguments, or the reason they are wrong. `images` are absolute file paths (the bridge turns URLs into files). */
@@ -40,7 +53,11 @@ export function parseGeminiArgs(raw: Record<string, unknown>): GeminiArgs | stri
   const rawAspect = raw.aspect_ratio === undefined || raw.aspect_ratio === '' ? '' : raw.aspect_ratio;
   if (rawAspect !== '' && !ASPECT_RATIOS.includes(rawAspect as string)) return `aspect_ratio must be one of ${ASPECT_RATIOS.join(', ')}.`;
   const model = typeof raw.model === 'string' ? raw.model.trim() : '';
-  return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool };
+  const requestId = raw.request_id === undefined || raw.request_id === '' ? '' : raw.request_id;
+  if (typeof requestId !== 'string' || !/^[\w.-]{0,80}$/.test(requestId)) return 'request_id must be up to 80 letters, digits, dots, dashes or underscores.';
+  const deadline = raw.deadline_ms === undefined ? 0 : raw.deadline_ms;
+  if (typeof deadline !== 'number' || !Number.isFinite(deadline) || (deadline !== 0 && (deadline < MIN_DEADLINE_MS || deadline > MAX_DEADLINE_MS))) return `deadline_ms must be between ${MIN_DEADLINE_MS} and ${MAX_DEADLINE_MS}.`;
+  return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool, requestId, deadlineMs: Math.floor(deadline) };
 }
 
 /** The id in /u/1/app/<id> (or /app/<id>); '' for the empty new-chat page. */
@@ -144,7 +161,9 @@ export class Pacer {
 }
 
 /** Failures that say something about the page or the account, not about the caller's request. Only these back a path off. */
-export const backsOff = (code: string): boolean => !['bad_args', 'forbidden_caller', 'site_not_allowed', 'model_not_found', 'refused', 'captcha', 'captcha_paused', 'backoff', 'busy'].includes(code);
+export const backsOff = (code: string): boolean => !['bad_args', 'forbidden_caller', 'site_not_allowed', 'model_not_found', 'refused', 'captcha', 'captcha_paused', 'backoff', 'busy',
+  // A person fixes these (signs in, switches account), and the next call checks the page again: waiting would only refuse him after he did.
+  'not_logged_in', 'wrong_account', 'cancelled'].includes(code);
 
 /** After a failure a path waits 1, 2, 4, then 8 minutes before it is tried again; a success starts over. */
 export class Backoff {
@@ -212,4 +231,40 @@ export function canvasBlock(title: string, files: CanvasPart[], partial: boolean
   const note = `> Made in Gemini Canvas${title ? ` ("${title.replace(/"/g, "'")}")` : ''}: shown here, nothing was saved to your PC.${partial ? ' Only the part of the code in view could be read.' : ''}`;
   const blocks = files.map(file => { const fence = fenceFor(file.code); return `${fence}${file.language || 'text'} file="${file.path.replace(/"/g, '')}"\n${file.code}\n${fence}`; });
   return [note, ...blocks].join('\n\n');
+}
+
+/** The tab is on the account asked for: `/u/<user>/...`, or, for account 0, a path with no `/u/` at all. */
+export function onAccount(url: string, user: number): boolean {
+  let path = '';
+  try { path = new URL(url).pathname; } catch { return false; }
+  const at = /^\/u\/(\d+)(\/|$)/.exec(path);
+  return at ? Number(at[1]) === user : user === 0;
+}
+
+/** How an answer ended: `length` when the page says it stopped or went wrong, or a code fence was left open. */
+export function finishOf(text: string, stopped: boolean): 'stop' | 'length' {
+  const fences = text.split('\n').filter(line => /^\s*(```|~~~)/.test(line)).length;
+  return stopped || fences % 2 === 1 ? 'length' : 'stop';
+}
+
+/**
+ * The last requests by id: a repeat while one runs waits for that one, a repeat after it ended gets the same result,
+ * and Cancel marks it so the watch stops at its next look. Nothing is typed into Gemini twice for one id.
+ */
+export class RequestLog<T> {
+  private entries = new Map<string, { result: Promise<T>; cancelled: boolean }>();
+  constructor(private readonly keep = 20) {}
+  run(id: string, work: () => Promise<T>): { result: Promise<T>; repeat: boolean } {
+    const known = id ? this.entries.get(id) : undefined;
+    if (known) return { result: known.result, repeat: true };
+    const result = work();
+    if (id) {
+      this.entries.set(id, { result, cancelled: false });
+      while (this.entries.size > this.keep) { const oldest = this.entries.keys().next().value; if (oldest === undefined) break; this.entries.delete(oldest); }
+    }
+    return { result, repeat: false };
+  }
+  /** True when the id is known (running or ended). */
+  cancel(id: string): boolean { const known = this.entries.get(id); if (known) known.cancelled = true; return !!known; }
+  cancelled(id: string): boolean { return !!id && !!this.entries.get(id)?.cancelled; }
 }

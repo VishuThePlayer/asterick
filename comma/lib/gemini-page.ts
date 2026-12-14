@@ -23,7 +23,7 @@ export type GeminiSample = {
  * error notice, or needs a login). Watches with a MutationObserver and a slow tick, so it never needs screenshots.
  * One self-contained function, because an injected function cannot call another one.
  */
-export function geminiWatch(baseline: number, timeoutMs: number, quietMs = 1_500, wantPicture = false): GeminiSample & Promise<{ done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample }> {
+export function geminiWatch(baseline: number, timeoutMs: number, quietMs = 1_500, wantPicture = false): GeminiSample & Promise<{ done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample; sawIndicator: boolean }> {
   const geminiSample = (): GeminiSample => {
     // A page without layout (a test document) shows everything; a real one hides what has no size.
     const laidOut = document.documentElement.getBoundingClientRect().width > 0;
@@ -51,14 +51,17 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs = 1_500
     let stableSince = Date.now();
     let observer: MutationObserver | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    // Whether the stop button or a thinking indicator was ever seen: without one, "quiet" proves little.
+    let sawIndicator = false;
     const finish = (reason: 'done' | 'timeout' | 'notice' | 'login', sample: GeminiSample) => {
       observer?.disconnect();
       if (timer) clearTimeout(timer);
-      resolve({ done: reason === 'done', reason, sample });
+      resolve({ done: reason === 'done', reason, sample, sawIndicator });
     };
     const check = () => {
       timer = null;
       const sample = geminiSample();
+      if (sample.streaming || sample.thinking) sawIndicator = true;
       if (sample.loginNeeded) return finish('login', sample);
       const answered = sample.responses > baseline;
       if (sample.textLength !== lastLength || sample.streaming || sample.thinking) { lastLength = sample.textLength; stableSince = Date.now(); }
@@ -77,11 +80,13 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs = 1_500
 export const geminiSample = (): GeminiSample => geminiWatch(0, 0);
 
 /** The last answer as markdown, and the addresses of the pictures in it. */
-export function geminiRead(): { text: string; images: string[] } {
+export function geminiRead(): { text: string; images: string[]; stopped: boolean } {
   const responses = [...document.querySelectorAll('model-response')];
   const list = responses.length ? responses : [...document.querySelectorAll('message-content')];
   const last = list.at(-1);
-  if (!last) return { text: '', images: [] };
+  if (!last) return { text: '', images: [], stopped: false };
+  // An answer Gemini stopped or broke off says so in the response itself.
+  const stopped = !!last.querySelector('.response-error, [data-test-id*="error" i], [class*="stopped-response"]') || /(you stopped this response|response was stopped|something went wrong|an error occurred)/i.test(last.textContent ?? '');
   const body = last.querySelector('.markdown, .model-response-text') ?? last;
   const walk = (node: Node, listDepth: number): string => {
     if (node.nodeType === 3) return (node.textContent ?? '').replace(/\s+/g, ' ');
@@ -122,7 +127,7 @@ export function geminiRead(): { text: string; images: string[] } {
     // Gemini puts a made picture in <generated-image> (the picture is inside a button there); anything else must be a real picture, not a control.
     .filter(img => /^(https?:|blob:|data:image)/.test(img.getAttribute('src') ?? '') && (img.closest('generated-image, single-image') || (!img.closest('button') && !/avatar|logo|icon/i.test(`${img.className} ${img.alt}`) && (img.naturalWidth || 256) >= 128)))
     .map(img => img.getAttribute('src') as string);
-  return { text, images: [...new Set(images)] };
+  return { text, images: [...new Set(images)], stopped };
 }
 
 /** A file of a Canvas artifact: its name (from the panel or the title), language and code. */

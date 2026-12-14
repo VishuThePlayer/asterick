@@ -112,6 +112,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
             post(send_message).get(list_messages),
         )
         .route("/api/sessions/{id}/continue", post(continue_reply))
+        .route("/api/sessions/{id}/artifacts/save", post(save_artifact))
         .route("/api/sessions/{id}/live", get(live_run))
         .route("/api/sessions/{id}/stop", post(stop_run))
         .route("/api/drafts/{id}/approve", post(approve_draft))
@@ -185,10 +186,62 @@ async fn continue_reply(
     stream_run(&state, session, Run::Continue).await
 }
 
+#[derive(Deserialize)]
+struct ArtifactFile {
+    path: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct SaveArtifact {
+    files: Vec<ArtifactFile>,
+}
+
+/// Save to folder: an artifact's files written through `write_file`, streamed like a reply so its
+/// permission questions show. 409 `no_workdir` when the chat has no working folder (the UI opens
+/// the folder picker); 400 for a path that could leave the folder or too many or too big files.
+async fn save_artifact(
+    State(state): State<AppState>,
+    Path(session): Path<SessionId>,
+    Json(body): Json<SaveArtifact>,
+) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>>>, ApiError> {
+    use asterick_core::artifacts::{MAX_FILE_BYTES, MAX_FILES, safe_path};
+    if state.agent.store.chat_setup(session).await?.workdir.is_none() {
+        return Err(ApiError::Conflict(
+            "no_workdir: pick a working folder for this chat first".to_owned(),
+        ));
+    }
+    if body.files.is_empty() || body.files.len() > MAX_FILES {
+        return Err(bad_request(format!(
+            "an artifact saves 1 to {MAX_FILES} files"
+        )));
+    }
+    let mut files = Vec::with_capacity(body.files.len());
+    for file in body.files {
+        let Some(path) = safe_path(&file.path) else {
+            return Err(bad_request(format!(
+                "{} is not a path inside the working folder",
+                file.path
+            )));
+        };
+        if file.content.len() > MAX_FILE_BYTES {
+            return Err(bad_request(format!("{path} is over 512 KB")));
+        }
+        files.push((path, file.content));
+    }
+    stream_run(&state, session, Run::Save(files)).await
+}
+
+fn bad_request(why: String) -> ApiError {
+    asterick_core::store::StoreError::Invalid(why).into()
+}
+
 /// What a streamed agent run does.
 enum Run {
     Answer(Message),
     Continue,
+    /// Save to folder: (path, content) of each file.
+    Save(Vec<(String, String)>),
 }
 
 async fn stream_run(
@@ -202,7 +255,7 @@ async fn stream_run(
     let before = state.agent.store.session_messages(session).await?.len();
     let user = match &run {
         Run::Answer(Message::User { content }) => Some(content.clone()),
-        Run::Answer(_) | Run::Continue => None,
+        Run::Answer(_) | Run::Continue | Run::Save(_) => None,
     };
 
     let (events, receiver) = mpsc::channel(64);
@@ -215,6 +268,7 @@ async fn stream_run(
         let result = match run {
             Run::Answer(user) => agent.answer(session, user, &note, &events).await,
             Run::Continue => agent.continue_reply(session, &note, &events).await,
+            Run::Save(files) => agent.save_files(session, files, &events).await,
         };
         match result {
             Ok(()) | Err(AgentError::Disconnected) => {}

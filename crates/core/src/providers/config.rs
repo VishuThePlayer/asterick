@@ -212,7 +212,9 @@ impl Default for RelayConfig {
         Self {
             base_url: "http://127.0.0.1:8799/v1".into(),
             caller: "asterick".into(),
-            timeout_seconds: 200,
+            // Longer than Relay's whole Gemini budget (the deadline sent is 30 s less), so
+            // Asterick never gives up while Gemini is still answering the first prompt.
+            timeout_seconds: 330,
             gemini_thinking: "high".into(),
         }
     }

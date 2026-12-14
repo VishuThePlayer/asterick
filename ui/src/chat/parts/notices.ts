@@ -22,3 +22,30 @@ export function toolsHint(model: string, name: string, thinking: string, levels:
   if (!NO_TOOLS_ON_HIGH.test(model) || thinking !== "high" || !levels.includes("low")) return null;
   return { text: `${name} on High answers without tools.`, action: "Switch to Low for tools", to: "low" };
 }
+
+/** Relay's reason codes for the web chat failing, in a few words. */
+const WEB_FAILED: Record<string, string> = {
+  timeout: "too slow",
+  not_logged_in: "signed out",
+  wrong_account: "on another Google account",
+  captcha: "waiting for a CAPTCHA",
+  captcha_paused: "waiting for a CAPTCHA",
+  busy: "busy",
+  quota: "rate limited",
+  backoff: "backing off after a failure",
+  no_composer: "not loading",
+  failed: "failing",
+};
+
+/**
+ * The footer's model. When Relay's Gemini API stood in for the web chat ("relay:gemini-web:Neon >
+ * gemini-api:<model> (gemini-web failed: timeout)") it says so: "answered by Gemini API: Neon was too slow".
+ */
+export function servedText(model: string, tools: boolean, name: (id: string) => string): string {
+  const [asked = "", by = ""] = model.split(" > ");
+  if (by.startsWith("gemini-api:")) {
+    const code = /gemini-web failed: (\w+)/.exec(by)?.[1] ?? (/gemini-web paused/.test(by) ? "captcha" : "failed");
+    return `answered by Gemini API: ${name(asked)} was ${WEB_FAILED[code] ?? code.replaceAll("_", " ")}`;
+  }
+  return tools ? name(model) : `${name(model)}, without tools`;
+}

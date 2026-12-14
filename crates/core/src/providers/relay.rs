@@ -19,6 +19,8 @@ pub struct RelayClient {
     target: String,
     /// The thinking level sent with a Gemini web target; none for Claude.
     thinking: Option<String>,
+    /// The time Relay has for a Gemini web request, in ms: Asterick's own timeout less 30 s.
+    deadline_ms: Option<u64>,
 }
 
 impl RelayClient {
@@ -29,6 +31,7 @@ impl RelayClient {
             caller: caller.to_owned(),
             target: target.to_owned(),
             thinking: None,
+            deadline_ms: None,
         }
     }
 
@@ -37,6 +40,16 @@ impl RelayClient {
     pub fn with_thinking(mut self, level: &str) -> Self {
         if self.target.starts_with("gemini-web") && !level.trim().is_empty() {
             self.thinking = Some(level.trim().to_owned());
+        }
+        self
+    }
+
+    /// Sends a `deadline_ms` 30 s inside `timeout_seconds` (Asterick's wait) with a Gemini web
+    /// target, so Relay, the jobs API and Comma each finish inside the layer above.
+    #[must_use]
+    pub fn with_deadline(mut self, timeout_seconds: u64) -> Self {
+        if self.target.starts_with("gemini-web") {
+            self.deadline_ms = Some(timeout_seconds.saturating_sub(30).max(30) * 1_000);
         }
         self
     }
@@ -94,23 +107,43 @@ impl RelayClient {
         if let Some(level) = thinking {
             body["thinking"] = json!(level);
         }
+        if let Some(deadline) = self.deadline_ms {
+            // One id per request, end to end: a repeat is answered from Comma's record, never
+            // typed into Gemini a second time, and Relay cancels it by this id.
+            body["request_id"] = json!(format!("ast-{}", uuid::Uuid::new_v4().simple()));
+            body["deadline_ms"] = json!(deadline);
+        }
         let response = self
             .http
             .post(&self.url)
             .header("x-caller", &self.caller)
             .json(&body)
             .send()
-            .await?;
+            .await
+            .map_err(|error| ModelError::from_relay(error, &self.url))?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             return Err(ModelError::Status {
                 status: status.as_u16(),
-                body,
+                body: error_words(&body),
             });
         }
         let reply: Value = response.json().await?;
         parse(&reply)
+    }
+}
+
+/// Relay's `{ "error": { "code", "message" } }` as "message (code)"; any other body as it is.
+fn error_words(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return body.to_owned();
+    };
+    let error = &value["error"];
+    match (error["message"].as_str(), error["code"].as_str()) {
+        (Some(message), Some(code)) => format!("{message} ({code})"),
+        (Some(message), None) => message.to_owned(),
+        _ => body.to_owned(),
     }
 }
 
@@ -157,7 +190,13 @@ fn parse(reply: &Value) -> Result<(ChatStream, String), ModelError> {
         .as_str()
         .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| ModelError::Stream("relay answered with no text".to_owned()))?;
-    let served = reply["provider"].as_str().unwrap_or("unknown").to_owned();
+    // Claude replies name a `provider`; a Gemini web reply's `model` says who answered, which is
+    // the Gemini API ("gemini-api:...") when it stood in.
+    let served = reply["provider"]
+        .as_str()
+        .or_else(|| reply["model"].as_str().filter(|model| model.starts_with("gemini-api:")))
+        .unwrap_or("unknown")
+        .to_owned();
     Ok((answer(reply, text), served))
 }
 
@@ -215,5 +254,43 @@ mod tests {
             }
         );
         assert!(parse(&json!({ "choices": [{ "message": { "content": null } }] })).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_closed_relay_port_says_relay_is_not_running() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let client = RelayClient::new(
+            reqwest::Client::new(),
+            &format!("http://127.0.0.1:{port}/v1"),
+            "asterick",
+            "gemini-web:Neon",
+        )
+        .with_deadline(330);
+        assert_eq!(client.deadline_ms, Some(300_000));
+        let Err(error) = client.send(Vec::new(), 10, false, None).await else {
+            panic!("a closed port answered");
+        };
+        let text = error.to_string();
+        assert!(text.starts_with("Relay is not running (127.0.0.1:"), "{text}");
+        assert!(!text.contains("GLM"));
+    }
+
+    #[test]
+    fn relay_error_bodies_read_as_words() {
+        let body = r#"{"error":{"message":"Gemini asked to sign in.","code":"not_logged_in"}}"#;
+        assert_eq!(error_words(body), "Gemini asked to sign in. (not_logged_in)");
+        assert_eq!(error_words("plain"), "plain");
+    }
+
+    #[test]
+    fn a_stand_in_by_the_gemini_api_is_named() {
+        let reply = json!({ "model": "gemini-api:gemini-3.1-flash-lite (gemini-web failed: timeout)", "choices": [{ "message": { "content": "hi" } }] });
+        assert_eq!(parse(&reply).unwrap().1, "gemini-api:gemini-3.1-flash-lite (gemini-web failed: timeout)");
+        let web = json!({ "model": "gemini-web:Neon", "choices": [{ "message": { "content": "hi" } }] });
+        assert_eq!(parse(&web).unwrap().1, "unknown");
     }
 }

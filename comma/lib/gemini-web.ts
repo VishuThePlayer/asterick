@@ -5,7 +5,7 @@ import { prepareTrustedInput, trustedClick, trustedKey, trustedType, wakePage } 
 import { raise } from './requests';
 import { serial } from './serial';
 import { geminiAct, geminiCanvas, geminiCanvasModels, geminiFetchImages, geminiRead, geminiWatch, type GeminiActResult, type GeminiCanvas, type GeminiSample } from './gemini-page';
-import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, canvasBlock, imagePrompt, isNewChatUrl, isToolPrompt, matchModel, matchThinking, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, isGeminiUrl, DEFAULT_POOL, MAX_POOL, MAX_WAITING, type GeminiArgs, type PauseState } from './gemini-web-rules';
+import { backsOff, Backoff, CaptchaPause, chatIdOf, chatUrl, classifyNotice, GEMINI_CALLERS, GEMINI_HOST, GeminiError, canvasBlock, finishOf, imagePrompt, isNewChatUrl, isToolPrompt, onAccount, RequestLog, watchBudget, matchModel, matchThinking, modelMissing, newChatUrl, Pacer, parseGeminiArgs, pathOf, pauseVerdict, SlotPool, slotOwner, isGeminiUrl, DEFAULT_POOL, MAX_POOL, MAX_WAITING, type GeminiArgs, type PauseState } from './gemini-web-rules';
 
 /**
  * The gemini_web and gemini_models tools: Gemini's web chat in the user's own signed-in browser. Up to `pool` requests
@@ -105,6 +105,10 @@ async function pressNewChat(tabId: number, user: number, log: string[]): Promise
   return there;
 }
 
+/** The last requests by id, so a repeat is never typed into Gemini again and Cancel can find a running one. */
+const requests = new RequestLog<Result>();
+const cancelledError = () => new GeminiError('cancelled', 'The caller cancelled this request.');
+
 async function newChat(tabId: number, user: number, log: string[]): Promise<GeminiSample> {
   // A CAPTCHA already on the page is reported before anything is clicked or loaded.
   const before = await sample(tabId).catch(() => null);
@@ -118,6 +122,9 @@ async function newChat(tabId: number, user: number, log: string[]): Promise<Gemi
   if (seen.blocked) throw captchaError();
   if (seen.loginNeeded && !seen.blocked) throw new GeminiError('not_logged_in', `Not logged in to Gemini (account /u/${user}). Sign in in the browser, then try again.`);
   if (!seen.composer) throw new GeminiError('no_composer', 'Gemini showed no prompt box (the page changed, or the account has no access).');
+  // Google may send the tab to another signed-in account (/u/0 for /u/1): never run a request there.
+  const url = (await browser.tabs.get(tabId)).url ?? seen.url;
+  if (!onAccount(url, user)) throw new GeminiError('wrong_account', `Edge is on a different Google account (${new URL(url).pathname.split('/app')[0] || '/'}), not account /u/${user}. Switch to that account in the Gemini tab, or change the Neon account.`);
   // A freshly opened tab shows the prompt box before the model picker: wait for the picker too.
   await until(() => act(tabId, { op: 'picker-current' }), button => button.ok, 10_000);
   return seen;
@@ -319,6 +326,21 @@ async function refuseWhileWaiting(path: string): Promise<GeminiError | null> {
 export async function geminiWeb(context: Context, raw: Record<string, unknown>): Promise<Result> {
   const args = parseGeminiArgs(raw);
   if (typeof args === 'string') return fail(new GeminiError('bad_args', args));
+  // A deadline counts from when the request arrived, waiting in the pool included.
+  const deadlineAt = args.deadlineMs ? Date.now() + args.deadlineMs : 0;
+  const { result, repeat } = requests.run(args.requestId, () => geminiWebOnce(context, args, deadlineAt));
+  if (repeat) console.info(`[gemini_web] request ${args.requestId} asked again: answered from the first run, not typed again`);
+  return result;
+}
+
+/** Cancels a running request by its id: its watch stops at the next look and its chat is deleted as usual. */
+export async function geminiCancel(raw: Record<string, unknown>): Promise<Result> {
+  const id = typeof raw.request_id === 'string' ? raw.request_id : '';
+  if (!id) return fail(new GeminiError('bad_args', 'request_id is required.'));
+  return { ok: true, text: JSON.stringify({ request_id: id, known: requests.cancel(id) }) };
+}
+
+async function geminiWebOnce(context: Context, args: GeminiArgs, deadlineAt: number): Promise<Result> {
   const path = pathOf(args);
   const refused = await refuseWhileWaiting(path);
   if (refused) return fail(refused);
@@ -339,7 +361,8 @@ export async function geminiWeb(context: Context, raw: Record<string, unknown>):
     await gate(context, owner, args.user);
     tabId = await slotTab(owner, args, `Gemini web (${context.runId.replace(/^caller:/, '')})`, log);
     await sweepLeftovers(tabId, owner, log).catch(() => undefined);
-    const result = await runRequest(tabId, owner, args, log);
+    if (requests.cancelled(args.requestId)) throw cancelledError();
+    const result = await runRequest(tabId, owner, args, log, deadlineAt);
     backoff.succeeded(path);
     console.info(`[gemini_web] slot ${slot}: ${log.filter(item => item.startsWith('load:')).length} page loads (${log.join(' ')})`);
     return result;
@@ -402,7 +425,8 @@ async function readCanvas(tabId: number, log: string[]): Promise<GeminiCanvas | 
       const whole = (models?.result ?? []) as GeminiCanvas['files'];
       if (whole.length) canvas = { ...canvas, files: whole.map(file => ({ ...file, path: file.path || canvas!.files[0]?.path || 'canvas.txt' })), partial: false };
     } catch { /* the DOM read stands */ }
-    log.push(`canvas:files:${canvas.files.length}${canvas.partial ? ':partial' : ''}`);
+    log.push(canvas.files.length ? `canvas:files:${canvas.files.length}${canvas.partial ? ':partial' : ''}` : 'canvas:unread');
+    if (!canvas.files.length) console.warn('[gemini_web] a Canvas was found but none of its content could be read: the page may have changed');
     return canvas;
   } catch {
     log.push('canvas:error');
@@ -410,7 +434,7 @@ async function readCanvas(tabId: number, log: string[]): Promise<GeminiCanvas | 
   }
 }
 
-async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: string[]): Promise<Result> {
+async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: string[], deadlineAt: number): Promise<Result> {
   const fresh = await newChat(tabId, args.user, log);
   let chat: MadeChat | null = null;
   let deleted = false;
@@ -421,16 +445,20 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
     if (args.images.length) await attachFiles(tabId, args.images, log);
     const prompt = args.mode === 'image' ? imagePrompt(args.prompt, args.images.length > 0, args.aspect) : args.prompt;
     if (args.mode === 'text' && isToolPrompt(prompt)) await keepCanvasOff(tabId, log);
+    if (requests.cancelled(args.requestId)) throw cancelledError();
     await typePrompt(tabId, prompt, log);
     await sendPrompt(tabId, fresh.responses, log);
     const ids = await until(() => sample(tabId), value => value.chatId !== '', 8_000, 300);
-    if (ids.chatId) { chat = { id: ids.chatId, owner, user: args.user }; await noteMade(chat); }
-    const outcome = await watchAnswer(tabId, fresh.responses, args.mode === 'image' ? 200_000 : 170_000, args.mode === 'image');
+    // A kept chat is not recorded as made, so the next request's sweep does not delete it.
+    if (ids.chatId) { chat = { id: ids.chatId, owner, user: args.user }; if (!args.keepChat) await noteMade(chat); }
+    const outcome = await watchAnswer(tabId, fresh.responses, watchBudget(args.mode, deadlineAt, Date.now()), args.mode === 'image', args.requestId, log);
     if (outcome.reason === 'login') throw new GeminiError('not_logged_in', 'Gemini asked to sign in.');
     if (outcome.reason === 'notice') throw classified(outcome.sample.notice, '') ?? new GeminiError('failed', outcome.sample.notice);
     if (outcome.reason === 'timeout') throw new GeminiError('timeout', `Gemini did not finish answering in time${outcome.sample.notice ? `: ${outcome.sample.notice}` : ''}.`);
     const [read] = await browser.scripting.executeScript({ target: { tabId }, func: geminiRead });
     const answer = read?.result as ReturnType<typeof geminiRead>;
+    const finish = finishOf(answer.text, answer.stopped);
+    if (finish === 'length') log.push('finish:length');
     // A Canvas answer leaves only a chip in the chat: its code is read from the panel and returned with the text.
     const canvas = args.mode === 'text' ? await readCanvas(tabId, log) : null;
     if (canvas) answer.text = [answer.text, canvasBlock(canvas.title, canvas.files, canvas.partial)].filter(Boolean).join('\n\n');
@@ -450,7 +478,7 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
     if (chat && !args.keepChat) deleted = await deleteChat(tabId, chat, log);
     chat = null;
     const shown = model;
-    return { ok: true, text: JSON.stringify({ text: answer.text, ...(canvas ? { canvas: { title: canvas.title, files: canvas.files, partial: canvas.partial } } : {}), model: shown || modelCache.current, thinking: thinkingSet ? args.thinking : '', thinking_set: thinkingSet, ...(images.length ? { sizes } : {}), chat_deleted: deleted, kept_chat_id: args.keepChat ? ids.chatId : '', image_failures: imageFailures, page_loads: log.filter(item => item.startsWith('load:')).length, paths: log }), ...(images.length ? { images } : {}) };
+    return { ok: true, text: JSON.stringify({ text: answer.text, finish, ...(canvas ? { canvas: { title: canvas.title, files: canvas.files, partial: canvas.partial } } : {}), model: shown || modelCache.current, thinking: thinkingSet ? args.thinking : '', thinking_set: thinkingSet, ...(images.length ? { sizes } : {}), chat_deleted: deleted, kept_chat_id: args.keepChat ? ids.chatId : '', image_failures: imageFailures, page_loads: log.filter(item => item.startsWith('load:')).length, paths: log }), ...(images.length ? { images } : {}) };
   } catch (error) {
     // On a CAPTCHA nothing more is touched: no chat is opened to be deleted.
     if (error instanceof GeminiError && (error.code === 'captcha' || error.code === 'captcha_paused')) skipDelete = true;
@@ -466,14 +494,20 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
  * Waits for the answer in short page watches, so the debugger is refreshed and the page woken between them
  * (the debugger detaches after 90 s idle, which would drop the focus emulation a background tab needs).
  */
-async function watchAnswer(tabId: number, baseline: number, totalMs: number, wantPicture: boolean): Promise<{ done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample }> {
+async function watchAnswer(tabId: number, baseline: number, totalMs: number, wantPicture: boolean, requestId: string, log: string[]): Promise<{ done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample }> {
   const stop = Date.now() + totalMs;
+  let sawIndicator = false;
+  let quietMs = 1_500;
   for (;;) {
     if (await pause.isPaused()) throw pausedError();
+    if (requests.cancelled(requestId)) throw cancelledError();
     await wakePage(tabId).catch(() => undefined);
-    const [watched] = await browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, 25_000, 1_500, wantPicture] });
-    const outcome = watched?.result as { done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample } | undefined;
+    const [watched] = await browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, Math.min(25_000, Math.max(1_000, stop - Date.now())), quietMs, wantPicture] });
+    const outcome = watched?.result as { done: boolean; reason: 'done' | 'timeout' | 'notice' | 'login'; sample: GeminiSample; sawIndicator?: boolean } | undefined;
     if (!outcome) throw new GeminiError('failed', `The page stopped answering (${JSON.stringify(watched ?? null).slice(0, 300)}).`);
+    sawIndicator ||= outcome.sawIndicator === true;
+    // No stop button or thinking mark was ever seen: the page may have changed, and a 1.5 s pause is not an end. Watch again with a longer quiet.
+    if (outcome.reason === 'done' && !sawIndicator && quietMs < 6_000 && !wantPicture) { quietMs = 6_000; log.push('stream-indicator:absent'); continue; }
     if (outcome.reason !== 'timeout' || Date.now() >= stop) return outcome;
   }
 }

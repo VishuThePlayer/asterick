@@ -280,6 +280,28 @@ pub enum ModelError {
     /// request, when that is known.
     #[error("{}", cooling_text(.step, *.seconds))]
     Cooling { step: String, seconds: Option<i64> },
+    /// A server Asterick talks through (Relay) is not running: named, never blamed on GLM.
+    #[error("{what} is not running ({at}). Start it from Settings \u{2192} System.")]
+    Down { what: String, at: String },
+}
+
+impl ModelError {
+    /// A connection refused by Relay at `url` reads as Relay being down; anything else is kept.
+    #[must_use]
+    pub fn from_relay(error: reqwest::Error, url: &str) -> Self {
+        if error.is_connect() {
+            let at = reqwest::Url::parse(url)
+                .ok()
+                .and_then(|url| Some(format!("{}:{}", url.host_str()?, url.port_or_known_default()?)))
+                .unwrap_or_else(|| url.to_owned());
+            Self::Down {
+                what: "Relay".to_owned(),
+                at,
+            }
+        } else {
+            Self::Transport(error)
+        }
+    }
 }
 
 /// "groq:openai/gpt-oss-120b's keys are cooling down; try again in 40 s or pick another model".
