@@ -2,7 +2,7 @@ import { autocompleteQueries, diffPageRead, isPageRef, loadingNote, REF_SOURCE, 
 import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFocusRef, pageMessageBox, pageScrollerAt, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
-import { closeOwned, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, listTabs, markBusy, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
+import { closeOwned, closeWhenDone, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, listTabs, markBusy, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
 import { pageJob } from './page-job';
 import { looksLikeJobPage } from './job-page';
 import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageXArticle, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions, pageVideo, pageHasArticle } from './page-scripts-extra';
@@ -981,45 +981,49 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         const fast = url && (scrolls <= 1 || fastOnly) ? await readTimelineViaHtml(url, scrolls) : null;
         if (fast) { result = { ok: true, text: JSON.stringify({ ...fast, via: 'html' }) }; break; }
         if (fastOnly) { result = { ok: false, text: fastOnlyFailure(url ? fastPathMiss() : 'no url to read') }; break; }
-        if (url) {
-          const tabId = await ensureTab(context);
-          await browser.tabs.update(tabId, { url });
-          await waitForLoad(tabId, 20_000);
-          await sleep(3000);
-        }
-        await wakePage(await ensureTab(context)).catch(() => undefined);
-        await waitForFeed(context);
-        // Scroll, wait and collect from here: timers inside a background tab's page are throttled.
-        // His home timeline is read deeper, for the format library: up to 30 scrolls, 200 posts or 3 minutes.
-        const home = /^https:\/\/(www\.)?(x|twitter)\.com\/home\/?$/.test(url);
-        // `max` asks for that many posts (up to 500): scroll as far as that takes, still one read at a time and within the time limit.
-        const wanted = num('max') === null ? null : Math.min(500, Math.max(1, Math.floor(num('max')!)));
-        const rounds = wanted !== null ? Math.min(60, Math.max(Math.floor(num('scrolls') ?? 0), Math.ceil(wanted / 4))) : Math.min(home ? 30 : 10, Math.max(0, Math.floor(num('scrolls') ?? 4)));
-        const readUntil = Date.now() + (home ? 180_000 : 600_000);
-        const maxPosts = wanted ?? (home ? 200 : Number.POSITIVE_INFINITY);
-        type XRead = { page: string; captured_at: string; profile_followers: number | null; stopped_by_wall: boolean };
-        type XPostRef = { id: string; views: number | null };
-        const posts = new Map<string, XPostRef>();
-        let last: XRead | null = null;
-        let stale = 0;
-        let failure: PageResult | null = null;
-        for (let round = 0; round <= rounds && stale < 2 && posts.size < maxPosts && Date.now() < readUntil; round += 1) {
-          const read = await inPage(context, pageXTimeline, [round > 0]);
-          if (!read.ok) { failure = read; break; }
-          const payload = JSON.parse(read.text) as XRead & { posts: XPostRef[] };
-          last = payload;
-          const before = posts.size;
-          for (const post of payload.posts) {
-            const previous = posts.get(post.id);
-            if (!previous || (post.views ?? -1) >= (previous.views ?? -1)) posts.set(post.id, post);
+        // The reader's tab closes once it is read (never the user's own, a chosen or the focused tab): see closeWhenDone.
+        const readTab = await ensureTab(context);
+        try {
+          if (url) {
+            const tabId = await ensureTab(context);
+            await browser.tabs.update(tabId, { url });
+            await waitForLoad(tabId, 20_000);
+            await sleep(3000);
           }
-          if (payload.stopped_by_wall) break;
-          stale = posts.size === before ? stale + 1 : 0;
-          if (round < rounds) await sleep(1800 + Math.random() * 1200);
-        }
-        result = failure ?? (last
-          ? { ok: true, text: JSON.stringify({ ...last, via: 'page', ...(url && fastPathMiss() ? { fast_path_miss: fastPathMiss() } : {}), posts: [...posts.values()].slice(0, wanted ?? undefined) }) }
-          : { ok: false, text: 'Nothing could be read from this page.' });
+          await wakePage(await ensureTab(context)).catch(() => undefined);
+          await waitForFeed(context);
+          // Scroll, wait and collect from here: timers inside a background tab's page are throttled.
+          // His home timeline is read deeper, for the format library: up to 30 scrolls, 200 posts or 3 minutes.
+          const home = /^https:\/\/(www\.)?(x|twitter)\.com\/home\/?$/.test(url);
+          // `max` asks for that many posts (up to 500): scroll as far as that takes, still one read at a time and within the time limit.
+          const wanted = num('max') === null ? null : Math.min(500, Math.max(1, Math.floor(num('max')!)));
+          const rounds = wanted !== null ? Math.min(60, Math.max(Math.floor(num('scrolls') ?? 0), Math.ceil(wanted / 4))) : Math.min(home ? 30 : 10, Math.max(0, Math.floor(num('scrolls') ?? 4)));
+          const readUntil = Date.now() + (home ? 180_000 : 600_000);
+          const maxPosts = wanted ?? (home ? 200 : Number.POSITIVE_INFINITY);
+          type XRead = { page: string; captured_at: string; profile_followers: number | null; stopped_by_wall: boolean };
+          type XPostRef = { id: string; views: number | null };
+          const posts = new Map<string, XPostRef>();
+          let last: XRead | null = null;
+          let stale = 0;
+          let failure: PageResult | null = null;
+          for (let round = 0; round <= rounds && stale < 2 && posts.size < maxPosts && Date.now() < readUntil; round += 1) {
+            const read = await inPage(context, pageXTimeline, [round > 0]);
+            if (!read.ok) { failure = read; break; }
+            const payload = JSON.parse(read.text) as XRead & { posts: XPostRef[] };
+            last = payload;
+            const before = posts.size;
+            for (const post of payload.posts) {
+              const previous = posts.get(post.id);
+              if (!previous || (post.views ?? -1) >= (previous.views ?? -1)) posts.set(post.id, post);
+            }
+            if (payload.stopped_by_wall) break;
+            stale = posts.size === before ? stale + 1 : 0;
+            if (round < rounds) await sleep(1800 + Math.random() * 1200);
+          }
+          result = failure ?? (last
+            ? { ok: true, text: JSON.stringify({ ...last, via: 'page', ...(url && fastPathMiss() ? { fast_path_miss: fastPathMiss() } : {}), posts: [...posts.values()].slice(0, wanted ?? undefined) }) }
+            : { ok: false, text: 'Nothing could be read from this page.' });
+        } finally { await closeWhenDone(context.runId, readTab).catch(() => false); }
         break;
       }
       case 'x_search': {

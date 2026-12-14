@@ -5,7 +5,7 @@ vi.mock('wxt/browser', async () => ({ browser: (await import('./fake-chrome')).f
 
 const tabs = await import('./agent-tabs');
 
-beforeEach(resetFake);
+beforeEach(() => { resetFake(); tabs.setOpenTabLimit(); });
 
 const open = async (owner: string, url: string, purpose = 'work') => tabs.openTab(owner, url, purpose);
 
@@ -105,6 +105,8 @@ describe('no tab leaks', () => {
   it('a pruned tab Comma opened is closed, not left behind; an adopted user tab stays open', async () => {
     const user = userTab('https://mail.example/');
     await tabs.rememberTab(user.id, 'active tab', 'caller:a');
+    // Many tabs at once only to reach the registry's size (the 4-tab limit is tested in tab-cap.test.ts).
+    tabs.setOpenTabLimit(100);
     const opened = [];
     for (let index = 0; index < 30; index += 1) { later(); opened.push(await tabs.openTab('caller:a', `https://x.com/p${index}`, 'X reader')); }
     expect((await tabs.listTabs()).length).toBe(25);
@@ -142,10 +144,12 @@ describe('no tab leaks', () => {
     await tabs.forgetTab(orphan.key);
     await tabs.forgetTab(geminiOrphan.key);
     later();
+    // The known tab was just used, so it is not idle.
+    await tabs.touchTab(known.tabId as number);
     const idle = tabs.markBusy(slot);
     const swept = await tabs.sweepOrphans({ owners: [slot], isSlotTab: gemini, purpose: 'gemini web' });
     idle();
-    expect(swept).toEqual({ adopted: 0, closed: 2 });
+    expect(swept).toEqual({ adopted: 0, closed: 2, idle: 0 });
     expect(fakeTabs().map(tab => tab.id).sort()).toEqual([outside.id, known.tabId].sort());
   });
 
