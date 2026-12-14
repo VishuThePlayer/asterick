@@ -12,6 +12,7 @@ mod knowledge;
 mod learning;
 mod learning_sync;
 mod live;
+mod neon;
 mod permissions;
 mod remote;
 mod replies;
@@ -254,6 +255,8 @@ async fn main() -> anyhow::Result<()> {
             clone_root: Arc::new(config.projects.clone_root.clone()),
             chat_models: Arc::new(config.chat.models.clone()),
             live: Arc::default(),
+            relay_url: config.providers.relay.base_url.as_str().into(),
+            relay_caller: config.providers.relay.caller.as_str().into(),
         },
         &config.web_dir,
     );

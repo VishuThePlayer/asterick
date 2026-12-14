@@ -9,6 +9,7 @@ pub mod canvas;
 mod config;
 mod day;
 mod gemini;
+pub mod image;
 pub mod guard;
 mod keys;
 mod openrouter;

@@ -107,6 +107,7 @@ pub fn mount(
         .with_server(config.bind.port(), data_dir_name),
     );
     let spawner = Arc::new(shell(config));
+    let images = chat_images(config, &services.store, &services.http);
     let harness = Harness {
         model: services.model,
         store: services.store,
@@ -119,6 +120,8 @@ pub fn mount(
         },
         max_steps: config.model.max_steps,
         gate: permissions.clone(),
+        images,
+        undo: undo.clone(),
     };
     let mut abilities = Abilities::build(
         harness,
@@ -315,8 +318,8 @@ fn chat_only(
     undo: &Path,
     spawner: Arc<dyn Spawner>,
     stops: &Arc<Stops>,
-) -> [Arc<dyn Tool>; 9] {
-    [
+) -> Vec<Arc<dyn Tool>> {
+    let mut tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(RunCommand::new(spawner, Arc::clone(stops))),
         Arc::new(ProposePlan),
         Arc::new(EditFile::new(undo.to_path_buf())),
@@ -326,7 +329,12 @@ fn chat_only(
         Arc::new(Glob),
         Arc::new(Grep),
         Arc::new(TasksList::new(harness.store.clone())),
-    ]
+    ];
+    // Offered only when the image route has a step that can draw.
+    if let Some(images) = &harness.images {
+        tools.push(Arc::new(asterick_core::tools::GenerateImage::new(Arc::clone(images))));
+    }
+    tools
 }
 
 /// An agent with the core tools and `own` ones.
@@ -360,7 +368,42 @@ fn agent(
         budget: harness.budget,
         max_steps: harness.max_steps,
         gate: Arc::clone(&harness.gate),
+        images: harness.images.clone(),
+        undo: harness.undo.clone(),
     }))
+}
+
+/// Pictures in chat, on the first Gemini web step of the image route through Relay; none when
+/// the route has no such step (the tool is then not offered and the chip says why).
+pub fn chat_images(
+    config: &Config,
+    store: &asterick_core::store::Store,
+    http: &reqwest::Client,
+) -> Option<Arc<asterick_core::images::ChatImages>> {
+    use asterick_core::model::Purpose;
+    use asterick_core::providers::Provider;
+    use asterick_core::providers::image::RelayImages;
+    let routes = config
+        .routing
+        .resolve_with(config.providers.privacy)
+        .ok()?;
+    let step = routes.get(&Purpose::Image)?.iter().find(|step| {
+        step.provider == Provider::Relay && step.model.starts_with("gemini-web")
+    })?;
+    let relay = &config.providers.relay;
+    let client = RelayImages::new(http.clone(), &relay.base_url, &relay.caller, &step.model);
+    let database =
+        std::path::absolute(&config.database).unwrap_or_else(|_| config.database.clone());
+    let dir = database
+        .parent()
+        .map_or_else(|| PathBuf::from("data"), Path::to_path_buf)
+        .join("chat-images");
+    Some(Arc::new(asterick_core::images::ChatImages::new(
+        dir,
+        Arc::new(client),
+        store.clone(),
+        &format!("relay:{}", step.model),
+    )))
 }
 
 #[cfg(test)]
@@ -423,6 +466,8 @@ mod tests {
             },
             max_steps: config.model.max_steps,
             gate: Arc::new(asterick_core::chat::Closed::default()),
+            images: None,
+            undo: PathBuf::from("data/chat-undo"),
         };
         // Never run here: no test reaches a command.
         let spawner = Arc::new(Shell::new(PathBuf::from("bash"), Vec::new(), Vec::new()));
@@ -568,6 +613,8 @@ mod tests {
             },
             max_steps: 1,
             gate: Arc::new(asterick_core::chat::Closed::default()),
+            images: None,
+            undo: PathBuf::from("data/chat-undo"),
         };
         let twice = [Arc::new(ProjectsList::new(store)) as Arc<dyn Tool>];
         assert!(agent(&harness, String::new(), None, twice.into_iter()).is_err());

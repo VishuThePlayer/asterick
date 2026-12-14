@@ -12,6 +12,8 @@ eventsource-stream.workspace = true
 futures-util.workspace = true
 grep.workspace = true
 ignore.workspace = true
+# Reading a drawn picture's size and writing its small previews (PNG, JPEG and WebP only).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 regex = "1"
 reqwest.workspace = true
 rusqlite.workspace = true

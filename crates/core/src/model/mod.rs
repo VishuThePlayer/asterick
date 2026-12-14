@@ -102,12 +102,15 @@ pub enum Purpose {
     /// The reviewer: compares a draft with posts of his whose outcome is known. Public text only,
     /// and never the local model.
     Judge,
+    /// Drawing a picture he asked for in a chat (the Image chip, or the `generate_image` tool).
+    /// The prompt is sent to an image model on purpose; a locked chat refuses before routing.
+    Image,
     /// Anything that did not say what it is for; treated as private.
     Other,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Chat,
         Self::PrivateChat,
         Self::Post,
@@ -119,6 +122,7 @@ impl Purpose {
         Self::Vision,
         Self::Check,
         Self::Judge,
+        Self::Image,
         Self::Other,
     ];
 
@@ -140,6 +144,8 @@ impl Purpose {
             || (privacy.posts_to_cloud && matches!(self, Self::Post | Self::ShipLog))
             || (privacy.learning_to_cloud && self == Self::Learn)
             || (privacy.chat_to_cloud && self == Self::Chat)
+            // Only image models draw; asking for a picture is asking to send its prompt there.
+            || self == Self::Image
     }
 
     /// A conversation in the chat page, open or locked: the router names who served it.
@@ -162,6 +168,7 @@ impl Purpose {
             Self::Vision => "vision",
             Self::Check => "check",
             Self::Judge => "judge",
+            Self::Image => "image",
             Self::Other => "other",
         }
     }
@@ -246,6 +253,14 @@ pub enum ChatEvent {
     },
     TextDelta(String),
     ToolCall(ToolCall),
+    /// Something about how the answer was made that he should know (Gemini used another model,
+    /// the thinking level was not applied, older output was shortened). One quiet line.
+    Note {
+        code: String,
+        text: String,
+    },
+    /// Pictures the model drew inside its answer, as addresses to fetch them from (Relay's).
+    Images(Vec<String>),
     /// Always the last event. `usage` is absent when the provider does not report it.
     Done {
         finish: FinishReason,
@@ -283,6 +298,69 @@ pub enum ModelError {
     /// A server Asterick talks through (Relay) is not running: named, never blamed on GLM.
     #[error("{what} is not running ({at}). Start it from Settings \u{2192} System.")]
     Down { what: String, at: String },
+    /// A provider's own typed failure (Relay's `{ "error": { "code", "message", "action" } }`),
+    /// kept whole so the chat can show what to do about it.
+    #[error("{}", .0.message)]
+    Provider(Box<ProviderError>),
+}
+
+/// A typed failure as the provider sent it. `action` is what he can do: `sign_in`, `captcha`,
+/// `allow_site`, `start_comma`, `start_relay`, `pick_model` or `wait`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ProviderError {
+    pub status: u16,
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// When a limit lifts (RFC 3339), when the page said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<String>,
+    /// A kept Gemini chat to open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_url: Option<String>,
+    /// The provider's own words (Gemini's refusal, or its text instead of a picture).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The names to pick from, for `pick_model`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+}
+
+impl ProviderError {
+    /// Relay's error body at `status`, when it is the typed shape.
+    #[must_use]
+    pub fn from_body(status: u16, body: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(body).ok()?;
+        let error = value.get("error")?;
+        let text = |name: &str| {
+            error
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        Some(Self {
+            status,
+            code: text("code")?,
+            message: text("message")?,
+            action: text("action"),
+            retry_at: text("retry_at"),
+            chat_url: text("chat_url"),
+            detail: text("detail"),
+            choices: error
+                .get("choices")
+                .and_then(serde_json::Value::as_array)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
 }
 
 impl ModelError {
@@ -300,6 +378,22 @@ impl ModelError {
             }
         } else {
             Self::Transport(error)
+        }
+    }
+
+    /// The typed view of this error for the chat's action card: a provider's own, or one made
+    /// here for a server that is not running.
+    #[must_use]
+    pub fn typed(&self) -> Option<ProviderError> {
+        match self {
+            Self::Provider(error) => Some((**error).clone()),
+            Self::Down { .. } => Some(ProviderError {
+                code: "relay_down".to_owned(),
+                message: self.to_string(),
+                action: Some("start_relay".to_owned()),
+                ..ProviderError::default()
+            }),
+            _ => None,
         }
     }
 }
@@ -346,7 +440,10 @@ pub async fn complete(
     while let Some(event) = stream.next().await {
         match event? {
             ChatEvent::TextDelta(delta) => text.push_str(&delta),
-            ChatEvent::ToolCall(_) | ChatEvent::Served { .. } => {}
+            ChatEvent::ToolCall(_)
+            | ChatEvent::Served { .. }
+            | ChatEvent::Note { .. }
+            | ChatEvent::Images(_) => {}
             ChatEvent::Done {
                 finish: FinishReason::Length,
                 ..

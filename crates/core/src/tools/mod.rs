@@ -3,6 +3,7 @@
 mod code;
 mod command;
 mod edit;
+mod image;
 pub(crate) mod fs;
 mod projects;
 mod propose_plan;
@@ -31,7 +32,8 @@ use crate::model::{Source, ToolCall, ToolSpec};
 use crate::store::{SessionId, StoreError};
 
 pub use code::{Glob, Grep, ListDir, ReadFile};
-pub use edit::{EditFile, WriteFile};
+pub use edit::{BatchWrite, EditFile, WriteFile, write_batch};
+pub use image::{CHIP_CALL, GENERATE_IMAGE, GenerateImage};
 pub use command::{RunCommand, Stops};
 pub use projects::{ProjectActivity, ProjectsList};
 pub use propose_plan::{PLAN_NOTE, ProposePlan};
@@ -104,6 +106,8 @@ pub struct ToolCtx {
     pub events: mpsc::Sender<AgentEvent>,
     /// Every read, edit and command goes through it.
     pub gate: Arc<dyn Gate>,
+    /// Said on the permission card, written by the server (an artifact saved incomplete).
+    pub warning: Option<String>,
 }
 
 impl ToolCtx {
@@ -124,6 +128,7 @@ impl ToolCtx {
             mode: Mode::Ask,
             events,
             gate: Arc::new(crate::chat::Closed::default()),
+            warning: None,
         };
         (ctx, receiver)
     }

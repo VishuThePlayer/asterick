@@ -1,6 +1,7 @@
 //! The agent loop: render context, call the model, run requested tools, repeat.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -8,7 +9,7 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::chat::{Choice, Gate, Mode, claims};
+use crate::chat::{Build, Choice, Gate, Mode, claims};
 use crate::context::{self, Budget};
 use crate::model::{
     ChatEvent, ChatRequest, FinishReason, Lane, Message, ModelClient, ModelError, Purpose, Source,
@@ -16,8 +17,14 @@ use crate::model::{
 };
 use crate::providers::HopSpec;
 use crate::prompt::Prompt;
-use crate::store::{ChatChoice, ChatSetup, ReplyMeta, SessionId, Store, StoreError};
-use crate::tools::{Dispatched, PLAN_NOTE, ToolCtx, ToolRegistry};
+use crate::store::{
+    ChatChoice, ChatSetup, ImageSource, ReplyMeta, ReplyNote, SessionId, Store, StoreError,
+};
+use crate::images::ChatImages;
+use crate::tools::{
+    BatchWrite, CHIP_CALL, Dispatched, Effect, GENERATE_IMAGE, PLAN_NOTE, ToolCtx, ToolRegistry,
+    write_batch,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -27,9 +34,59 @@ pub enum AgentEvent {
     Served {
         model: String,
         tools: bool,
+        /// What the Build chip came to for this reply: `artifact` or `files`. Chats only.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        build: Option<Build>,
     },
     TextDelta {
         text: String,
+    },
+    /// One quiet line under the answer: another model answered, the thinking level was not
+    /// applied, older output was shortened, it queued.
+    Note {
+        code: String,
+        text: String,
+    },
+    /// A picture request began. `id` names the card; `started_at` lets a page opened mid-run
+    /// show the true elapsed time.
+    ImageStarted {
+        id: String,
+        call_id: String,
+        prompt: String,
+        aspect: Option<String>,
+        count: u32,
+        started_at: String,
+        /// The median of the last ten runs, when there were three or more: "usually about 40 s".
+        typical_ms: Option<u64>,
+        from_image: Option<String>,
+        version_of: Option<String>,
+        source: ImageSource,
+    },
+    /// Where it is, as far as is truly known: queued, sending, drawing, fetching, saving.
+    ImageStage {
+        id: String,
+        stage: String,
+        at: String,
+        /// Requests ahead of it, while queued.
+        ahead: Option<u32>,
+    },
+    ImageDone {
+        id: String,
+        images: Vec<DrawnImage>,
+        /// Asked for but not made, each with its reason.
+        missing: Vec<ImageMissing>,
+    },
+    ImageFailed {
+        id: String,
+        code: String,
+        message: String,
+        action: Option<String>,
+        retry_at: Option<String>,
+        chat_url: Option<String>,
+        /// Gemini's own words: its refusal, or its text instead of a picture.
+        detail: Option<String>,
+        /// The prompt reached Gemini, so the request was used up.
+        sent: bool,
     },
     ToolStarted {
         id: String,
@@ -60,6 +117,9 @@ pub enum AgentEvent {
         detail: String,
         choices: Vec<Choice>,
         warning: Option<String>,
+        /// For a batch (Save to folder): every file, marked when it exists, with its diff.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        files: Vec<AskedFile>,
     },
     /// The question `id` was answered, or ran out of time; `label` is the line the card folds to.
     PermissionSettled {
@@ -79,7 +139,67 @@ pub enum AgentEvent {
     },
     Error {
         message: String,
+        /// For the action card, when the failure was typed (`not_logged_in`, `relay_down`...).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_at: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        chat_url: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<String>,
     },
+}
+
+/// One file of a batch question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AskedFile {
+    pub path: String,
+    pub exists: bool,
+    pub added: usize,
+    pub removed: usize,
+    /// Empty for a picture.
+    pub diff: String,
+    pub binary: bool,
+    pub bytes: usize,
+}
+
+/// A drawn picture as the card needs it: `tiny` is a data URL under 1 KB for the blur-up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DrawnImage {
+    pub image_id: String,
+    pub width: u32,
+    pub height: u32,
+    pub tiny: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImageMissing {
+    pub code: String,
+    pub message: String,
+}
+
+impl AgentEvent {
+    /// The run's failure, with what to do about it when the error was typed.
+    #[must_use]
+    pub fn failure(error: &AgentError) -> Self {
+        let typed = match error {
+            AgentError::Model(model) => model.typed(),
+            _ => None,
+        };
+        let typed = typed.unwrap_or_default();
+        let some = |text: String| (!text.is_empty()).then_some(text);
+        Self::Error {
+            message: error.to_string(),
+            code: some(typed.code),
+            action: typed.action,
+            retry_at: typed.retry_at,
+            chat_url: typed.chat_url,
+            choices: typed.choices,
+        }
+    }
 }
 
 /// Where a chat's requests go, from what it was set to in the picker.
@@ -87,6 +207,8 @@ struct Route {
     task: Purpose,
     pin: Option<HopSpec>,
     thinking: Option<Thinking>,
+    /// The Build chip: Auto, Artifact or Files.
+    build: Build,
     /// The working directory and mode, read again at the start of every step.
     setup: ChatSetup,
 }
@@ -100,6 +222,7 @@ impl Route {
                 task: Purpose::PrivateChat,
                 pin: None,
                 thinking: None,
+                build: choice.build,
                 setup: ChatSetup::default(),
             };
         }
@@ -110,10 +233,52 @@ impl Route {
             task: Purpose::Chat,
             thinking: pin.as_ref().and_then(|_| Thinking::named(&choice.thinking)),
             pin,
+            build: choice.build,
             setup: ChatSetup::default(),
         }
     }
+
+    /// Gemini web at thinking High, which answers without tools.
+    fn neon_high(&self) -> bool {
+        self.thinking == Some(Thinking::High)
+            && self
+                .pin
+                .as_ref()
+                .is_some_and(|pin| pin.model.starts_with("gemini-web"))
+    }
+
+    /// What the Build chip comes to for a request whose last words from him are `asked`. A
+    /// picked mode always holds. Auto decides only for a request to build something: Artifact
+    /// with no working folder (unless it must run something, which needs the folder), at Neon
+    /// High (no tools there), or for a self-contained thing to look at ("make me a landing
+    /// page"); otherwise Files. Anything else is `None`: no build.
+    fn build_for(&self, asked: &str) -> Option<Build> {
+        match self.build {
+            Build::Auto => {
+                let building = claims::self_contained(asked) || claims::asks_for_action(asked);
+                if !building {
+                    None
+                } else if (self.setup.workdir.is_none() && !claims::needs_hands(asked))
+                    || self.neon_high()
+                    || claims::self_contained(asked)
+                {
+                    Some(Build::Artifact)
+                } else {
+                    Some(Build::Files)
+                }
+            }
+            picked => Some(picked),
+        }
+    }
 }
+
+/// What a model in Artifact mode is told: whole files as named fences, nothing described that
+/// is not there. Canvas is allowed for Gemini web: Comma reads it back into files.
+pub const ARTIFACT_NOTE: &str = "Build mode is Artifact: give complete files. Put each in its \
+own fenced block whose info string names it, like ```tsx title=\"src/App.tsx\"```. For a page \
+or a component, one self-contained file is best (an index.html with its CSS and script inside, \
+or one App.jsx with a default export). Do not describe files you have not included, and do not \
+say you saved or created anything: he previews and saves the files himself.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -148,6 +313,9 @@ const REPEATED: &str = "error: you already made this call twice";
 const NOT_RUN: &str = "error: not run, because the turn ended";
 /// After this many refusals in one turn it ends: he said no, so the model stops asking.
 const DENIALS: u32 = 2;
+/// What `generate_image` is told in a chat locked to this machine.
+const LOCKED_NO_PICTURES: &str = "error: this chat is locked to this machine, and pictures are \
+                                  drawn by Gemini in the cloud, so none can be made here";
 
 /// What the model produced over the steps of one reply.
 struct Generated {
@@ -168,6 +336,12 @@ struct Generated {
     nudged: bool,
     /// `NoFolder` was sent in this turn.
     no_folder: bool,
+    /// The notes said in this turn (code, text), kept with the reply.
+    notes: Vec<(String, String)>,
+    /// Pictures the model drew inside its answers in this turn.
+    images: Vec<String>,
+    /// What the Build chip came to, when the request was a build ask.
+    build: Option<Build>,
 }
 
 impl Generated {
@@ -183,6 +357,9 @@ impl Generated {
             called: 0,
             nudged: false,
             no_folder: false,
+            notes: Vec::new(),
+            images: Vec::new(),
+            build: None,
         }
     }
 
@@ -216,6 +393,16 @@ impl Generated {
             seconds: self.earlier.saturating_add(seconds),
             tokens_per_second: self.tokens_per_second(),
             truncated,
+            notes: self
+                .notes
+                .iter()
+                .map(|(code, text)| ReplyNote {
+                    code: code.clone(),
+                    text: text.clone(),
+                })
+                .collect(),
+            images: self.images.clone(),
+            build: self.build,
         })
     }
 }
@@ -233,6 +420,8 @@ struct Response {
     text: String,
     calls: Vec<ToolCall>,
     finish: FinishReason,
+    /// Addresses of pictures the model drew inside its answer.
+    pictures: Vec<String>,
 }
 
 pub struct Agent {
@@ -244,6 +433,10 @@ pub struct Agent {
     pub max_steps: u32,
     /// Every read, edit and command of a tool goes through it.
     pub gate: Arc<dyn Gate>,
+    /// Pictures: none when no image model is on the image route.
+    pub images: Option<Arc<ChatImages>>,
+    /// Where the content before each edit is kept for his Undo button.
+    pub undo: PathBuf,
 }
 
 impl Agent {
@@ -303,6 +496,7 @@ impl Agent {
             let served = AgentEvent::Served {
                 model: reply.model.clone(),
                 tools: reply.tools,
+                build: None,
             };
             emit(events, served).await?;
         }
@@ -331,38 +525,202 @@ impl Agent {
     }
 
     /// Writes an artifact's files into the chat's working folder, as a turn of its own: one
-    /// `write_file` call per file, through the same permissions as any edit, stored as calls and
-    /// results so the model knows the files now exist. `files` are (path, content).
+    /// `write_file` call per file, stored as calls and results so the model knows the files now
+    /// exist, and one permission question for the whole batch listing every path. `files` are
+    /// (path, content); `incomplete` says so on the card (a Canvas read only in part).
     pub async fn save_files(
         &self,
         session: SessionId,
         files: Vec<(String, String)>,
+        incomplete: bool,
         events: &mpsc::Sender<AgentEvent>,
     ) -> Result<(), AgentError> {
-        let mut generated = Generated::new();
-        let mut route = Route::of(&self.store.chat_choice(session).await?);
-        route.setup = self.store.chat_setup(session).await?;
+        let files = files
+            .into_iter()
+            .map(|(path, content)| (path, content.into_bytes()))
+            .collect();
+        let warning = incomplete.then(|| {
+            "Only part of this artifact could be read; the files may be incomplete.".to_owned()
+        });
+        let text = "Saving the artifact to the working folder.";
+        self.write_turn(session, text, files, warning, events).await
+    }
+
+    /// Saves a picture of the chat into the working folder as `images/<name>.<ext>`, through
+    /// the same one-question batch. A name already taken gets `-2`, `-3`: a picture is never
+    /// written over another file.
+    pub async fn save_image(
+        &self,
+        session: SessionId,
+        image: &str,
+        name: Option<&str>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(), AgentError> {
+        let images = self.images.as_ref().ok_or_else(|| {
+            AgentError::Store(StoreError::Invalid("pictures are not set up here".to_owned()))
+        })?;
+        let (row, bytes) = images.bytes_of(session, image).await?;
+        let workdir = self.store.chat_setup(session).await?.workdir;
+        let ext = row.path.rsplit('.').next().unwrap_or("png").to_owned();
+        let stem = crate::artifacts::file_stem(name.unwrap_or(&row.prompt), &row.id);
+        let mut path = format!("images/{stem}.{ext}");
+        if let Some(dir) = &workdir {
+            let mut n = 2;
+            while dir.join(&path).exists() {
+                path = format!("images/{stem}-{n}.{ext}");
+                n += 1;
+            }
+        }
+        let text = "Saving the picture to the working folder.";
+        self.write_turn(session, text, vec![(path, bytes)], None, events)
+            .await
+    }
+
+    /// A turn of `write_file` calls, one per file, settled by one question.
+    async fn write_turn(
+        &self,
+        session: SessionId,
+        text: &str,
+        files: Vec<(String, Vec<u8>)>,
+        warning: Option<String>,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(), AgentError> {
+        let generated = Generated::new();
+        let setup = self.store.chat_setup(session).await?;
         let batch = uuid::Uuid::new_v4().simple().to_string();
-        let calls: Vec<ToolCall> = files
+        let writes: Vec<BatchWrite> = files
             .into_iter()
             .enumerate()
-            .map(|(index, (path, content))| ToolCall {
-                id: format!("save-{}-{index}", &batch[..8]),
-                name: "write_file".to_owned(),
-                arguments: serde_json::json!({ "path": path, "content": content }).to_string(),
+            .map(|(index, (path, bytes))| BatchWrite {
+                call_id: format!("save-{}-{index}", &batch[..8]),
+                path,
+                bytes,
             })
             .collect();
-        let text = match calls.len() {
-            1 => "Saving the artifact's file to the working folder.".to_owned(),
-            count => format!("Saving the artifact's {count} files to the working folder."),
-        };
-        emit(events, AgentEvent::TextDelta { text: text.clone() }).await?;
+        // The stored call says what was written; a picture's bytes are named, never inlined.
+        let calls: Vec<ToolCall> = writes
+            .iter()
+            .map(|write| ToolCall {
+                id: write.call_id.clone(),
+                name: "write_file".to_owned(),
+                arguments: match std::str::from_utf8(&write.bytes) {
+                    Ok(content) => serde_json::json!({ "path": write.path, "content": content }),
+                    Err(_) => serde_json::json!({ "path": write.path, "content": format!("({} bytes of a picture)", write.bytes.len()) }),
+                }
+                .to_string(),
+            })
+            .collect();
+        emit(events, AgentEvent::TextDelta { text: text.to_owned() }).await?;
         let message = Message::Assistant {
-            content: text,
+            content: text.to_owned(),
             tool_calls: calls.clone(),
         };
         self.store.append(session, message).await?;
-        self.run_calls(session, &route, calls, events, &mut generated)
+        for call in &calls {
+            emit(
+                events,
+                AgentEvent::ToolStarted {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                },
+            )
+            .await?;
+        }
+        let ctx = ToolCtx {
+            session,
+            call_id: batch.clone(),
+            tool: "write_file".to_owned(),
+            workdir: setup.workdir,
+            mode: setup.mode,
+            events: events.clone(),
+            gate: Arc::clone(&self.gate),
+            warning,
+        };
+        let results = write_batch(&ctx, &self.undo, writes).await;
+        for (call, result) in calls.into_iter().zip(results) {
+            let (ok, text) = match result {
+                Ok(output) => (!output.denied, output.text),
+                Err(error) => (false, format!("error: {error}")),
+            };
+            self.store
+                .append(
+                    session,
+                    Message::Tool {
+                        tool_call_id: call.id.clone(),
+                        content: text.clone(),
+                        sources: Vec::new(),
+                    },
+                )
+                .await?;
+            emit(
+                events,
+                AgentEvent::ToolFinished {
+                    id: call.id,
+                    ok,
+                    output: text,
+                    sources: Vec::new(),
+                },
+            )
+            .await?;
+        }
+        self.finish(events, &generated, false).await
+    }
+
+    /// The Image chip: draws `args` with no chat-model step. The turn is stored as his message,
+    /// a `generate_image` call and its result, so the log reads as if a model had called it.
+    pub async fn draw_turn(
+        &self,
+        session: SessionId,
+        args: crate::images::DrawArgs,
+        events: &mpsc::Sender<AgentEvent>,
+    ) -> Result<(), AgentError> {
+        let mut generated = Generated::new();
+        let choice = self.store.chat_choice(session).await?;
+        let mut route = Route::of(&choice);
+        route.setup = self.store.chat_setup(session).await?;
+        if route.task == Purpose::PrivateChat {
+            return Err(AgentError::Store(StoreError::Invalid(
+                LOCKED_NO_PICTURES.trim_start_matches("error: ").to_owned(),
+            )));
+        }
+        if self.images.is_none() {
+            return Err(AgentError::Store(StoreError::Invalid(
+                "no image model is on the image route ([routing] image = [\"relay:gemini-web\"])"
+                    .to_owned(),
+            )));
+        }
+        let shown = match &args.from_image {
+            Some(id) => format!("{} (from {id})", args.prompt.trim()),
+            None => args.prompt.trim().to_owned(),
+        };
+        self.store
+            .append(session, Message::User { content: shown })
+            .await?;
+        let call = ToolCall {
+            id: format!("{CHIP_CALL}{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+            name: GENERATE_IMAGE.to_owned(),
+            arguments: serde_json::to_string(&serde_json::json!({
+                "prompt": args.prompt,
+                "aspect_ratio": args.aspect_ratio,
+                "count": args.count,
+                "from_image": args.from_image,
+                "reference_images": args.reference_images,
+                "version_of": args.version_of,
+                "source": "chip",
+            }))
+            .map_err(ModelError::from)?,
+        };
+        self.store
+            .append(
+                session,
+                Message::Assistant {
+                    content: String::new(),
+                    tool_calls: vec![call.clone()],
+                },
+            )
+            .await?;
+        self.run_calls(session, &route, vec![call], events, &mut generated)
             .await?;
         self.finish(events, &generated, false).await
     }
@@ -436,9 +794,18 @@ impl Agent {
             text,
             calls,
             finish,
+            pictures,
         } = response;
-        if text.is_empty() && calls.is_empty() {
+        if text.is_empty() && calls.is_empty() && pictures.is_empty() {
             return Err(AgentError::EmptyResponse);
+        }
+        // Pictures the model drew in its answer become a card like any other; their ids go in
+        // the reply's footer so the card is drawn again after a reload.
+        if !pictures.is_empty()
+            && let Some(images) = &self.images
+        {
+            let kept = images.keep_answer(session, &pictures, events).await;
+            generated.images.extend(kept);
         }
 
         if calls.is_empty() {
@@ -534,23 +901,24 @@ impl Agent {
                     mode: route.setup.mode,
                     events: events.clone(),
                     gate: Arc::clone(&self.gate),
+                    warning: None,
                 };
-                self.tools.dispatch_in(&ctx, &call).await
+                if route.task == Purpose::PrivateChat && call.name == GENERATE_IMAGE {
+                    refused(LOCKED_NO_PICTURES)
+                } else {
+                    self.tools.dispatch_in(&ctx, &call).await
+                }
             };
             if output.denied {
                 generated.denied += 1;
             }
             ended |= output.ends_turn || generated.denied >= DENIALS;
-            emit(
-                events,
-                AgentEvent::ToolFinished {
-                    id: call.id.clone(),
-                    ok,
-                    output: output.text.clone(),
-                    sources: output.sources.clone(),
-                },
-            )
-            .await?;
+            let finished = AgentEvent::ToolFinished {
+                id: call.id.clone(),
+                ok,
+                output: output.text.clone(),
+                sources: output.sources.clone(),
+            };
             let result = Message::Tool {
                 tool_call_id: call.id,
                 content: output.text,
@@ -560,7 +928,10 @@ impl Agent {
             let meta = (ended && index + 1 == count)
                 .then(|| generated.meta(false))
                 .flatten();
+            // Stored before it is shown: a Stop that closes the stream mid-call (a picture
+            // cancelled) still leaves the result in the log.
             self.store.append_reply(session, result, meta).await?;
+            emit(events, finished).await?;
         }
         Ok(ended)
     }
@@ -587,6 +958,19 @@ impl Agent {
             .await
     }
 
+    /// The tools a request is offered. Artifact mode writes nothing and runs nothing: the files
+    /// come in the answer and he saves them. A locked chat draws no pictures: only cloud models
+    /// draw.
+    fn specs_for(&self, route: &Route, artifact: bool) -> Vec<crate::model::ToolSpec> {
+        let mut specs = self.tools.specs_for(route.setup.mode);
+        specs.retain(|spec| {
+            let hands = matches!(self.tools.effect_of(spec.name), Some(Effect::Edit | Effect::Run));
+            let picture = spec.name == GENERATE_IMAGE;
+            (!artifact || !hands) && (route.task != Purpose::PrivateChat || !picture)
+        });
+        specs
+    }
+
     /// One request on `log`, streamed to `events` and read to its end. A pending user message
     /// is written to its session once a model has taken the request.
     async fn generate(
@@ -598,15 +982,26 @@ impl Agent {
         events: &mpsc::Sender<AgentEvent>,
         generated: &mut Generated,
     ) -> Result<Response, AgentError> {
-        let specs = self.tools.specs_for(route.setup.mode);
+        let asked = last_user(log).unwrap_or_default();
+        let build = route
+            .task
+            .is_chat()
+            .then(|| route.build_for(asked))
+            .flatten();
+        let artifact = build == Some(Build::Artifact);
+        generated.build = build;
+        let specs = self.specs_for(route, artifact);
         let mut notes: Vec<&str> = vec![note];
         if route.setup.mode == Mode::Plan {
             notes.push(PLAN_NOTE);
         }
+        if artifact {
+            notes.push(ARTIFACT_NOTE);
+        }
         if generated.nudged {
             notes.push(claims::NUDGE);
         }
-        if needs_folder(route, &specs, log) {
+        if !artifact && needs_folder(route, &specs, log) {
             notes.push(claims::NO_FOLDER);
             if !generated.no_folder {
                 generated.no_folder = true;
@@ -615,7 +1010,10 @@ impl Agent {
         }
         notes.retain(|note| !note.is_empty());
         let note = notes.join("\n");
-        let messages = context::render_with_note(&self.prompt.render(), log, &note, self.budget);
+        // An older copy of a file a later answer revised is sent as one line.
+        let compacted = crate::artifacts::compact_history(log);
+        let messages =
+            context::render_with_note(&self.prompt.render(), &compacted, &note, self.budget);
         let request = ChatRequest {
             messages: &messages,
             tools: &specs,
@@ -636,6 +1034,7 @@ impl Agent {
 
         let mut text = String::new();
         let mut calls = Vec::new();
+        let mut pictures = Vec::new();
         let mut finish = FinishReason::Stop;
         let mut first_delta = None;
         while let Some(event) = stream.next().await {
@@ -646,9 +1045,16 @@ impl Agent {
                     let named = Some((model.clone(), tools));
                     if generated.served != named {
                         generated.served = named;
-                        emit(events, AgentEvent::Served { model, tools }).await?;
+                        emit(events, AgentEvent::Served { model, tools, build }).await?;
                     }
                 }
+                ChatEvent::Note { code, text } => {
+                    if !generated.notes.iter().any(|(known, _)| *known == code) {
+                        generated.notes.push((code.clone(), text.clone()));
+                        emit(events, AgentEvent::Note { code, text }).await?;
+                    }
+                }
+                ChatEvent::Images(urls) => pictures.extend(urls),
                 ChatEvent::TextDelta(delta) => {
                     first_delta.get_or_insert_with(Instant::now);
                     text.push_str(&delta);
@@ -677,8 +1083,17 @@ impl Agent {
             text,
             calls,
             finish,
+            pictures,
         })
     }
+}
+
+/// His last message in `log`.
+fn last_user(log: &[Message]) -> Option<&str> {
+    log.iter().rev().find_map(|message| match message {
+        Message::User { content } => Some(content.as_str()),
+        _ => None,
+    })
 }
 
 /// A chat with tools and no working folder, whose last request asks for files or commands.
@@ -730,6 +1145,7 @@ mod tests {
             thinking: thinking.into(),
             private,
             mode: Mode::Ask,
+            build: Build::Auto,
         };
         let auto = Route::of(&choice("auto", "high", false));
         assert_eq!((auto.task, auto.pin, auto.thinking), (Purpose::Chat, None, None));
@@ -820,6 +1236,8 @@ mod tests {
             },
             max_steps: 4,
             gate: Arc::new(crate::chat::Closed::default()),
+            images: None,
+            undo: std::env::temp_dir().join("asterick-agent-test-undo"),
         };
         (agent, session)
     }
@@ -947,7 +1365,8 @@ mod tests {
             events[0],
             AgentEvent::Served {
                 model: "relay:claude:sonnet".into(),
-                tools: false
+                tools: false,
+                build: None,
             }
         );
         let log = agent.store.session_messages(session).await.unwrap();
@@ -1177,7 +1596,8 @@ mod tests {
             vec![
                 AgentEvent::Served {
                     model: "relay:claude:sonnet".into(),
-                    tools: true
+                    tools: true,
+                    build: None,
                 },
                 AgentEvent::TextDelta { text: "e".into() },
                 AgentEvent::Finished {
@@ -1499,7 +1919,7 @@ mod tests {
         let (agent, session) = setup(Vec::new()).await;
         let (sender, mut receiver) = mpsc::channel(64);
         let files = vec![("src/App.jsx".to_owned(), "export default 1;".to_owned())];
-        agent.save_files(session, files, &sender).await.unwrap();
+        agent.save_files(session, files, false, &sender).await.unwrap();
         drop(sender);
         let mut events = Vec::new();
         while let Some(event) = receiver.recv().await {
@@ -1515,5 +1935,116 @@ mod tests {
         assert!(tool_calls[0].arguments.contains("src/App.jsx"));
         // Its result is stored, so the next request sees what happened.
         assert!(matches!(log.last(), Some(Message::Tool { .. })));
+    }
+
+    /// A model that keeps the tool names and notes it was offered.
+    struct Offered {
+        tools: Mutex<Vec<Vec<String>>>,
+        seen: Mutex<Vec<Vec<Message>>>,
+    }
+
+    #[async_trait]
+    impl ModelClient for Offered {
+        async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            self.tools
+                .lock()
+                .unwrap()
+                .push(request.tools.iter().map(|spec| spec.name.to_owned()).collect());
+            self.seen.lock().unwrap().push(request.messages.to_vec());
+            let events = vec![served("relay:claude:sonnet"), ChatEvent::TextDelta("```html title=\"index.html\"\n<p>hi</p>\n```".into()), done(FinishReason::Stop)];
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
+        }
+    }
+
+    #[tokio::test]
+    async fn artifact_mode_offers_no_hands_and_asks_for_whole_files() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        agent.tools.register(Arc::new(crate::tools::WriteFile::new(agent.undo.clone())));
+        let model = Arc::new(Offered { tools: Mutex::new(Vec::new()), seen: Mutex::new(Vec::new()) });
+        agent.model = model.clone();
+        let mut choice = agent.store.chat_choice(session).await.unwrap();
+        choice.build = Build::Artifact;
+        agent.store.set_chat_choice(session, choice).await.unwrap();
+        let (sender, mut receiver) = mpsc::channel(64);
+        let ask = Message::User { content: "make me a landing page for a bakery".into() };
+        agent.answer(session, ask, "", &sender).await.unwrap();
+        drop(sender);
+        let mut events = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            events.push(event);
+        }
+        let offered = model.tools.lock().unwrap()[0].clone();
+        assert!(!offered.contains(&"write_file".to_owned()), "{offered:?}");
+        assert!(notes(&model.seen.lock().unwrap()[0]).contains(ARTIFACT_NOTE));
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::Served { build: Some(Build::Artifact), .. })));
+        assert!(!events.contains(&AgentEvent::NoFolder));
+        // The reply's footer remembers the mode after a reload.
+        let timed = agent.store.session_messages_timed(session).await.unwrap();
+        assert_eq!(timed.last().and_then(|last| last.reply.as_ref()).and_then(|reply| reply.build), Some(Build::Artifact));
+        // Auto with a folder and a project change is Files, with the tools.
+        let route = Route {
+            build: Build::Auto,
+            setup: ChatSetup { workdir: Some(std::env::temp_dir()), ..ChatSetup::default() },
+            ..Route::of(&ChatChoice::default())
+        };
+        assert_eq!(route.build_for("fix the failing test in my project"), Some(Build::Files));
+        assert_eq!(route.build_for("make me a landing page"), Some(Build::Artifact));
+        assert_eq!(route.build_for("what time is it?"), None);
+    }
+
+    struct OnePicture;
+
+    #[async_trait]
+    impl crate::providers::image::ImageClient for OnePicture {
+        async fn generate(
+            &self,
+            _ask: &crate::providers::image::ImageAsk,
+        ) -> Result<crate::providers::image::Drawn, ModelError> {
+            Ok(crate::providers::image::Drawn {
+                urls: vec!["http://relay/files/a.png".into()],
+                missing: Vec::new(),
+                model: "relay:gemini-web".into(),
+            })
+        }
+
+        async fn fetch(&self, _url: &str) -> Result<crate::providers::image::ImageBytes, ModelError> {
+            let picture = image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 36));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            crate::providers::image::checked(bytes.into_inner()).map_err(ModelError::Provider)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_image_chip_stores_the_same_log_as_the_tool_and_no_bytes() {
+        let (mut agent, session) = setup(Vec::new()).await;
+        let dir = std::env::temp_dir().join(format!("asterick-chip-{}", uuid::Uuid::new_v4().simple()));
+        let images = Arc::new(ChatImages::new(dir.clone(), Arc::new(OnePicture), agent.store.clone(), "relay:gemini-web"));
+        agent.tools.register(Arc::new(crate::tools::GenerateImage::new(Arc::clone(&images))));
+        agent.images = Some(images);
+        let (sender, mut receiver) = mpsc::channel(64);
+        let args = crate::images::DrawArgs { prompt: "a fox at dawn".into(), aspect_ratio: Some("16:9".into()), ..Default::default() };
+        agent.draw_turn(session, args, &sender).await.unwrap();
+        drop(sender);
+        let mut events = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            events.push(event);
+        }
+        assert!(events.iter().any(|event| matches!(event, AgentEvent::ImageDone { .. })), "{events:?}");
+        let log = agent.store.session_messages(session).await.unwrap();
+        assert!(matches!(&log[1], Message::User { content } if content == "a fox at dawn"));
+        let Message::Assistant { tool_calls, .. } = &log[2] else { panic!("{log:?}") };
+        assert_eq!(tool_calls[0].name, GENERATE_IMAGE);
+        assert!(tool_calls[0].id.starts_with(CHIP_CALL));
+        let Message::Tool { content, .. } = &log[3] else { panic!("{log:?}") };
+        assert!(content.contains("\"images\"") && content.len() < 1_024, "{content}");
+        // A locked chat draws nothing.
+        let mut choice = agent.store.chat_choice(session).await.unwrap();
+        choice.private = true;
+        agent.store.set_chat_choice(session, choice).await.unwrap();
+        let (sender, _receiver) = mpsc::channel(64);
+        let locked = crate::images::DrawArgs { prompt: "x".into(), ..Default::default() };
+        assert!(agent.draw_turn(session, locked, &sender).await.is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

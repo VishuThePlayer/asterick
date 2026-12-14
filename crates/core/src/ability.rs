@@ -30,6 +30,10 @@ pub struct Harness {
     pub max_steps: u32,
     /// What every agent's file and command tools go through.
     pub gate: Arc<dyn crate::chat::Gate>,
+    /// Pictures in chat; none when no image model is on the image route.
+    pub images: Option<Arc<crate::images::ChatImages>>,
+    /// Where the content before each chat edit is kept for his Undo button.
+    pub undo: PathBuf,
 }
 
 pub struct Manifest {

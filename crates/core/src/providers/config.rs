@@ -450,6 +450,8 @@ impl RoutingConfig {
                 "gemini:gemini-3.5-flash",
                 "openrouter:nvidia/nemotron-3.5-super-vl:free",
             ],
+            // Relay's image endpoints on Gemini web, with Relay's own image-capable default.
+            Purpose::Image => &["relay:gemini-web"],
             Purpose::Chat
             | Purpose::PrivateChat
             | Purpose::Post

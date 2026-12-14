@@ -70,6 +70,10 @@ pub struct AppState {
     pub chat_models: Arc<Vec<String>>,
     /// Chat runs in flight, so a page opened mid-turn can watch the rest and stop it.
     pub live: Arc<LiveRuns>,
+    /// Relay's API root (`http://127.0.0.1:8799/v1`) and the caller name it counts by, for
+    /// Neon's health, pause state and kept chats.
+    pub relay_url: Arc<str>,
+    pub relay_caller: Arc<str>,
 }
 
 const LIST_LIMIT: usize = 100;
@@ -105,6 +109,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .merge(crate::shiplog::routes())
         .merge(crate::bip::routes())
         .merge(crate::chat::routes())
+        .merge(crate::neon::routes())
         .merge(crate::permissions::routes())
         .merge(crate::worktree::routes())
         .route(
@@ -156,6 +161,9 @@ struct SendMessage {
     /// `off`, `low` or `high`, saved on the session.
     #[serde(default)]
     thinking: Option<String>,
+    /// Pictures of this chat he put in the message ("Use in next message"), by id.
+    #[serde(default)]
+    attachments: Vec<String>,
 }
 
 /// Streams the agent's answer to the user's message as server-sent events. The message is
@@ -173,7 +181,27 @@ async fn send_message(
         };
         crate::chat::apply(&state, session, change).await?;
     }
-    let user = Message::User { content: body.text };
+    let mut content = body.text;
+    // A picture he attached is named in his message, so a model can see which one he means and
+    // pass it to generate_image as from_image. Never the bytes.
+    for id in body.attachments.iter().take(6) {
+        let Some(image) = state.agent.store.chat_image(session, id).await? else {
+            return Err(asterick_core::store::StoreError::Invalid(format!(
+                "there is no picture {id} in this chat"
+            ))
+            .into());
+        };
+        let prompt = if image.prompt.is_empty() {
+            String::new()
+        } else {
+            format!(", \"{}\"", image.prompt.replace('"', "'"))
+        };
+        content = format!(
+            "{content}\n\n[attached image {}: {}x{}{prompt}]",
+            image.id, image.width, image.height
+        );
+    }
+    let user = Message::User { content };
     stream_run(&state, session, Run::Answer(user)).await
 }
 
@@ -195,6 +223,9 @@ struct ArtifactFile {
 #[derive(Deserialize)]
 struct SaveArtifact {
     files: Vec<ArtifactFile>,
+    /// Only part of it could be read (a Canvas): the permission card says so.
+    #[serde(default)]
+    incomplete: bool,
 }
 
 /// Save to folder: an artifact's files written through `write_file`, streamed like a reply so its
@@ -229,7 +260,7 @@ async fn save_artifact(
         }
         files.push((path, file.content));
     }
-    stream_run(&state, session, Run::Save(files)).await
+    stream_run(&state, session, Run::Save(files, body.incomplete)).await
 }
 
 fn bad_request(why: String) -> ApiError {
@@ -237,14 +268,18 @@ fn bad_request(why: String) -> ApiError {
 }
 
 /// What a streamed agent run does.
-enum Run {
+pub(crate) enum Run {
     Answer(Message),
     Continue,
-    /// Save to folder: (path, content) of each file.
-    Save(Vec<(String, String)>),
+    /// Save to folder: (path, content) of each file, and whether it may be incomplete.
+    Save(Vec<(String, String)>, bool),
+    /// The Image chip: a picture with no chat-model step.
+    Draw(asterick_core::images::DrawArgs),
+    /// A picture saved into the working folder, under an optional name.
+    SaveImage { image: String, name: Option<String> },
 }
 
-async fn stream_run(
+pub(crate) async fn stream_run(
     state: &AppState,
     session: SessionId,
     run: Run,
@@ -255,7 +290,10 @@ async fn stream_run(
     let before = state.agent.store.session_messages(session).await?.len();
     let user = match &run {
         Run::Answer(Message::User { content }) => Some(content.clone()),
-        Run::Answer(_) | Run::Continue | Run::Save(_) => None,
+        // A drawing stores his message itself, at once.
+        Run::Answer(_) | Run::Continue | Run::Save(..) | Run::Draw(_) | Run::SaveImage { .. } => {
+            None
+        }
     };
 
     let (events, receiver) = mpsc::channel(64);
@@ -268,15 +306,21 @@ async fn stream_run(
         let result = match run {
             Run::Answer(user) => agent.answer(session, user, &note, &events).await,
             Run::Continue => agent.continue_reply(session, &note, &events).await,
-            Run::Save(files) => agent.save_files(session, files, &events).await,
+            Run::Save(files, incomplete) => {
+                agent.save_files(session, files, incomplete, &events).await
+            }
+            Run::Draw(args) => agent.draw_turn(session, args, &events).await,
+            Run::SaveImage { image, name } => {
+                agent
+                    .save_image(session, &image, name.as_deref(), &events)
+                    .await
+            }
         };
         match result {
             Ok(()) | Err(AgentError::Disconnected) => {}
             Err(error) => {
                 tracing::warn!(%session, %error, "agent run failed");
-                let failure = AgentEvent::Error {
-                    message: error.to_string(),
-                };
+                let failure = AgentEvent::failure(&error);
                 if events.send(failure).await.is_err() {
                     tracing::debug!(%session, "client left before the error was delivered");
                 }
@@ -604,6 +648,10 @@ async fn delete_session(
     Path(session): Path<SessionId>,
 ) -> Result<StatusCode, ApiError> {
     state.agent.store.delete_session(session).await?;
+    // Its pictures go with it.
+    if let Some(images) = &state.agent.images {
+        images.forget_session(session).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -12,6 +12,7 @@ pub mod chat;
 pub mod context;
 pub mod engine;
 pub mod github;
+pub mod images;
 pub mod model;
 pub mod privacy;
 pub mod projects;

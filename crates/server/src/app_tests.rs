@@ -173,6 +173,8 @@ async fn test_app_with_jobs(jobs_url: &str) -> App {
             clone_root: Arc::new(root.join("clones")),
             chat_models: Arc::new(crate::config::ChatConfig::default().models),
             live: Arc::default(),
+            relay_url: "http://127.0.0.1:9/v1".into(),
+            relay_caller: "asterick".into(),
         },
         &root.join("web/dist"),
     );
@@ -1024,4 +1026,75 @@ async fn a_chat_run_goes_on_without_its_client_and_a_page_opened_later_watches_a
     assert_eq!(client.get(&live).send().await.unwrap().status(), 204);
     let (_, again) = post(&app, &format!("/api/sessions/{session}/stop")).await;
     assert_eq!(again["stopped"], false);
+}
+
+#[tokio::test]
+async fn the_preview_frame_has_its_own_closed_policy_and_net_adds_only_esm_sh() {
+    let app = test_app().await;
+    for (path, net) in [("/artifact-frame", false), ("/artifact-frame?net=1", true)] {
+        let response = reqwest::get(format!("{}{path}", app.base)).await.unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        let headers = response.headers();
+        let policy = headers["content-security-policy"].to_str().unwrap().to_owned();
+        assert_eq!(policy, crate::neon::frame_policy(net));
+        assert!(policy.starts_with("sandbox allow-scripts;"));
+        assert_eq!(policy.contains("https://esm.sh"), net);
+        assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert!(response.text().await.unwrap().contains("<script>"));
+    }
+}
+
+#[tokio::test]
+async fn saving_with_no_folder_is_409_no_workdir_and_pictures_stay_in_their_chat() {
+    let app = test_app().await;
+    let (_, session) = post(&app, "/api/sessions").await;
+    let (_, other) = post(&app, "/api/sessions").await;
+    let files = json!({ "files": [{ "path": "index.html", "content": "<p>hi</p>" }] });
+    let (status, body) = post_json(&app, &format!("/api/sessions/{session}/artifacts/save"), files).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.to_string().contains("no_workdir"), "{body}");
+    // A picture of one chat is not found from another, and there is none to save.
+    let image = asterick_core::store::ChatImage {
+        id: "img_mine".into(),
+        call_id: "chip-1".into(),
+        path: "img_mine.png".into(),
+        mime: "image/png".into(),
+        width: 4,
+        height: 4,
+        bytes: 10,
+        prompt: "a fox".into(),
+        aspect: "1:1".into(),
+        model: "relay:gemini-web".into(),
+        parent_id: None,
+        source: asterick_core::store::ImageSource::Chip,
+        took_ms: 1,
+        created_at: Utc::now(),
+    };
+    let id: asterick_core::store::SessionId = serde_json::from_value(session.clone()).unwrap();
+    app.store.add_chat_image(id, image).await.unwrap();
+    let listed = get(&app, &format!("/api/sessions/{session}/images")).await;
+    assert_eq!(listed[0]["id"], "img_mine");
+    assert!(listed[0].get("path").is_none(), "the file name stays on the server");
+    let stranger = reqwest::get(format!("{}/api/sessions/{other}/images/img_mine", app.base)).await.unwrap();
+    assert_eq!(stranger.status().as_u16(), 404);
+    let (status, body) = post_json(&app, &format!("/api/sessions/{session}/images/img_mine/save"), json!({})).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.to_string().contains("no_workdir"));
+    // Drawing from a picture of another chat is refused before anything is sent.
+    let (status, _) = post_json(&app, &format!("/api/sessions/{other}/images"), json!({ "prompt": "bluer", "from_image": "img_mine" })).await;
+    assert_eq!(status, 404);
+    let (status, _) = post_json(&app, &format!("/api/sessions/{session}/images"), json!({ "prompt": "x", "aspect_ratio": "21:9" })).await;
+    assert_eq!(status, 422);
+}
+
+#[tokio::test]
+async fn neon_health_and_status_say_when_relay_is_not_running() {
+    let app = test_app().await;
+    let health = get(&app, "/api/neon/health").await;
+    assert_eq!(health["ok"], false);
+    assert!(health["error"].as_str().unwrap().contains("Relay is not running"), "{health}");
+    let status = get(&app, "/api/neon/status").await;
+    assert_eq!(status["paused"], false);
 }
