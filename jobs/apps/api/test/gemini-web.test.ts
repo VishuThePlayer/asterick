@@ -165,6 +165,19 @@ describe('gemini failures and progress', () => {
     expect(await found.json()).toEqual({ request_id: 'ast-1', stage: 'drawing', at: '2026-12-14T12:00:00.000Z' });
     expect((await app.request('/v1/comma/gemini-progress/unknown')).status).toBe(404);
   });
+  it('takes both partial shapes from the extension and tells listeners which one came', () => {
+    const bridge = new Bridge();
+    const seen: unknown[] = [];
+    bridge.progress.subscribe('ast-2', event => seen.push(event));
+    bridge.handleMessage(JSON.stringify({ kind: 'partial', request_id: 'ast-2', seq: 1, text: 'Hello' }));
+    bridge.handleMessage(JSON.stringify({ kind: 'partial', request_id: 'ast-2', seq: 2, at: 5, add: ' there.' }));
+    bridge.handleMessage(JSON.stringify({ kind: 'partial', request_id: 'ast-2', seq: 3, at: 0, add: 'Hullo there.', reset: true }));
+    expect(seen).toEqual([
+      { type: 'partial', seq: 1, text: 'Hello' },
+      { type: 'partial', seq: 2, at: 5, add: ' there.' },
+      { type: 'partial', seq: 3, at: 0, add: 'Hullo there.', reset: true },
+    ]);
+  });
   it('routes gemini_health and gemini_forget for Asterick and Relay only, uncounted, and shows drift in the status', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'asterick-gemini-'));
     const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];

@@ -108,6 +108,15 @@ test("the cut guessed at send: the same words as an unanswered question stand in
   assert.equal(expectedBefore([], "hi"), 0);
 });
 
+test("a retry stores no new question: the cut is after the whole log, its tool steps kept above", () => {
+  // A run that failed after its tool steps: the question and both steps are stored.
+  const failed: Message[] = [question, toolStep, ...results];
+  assert.equal(expectedBefore(failed, null), 4);
+  // A question the server stored and never answered: retried where it stands, not stored again.
+  assert.equal(expectedBefore([question], null), 1);
+  assert.equal(toTurns(settledMessages(failed, { user: null, parts: [], error: null, stored: true, before: expectedBefore(failed, null) })).filter((turn) => turn.role === "user").length, 1);
+});
+
 test("the wait line is gone under a finished drawing", () => {
   const picture = { kind: "image", status: "done" } as unknown as Part;
   assert.equal(waitFor([picture], QUIET_MS + 1, true), null);
@@ -160,6 +169,33 @@ test("a four-file turn groups its calls live exactly as it does once stored", as
   // Live, each call keeps how it was settled as its caption.
   const [group] = blocksOf(live);
   assert.ok(group?.kind === "tools" && group.tools.every((tool) => tool.permit?.label === "Edited automatically"));
+});
+
+test("a command's output does not split its calls: the blocks are the same live and stored", async () => {
+  const { blocksOf } = await import("../src/chat/blocks.ts");
+  const run = JSON.stringify({ command: "npm test" });
+  const write = JSON.stringify({ path: "a.js", content: "x" });
+  let live: Part[] = [];
+  live = applyEvent(live, { type: "tool_started", id: "c1", name: "run_command", arguments: run });
+  live = applyEvent(live, { type: "command_output", id: "c1", chunk: "ok\n" });
+  live = applyEvent(live, { type: "tool_finished", id: "c1", ok: true, output: "exit 0 in 1.0 s\nok" });
+  live = applyEvent(live, { type: "tool_started", id: "w1", name: "write_file", arguments: write });
+  live = applyEvent(live, { type: "tool_finished", id: "w1", ok: true, output: "created a.js: +1 -0" });
+  assert.ok(live.some((part) => part.kind === "command"));
+  const step: Message = { role: "assistant", content: "", tool_calls: [{ id: "c1", name: "run_command", arguments: run }, { id: "w1", name: "write_file", arguments: write }], created_at: at };
+  const stored = toTurns([question, step, { role: "tool", tool_call_id: "c1", content: "exit 0 in 1.0 s\nok" }, { role: "tool", tool_call_id: "w1", content: "created a.js: +1 -0" }])[1];
+  assert.ok(stored?.role === "assistant");
+  const shape = (parts: Part[]) => blocksOf(parts).map((block) => (block.kind === "tools" ? `tools:${block.tools.map((tool) => tool.id).join(",")}` : block.kind));
+  assert.deepEqual(shape(live), ["tools:c1,w1"]);
+  assert.deepEqual(shape(live), shape(stored.parts));
+});
+
+test("calls are drawn flat while their turn is open; only a turn already old folds them under a head", async () => {
+  const { groupMode } = await import("../src/chat/blocks.ts");
+  for (const count of [1, 2, 4, 12]) assert.equal(groupMode(count, true), "flat");
+  assert.equal(groupMode(1, false), "flat");
+  assert.equal(groupMode(2, false), "collapsed");
+  assert.equal(groupMode(4, false), "collapsed");
 });
 
 test("an answer asked again is kept as version 1 behind the newer one, and the question is answered", () => {

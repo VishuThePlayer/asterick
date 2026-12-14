@@ -111,7 +111,9 @@ export type GeminiDeps = { bridge: Bridge; caps: RequestCaps; status: GeminiStat
 export async function runGeminiWeb(deps: GeminiDeps, client: string, given: Record<string, unknown>, waitMs: number, counted = true): Promise<GeminiToolReply> {
   const stopped = counted ? deps.caps.take(client) : null;
   if (stopped) return capReply(stopped, deps.caps);
-  const args: Record<string, unknown> = { ...geminiDefaults(), ...given };
+  // Partials as suffixes (and a reset after a rewrite): DeltaFeed reads both shapes, so this is safe with any Comma
+  // that knows the argument (a Comma older than it refuses `partials`; reload Comma first).
+  const args: Record<string, unknown> = { ...geminiDefaults(), ...given, partials: "suffix" };
   if (!args.request_id) args.request_id = bridgeRequestId();
   const output = await deps.bridge.call(`caller:${client}`, "gemini_web", args, waitMs);
   // The bridge gave up waiting: the caller has hung up, so Comma stops the request and frees its lane at once.
@@ -143,21 +145,39 @@ export class SeenIds {
   forget(id: string) { this.ids.delete(id); }
 }
 
+/** A delta of the SSE stream: the text to add, or with `reset` the whole text so far, which replaces what was sent. */
+export type Delta = { seq: number; text: string; reset?: true };
 /** What the SSE stream of one request sends, in order. */
-export type ChatEvent = { event: "progress"; data: Omit<GeminiProgress, "request_id"> } | { event: "delta"; data: { seq: number; text: string } } | { event: "done"; data: Record<string, unknown> } | { event: "error"; data: Record<string, unknown> };
+export type ChatEvent = { event: "progress"; data: Omit<GeminiProgress, "request_id"> } | { event: "delta"; data: Delta } | { event: "done"; data: Record<string, unknown> } | { event: "error"; data: Record<string, unknown> };
 
 /**
- * Turns Comma's cumulative partial texts into deltas: only text that extends what was already sent goes out (a
- * partial that rewrote earlier text is skipped, so nothing is ever sent twice; `done.text` is authoritative).
+ * Turns Comma's partials into deltas. A whole text (older Comma): only text that extends what was already sent goes
+ * out (a rewrite is skipped, so nothing is ever sent twice). A suffix: sent on when its `at` is the length already
+ * sent; a gap (a lost message) makes the feed wait for a reset or the end. A reset replaces the text sent and goes out
+ * whole with `reset: true`. `done.text` is authoritative either way.
  */
 export class DeltaFeed {
   private sent = "";
   private seq = 0;
-  next(text: string): { seq: number; text: string } | null {
-    if (text.length <= this.sent.length || !text.startsWith(this.sent)) return null;
-    const delta = text.slice(this.sent.length);
-    this.sent = text;
+  private deaf = false;
+  next(piece: string | { at: number; add: string; reset?: boolean }): Delta | null {
+    if (typeof piece === "string") {
+      if (piece.length <= this.sent.length || !piece.startsWith(this.sent)) return null;
+      return this.emit(piece.slice(this.sent.length), piece);
+    }
+    if (piece.reset) {
+      this.deaf = false;
+      this.sent = piece.add;
+      this.seq += 1;
+      return { seq: this.seq, text: piece.add, reset: true };
+    }
+    if (this.deaf || piece.at !== this.sent.length) { this.deaf = true; return null; }
+    if (!piece.add) return null;
+    return this.emit(piece.add, this.sent + piece.add);
+  }
+  private emit(text: string, whole: string): Delta {
+    this.sent = whole;
     this.seq += 1;
-    return { seq: this.seq, text: delta };
+    return { seq: this.seq, text };
   }
 }

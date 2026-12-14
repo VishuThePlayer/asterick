@@ -49,7 +49,12 @@ export class ExtensionBridge {
     const progress = BridgeProgressSchema.safeParse(json);
     if (progress.success) { const { kind: _kind, ...value } = progress.data; this.progress.set(value); return; }
     const partial = BridgePartialSchema.safeParse(json);
-    if (partial.success) { this.progress.partial(partial.data.request_id, partial.data.seq, partial.data.text); return; }
+    if (partial.success) {
+      const part = partial.data;
+      if ('text' in part) this.progress.partial(part.request_id, part.seq, part.text);
+      else this.progress.suffix(part.request_id, part.seq, part.at, part.add, part.reset === true);
+      return;
+    }
     const parsed = BridgeResponseSchema.safeParse(json);
     if (!parsed.success) return;
     const item = this.pending.get(parsed.data.id);

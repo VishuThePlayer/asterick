@@ -290,7 +290,12 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 #[derive(Deserialize)]
 struct SendMessage {
+    #[serde(default)]
     text: String,
+    /// Try again after a failed or stopped run: his last message is answered where it stands,
+    /// with the tool steps that finished kept. No text is sent.
+    #[serde(default)]
+    retry: bool,
     /// The model picked for this chat (`auto` or a route step), saved on the session.
     #[serde(default)]
     model: Option<String>,
@@ -316,6 +321,9 @@ async fn send_message(
             ..crate::chat::ChoiceChange::default()
         };
         crate::chat::apply(&state, session, change).await?;
+    }
+    if body.retry {
+        return stream_run(&state, session, Run::Retry).await;
     }
     let mut content = body.text;
     // A picture he attached is named in his message, so a model can see which one he means and
@@ -433,6 +441,9 @@ fn bad_request(why: String) -> ApiError {
 /// What a streamed agent run does.
 pub(crate) enum Run {
     Answer(Message),
+    /// Try again: his last message, which has no final answer, answered from the log as it
+    /// stands. 409 when it already has one.
+    Retry,
     /// Ask again: the newest answer is kept as an earlier version and the question answered anew.
     Again,
     Continue,
@@ -462,6 +473,26 @@ pub(crate) async fn stream_run(
         (Run::Answer(Message::User { content }), Some(Message::User { content: was }), Some(end))
             if content == was && !end.superseded
     );
+    let in_force: Vec<Message> = shown
+        .iter()
+        .filter(|timed| !timed.superseded)
+        .map(|timed| timed.message.clone())
+        .collect();
+    let waiting = asterick_core::agent::awaits_answer(&in_force);
+    // The same words after tool steps ran (an old client's Try again): a retry too.
+    let retried = !reused
+        && waiting
+        && matches!(&run, Run::Answer(Message::User { content })
+            if in_force.iter().rev().find_map(|message| match message {
+                Message::User { content } => Some(content),
+                _ => None,
+            }) == Some(content));
+    if matches!(run, Run::Retry) && !waiting {
+        return Err(ApiError::Conflict(
+            "nothing to try again: the last message already has an answer".to_owned(),
+        ));
+    }
+    let run = if retried { Run::Retry } else { run };
     let before = shown.len() - usize::from(reused);
     let key = match &run {
         Run::Draw(args) => args.request_id.clone(),
@@ -470,7 +501,13 @@ pub(crate) async fn stream_run(
     let user = match &run {
         Run::Answer(Message::User { content }) => Some(content.clone()),
         // A drawing stores his message itself, at once.
-        Run::Answer(_) | Run::Again | Run::Continue | Run::Save(..) | Run::Draw(_) | Run::SaveImage { .. } => {
+        Run::Answer(_)
+        | Run::Retry
+        | Run::Again
+        | Run::Continue
+        | Run::Save(..)
+        | Run::Draw(_)
+        | Run::SaveImage { .. } => {
             None
         }
     };
@@ -495,7 +532,7 @@ pub(crate) async fn stream_run(
         let result = match run {
             // The log already ends with his message.
             Run::Answer(_) if reused => agent.run(session, &note, &events).await,
-            Run::Again => agent.run(session, &note, &events).await,
+            Run::Again | Run::Retry => agent.run(session, &note, &events).await,
             Run::Answer(user) => agent.answer(session, user, &note, &events).await,
             Run::Continue => agent.continue_reply(session, &note, &events).await,
             Run::Save(files, incomplete) => {
@@ -929,10 +966,23 @@ async fn events(
             Event::default().json_data(serde_json::json!({ "type": "routing_changed", "revision": revision }))
         })
     });
+    // A background process started, stopped or found ended, so another tab's list follows.
+    let processes = state.abilities.processes().map_or_else(
+        || futures_util::stream::empty().boxed(),
+        |processes| {
+            BroadcastStream::new(processes.subscribe())
+                .filter_map(|session| async move {
+                    session.ok().map(|session| {
+                        Event::default().json_data(serde_json::json!({ "type": "processes", "session": session }))
+                    })
+                })
+                .boxed()
+        },
+    );
     Sse::new(futures_util::stream::select(
         futures_util::stream::select(
             futures_util::stream::select(feed, sessions),
-            futures_util::stream::select(runs, routing),
+            futures_util::stream::select(runs, futures_util::stream::select(routing, processes)),
         ),
         futures_util::stream::select(
             drafts,

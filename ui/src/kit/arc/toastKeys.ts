@@ -1,3 +1,5 @@
+import type { ToastOptions } from "./ToastStack";
+
 /** A toast that waited while the window was away has at least this long left when he comes back. */
 export const RETURN_MIN_MS = 4_000;
 
@@ -17,6 +19,21 @@ export function isUndoKey(event: KeyLike, focus: FocusLike): boolean {
   const mod = event.ctrlKey || event.metaKey;
   if (mod) return !(focus.field && focus.hasText);
   return !focus.field;
+}
+
+/**
+ * An Undo whose work can fail after its toast is gone (a trashed chat restored): a failure says so, with Try again
+ * (Ctrl+Z too), instead of nothing. Resolves to whether it worked.
+ */
+export async function undoOrSay(work: () => Promise<void>, show: (options: ToastOptions) => unknown, what: string): Promise<boolean> {
+  try {
+    await work();
+    return true;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    show({ message: `Could not ${what}${reason ? `: ${reason}` : ""}`, tone: "error", action: { label: "Try again", onClick: () => void undoOrSay(work, show, what), shortcut: "undo" } });
+    return false;
+  }
 }
 
 /** The focus as `isUndoKey` reads it. */

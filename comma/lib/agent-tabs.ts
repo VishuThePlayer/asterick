@@ -27,10 +27,14 @@ const ADOPT_WINDOW_MS = 2 * 60_000;
 export const MAX_OPEN_TABS = 4;
 /** How long a new tab waits in the queue for a free one before it gives up. */
 export const TAB_WAIT_MS = 90_000;
-/** An outside caller's (or the shared owner's) tabs close after this long with no call. */
+/** The shared owner's tabs, and an outside caller's that passed `keep: false`, close after this long with no call. */
 export const CALLER_IDLE_MS = 2 * 60_000;
-/** A run sends no "done": it counts as ended, and its tabs close, after this long with no call. */
+/** A run (or an outside caller, by default) sends no "done": it counts as ended, and its tabs close, after this long with no call. */
 export const RUN_IDLE_MS = 10 * 60_000;
+/** Why Comma closed a tab, the newest CLOSE_LOG_SIZE kept (tabs_list shows a caller's own; the reply that reopens one says it). */
+export const CLOSE_LOG_KEY = 'commaTabCloses';
+export const CLOSE_LOG_SIZE = 50;
+export type TabClose = { at: number; tabId: number; key: string; owner: string; url: string; reason: string };
 /** A tab Comma made that is still blank this long after, with no call running for its owner, was abandoned: it closes. */
 export const BLANK_TAB_MS = 20_000;
 /** Tabs that are the user's to finish or keep: never closed by the cleanup (they still count toward the limit). */
@@ -72,30 +76,106 @@ async function write(registry: Registry) {
   // A forgotten tab must not stay open forever as an orphan: close the ones Comma opened itself.
   if (cleanupEnabled) {
     const keptIds = new Set(kept.map(tab => tab.tabId));
-    for (const tab of dropped) if (tab.made && tab.tabId !== null && !keptIds.has(tab.tabId)) await browser.tabs.remove(tab.tabId).catch(() => undefined);
+    for (const tab of dropped) {
+      if (!tab.made || tab.tabId === null || keptIds.has(tab.tabId) || !await tabExists(tab.tabId)) continue;
+      await noteClose([{ tabId: tab.tabId, key: tab.key, owner: tab.runId, url: tab.url, reason: `forgotten: over ${MAX_TABS} remembered tabs` }]);
+      await browser.tabs.remove(tab.tabId).catch(() => undefined);
+    }
   }
+}
+
+// ---- why tabs closed ----
+let closeLock: Promise<unknown> = Promise.resolve();
+/** The close log, oldest first. */
+export const readCloses = async (): Promise<TabClose[]> => ((await browser.storage.local.get(CLOSE_LOG_KEY))[CLOSE_LOG_KEY] ?? []) as TabClose[];
+/** Logs and keeps why Comma closes these tabs (the last CLOSE_LOG_SIZE). Never fails a close. */
+async function noteClose(items: Array<Omit<TabClose, 'at'>>, now = Date.now()) {
+  if (!items.length) return;
+  for (const item of items) console.info(`[tabs] closed tab ${item.tabId} (${item.key || 'no entry'}, ${item.owner || 'no owner'}): ${item.reason}`);
+  const work = closeLock.then(async () => {
+    const list = await readCloses();
+    await browser.storage.local.set({ [CLOSE_LOG_KEY]: [...list, ...items.map(item => ({ ...item, at: now }))].slice(-CLOSE_LOG_SIZE) });
+  });
+  closeLock = work.catch(() => undefined);
+  await work.catch(() => undefined);
+}
+/** Comma's close of the tab an entry last had (tab ids are not reused while the browser runs), or null: closed by someone else. */
+const closeOf = (list: TabClose[], entry: Pick<AgentTab, 'key' | 'tabId'>) => entry.tabId === null ? null : [...list].reverse().find(item => item.tabId === entry.tabId && (!item.key || item.key === entry.key)) ?? null;
+const agoText = (ms: number) => { const seconds = Math.max(0, Math.round(ms / 1000)); return seconds < 90 ? `${seconds} s ago` : `${Math.round(seconds / 60)} min ago`; };
+
+/** What a caller's next reply says when one of its tabs was found gone and opened again (taken once, by takeReopenNote). */
+const reopenNotes = new Map<string, string[]>();
+export function takeReopenNote(runId: string): string {
+  const owner = ownerOf(runId);
+  const notes = reopenNotes.get(owner) ?? [];
+  reopenNotes.delete(owner);
+  return notes.join(' ');
+}
+async function noteReopen(entry: AgentTab, url: string) {
+  const closed = closeOf(await readCloses().catch(() => []), entry);
+  const why = closed ? `closed ${agoText(Date.now() - closed.at)} by Comma (${closed.reason})` : 'gone: closed outside Comma\'s cleanup (by hand, or by the browser)';
+  const text = `Note: your tab ${entry.key} was ${why}; it was opened again at ${url}.`;
+  console.info(`[tabs] ${entry.runId}: ${text}`);
+  reopenNotes.set(entry.runId, [...(reopenNotes.get(entry.runId) ?? []), text].slice(-3));
 }
 
 // ---- busy owners and cleanup ----
 /** Owners with a call running right now, counted (one owner can have several unqueued calls). */
 const busy = new Map<string, number>();
 const busyOwners = () => new Set(busy.keys());
-/** When each owner's last call began or ended (memory only: after a restart the registry's lastUsed stands in). */
+/**
+ * When each owner's last call began or ended, and each caller's `keep` choice with when it made it. Both live in
+ * storage.session too, read back before the first sweep: a restarted service worker (Edge stops an idle one) used to
+ * find both empty and close a tab that had only been read and screenshotted as idle (3.10 in
+ * docs/design/gemini-reuse-and-bundle.md).
+ */
 const lastCall = new Map<string, number>();
 /**
- * Outside callers that asked to keep their tabs (`keep: true` on a call), with when they last did: a test harness that
- * waits minutes between calls (on an approval, on a slow answer) keeps its tabs for RUN_IDLE_MS, not CALLER_IDLE_MS.
+ * An outside caller keeps its tabs RUN_IDLE_MS after its last call by default; `keep: false` on a call asks for the old
+ * CALLER_IDLE_MS (for RUN_IDLE_MS from that call). `keep: true` is the default said out loud.
  */
-const keepers = new Map<string, number>();
-export function keepTabs(runId: string, now = Date.now()) {
-  keepers.set(ownerOf(runId), now);
+const keepers = new Map<string, { at: number; keep: boolean }>();
+export function keepTabs(runId: string, keep = true, now = Date.now()) {
+  keepers.set(ownerOf(runId), { at: now, keep });
+  saveActivity();
 }
+const ACTIVITY_KEY = 'commaTabActivity';
+type Activity = { lastCall: Array<[string, number]>; keepers: Array<[string, { at: number; keep: boolean }]> };
+const sessionArea = () => (browser.storage as unknown as { session?: typeof browser.storage.local }).session ?? null;
+let restoring: Promise<void> | null = null;
+/** Reads the two maps back from storage.session (once per worker), keeping the newer of each time. */
+export function restoreActivity(): Promise<void> {
+  restoring ??= (async () => {
+    const stored = (await sessionArea()?.get(ACTIVITY_KEY).catch(() => undefined))?.[ACTIVITY_KEY] as Activity | undefined;
+    for (const [owner, at] of stored?.lastCall ?? []) if (typeof at === 'number' && at > (lastCall.get(owner) ?? 0)) lastCall.set(owner, at);
+    for (const [owner, choice] of stored?.keepers ?? []) if (choice && typeof choice.at === 'number' && choice.at > (keepers.get(owner)?.at ?? 0)) keepers.set(owner, choice);
+  })().catch(() => undefined);
+  return restoring;
+}
+/** For tests: a fresh worker (both maps empty, not yet read back). */
+export function forgetActivity() { lastCall.clear(); keepers.clear(); restoring = null; }
+function saveActivity() {
+  const area = sessionArea();
+  if (!area) return;
+  // Read back first, so a save right after a restart never wipes what the earlier worker kept.
+  void restoreActivity().then(() => {
+    const value: Activity = { lastCall: [...lastCall].slice(-100), keepers: [...keepers].slice(-100) };
+    return area.set({ [ACTIVITY_KEY]: value });
+  }).catch(() => undefined);
+}
+/** An entry whose lastUsed is older than this is refreshed when its owner's call ends (fewer registry writes). */
+const TOUCH_AFTER_MS = 30_000;
 
-/** Marks the owner busy until the returned function is called: its tabs are never pruned, closed or adopted meanwhile. */
+/**
+ * Marks the owner busy until the returned function is called: its tabs are never pruned, closed or adopted meanwhile.
+ * Every tool call does this, so the call's time is kept (lastCall, in session storage) and, at its end, the owner's
+ * current tab's lastUsed is refreshed: a tab that was only read or screenshotted is not idle.
+ */
 export function markBusy(runId: string): () => void {
   const owner = ownerOf(runId);
   busy.set(owner, (busy.get(owner) ?? 0) + 1);
   lastCall.set(owner, Date.now());
+  saveActivity();
   let done = false;
   return () => {
     if (done) return;
@@ -103,8 +183,18 @@ export function markBusy(runId: string): () => void {
     lastCall.set(owner, Date.now());
     const left = (busy.get(owner) ?? 1) - 1;
     if (left > 0) busy.set(owner, left); else busy.delete(owner);
+    saveActivity();
+    void touchOwner(owner).catch(() => undefined);
   };
 }
+/** The owner's current tab entry gets lastUsed = now, when it is older than TOUCH_AFTER_MS. */
+const touchOwner = (owner: string) => exclusive(async () => {
+  const registry = await read();
+  const entry = registry.tabs.find(item => item.key === topKey(registry, owner));
+  if (!entry || Date.now() - (Date.parse(entry.lastUsed) || 0) < TOUCH_AFTER_MS) return;
+  entry.lastUsed = new Date().toISOString();
+  await browser.storage.local.set({ [STORE_KEY]: registry });
+});
 /** Only the background worker closes tabs (it alone knows which calls are running); the side panel never does. */
 let cleanupEnabled = false;
 export const enableTabCleanup = () => { cleanupEnabled = true; };
@@ -388,11 +478,13 @@ export const touchTab = (tabId: number) => exclusive(async () => {
 /** Create a tab without stealing focus: runs work in the background. */
 const createBackgroundTab = (url: string, place: Room) => createTab(url, { room: place });
 
-/** Open the tab again at its last URL (in the background). */
+/** Open the tab again at its last URL (in the background). Its owner's next reply says it was gone, and why. */
 async function reopenEntry(entry: AgentTab, place: Room): Promise<number> {
+  await noteReopen(entry, entry.url || 'about:blank').catch(() => undefined);
   const id = await createBackgroundTab(entry.url || 'about:blank', place);
   entry.tabId = id;
   entry.made = true;
+  entry.lastUsed = new Date().toISOString();
   void addToGroup(id);
   return id;
 }
@@ -483,6 +575,7 @@ export const reuseTab = (runId: string, fits: (url: string) => boolean, purpose:
     if (!tab?.id) continue;
     if (chosen === null) { chosen = tab.id; continue; }
     // A slot owner's tabs are all Comma's own (opened by it or adopted for it): a second open one is a leak.
+    await noteClose([{ tabId: tab.id, key: entry.key, owner, url: entry.url, reason: 'a second tab of a single-tab owner' }]);
     await browser.tabs.remove(tab.id).catch(() => undefined);
     registry.tabs = registry.tabs.filter(item => item.key !== entry.key);
     dropCurrent(registry, entry.key);
@@ -529,31 +622,35 @@ export function planOrphans(orphans: Array<{ id: number; url: string; active?: b
 
 /** An entry the cleanup may close: a tab Comma opened (or a page opened from a run's click), not one handed to the user. */
 const closable = (entry: Pick<AgentTab, 'made' | 'purpose'>) => (entry.made === true || entry.purpose === 'opened by click') && !HANDED_TO_USER.has(entry.purpose);
-/** An outside caller, or the shared owner: its tabs close after CALLER_IDLE_MS; a run's, or a caller that asked to keep them, after RUN_IDLE_MS. */
-const idleLimitOf = (owner: string, keep: ReadonlySet<string>) => (!keep.has(owner) && (owner === DEFAULT_OWNER || owner.startsWith('caller:')) ? CALLER_IDLE_MS : RUN_IDLE_MS);
+/** The shared owner, or a caller that passed `keep: false`: its tabs close after CALLER_IDLE_MS; anyone else's after RUN_IDLE_MS. */
+const idleLimitOf = (owner: string, short: ReadonlySet<string>) => (owner === DEFAULT_OWNER || (short.has(owner) && owner.startsWith('caller:')) ? CALLER_IDLE_MS : RUN_IDLE_MS);
 
+export type IdleClose = { tabId: number; key: string; runId: string; reason: string };
 /**
- * Which open tabs to close because their owner is done with them, from plain data so it can be tested. Never: a tab
- * Comma did not open (the user's own, or one the user chose in the side panel), one handed to the user (a composer),
- * the focused tab, a tab of an owner with a call running, or a tab of a `kept` owner (the Gemini slots reuse theirs).
+ * Which open tabs to close because their owner is done with them, and why, from plain data so it can be tested. Never: a
+ * tab Comma did not open (the user's own, or one the user chose in the side panel), one handed to the user (a
+ * composer), the focused tab, a tab of an owner with a call running, or a tab of a `kept` owner (the Gemini slots reuse
+ * theirs). `short`: callers that asked for the old 2 minutes (`keep: false`).
  */
 export function planIdleClose(
   entries: Array<Pick<AgentTab, 'key' | 'tabId' | 'runId' | 'purpose' | 'made' | 'lastUsed' | 'openedAt'>>,
-  rules: { now: number; open: ReadonlySet<number>; focused: ReadonlySet<number>; busy: ReadonlySet<string>; lastCall: ReadonlyMap<string, number>; kept: ReadonlySet<string>; keep?: ReadonlySet<string>; urls?: ReadonlyMap<number, string> },
-): number[] {
-  const close = new Set<number>();
-  const keep = rules.keep ?? new Set<string>();
+  rules: { now: number; open: ReadonlySet<number>; focused: ReadonlySet<number>; busy: ReadonlySet<string>; lastCall: ReadonlyMap<string, number>; kept: ReadonlySet<string>; short?: ReadonlySet<string>; urls?: ReadonlyMap<number, string> },
+): IdleClose[] {
+  const close = new Map<number, IdleClose>();
+  const short = rules.short ?? new Set<string>();
   for (const entry of entries) {
-    if (entry.tabId === null || !rules.open.has(entry.tabId) || rules.focused.has(entry.tabId)) continue;
+    if (entry.tabId === null || !rules.open.has(entry.tabId) || rules.focused.has(entry.tabId) || close.has(entry.tabId)) continue;
     if (!closable(entry) || rules.busy.has(entry.runId) || rules.kept.has(entry.runId)) continue;
     // Made, then never steered: still blank long after it was opened.
     const blank = rules.urls?.get(entry.tabId) === 'about:blank' && rules.now - (Date.parse(entry.openedAt ?? '') || rules.now) >= BLANK_TAB_MS;
     const last = Math.max(rules.lastCall.get(entry.runId) ?? 0, Date.parse(entry.lastUsed) || 0);
-    if (blank || rules.now - last >= idleLimitOf(entry.runId, keep)) close.add(entry.tabId);
+    const limit = idleLimitOf(entry.runId, short);
+    if (blank) close.set(entry.tabId, { tabId: entry.tabId, key: entry.key, runId: entry.runId, reason: `still blank ${Math.round(BLANK_TAB_MS / 1000)} s after it opened` });
+    else if (rules.now - last >= limit) close.set(entry.tabId, { tabId: entry.tabId, key: entry.key, runId: entry.runId, reason: `no call for ${Math.round(limit / 60_000)} min${limit === CALLER_IDLE_MS && entry.runId.startsWith('caller:') ? ' (keep: false)' : ''}` });
   }
   // A tab also listed under a busy or focused owner's entry is never closed through another entry.
   for (const entry of entries) if (entry.tabId !== null && (rules.busy.has(entry.runId) || rules.kept.has(entry.runId) || !closable(entry))) close.delete(entry.tabId);
-  return [...close];
+  return [...close.values()];
 }
 const focusedIds = async () => new Set((await browser.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => [] as chrome.tabs.Tab[])).map(tab => tab.id).filter((id): id is number => id !== undefined));
 
@@ -570,6 +667,7 @@ export const closeWhenDone = (runId: string, tabId: number): Promise<boolean> =>
   if (!mine || entries.some(item => !closable(item)) || !await tabExists(tabId) || (await focusedIds()).has(tabId)) return false;
   // Another owner's call running in this very tab keeps it.
   if (entries.some(item => item.runId !== owner && busy.has(item.runId))) return false;
+  await noteClose([{ tabId, key: mine.key, owner, url: mine.url, reason: 'its work was done' }]);
   await browser.tabs.remove(tabId).catch(() => undefined);
   await write(registry);
   return true;
@@ -583,6 +681,8 @@ export const closeWhenDone = (runId: string, tabId: number): Promise<boolean> =>
  */
 export const sweepOrphans = (slots: { owners: string[]; isSlotTab: (url: string) => boolean; purpose: string; now?: number }): Promise<{ adopted: number; closed: number; idle: number }> => exclusive(async () => {
   if (!cleanupEnabled) return { adopted: 0, closed: 0, idle: 0 };
+  // A fresh worker reads back who called when before it judges any tab idle.
+  await restoreActivity();
   const registry = await read();
   const idle = await closeIdle(registry, new Set(slots.owners), slots.now ?? Date.now());
   const orphans = await orphanTabs(registry);
@@ -601,6 +701,7 @@ export const sweepOrphans = (slots: { owners: string[]; isSlotTab: (url: string)
     const entry = await remember(registry, id, slots.purpose, owner, '');
     entry.made = true;
   }
+  await noteClose(plan.close.map(id => ({ tabId: id, key: '', owner: '', url: liveUrl(orphans.find(tab => tab.id === id)), reason: 'an orphan in the Comma group' })));
   for (const id of plan.close) await browser.tabs.remove(id).catch(() => undefined);
   await write(registry);
   return { adopted: plan.adopt.length, closed: plan.close.length, idle };
@@ -616,10 +717,11 @@ async function closeIdle(registry: Registry, kept: ReadonlySet<string>, now: num
     open.add(entry.tabId);
     urls.set(entry.tabId, liveUrl(tab));
   }
-  // A caller's keep lasts RUN_IDLE_MS from the call that asked for it.
-  const keep = new Set([...keepers].filter(([, at]) => now - at < RUN_IDLE_MS).map(([owner]) => owner));
-  const close = planIdleClose(registry.tabs, { now, open, focused: await focusedIds(), busy: busyOwners(), lastCall, kept, keep, urls });
-  for (const id of close) await browser.tabs.remove(id).catch(() => undefined);
+  // A caller's `keep: false` lasts RUN_IDLE_MS from the call that asked for it.
+  const short = new Set([...keepers].filter(([, choice]) => !choice.keep && now - choice.at < RUN_IDLE_MS).map(([owner]) => owner));
+  const close = planIdleClose(registry.tabs, { now, open, focused: await focusedIds(), busy: busyOwners(), lastCall, kept, short, urls });
+  await noteClose(close.map(item => ({ tabId: item.tabId, key: item.key, owner: item.runId, url: urls.get(item.tabId) ?? '', reason: item.reason })), now);
+  for (const item of close) await browser.tabs.remove(item.tabId).catch(() => undefined);
   return close.length;
 }
 
@@ -664,12 +766,17 @@ export async function currentUrl(runId: string): Promise<string> {
   return (await tabExists(entry.tabId))?.url ?? entry.url;
 }
 
-/** Remembered tabs of one run (or of every run when `runId` is omitted, for the side panel). `current` is per run. */
-export async function listTabs(runId?: string): Promise<Array<AgentTab & { open: boolean; current: boolean }>> {
+/** Remembered tabs of one run (or of every run when `runId` is omitted, for the side panel). `current` is per run; `closed` says when and why Comma closed a closed one. */
+export async function listTabs(runId?: string): Promise<Array<AgentTab & { open: boolean; current: boolean; closed?: { at: number; reason: string } }>> {
   const registry = await read();
   const owner = runId === undefined ? null : ownerOf(runId);
   const shown = registry.tabs.filter(item => owner === null || item.runId === owner);
-  return Promise.all(shown.map(async item => ({ ...item, open: Boolean(await tabExists(item.tabId)), current: topKey(registry, item.runId) === item.key })));
+  const closes = await readCloses().catch(() => [] as TabClose[]);
+  return Promise.all(shown.map(async item => {
+    const open = Boolean(await tabExists(item.tabId));
+    const closed = open ? null : closeOf(closes, item);
+    return { ...item, open, current: topKey(registry, item.runId) === item.key, ...(closed ? { closed: { at: closed.at, reason: closed.reason } } : {}) };
+  }));
 }
 
 export const forgetTab = (key: string) => exclusive(async () => {

@@ -288,8 +288,14 @@ enum State {
     Held {
         fence: String,
         named: bool,
+        /// A label that is no call's (`javascript`, `rust`): decided at its first line.
+        code: bool,
         body: String,
         raw: String,
+    },
+    /// A block that is code, not a call: shown line by line until its fence closes.
+    Code {
+        fence: String,
     },
     /// A leaked `<think>` block: neither shown nor read for calls.
     Think,
@@ -378,9 +384,13 @@ impl Reader {
                     return;
                 } else if let Some((fence, info)) = fence_open(trimmed) {
                     let named = matches!(info.as_str(), "tool" | "tool_call" | "tool_use");
+                    // A call hides under any label, but only a JSON one: a labelled block whose
+                    // first line is not `{` or `[` is code, and is streamed.
+                    let code = !named && !matches!(info.as_str(), "" | "json");
                     self.state = State::Held {
                         fence,
                         named,
+                        code,
                         body: String::new(),
                         raw: caption + line,
                     };
@@ -389,6 +399,7 @@ impl Reader {
                     self.state = State::Held {
                         fence: TAG_CLOSE.into(),
                         named: true,
+                        code: false,
                         body: format!("{}\n", rest.replace(TAG_CLOSE, "")),
                         raw: line.to_owned(),
                     };
@@ -400,6 +411,7 @@ impl Reader {
                     self.state = State::Held {
                         fence: BARE.into(),
                         named: false,
+                        code: false,
                         body: String::new(),
                         raw: String::new(),
                     };
@@ -410,6 +422,12 @@ impl Reader {
                 self.first &= trimmed.is_empty();
             }
             State::Held { .. } => self.held(line, show),
+            State::Code { fence } => {
+                show.push_str(line);
+                if closes(trimmed, fence) {
+                    self.state = State::Outside;
+                }
+            }
             State::Think => {
                 if trimmed.contains("</think>") {
                     self.state = State::Outside;
@@ -421,13 +439,30 @@ impl Reader {
     /// One more line of a held block.
     fn held(&mut self, line: &str, show: &mut String) {
         let State::Held {
-            fence, body, raw, ..
+            fence,
+            code,
+            body,
+            raw,
+            ..
         } = &mut self.state
         else {
             return;
         };
         raw.push_str(line);
         let trimmed = line.trim();
+        // The first line of a labelled block decides: JSON may be a call and is held; anything
+        // else is code, shown now with what was held, and line by line after.
+        if *code && body.trim().is_empty() && !trimmed.is_empty() && !closes(trimmed, fence) {
+            if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                *code = false;
+            } else {
+                let fence = std::mem::take(fence);
+                show.push_str(raw);
+                self.state = State::Code { fence };
+                self.first = false;
+                return;
+            }
+        }
         if fence == BARE {
             body.push_str(line);
             // Closed once the object is complete, or once it cannot be JSON.
@@ -814,6 +849,32 @@ mod tests {
         // Gemini web's caption above the block goes with it.
         let (shown, calls) = read(&format!("Code snippet\n\n```code snippet\n{call}\n```"));
         assert_eq!((shown.as_str(), calls.len()), ("", 1));
+    }
+
+    #[test]
+    fn a_code_block_streams_line_by_line_and_a_json_or_call_block_is_held() {
+        let mut reader = Reader::new(known());
+        assert_eq!(reader.feed("Here:\n```javascript\n"), "Here:\n");
+        assert_eq!(reader.feed("const a = 1;\n"), "```javascript\nconst a = 1;\n");
+        assert_eq!(reader.feed("const b = 2;\n"), "const b = 2;\n");
+        assert_eq!(reader.feed("```\nDone.\n"), "```\nDone.\n");
+        let (rest, calls) = reader.finish(false);
+        assert_eq!((rest.as_str(), calls.len()), ("", 0));
+
+        // A call under a code label is still a call, and nothing of it is shown.
+        let call = "{\"name\": \"web_search\", \"arguments\": {\"query\": \"rust\"}}";
+        let mut reader = Reader::new(known());
+        let mut shown = reader.feed("```javascript\n");
+        shown.push_str(&reader.feed(&format!("{call}\n")));
+        shown.push_str(&reader.feed("```\n"));
+        let (rest, calls) = reader.finish(false);
+        assert_eq!((format!("{shown}{rest}").as_str(), names_of(&calls)), ("", vec!["web_search"]));
+
+        // A json block is held until it closes.
+        let mut reader = Reader::new(known());
+        assert_eq!(reader.feed("```json\n{\"a\": 1,\n"), "");
+        assert_eq!(reader.feed("\"b\": 2}\n"), "");
+        assert_eq!(reader.feed("```\n"), "```json\n{\"a\": 1,\n\"b\": 2}\n```\n");
     }
 
     #[test]

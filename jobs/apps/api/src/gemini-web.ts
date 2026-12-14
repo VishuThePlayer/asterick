@@ -183,8 +183,20 @@ export async function readOutput(client: string, name: string, dataDir = DATA_DI
   try { return { bytes: await readFile(join(geminiDir(client, dataDir), name)), type }; } catch { return null; }
 }
 
-/** A failure carries its code and words, and when known: when to try again, the kept chat's link, and Gemini's own words. */
-export type GeminiToolError = { code: string; message: string; retry_at?: string; chat_url?: string; detail?: string };
+/**
+ * A failure carries its code and words, and when known: when to try again, the kept chat's link, and Gemini's own words.
+ * From Comma's gemini_web also what the request knew when it failed: whether the prompt was sent, the stage, the path
+ * log and the step times, the time since the send, the page's indicators, and the prompt and prompt-box lengths.
+ */
+export type GeminiToolError = {
+  code: string; message: string; retry_at?: string; chat_url?: string; detail?: string;
+  sent?: boolean; stage?: string; paths?: string[]; timings?: Record<string, number | string>; since_send_ms?: number;
+  streaming?: boolean; thinking?: boolean; prompt_chars?: number; type_via?: string; composer_chars?: number;
+};
+/** The failure fields Comma adds that pass through as they are, by type. */
+const FAILURE_STRINGS = ["retry_at", "chat_url", "detail", "stage", "type_via"] as const;
+const FAILURE_NUMBERS = ["since_send_ms", "prompt_chars", "composer_chars"] as const;
+const FAILURE_FLAGS = ["sent", "streaming", "thinking"] as const;
 export type GeminiToolReply = { ok: boolean; result?: Record<string, unknown>; error?: GeminiToolError };
 
 export const COMMA_OFFLINE = "Comma is not connected. Open Edge (the Comma side panel), then Retry.";
@@ -205,8 +217,15 @@ export async function shapeReply(client: string, output: { text: string; isError
   if (failed) {
     if (typeof parsed?.error !== "string") return { ok: false, error: bridgeFailure(output.text) };
     const error: GeminiToolError = { code: parsed.error, message: typeof parsed.message === "string" ? parsed.message : output.text };
-    // The extras pass through unchanged, so Relay and Asterick can offer "Try at 6:40", "Open in Gemini" or quote Gemini.
-    for (const key of ["retry_at", "chat_url", "detail"] as const) if (typeof parsed[key] === "string" && parsed[key]) error[key] = parsed[key] as string;
+    // The extras pass through unchanged, so Relay and Asterick can offer "Try at 6:40", "Open in Gemini" or quote Gemini,
+    // and can tell a request that never reached Gemini (`sent: false`) from one that did, with its timings.
+    for (const key of FAILURE_STRINGS) if (typeof parsed[key] === "string" && parsed[key]) error[key] = parsed[key] as string;
+    for (const key of FAILURE_NUMBERS) if (typeof parsed[key] === "number" && Number.isFinite(parsed[key])) error[key] = parsed[key] as number;
+    for (const key of FAILURE_FLAGS) if (typeof parsed[key] === "boolean") error[key] = parsed[key] as boolean;
+    if (Array.isArray(parsed.paths)) error.paths = parsed.paths.filter((item): item is string => typeof item === "string");
+    if (parsed.timings && typeof parsed.timings === "object" && !Array.isArray(parsed.timings)) {
+      error.timings = Object.fromEntries(Object.entries(parsed.timings as Record<string, unknown>).filter((entry): entry is [string, number | string] => typeof entry[1] === "string" || (typeof entry[1] === "number" && Number.isFinite(entry[1]))));
+    }
     return { ok: false, error };
   }
   if (!parsed) return { ok: false, error: { code: "failed", message: "The browser sent an answer that is not JSON." } };
@@ -216,7 +235,9 @@ export async function shapeReply(client: string, output: { text: string; isError
 
 /** The latest stage of each running gemini_web request, by the caller's request_id, for GET /v1/comma/gemini-progress/:id. */
 export type GeminiProgress = { request_id: string; stage: string; at: string; ahead?: number | undefined; running?: number | undefined };
-export type BoardEvent = { type: "progress"; value: GeminiProgress } | { type: "partial"; seq: number; text: string };
+/** One piece of a streaming answer, as Comma sent it: the whole text so far (older Comma), or what was added (`at`, `add`, maybe `reset`). */
+export type PartialPiece = { seq: number; text: string } | { seq: number; at: number; add: string; reset?: boolean };
+export type BoardEvent = { type: "progress"; value: GeminiProgress } | ({ type: "partial" } & PartialPiece);
 export class ProgressBoard {
   private entries = new Map<string, { value: GeminiProgress; seen: number }>();
   /** Listeners per request id (the SSE stream of /v1/gemini/chat), pushed to instead of polled. */
@@ -228,8 +249,10 @@ export class ProgressBoard {
     while (this.entries.size > this.keep) { const oldest = this.entries.keys().next().value; if (oldest === undefined) break; this.entries.delete(oldest); }
     this.emit(value.request_id, { type: "progress", value });
   }
-  /** The answer so far of a streaming request: only told to listeners, never stored. */
+  /** The answer so far of a streaming request (the whole text so far): only told to listeners, never stored. */
   partial(id: string, seq: number, text: string) { this.emit(id, { type: "partial", seq, text }); }
+  /** What was added to a streaming answer (or, with `reset`, the whole text again): only told to listeners. */
+  suffix(id: string, seq: number, at: number, add: string, reset = false) { this.emit(id, { type: "partial", seq, at, add, ...(reset ? { reset: true } : {}) }); }
   /** Listens to one request's stages and partial texts; returns the way to stop. */
   subscribe(id: string, listener: (event: BoardEvent) => void): () => void {
     const set = this.listeners.get(id) ?? new Set();

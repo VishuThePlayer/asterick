@@ -5,18 +5,18 @@ import { prepareTrustedInput as cdpPrepare, trustedClick as cdpClick, trustedKey
 import { raise } from './requests';
 import { serial } from './serial';
 import { geminiAct, geminiCanvas, geminiCanvasCopy, geminiCanvasModels, geminiCanvasScroll, geminiFetchImages, geminiHealth, geminiRead, geminiSnapshot, geminiWatch, type ClickKind, type GeminiActResult, type GeminiCanvas, type GeminiPrepared, type GeminiHealth, type GeminiReading, type GeminiSample, type WatchOutcome } from './gemini-page';
-import { hasProgressSink, reportPartial, reportProgress } from './gemini-progress';
+import { hasProgressSink, reportPartial, reportProgress, reportSuffix } from './gemini-progress';
 import { BACKGROUND_HOLD_MS, classOf, GeminiQueue, QueueError, type JobSpec, type Lease } from './gemini-queue';
 import {
   ADOPT_ONCE, adoptKnown, afterDeleted, afterDeleteFailed, cleanupSummary, deletable, deleteDrift, dueFor, keepChat as keepRecord, markDone, migrateV1, noteLive, parseRegistry, probeHashOf, probeMatches,
   requeue, tidy, type ChatReason, type ChatRecord, type DeleteStep, type Registry,
 } from './gemini-registry';
-import { CONTROL_WORDS, GEMINI_SELECTORS, IDLE_CONTROLS, REQUIRED_CONTROLS, type Control } from './gemini-selectors';
+import { CONTROL_WORDS, GEMINI_SELECTORS, IDLE_CONTROLS, IMAGE_TOOL_NAMES, PICTURE_CONTROLS, REQUIRED_CONTROLS, type Control } from './gemini-selectors';
 import {
   artifactKind, backsOff, documentFile, Backoff, CaptchaPause, canvasBlock, canvasEntry, chatIdOf, chatUrl, classifyNotice, DEGRADED_NOTES, DriftTracker, failurePayload, finishOf, firstSentence,
   GEMINI_CALLERS, GEMINI_HOST, GeminiError, healthDue, HEALTH_EVERY_MS, imagePrompt, interruptedVerdict, isGeminiUrl, isNewChatUrl, isToolPrompt, limitFiles, matchModel, matchThinking,
   geminiArgsRefusal, labelModel, labelThinking, modelMissing, PREWARM_FRESH_MS, prewarmWanted, newChatUrl, onAccount, Pacer, stablePrefix, Timings, type PickerHint, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
-  CDP_TYPE_FROM, stallOf, type TypeVia,
+  CDP_TYPE_FROM, composerHolds, newFacts, stallOf, squeeze, typeWaitMs, type FailFacts, type PartialShape, type TypeVia,
   DEFAULT_POOL, MAX_POOL, type Artifact, type CanvasPart, type CanvasReadBy, type GeminiArgs, type InFlight, type PauseState,
 } from './gemini-web-rules';
 
@@ -208,9 +208,10 @@ const WATCH_LATE_MS = 15_000;
 /** An empty answer is waited for this long before it counts as `empty`. */
 export const EMPTY_MS = 10_000;
 
-const fail = (error: unknown): Result => {
+/** A failure reply; with `facts`, what the request knew when it failed (stage, paths, timings, whether it was sent). */
+const fail = (error: unknown, facts: FailFacts | null = null): Result => {
   const known = error instanceof GeminiError ? error : new GeminiError('failed', error instanceof Error ? error.message : String(error));
-  return { ok: false, text: JSON.stringify(failurePayload(known)) };
+  return { ok: false, text: JSON.stringify(failurePayload(known, facts)) };
 };
 const ok = (value: Record<string, unknown>): Result => ({ ok: true, text: JSON.stringify(value) });
 
@@ -483,6 +484,16 @@ async function startTemporary(tabId: number, log: string[], notes: string[], kno
   return false;
 }
 
+/** A picture request on a page in Temporary chat (left so by hand, or a toggle that held): one New chat turns it off. */
+async function leaveTemporary(tabId: number, user: number, known: string, log: string[], notes: string[]) {
+  const state = known || (await act(tabId, { op: 'temp-state' }).catch(() => null))?.text || '';
+  if (state !== 'on' && state !== 'toggle-only') return;
+  log.push('temp:on-before-image');
+  await pressNewChat(tabId, user, log);
+  const after = (await act(tabId, { op: 'temp-state' }).catch(() => null))?.text ?? '';
+  if (after === 'on' || after === 'toggle-only') notes.push('temp:stuck-for-image');
+}
+
 // ---- models ----
 async function readPicker(tabId: number, log: string[]): Promise<{ names: string[]; titles: string[]; current: string }> {
   const current = (await act(tabId, { op: 'picker-current' })).text;
@@ -569,11 +580,29 @@ async function settleTools(tabId: number, args: GeminiArgs, prompt: string, log:
     notes.push(`tool-chip:${off ? 'off' : 'stuck'}:${toolSlug(name)}`);
     if (/^canvas$/i.test(name) && off) log.push('canvas:off');
   }
+  if (args.mode === 'image') { await pickImageTool(tabId, log); return false; }
   if (!wantCanvas) return false;
   if ((await activeTools(tabId)).some(name => /^canvas$/i.test(name))) return true;
   const opened = await press(tabId, 'tools-menu', undefined, async () => (await act(tabId, { op: 'point', kind: 'tool-item', name: 'Canvas' })).ok, log);
   const picked = opened && await press(tabId, 'tool-item', 'Canvas', async () => (await activeTools(tabId)).some(name => /^canvas$/i.test(name)), log);
   if (!picked) { await act(tabId, { op: 'escape' }); log.push('canvas:no-control'); }
+  return picked;
+}
+
+/**
+ * A picture request picks Gemini's image tool when the tools menu ("Upload & tools" on the live page) offers one, so
+ * Gemini draws instead of answering with a card. UNVERIFIED: the menu and the item's name (gemini-selectors.ts
+ * `tools-menu`, IMAGE_TOOL_NAMES) were not captured live. Not offered: noted, and the prompt alone asks for a picture.
+ */
+async function pickImageTool(tabId: number, log: string[]): Promise<boolean> {
+  const has = async () => (await activeTools(tabId)).some(name => /\bimages?\b/i.test(name));
+  if (await has()) { log.push('image-tool:already'); return true; }
+  const offered = async () => { for (const name of IMAGE_TOOL_NAMES) if ((await act(tabId, { op: 'point', kind: 'tool-item', name })).ok) return name; return ''; };
+  const opened = await press(tabId, 'tools-menu', undefined, async () => !!await offered(), log);
+  const name = opened ? await offered() : '';
+  const picked = !!name && await press(tabId, 'tool-item', name, has, log);
+  if (!picked && opened) await act(tabId, { op: 'escape' }).catch(() => undefined);
+  log.push(picked ? 'image-tool:picked' : 'image-tool:absent');
   return picked;
 }
 
@@ -608,37 +637,47 @@ async function attachFiles(tabId: number, files: string[], log: string[]) {
 }
 
 // ---- typing and sending ----
-const probeOf = (prompt: string) => prompt.replace(/\s+/g, ' ').slice(0, 24);
+const probeOf = (prompt: string) => squeeze(prompt).slice(0, 24);
 
-async function typePrompt(tabId: number, prompt: string, log: string[]): Promise<TypeVia> {
-  const probe = probeOf(prompt);
-  const shows = async () => (await act(tabId, { op: 'composer-text' })).text.includes(probe);
+/**
+ * Types the prompt and reads it back (start and end, whitespace ignored: the box's text has no line breaks). A long
+ * prompt shows late (live 2026-12-14: `type` took up to 3.2 s), so the read-back waits 1 s plus 1 ms per 20 characters,
+ * at most 6 s; a miss empties the box and types once more before it fails. The box's length is kept in `facts`.
+ */
+async function typePrompt(tabId: number, prompt: string, log: string[], facts: FailFacts | null = null): Promise<TypeVia> {
+  const shows = async () => { const text = (await act(tabId, { op: 'composer-text' })).text; if (facts) facts.composerChars = text.length; return composerHolds(text, prompt); };
   // A long prompt goes straight to one CDP insert: the script path and its read-back wait cost more than they save.
   if (prompt.length <= CDP_TYPE_FROM) {
     const typed = await act(tabId, { op: 'type', text: prompt });
     // No fixed wait: the prompt box is read back at once, and for a moment more only when it does not show the text yet.
     if (typed.ok && await until(shows, Boolean, 600, 50)) { log.push(`type:script(${typed.text})`); return 'script'; }
   }
-  const point = await act(tabId, { op: 'point', kind: 'composer' });
-  if (!point.ok || point.x === undefined || point.y === undefined) throw driftError('composer');
-  await prepareTrustedInput(tabId);
-  await trustedClick(tabId, point.x, point.y);
-  await trustedKey(tabId, 'ctrl+a');
-  // One Input.insertText for the whole prompt (never key by key, never the clipboard).
-  await trustedType(tabId, prompt);
-  if (!await until(shows, Boolean, 1_000, 50)) throw new GeminiError('failed', 'The prompt could not be typed into Gemini.');
-  log.push('type:cdp');
-  return 'cdp';
+  const wait = typeWaitMs(prompt.length);
+  if (facts) facts.typeVia = 'cdp';
+  for (let round = 1; round <= 2; round += 1) {
+    if (round === 2) { log.push('type:retype'); await act(tabId, { op: 'composer-clear' }).catch(() => undefined); }
+    const point = await act(tabId, { op: 'point', kind: 'composer' });
+    if (!point.ok || point.x === undefined || point.y === undefined) throw driftError('composer');
+    await prepareTrustedInput(tabId);
+    await trustedClick(tabId, point.x, point.y);
+    await trustedKey(tabId, 'ctrl+a');
+    // One Input.insertText for the whole prompt (never key by key, never the clipboard).
+    await trustedType(tabId, prompt);
+    if (await until(shows, Boolean, wait, 50)) { log.push('type:cdp'); return 'cdp'; }
+  }
+  throw new GeminiError('failed', 'The prompt could not be typed into Gemini.');
 }
 
 /**
  * Sends the typed prompt: a script click, then a real click, then Enter. Before each further way the prompt box is
  * read again: a prompt that already left it was sent, and is never sent a second time.
  */
-async function sendPrompt(tabId: number, baseline: number, prompt: string, log: string[]) {
+async function sendPrompt(tabId: number, baseline: number, prompt: string, log: string[], facts: FailFacts | null = null) {
   const probe = probeOf(prompt);
   const started = async () => { const now = await sample(tabId); return now.streaming || now.responses > baseline; };
-  const stillTyped = async () => (await act(tabId, { op: 'composer-text' })).text.includes(probe);
+  const stillTyped = async () => squeeze((await act(tabId, { op: 'composer-text' })).text).includes(probe);
+  /** From the first press on, the prompt may have reached Gemini: a failure after it is never typed again. */
+  const pressing = () => { if (facts) facts.sent = true; };
   /** The prompt left the box (it was sent) but no answer shows: wait for one, and never send again. */
   const leftBox = async (how: string) => {
     log.push(`send:${how}`);
@@ -647,12 +686,14 @@ async function sendPrompt(tabId: number, baseline: number, prompt: string, log: 
     throw new GeminiError('failed', 'Gemini took the prompt but showed no answer. It was not sent again.');
   };
   const clicked = await act(tabId, { op: 'send' });
+  if (clicked.ok) pressing();
   if (clicked.ok && await until(started, Boolean, 3_000)) { log.push('send:script'); return; }
   if (!await stillTyped()) return leftBox('script-late');
   const point = await act(tabId, { op: 'point', kind: 'send' });
   if (!point.ok) log.push('send:missing');
   await prepareTrustedInput(tabId);
   if (point.ok && point.x !== undefined && point.y !== undefined) {
+    pressing();
     await trustedClick(tabId, point.x, point.y);
     if (await until(started, Boolean, 3_000)) { log.push('send:cdp-click'); return; }
     if (!await stillTyped()) return leftBox('cdp-click-late');
@@ -660,6 +701,7 @@ async function sendPrompt(tabId: number, baseline: number, prompt: string, log: 
   // The proven manual path: focus the prompt box and press Enter.
   const box = await act(tabId, { op: 'point', kind: 'composer' });
   if (box.ok && box.x !== undefined && box.y !== undefined) await trustedClick(tabId, box.x, box.y);
+  pressing();
   await trustedKey(tabId, 'Enter');
   if (await until(started, Boolean, 4_000)) { log.push('send:cdp-enter'); return; }
   if (!await stillTyped()) return leftBox('enter-late');
@@ -822,7 +864,7 @@ async function refuseWhileWaiting(path: string): Promise<GeminiError | null> {
   return wait > 0 ? new GeminiError('backoff', 'Gemini failed a moment ago.', { retryAt: new Date(Date.now() + wait).toISOString() }) : null;
 }
 
-const lostError = () => new GeminiError('lost_after_send', 'This request was sent to Gemini before Comma restarted, and its answer was lost. It was not sent again; retry to ask once more.');
+const lostError = () => new GeminiError('lost_after_send', 'This request was sent to Gemini before Comma restarted, and its answer was lost. It was not sent again; retry to ask once more.', { sent: true });
 
 export async function geminiWeb(context: Context, raw: Record<string, unknown>): Promise<Result> {
   const args = parseGeminiArgs(raw);
@@ -894,22 +936,25 @@ async function geminiWebOnce(context: Context, args: GeminiArgs, deadlineAt: num
   if (busyBefore) reportProgress(args.requestId, 'queued', { ahead: queue.queued, running: queue.running });
   // Every step's time, for the result's `timings` (the benchmark reads them).
   const timings = new Timings(arrived);
+  const log: string[] = [];
+  const facts = newFacts(log, timings);
   let lease: Lease;
   try {
     lease = await takeLane({ id, kind: 'request', cls: classOf(context.runId, args.priority), label: context.runId, deadlineAt, holdMs: requestHoldMs(deadlineAt, arrived), laneAOnly: args.pool === 1 });
-  } catch (error) { return fail(error); }
+  } catch (error) { return fail(error, facts); }
   const queuedMs = Date.now() - arrived;
   timings.lap('queued');
   // Every caller shares the same tabs, so there are never more than MAX_POOL Gemini tabs in all.
   const owner = laneOwner(lease.lane);
   const idle = markBusy(owner);
-  const log: string[] = [`lane:${lease.lane === 0 ? 'A' : 'B'}`];
+  log.push(`lane:${lease.lane === 0 ? 'A' : 'B'}`);
   const notes: string[] = [];
   let tabId: number | null = null;
   let debt = false;
   await markInFlight(args.requestId, 'started');
   try {
     reportProgress(args.requestId, 'opening');
+    facts.stage = 'opening';
     lease.stage = 'opening';
     const waited = await pacer.waitTurn();
     if (waited > 0) log.push(`paced:${waited}ms`);
@@ -921,7 +966,7 @@ async function geminiWebOnce(context: Context, args: GeminiArgs, deadlineAt: num
     await gate(context, owner, args.user);
     tabId = await slotTab(owner, args, `Gemini web (${context.runId.replace(/^caller:/, '')})`, log, lease.lane);
     if (requests.cancelled(args.requestId)) throw cancelledError();
-    const result = await runRequest(tabId, owner, args, log, notes, deadlineAt, queuedMs, lease, timings);
+    const result = await runRequest(tabId, owner, args, log, notes, deadlineAt, queuedMs, lease, timings, facts);
     backoff.succeeded(path);
     console.info(`[gemini_web] lane ${lease.lane === 0 ? 'A' : 'B'}: ${log.filter(item => item.startsWith('load:')).length} page loads (${log.join(' ')})`);
     // The result is stored before any cleanup starts, and returned before the first delete click.
@@ -933,7 +978,7 @@ async function geminiWebOnce(context: Context, args: GeminiArgs, deadlineAt: num
     const known = lease.state === 'revoked' ? new GeminiError('cancelled', `Gemini web took this request's tab back (${lease.why}).`) : await settle(error, tabId, owner, path);
     await onStuck(known, tabId, lease.lane, log);
     console.info(`[gemini_web] lane ${lease.lane === 0 ? 'A' : 'B'} failed (${known.code}): ${log.filter(item => item.startsWith('load:')).length} page loads`);
-    const result = fail(known);
+    const result = fail(known, facts);
     await markInFlight(args.requestId, 'done', '', result);
     // A failed request still removes its own chat (after answering), unless it is kept; never on a CAPTCHA.
     debt = known.code !== 'captcha' && known.code !== 'captcha_paused' && known.code !== 'tab_unresponsive';
@@ -1125,9 +1170,9 @@ function canvasArtifact(canvas: CanvasRead, chatId: string): { artifact: Artifac
 // ---- one request ----
 type Attempt = { result: Result } | { retry: 'empty' | 'plan' };
 
-async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: string[], notes: string[], deadlineAt: number, queuedMs: number, lease: Lease | null = null, timings = new Timings(Date.now())): Promise<Result> {
+async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: string[], notes: string[], deadlineAt: number, queuedMs: number, lease: Lease | null = null, timings = new Timings(Date.now()), facts: FailFacts = newFacts(log, timings)): Promise<Result> {
   for (let attempt = 1; ; attempt += 1) {
-    const outcome = await attemptOnce(tabId, owner, args, log, notes, deadlineAt, queuedMs, attempt, lease, timings);
+    const outcome = await attemptOnce(tabId, owner, args, log, notes, deadlineAt, queuedMs, attempt, lease, timings, facts);
     if ('result' in outcome) return outcome.result;
     // One more try in a new chat, only when the deadline leaves room for it.
     const room = !deadlineAt || deadlineAt - Date.now() > 60_000;
@@ -1140,9 +1185,11 @@ async function runRequest(tabId: number, owner: string, args: GeminiArgs, log: s
 /** The lane was taken back (cancel, expiry, reset) or the caller cancelled: stop before the next step. */
 const stopIfGone = (lease: Lease | null, requestId: string) => { if ((lease && !stillMine(lease)) || requests.cancelled(requestId)) throw cancelledError(); };
 
-async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: string[], notes: string[], deadlineAt: number, queuedMs: number, attempt: number, lease: Lease | null, timings: Timings): Promise<Attempt> {
+async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: string[], notes: string[], deadlineAt: number, queuedMs: number, attempt: number, lease: Lease | null, timings: Timings, facts: FailFacts): Promise<Attempt> {
+  facts.stage = 'opening';
   const fresh = await newChat(tabId, args.user, log, notes);
   timings.lap('open');
+  facts.stage = 'setup';
   if (attempt === 1 && healthDue(health.at, Date.now())) { await checkHealth(tabId).catch(() => undefined); timings.lap('health'); }
   let chat: { id: string; user: number } | null = null;
   /** After the send: waits (up to 10 s from it) for the chat id to show and registers it. */
@@ -1154,6 +1201,8 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     // normal chat that is deleted after the answer is read. Not confirmed: a normal chat, noted `temp:unavailable`.
     const prepared = fresh.prepared;
     const temp = useTemporary(args, await readConfig()) ? await startTemporary(tabId, log, notes, prepared?.temp ?? '') : false;
+    // A picture never runs in Temporary chat (it refuses pictures): a tab left in it gets New chat first (costs nothing when off).
+    if (args.mode === 'image') await leaveTemporary(tabId, args.user, prepared?.temp ?? '', log, notes);
     timings.lap('temp');
     const lane = lease?.lane ?? 0;
     const picked = await chooseModel(tabId, args.model, log, prepared?.label ?? '', lane);
@@ -1175,12 +1224,21 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     stopIfGone(lease, args.requestId);
     reportProgress(args.requestId, 'typing');
     if (lease) lease.stage = 'typing';
-    timings.via(await typePrompt(tabId, prompt, log));
+    facts.stage = 'typing';
+    facts.promptChars = prompt.length;
+    facts.typeVia = 'script';
+    const via = await typePrompt(tabId, prompt, log, facts);
+    facts.typeVia = via;
+    timings.via(via);
     timings.lap('type');
     stopIfGone(lease, args.requestId);
-    await sendPrompt(tabId, fresh.responses, prompt, log);
+    facts.stage = 'sending';
+    await sendPrompt(tabId, fresh.responses, prompt, log, facts);
     timings.lap('send');
     const sentAt = Date.now();
+    facts.sent = true;
+    facts.sentAt = sentAt;
+    facts.stage = 'answering';
     await markInFlight(args.requestId, 'sent');
     if (lease) lease.stage = 'answering';
     reportProgress(args.requestId, 'sent');
@@ -1213,8 +1271,11 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     };
     timings.lap('chat_id');
     let outcome: WatchOutcome & { stalledMs?: number };
-    try { outcome = await watchAnswer(tabId, fresh.responses, watchBudget(args.mode, deadlineAt, Date.now()), args.mode === 'image', args.requestId, log, lease, { sentAt, high: args.thinking === 'high' }); }
+    // High from the request or from what the tab shows, whichever is higher: a lane left on High thinks for longer.
+    const high = args.thinking === 'high' || labelThinking(picked.label) === 'high';
+    try { outcome = await watchAnswer(tabId, fresh.responses, watchBudget(args.mode, deadlineAt, Date.now()), args.mode === 'image', args.requestId, log, lease, { sentAt, high }, { shape: args.partials, timings, facts }); }
     finally { watching = false; await idSeen; }
+    facts.stage = 'reading';
     if (outcome.stalledMs) timings.stalled(outcome.stalledMs);
     timings.lap('answer');
     timings.firstText(outcome.firstTextAt ?? 0, sentAt);
@@ -1233,10 +1294,15 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     if (answer.audio) notes.push('media:audio');
     // A Deep Research plan waiting for "Start research" is not an answer; Start is never pressed.
     if (answer.plan) { await waitForId(); return { retry: 'plan' }; }
-    if (outcome.reason === 'words') {
-      const refusal = classified('', answer.text);
+    if (answer.sourcesVia === 'links') notes.push('sources:links');
+    if (args.mode === 'image') await checkPictures(tabId, answer.images.length > 0 && outcome.sample.pictures === 0, notes);
+    // Words, or no picture in time: the answer is read first, and a picture found its own way (a bare <img>) is fetched.
+    if ((outcome.reason === 'words' || outcome.reason === 'no_picture') && !answer.images.length) {
+      const refusal = classified(outcome.sample.notice, answer.text);
       if (refusal) throw refusal;
-      throw new GeminiError('no_image', 'Gemini answered in words instead of drawing.', { detail: answer.text });
+      // Nothing said and nothing drawn: the picture is most likely in elements Comma does not know (the page changed).
+      if (!answer.text.trim() && !outcome.sample.notice) { log.push('picture:none-seen'); throw driftError('picture'); }
+      throw new GeminiError('no_image', outcome.reason === 'words' ? 'Gemini answered in words instead of drawing.' : 'Gemini made no picture.', { detail: answer.text || outcome.sample.notice });
     }
     const finish = finishOf(answer.text, answer.stopped);
     if (finish === 'length') log.push('finish:length');
@@ -1264,6 +1330,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
         throw new GeminiError('image_unreadable', 'Gemini drew it but the picture could not be fetched.', { chatUrl: url });
       }
       if (imageFailures) throw new GeminiError('image_unreadable', 'Gemini drew it but the picture could not be fetched.');
+      if (!answer.text.trim()) { log.push('picture:none-seen'); throw driftError('picture'); }
       throw new GeminiError('no_image', 'Gemini answered in words instead of drawing.', { detail: answer.text });
     }
     // The model the picker shows after the answer: a quiet switch to another model (a limit) is said, not hidden.
@@ -1328,16 +1395,31 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
 export const ACTION_QUIET_MS = 500;
 /** How often the answer so far is read while a text answer streams. */
 export const PARTIAL_EVERY_MS = 250;
+/** A reset of the streamed text (after the page rewrote what was sent) is sent at most this often. */
+export const PARTIAL_RESET_MS = 1_000;
 /**
- * While a text answer streams, reads it every PARTIAL_EVERY_MS and sends its stable prefix when it grew
- * (`partial`, for the bridge's SSE deltas). Reads only; a read that fails or is slow is skipped, never the request.
+ * While a text answer streams, reads it every PARTIAL_EVERY_MS and sends its stable prefix when it grew (`partial`, for
+ * the bridge's SSE deltas). With `shape` "suffix" only the added part goes out, and when the page rewrote what was sent
+ * (a list number, a citation mark) the whole text again as a reset, at most once a second, so the stream never goes
+ * deaf; the legacy shape sends the whole text and skips a rewrite. Reads only; a read that fails or is slow is skipped,
+ * never the request. The counts go into `timings` (partials, partial_rewrites, partial_fails, partial_first_ms).
  * Returns the way to stop it (the watch ended, the lane was taken back, or the request was cancelled).
  */
-function streamPartials(tabId: number, baseline: number, requestId: string, alive: () => boolean): () => void {
+function streamPartials(tabId: number, baseline: number, requestId: string, alive: () => boolean, shape: PartialShape = 'text', timings: Timings | null = null, sentAt = Date.now()): () => void {
   if (!requestId || !hasProgressSink()) return () => undefined;
   let stopped = false;
   let sent = '';
   let seq = 0;
+  let resetAt = 0;
+  const counts = { partials: 0, rewrites: 0, fails: 0, firstMs: -1 };
+  const keep = () => {
+    if (!timings) return;
+    timings.count('partials', counts.partials);
+    timings.count('partial_rewrites', counts.rewrites);
+    timings.count('partial_fails', counts.fails);
+    if (counts.firstMs >= 0) timings.count('partial_first_ms', counts.firstMs);
+  };
+  keep();
   // Gemini's thinking mark before the first word is said as its own stage, and Answering once words come.
   let stage = 'answering' as 'answering' | 'thinking';
   void (async () => {
@@ -1345,30 +1427,54 @@ function streamPartials(tabId: number, baseline: number, requestId: string, aliv
       await sleep(PARTIAL_EVERY_MS);
       if (stopped || !alive() || requests.cancelled(requestId)) return;
       const read = await inPage<GeminiReading>(tabId, geminiRead, [SEL], undefined, 5_000).catch(() => undefined);
-      if (stopped || !read || (read.responses ?? 0) <= baseline) continue;
+      if (stopped) return;
+      if (!read) { counts.fails += 1; keep(); continue; }
+      if ((read.responses ?? 0) <= baseline) continue;
       const next: 'answering' | 'thinking' = !read.text && read.thinking ? 'thinking' : read.text ? 'answering' : stage;
       if (next !== stage) { stage = next; reportProgress(requestId, stage); }
       const stable = stablePrefix(read.text);
-      if (stable.length > sent.length && stable.startsWith(sent)) { sent = stable; seq += 1; reportPartial(requestId, seq, stable); }
+      let went = false;
+      if (stable.length > sent.length && stable.startsWith(sent)) {
+        const at = sent.length;
+        sent = stable;
+        seq += 1;
+        went = true;
+        if (shape === 'suffix') reportSuffix(requestId, seq, at, stable.slice(at)); else reportPartial(requestId, seq, stable);
+      } else if (!stable.startsWith(sent) && !sent.startsWith(stable)) {
+        // Rewritten (not only cut shorter for a moment): the old shape waits for the final text; the new one resets.
+        counts.rewrites += 1;
+        if (shape === 'suffix' && Date.now() - resetAt >= PARTIAL_RESET_MS) {
+          resetAt = Date.now();
+          sent = stable;
+          seq += 1;
+          went = true;
+          reportSuffix(requestId, seq, 0, stable, true);
+        }
+      }
+      if (went) { counts.partials += 1; if (counts.firstMs < 0) counts.firstMs = Math.max(0, Date.now() - sentAt); }
+      keep();
     }
   })().catch(() => undefined);
-  return () => { stopped = true; };
+  return () => { stopped = true; keep(); };
 }
 
 /**
  * Waits for the answer in short page watches, so the debugger is refreshed and the page woken between them
  * (the debugger detaches after 90 s idle, which would drop the focus emulation a background tab needs).
  */
-async function watchAnswer(tabId: number, baseline: number, totalMs: number, wantPicture: boolean, requestId: string, log: string[], lease: Lease | null = null, stall: { sentAt: number; high: boolean } | null = null): Promise<WatchOutcome & { stalledMs?: number }> {
+type WatchExtra = { shape: PartialShape; timings: Timings | null; facts: FailFacts | null };
+async function watchAnswer(tabId: number, baseline: number, totalMs: number, wantPicture: boolean, requestId: string, log: string[], lease: Lease | null = null, stall: { sentAt: number; high: boolean } | null = null, extra: WatchExtra = { shape: 'text', timings: null, facts: null }): Promise<WatchOutcome & { stalledMs?: number }> {
   const stop = Date.now() + totalMs;
   let sawIndicator = false;
   let sawText = false;
   let firstTextAt = 0;
   let quietMs = 1_500;
-  // When the answer last grew, for the stall rule (a picture has its own rules).
+  // When the answer last grew, for the stall rule (a picture has its own rules, run in the page: `drawSince`, `markAt`).
   let length = 0;
   let grewAt = Date.now();
-  const stopPartials = wantPicture ? () => undefined : streamPartials(tabId, baseline, requestId, () => !lease || stillMine(lease));
+  let markAt = 0;
+  const drawSince = wantPicture && stall ? stall.sentAt : 0;
+  const stopPartials = wantPicture ? () => undefined : streamPartials(tabId, baseline, requestId, () => !lease || stillMine(lease), extra.shape, extra.timings, stall?.sentAt ?? Date.now());
   try { for (;;) {
     // A CAPTCHA on another lane stops new sends, not this read (reading the DOM sends nothing); one on this tab stops it.
     if (await pause.isPaused() && (await sample(tabId).catch(() => null))?.blocked !== false) throw pausedError();
@@ -1377,19 +1483,22 @@ async function watchAnswer(tabId: number, baseline: number, totalMs: number, wan
     // Short rounds, so a cancel is seen within one (and the holder lets go well inside the queue's FORCE_AFTER_MS).
     const watchMs = Math.min(WATCH_ROUND_MS, Math.max(1_000, stop - Date.now()));
     // The in-page watch runs on page timers, which a hidden tab may delay: the service worker's own timer ends it.
-    const [watched] = await bounded(browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, watchMs, quietMs, wantPicture, SEL, EMPTY_MS, ACTION_QUIET_MS, sawIndicator] }), watchMs + WATCH_LATE_MS, 'answer watch');
+    const [watched] = await bounded(browser.scripting.executeScript({ target: { tabId }, func: geminiWatch as (...args: unknown[]) => unknown, args: [baseline, watchMs, quietMs, wantPicture, SEL, EMPTY_MS, ACTION_QUIET_MS, sawIndicator, drawSince, markAt] }), watchMs + WATCH_LATE_MS, 'answer watch');
     const outcome = watched?.result as WatchOutcome | undefined;
     if (!outcome) throw new GeminiError('failed', `The page stopped answering (${JSON.stringify(watched ?? null).slice(0, 300)}).`);
     sawIndicator ||= outcome.sawIndicator === true;
     sawText ||= outcome.sawText === true;
     firstTextAt ||= outcome.firstTextAt ?? 0;
+    markAt = Math.max(markAt, outcome.markAt ?? 0);
+    if (extra.facts && outcome.sample) { extra.facts.streaming = outcome.sample.streaming; extra.facts.thinking = outcome.sample.thinking; }
+    if (outcome.reason === 'no_picture') log.push(markAt ? 'picture:mark-gone' : 'picture:no-mark');
     // No stop button or thinking mark was ever seen: the page may have changed, and a 1.5 s pause is not an end. Watch again with a longer quiet.
     if (outcome.reason === 'done' && !sawIndicator && quietMs < 6_000 && !wantPicture) { quietMs = 6_000; log.push('stream-indicator:absent'); continue; }
     // The tab is on the new chat and nothing streams, but no answer element is found: the answer selector drifted.
     if (outcome.reason === 'timeout' && outcome.sample.chatId && outcome.sample.responseVia === 'none' && !outcome.sample.streaming) throw driftError('response');
     if ((outcome.sample.textLength ?? 0) > length) { length = outcome.sample.textLength; grewAt = Date.now(); }
     // Standing still: no first word long after the send fails fast; words that stopped growing are the answer.
-    const still = outcome.reason === 'timeout' && stall && !wantPicture ? stallOf({ ...stall, now: Date.now(), sawText, lastGrowthAt: grewAt, streaming: outcome.sample.streaming, thinking: outcome.sample.thinking }) : null;
+    const still = outcome.reason === 'timeout' && stall && !wantPicture ? stallOf({ ...stall, now: Date.now(), sawText, lastGrowthAt: grewAt, streaming: outcome.sample.streaming, thinking: outcome.sample.thinking, sawIndicator }) : null;
     if (still === 'no_start') { log.push('answer:stalled'); throw new GeminiError('stalled', 'Gemini did not start answering.'); }
     if (still === 'no_growth') { log.push('answer:stalled'); return { ...outcome, done: true, reason: 'done', sawIndicator, sawText, firstTextAt, stalledMs: Date.now() - grewAt }; }
     if (outcome.reason !== 'timeout' || Date.now() >= stop) return { ...outcome, sawIndicator, sawText, firstTextAt };
@@ -1397,6 +1506,23 @@ async function watchAnswer(tabId: number, baseline: number, totalMs: number, wan
 }
 
 const classified = (notice: string, answer: string) => { const found = classifyNotice(notice, answer); return found ? new GeminiError(found.code, found.message, found.extra ?? (found.code === 'refused' ? { detail: firstSentence(answer) } : {})) : null; };
+
+/**
+ * After a picture request: which candidate of `picture` and `picture-pending` the answer page matches, kept in the last
+ * health read (gemini_health shows it). A picture found only its own way (a bare <img>) is `picture:fallback`, so a
+ * drift shows as `selector_drift` in gemini_status after three requests, not as "no picture". Never throws.
+ */
+async function checkPictures(tabId: number, fallback: boolean, notes: string[]) {
+  if (fallback) notes.push('picture:fallback');
+  const only = Object.fromEntries(PICTURE_CONTROLS.map(control => [control, SEL[control]]));
+  const read = await inPage<GeminiHealth>(tabId, geminiHealth, [only, [...PICTURE_CONTROLS], []]).catch(() => undefined);
+  if (!read) return;
+  if (health.result) {
+    const controls = { ...health.result.controls, ...read.controls };
+    const missing = [...new Set([...health.result.missing.filter(name => !PICTURE_CONTROLS.includes(name as Control)), ...read.missing])];
+    health.result = { ...health.result, controls, missing };
+  }
+}
 
 /** Reads which candidate of each control the idle page matches, and keeps it as the last health read. */
 async function checkHealth(tabId: number): Promise<GeminiHealth & { checked_at: string }> {

@@ -91,14 +91,26 @@ export type BridgeProgress = z.infer<typeof BridgeProgressSchema>;
 
 /**
  * Extension -> server, while a gemini_web text answer streams: the answer so far, cut to its last finished block (the
- * stable prefix), cumulative. `seq` rises per request. The bridge sends only the newly appended part on (`delta`).
+ * stable prefix). `seq` rises per request. Two shapes, both accepted for a release: the whole text so far (`text`, an
+ * older Comma, or a call without `partials: "suffix"`), or what was added (`at`: the length already sent, `add`: the new
+ * end), with `reset: true` and `at: 0` when the page rewrote what was sent and `add` is the whole text again. The
+ * bridge sends only the newly appended part on (`delta`), and a reset as a delta with `reset: true`.
  */
-export const BridgePartialSchema = z.object({
+export const BridgePartialTextSchema = z.object({
   kind: z.literal('partial'),
   request_id: z.string().min(1).max(80),
   seq: z.number().int().min(0),
   text: z.string().max(2_000_000),
 });
+export const BridgePartialSuffixSchema = z.object({
+  kind: z.literal('partial'),
+  request_id: z.string().min(1).max(80),
+  seq: z.number().int().min(0),
+  at: z.number().int().min(0),
+  add: z.string().max(2_000_000),
+  reset: z.literal(true).optional(),
+});
+export const BridgePartialSchema = z.union([BridgePartialTextSchema, BridgePartialSuffixSchema]);
 export type BridgePartial = z.infer<typeof BridgePartialSchema>;
 
 export const BridgeHelloSchema = z.object({ kind: z.literal('hello'), client: z.string(), version: z.string() });

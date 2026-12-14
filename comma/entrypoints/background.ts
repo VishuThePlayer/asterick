@@ -6,7 +6,7 @@ import { ensureBridge } from '../lib/bridge-client';
 import { listAllowedSites } from '../lib/allowed-sites';
 import { syncAutoDownloads } from '../lib/downloads';
 import { CAPTCHA_ALARM, geminiCaptchaTick, geminiResumeWatch, sweepCommaGroup } from '../lib/gemini-web';
-import { enableTabCleanup, forgetMadeIds } from '../lib/agent-tabs';
+import { enableTabCleanup, forgetMadeIds, restoreActivity } from '../lib/agent-tabs';
 import { peek } from '../lib/tools';
 
 /**
@@ -19,6 +19,9 @@ export default defineBackground(() => {
   void resetLive();
   watchRequests();
   ensureBridge();
+  // Edge may stop an idle worker: each start is logged, and who called when is read back before the first sweep.
+  console.info(`[comma] service worker started ${new Date().toISOString()}`);
+  void restoreActivity();
   // Only this worker closes tabs; tabs the registry forgot are adopted or closed on start and every minute.
   enableTabCleanup();
   // A moment later, so a browser start has cleared yesterday's tab ids first.

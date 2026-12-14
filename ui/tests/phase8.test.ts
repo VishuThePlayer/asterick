@@ -37,3 +37,27 @@ test("a toast that waited while the window was away has 4 s at least when he is 
   assert.equal(resumeWith(500), 4_000);
   assert.equal(resumeWith(7_000), 7_000);
 });
+
+test("Ctrl+Z with a button focused (a field with no text) is the toast's Undo", () => {
+  assert.equal(isUndoKey({ key: "z", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, { field: true, hasText: false }), true);
+});
+
+test("a restore that fails says so with Try again, and Try again restores", async () => {
+  const { undoOrSay } = await import("../src/kit/arc/toastKeys.ts");
+  const shown: { message: string; tone?: string; action?: { label: string; onClick: () => void; shortcut?: string } }[] = [];
+  let tries = 0;
+  const restore = async () => {
+    tries += 1;
+    if (tries === 1) throw new Error("server down");
+  };
+  assert.equal(await undoOrSay(restore, (toast) => shown.push(toast), "restore the chat"), false);
+  assert.equal(shown.length, 1);
+  assert.ok(shown[0]?.message.startsWith("Could not restore the chat"));
+  assert.equal(shown[0]?.tone, "error");
+  assert.deepEqual([shown[0]?.action?.label, shown[0]?.action?.shortcut], ["Try again", "undo"]);
+  shown[0]?.action?.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(tries, 2);
+  assert.equal(shown.length, 1);
+  assert.equal(await undoOrSay(async () => undefined, (toast) => shown.push(toast), "restore the chat"), true);
+});

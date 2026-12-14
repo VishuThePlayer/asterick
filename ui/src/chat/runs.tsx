@@ -1,12 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
-import { ApiError, api, askAgain, continueReply, generateImage, saveArtifact, saveImage, sendMessage, watchRun, type AgentEvent, type ChatChoice, type ImageAsk, type Message, type SessionSummary } from "../api";
+import { ApiError, api, askAgain, continueReply, generateImage, retryReply, saveArtifact, saveImage, sendMessage, watchRun, type AgentEvent, type ChatChoice, type ImageAsk, type Message, type SessionSummary } from "../api";
 import { busyText } from "./chatGone";
 import { cardsNotInTranscript, requestId, type QueuedDraw } from "./drawQueue";
 import { endRunning } from "./parts/imageReducer";
 import type { TypedFailure } from "./parts/notes";
 import { LiveStore } from "./liveStore";
+import { processesKey, touchesProcesses } from "./processes";
 import { foldRun, type Live } from "./runFold";
 import type { ReplyStats, Served } from "./turns";
 
@@ -24,6 +25,8 @@ type RunsValue = {
    * before the run, as far as the page knows at send, so the log is cut there from the first frame.
    */
   ask: (session: number, text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[], before?: number | null) => Promise<void>;
+  /** Try again on a failed reply: the server goes on from its log and stores no new message. `before` as for `ask`. */
+  retry: (session: number, before?: number | null) => Promise<void>;
   /** Draws a picture with no chat-model step: the Image chip, and the picture card's Regenerate, Variations and Edit. While the chat is busy it waits its turn, shown at once. */
   draw: (session: number, ask: ImageAsk) => Promise<void>;
   /** Takes a waiting picture request out of the line. */
@@ -118,7 +121,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
    * whose stream this page already holds is refused here, so it can never overwrite the first one's card.
    */
   const run = useCallback(
-    async (session: number, user: string | null, events: Events, attaching = false, drawing: ImageAsk | null = null, before: number | null = null): Promise<boolean> => {
+    async (session: number, user: string | null, events: Events, attaching = false, drawing: ImageAsk | null = null, before: number | null = null, retry = false): Promise<boolean> => {
       if (aborts.current.has(session)) return false;
       const controller = new AbortController();
       aborts.current.set(session, controller);
@@ -131,21 +134,26 @@ export function RunsProvider({ children }: { children: ReactNode }) {
       let replaying = false;
       let finished = false;
       let dropped: string | null = null;
-      const fresh = (): Live => ({ user, parts: [], error: null, failure: null, drawing, stored: false, before, quietSince: new Date().toISOString(), token });
+      const fresh = (): Live => ({ user, parts: [], error: null, failure: null, drawing, ...(retry ? { retry } : {}), stored: false, before, quietSince: new Date().toISOString(), token });
       if (shown) {
         store.set((runs) => ({ ...runs, [session]: fresh() }));
         setStats(({ [session]: _previous, ...rest }) => rest);
       }
       let served: Served | null = null;
+      // Call names by id: a finished call names no tool.
+      const names = new Map<string, string>();
       try {
         for await (const event of events(controller.signal)) {
+          if (event.type === "tool_started" && event.id) names.set(event.id, event.name);
+          // A process started or stopped shows in the list at once, not at the next reload.
+          if (touchesProcesses(event, names)) void queryClient.invalidateQueries({ queryKey: processesKey(session) });
           const at = { now: new Date().toISOString(), replaying };
           if (event.type === "attached") {
             shown = true;
             replaying = true;
             started = new Date(event.started_at).getTime();
             // Re-attaching after a dropped stream keeps what the page asked, so Try again still knows it was a drawing.
-            store.set((runs) => ({ ...runs, [session]: foldRun({ ...fresh(), drawing: runs[session]?.drawing ?? drawing }, event, at) }));
+            store.set((runs) => ({ ...runs, [session]: foldRun({ ...fresh(), drawing: runs[session]?.drawing ?? drawing, retry: runs[session]?.retry ?? retry }, event, at) }));
             setStats(({ [session]: _previous, ...rest }) => rest);
             continue;
           }
@@ -198,7 +206,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
    */
   async function settle(session: number, token: number, dropped: string | null) {
     // Tools may also have changed drafts and the feed. The model list has its own event.
-    for (const queryKey of [["sessions"], ["drafts"], ["x-feed"], ["chat-choice", session], ["chat-images", session]]) void queryClient.invalidateQueries({ queryKey });
+    for (const queryKey of [["sessions"], ["drafts"], ["x-feed"], ["chat-choice", session], ["chat-images", session], processesKey(session)]) void queryClient.invalidateQueries({ queryKey });
     // The server log is the source of truth.
     await queryClient.invalidateQueries({ queryKey: ["messages", session] });
     for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -234,6 +242,7 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     },
     [run, queryClient],
   );
+  const retry = useCallback(async (session: number, before: number | null = null) => void (await run(session, null, (signal) => retryReply(session, signal), false, null, before, true)), [run]);
   const startDraw = useCallback(
     async (session: number, ask: ImageAsk) => {
       // One id per request: Try again after a dropped stream watches the same draw instead of making a second picture.
@@ -296,8 +305,8 @@ export function RunsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ store, stats, queued, ask, draw, unqueue, saveImage: savePicture, resume, again, save, stop, attach }),
-    [store, stats, queued, ask, draw, unqueue, savePicture, resume, again, save, stop, attach],
+    () => ({ store, stats, queued, ask, retry, draw, unqueue, saveImage: savePicture, resume, again, save, stop, attach }),
+    [store, stats, queued, ask, retry, draw, unqueue, savePicture, resume, again, save, stop, attach],
   );
   return <RunsContext.Provider value={value}>{children}</RunsContext.Provider>;
 }

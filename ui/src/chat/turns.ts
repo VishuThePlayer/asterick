@@ -106,10 +106,11 @@ export function settledMessages(messages: Message[], run: RunView | undefined): 
 /**
  * Where the server will cut the log for a message sent now: the same words as an unanswered last question are
  * answered where they stand (the server does not store them again), anything else comes after the whole log.
+ * A retry (`text` null) stores no message and goes on from the log as it stands, so it comes after all of it.
  */
-export function expectedBefore(messages: Message[], text: string, attachments = false): number {
+export function expectedBefore(messages: Message[], text: string | null, attachments = false): number {
   const last = messages.at(-1);
-  return !attachments && last?.role === "user" && last.content === text ? messages.length - 1 : messages.length;
+  return text !== null && !attachments && last?.role === "user" && last.content === text ? messages.length - 1 : messages.length;
 }
 
 /** After streamed words, this long a quiet means the model is writing something it does not stream: a tool call. */

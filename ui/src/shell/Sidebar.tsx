@@ -9,6 +9,7 @@ import { api, ApiError, type SessionSummary, type SystemSnapshot, type TrashedCh
 import { busyText, trashedText } from "../chat/chatGone";
 import { useRunState } from "../chat/runs";
 import { Popover } from "../kit/arc/Popover";
+import { undoOrSay } from "../kit/arc/toastKeys";
 import { useToast } from "../ui/Toast";
 import { useMediaQuery } from "../ui/useMediaQuery";
 import { runEnded, useRunningChats } from "./serverEvents";
@@ -247,11 +248,17 @@ function RecentItem({ id, title }: { id: number; title: string | null }) {
   const reason = running ? busyText(drawing ? "drawing" : "answering") : null;
 
   const refresh = () => Promise.all([["sessions"], ["trash"], ["messages", id]].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
-  const undo = async (wasOpen: boolean) => {
-    await api.restoreSession(id);
-    await refresh();
-    if (wasOpen) void navigate(`/c/${id}`);
-  };
+  // The toast is gone by the time the restore answers, so a failure raises its own, with Try again.
+  const undo = (wasOpen: boolean) =>
+    undoOrSay(
+      async () => {
+        await api.restoreSession(id);
+        await refresh();
+        if (wasOpen) void navigate(`/c/${id}`);
+      },
+      toast.show,
+      "restore the chat",
+    );
   const trash = async () => {
     const wasOpen = Boolean(active);
     // The list and the Trash count change at once; the request follows, and a failure puts them back.

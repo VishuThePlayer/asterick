@@ -376,7 +376,7 @@ export function createApp(services: Services) {
       const board = services.bridge.progress;
       const unsubscribe = board?.subscribe(requestId, (event) => {
         if (event.type === "progress") { const { request_id: _id, ...stage } = event.value; send("progress", stage); return; }
-        const delta = feed.next(event.text);
+        const delta = feed.next("text" in event ? event.text : event);
         if (delta) send("delta", delta);
       }) ?? (() => undefined);
       const ping = setInterval(() => { chain = chain.then(() => stream.write(": ping\n\n")).catch(() => undefined); }, PING_MS);

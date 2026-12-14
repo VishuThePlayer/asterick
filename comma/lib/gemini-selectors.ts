@@ -17,6 +17,7 @@ export const CONTROLS = [
   'canvas-chip', 'canvas-panel', 'canvas-anchor', 'canvas-title', 'canvas-editor', 'canvas-doc', 'canvas-copy', 'canvas-close', 'canvas-busy',
   'canvas-code-tab', 'tool-chip', 'tools-menu', 'tool-item', 'dialog', 'account-button', 'research-plan',
   'video', 'audio', 'temp-toggle', 'temp-marker', 'user-turn', 'delete-confirm', 'sidebar-toggle', 'sidebar-close', 'answer-actions', 'mode-chat', 'mode-task',
+  'sources',
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 export type GeminiSelectors = Record<Control, Candidate[]>;
@@ -67,7 +68,9 @@ export const GEMINI_SELECTORS: GeminiSelectors = {
   'canvas-code-tab': [{ css: '[role="tab"]', name: '^code$' }, { css: 'button', name: '^(show )?code$' }],
   // A tool picked in the prompt box (Deep Research, Canvas, Image, Video ...) shows as a chip with a deselect button.
   'tool-chip': [{ css: 'button', name: '^(deselect|turn off)\\b' }, { css: '.toolbox-drawer-item-deselect-button' }],
-  'tools-menu': [{ css: 'button', name: '^tools$' }, { css: 'toolbox-drawer button' }],
+  // UNVERIFIED: the live page (2026-12-14) shows "Upload & tools" instead of "Tools"; its exact label and the menu it
+  // opens were not captured. Fix from a gemini_snapshot of the open menu.
+  'tools-menu': [{ css: 'button', name: '^tools$' }, { css: 'toolbox-drawer button' }, { css: 'button', name: '^(open )?upload (&|and) tools( menu)?$' }],
   'tool-item': css('[role="menuitemcheckbox"]', '[role="menuitem"]', 'toolbox-drawer-item button', '.toolbox-drawer-item'),
   // A promo, a terms notice or any other modal over the page (Gemini's own "Delete chat?" is told apart by its text).
   // Comma only ever presses Escape on one: it never clicks a button in it, so it never accepts terms for anybody.
@@ -91,6 +94,10 @@ export const GEMINI_SELECTORS: GeminiSelectors = {
   // The row under a finished answer (copy, rate, redo): with the stop button gone, an answer is done after 500 ms of
   // quiet instead of 1.5 s. Not seen live yet: when it is not found the watch keeps the 1.5 s (never shorter).
   'answer-actions': [{ css: 'message-actions' }, { css: '[data-test-id="message-actions"]' }, { css: 'button', name: '^(copy( response)?|good response|bad response|redo|regenerate)$' }],
+  // The holders of Gemini's grounding links in an answer (footnotes, carousels, the sources panel). Every candidate that
+  // matches is read (not only the first). Hand-written from an old page: when none matches, external links in the answer
+  // body stand in (gemini-page.ts geminiRead), noted `sources:links`.
+  sources: css('source-footnote', 'sources-carousel-inline', 'sources-list', 'source-inline-chip', '[data-test-id="sources"]', '.source-list'),
   video: css('video', 'generated-video'),
   audio: css('audio', 'generated-audio'),
 };
@@ -104,4 +111,13 @@ export const IDLE_CONTROLS: readonly Control[] = ['composer', 'send', 'picker', 
 export const CONTROL_WORDS: Partial<Record<Control, string>> = {
   composer: 'the prompt box', send: 'the send button', response: 'the answer area', stop: 'the stop button', picker: 'the model picker',
   'new-chat': 'the New chat button', 'canvas-panel': 'the Canvas panel', 'account-button': 'the account button',
+  picture: 'the picture', 'picture-pending': 'the picture frame', sources: 'the sources list',
 };
+
+/** The controls a picture answer is read with: checked on the answer page after a picture request (see checkPictures). */
+export const PICTURE_CONTROLS: readonly Control[] = ['picture', 'picture-pending'];
+/**
+ * UNVERIFIED: the names of the image tool in the tools menu ("Upload & tools" on the live page). Tried in order; none
+ * found is noted `image-tool:absent` and the request goes on (the prompt itself asks for a picture).
+ */
+export const IMAGE_TOOL_NAMES: readonly string[] = ['Images', 'Image', 'Create images', 'Create image', 'Create an image'];

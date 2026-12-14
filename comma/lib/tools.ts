@@ -2,7 +2,7 @@ import { autocompleteQueries, diffPageRead, isPageRef, loadingNote, REF_SOURCE, 
 import { browser } from 'wxt/browser';
 import { pageBusy, pageClick, pageFocusRef, pageMessageBox, pageScrollerAt, pageFileInputFor, pageFind, pageReviveRef, pageSnapshot, pageKey, pageReadPage, pageScroll, pageSearchResults, engineSearchUrl, searchResultRelevant, SEARCH_ENGINES, type SearchEngine, pageSetValue, pageText, pageChat, pageChatList, pageUpload, type PageResult } from './page-scripts';
 import { apiFetch } from './api';
-import { closeOwned, closeWhenDone, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, keepTabs, listTabs, markBusy, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, touchTab } from './agent-tabs';
+import { closeOwned, closeWhenDone, currentUrl, createTab, focusRunTab, isExtensionMade, isInternalTestOrUiUrl, keepTabs, listTabs, markBusy, openTab, ownerOf, ownsTab, rememberTab, reopen, runLiveTab, runTab, takeReopenNote, touchTab, CALLER_IDLE_MS, RUN_IDLE_MS } from './agent-tabs';
 import { pageJob } from './page-job';
 import { looksLikeJobPage } from './job-page';
 import { pageArticle, pageClickSequence, pageInspectDesign, pageNewTabLink, pageLinkedInJobs, pageXTimeline, pageXArticle, pageFieldStates, pageFillMany, pageFocusAndClear, pageLocate, pagePickOption, pageShowCursor, pageSuggestions, pageVideo, pageHasArticle } from './page-scripts-extra';
@@ -639,9 +639,9 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
   let result: { ok: boolean; text: string; image?: string; images?: string[] };
   const calledAt = Date.now();
   try {
-    // An outside caller between steps of a long test keeps its tabs: `keep: true` on any call. Read and taken out
-    // before the tool's own arguments are checked, so every tool takes it.
-    if (a.keep === true) keepTabs(context.runId);
+    // `keep` on any call: an outside caller's tabs stay open RUN_IDLE_MS after its last call by default; `keep: false`
+    // lets them close after CALLER_IDLE_MS. Read and taken out before the tool's own arguments are checked, so every tool takes it.
+    if (typeof a.keep === 'boolean') keepTabs(context.runId, a.keep);
     delete a.keep;
     const wrong = unknownArgs(request.tool, a);
     if (wrong) return { kind: 'result', id: request.id, ok: false, text: wrong };
@@ -676,8 +676,11 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
         // Oldest first, each with a short id, how it was opened and how long ago, so the model can tell them apart.
         const ago = (iso?: string) => { if (!iso) return ''; const seconds = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); return seconds < 90 ? `${seconds}s ago` : `${Math.round(seconds / 60)}m ago`; };
         const ordered = [...remembered].sort((a, b) => (a.openedAt ?? a.lastUsed).localeCompare(b.openedAt ?? b.lastUsed));
-        const lines = ordered.map(tab => `${tab.current ? '*' : ' '} ${tab.key} ${tab.open ? 'open  ' : 'closed'} ${tab.title.slice(0, 50)} — ${tab.url.slice(0, 90)} [${[tab.purpose, tab.openedAt ? `opened ${ago(tab.openedAt)}` : ''].filter(Boolean).join(', ')}]`);
-        result = { ok: true, text: lines.length ? `Agent tabs (* = current; closed ones can be reopened with switch_tab):\n${lines.join('\n')}` : 'No agent tabs yet. Use open_tab or navigate.' };
+        // A closed tab says when and why Comma closed it (none: closed by hand or by the browser).
+        const why = (tab: (typeof ordered)[number]) => tab.open ? '' : tab.closed ? `closed by Comma ${ago(new Date(tab.closed.at).toISOString())}: ${tab.closed.reason}` : 'closed outside Comma';
+        const lines = ordered.map(tab => `${tab.current ? '*' : ' '} ${tab.key} ${tab.open ? 'open  ' : 'closed'} ${tab.title.slice(0, 50)} — ${tab.url.slice(0, 90)} [${[tab.purpose, tab.openedAt ? `opened ${ago(tab.openedAt)}` : '', why(tab)].filter(Boolean).join(', ')}]`);
+        const rule = `Your tabs stay open ${RUN_IDLE_MS / 60_000} minutes after your last call; pass keep: false on a call to let them close after ${CALLER_IDLE_MS / 60_000}.`;
+        result = { ok: true, text: lines.length ? `Agent tabs (* = current; closed ones can be reopened with switch_tab):\n${lines.join('\n')}\n${rule}` : `No agent tabs yet. Use open_tab or navigate. ${rule}` };
         break;
       }
       case 'open_tab': {
@@ -1140,5 +1143,7 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
   } catch (error) {
     result = { ok: false, text: `Extension error: ${error instanceof Error ? error.message : String(error)}` };
   }
+  // A tab of the caller's that was found gone and opened again is said once, in words (never inside a JSON reply).
+  if (!/^\s*[[{]/.test(result.text)) { const note = takeReopenNote(context.runId); if (note) result = { ...result, text: `${result.text}\n${note}` }; }
   return { kind: 'result', id: request.id, ok: result.ok, text: result.text, ...(result.image ? { image: result.image } : {}), ...(result.images ? { images: result.images } : {}) };
 }

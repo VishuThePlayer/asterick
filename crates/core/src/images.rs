@@ -49,6 +49,10 @@ pub struct DrawArgs {
     /// watches the draw already running instead of drawing a second picture.
     #[serde(default)]
     pub request_id: Option<String>,
+    /// Try again on a failed drawing: the question already stored is drawn again, not added a
+    /// second time, and the failed call is kept as an earlier version.
+    #[serde(default)]
+    pub again: bool,
 }
 
 impl DrawArgs {

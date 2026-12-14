@@ -35,3 +35,23 @@ test("an error keeps the parts and says what failed; finished leaves the card as
   assert.deepEqual(failed.parts, words.parts);
   assert.deepEqual(foldRun(words, { type: "finished" }, at).parts, words.parts);
 });
+
+test("a finished process call reloads the chat's list; other calls and starts do not", async () => {
+  const { touchesProcesses } = await import("../src/chat/processes.ts");
+  const names = new Map([["p1", "start_process"], ["r1", "read_file"]]);
+  assert.equal(touchesProcesses({ type: "tool_finished", id: "p1", ok: true, output: "started" }, names), true);
+  assert.equal(touchesProcesses({ type: "tool_finished", name: "stop_process", ok: true }), true);
+  assert.equal(touchesProcesses({ type: "tool_finished", name: "process_status", ok: true }), true);
+  assert.equal(touchesProcesses({ type: "tool_finished", id: "r1", ok: true }, names), false);
+  assert.equal(touchesProcesses({ type: "tool_started", id: "p1", name: "start_process" }, names), false);
+});
+
+test("the process list polls while the chat's run is live, even empty, and waits when idle and empty", async () => {
+  const { processPollMs } = await import("../src/chat/processes.ts");
+  const live = { id: "1", name: "dev", command: "npm run dev", url: null, ended: false, started_at: 0, tail: "" };
+  assert.equal(processPollMs([], true), 5_000);
+  assert.equal(processPollMs(undefined, true), 5_000);
+  assert.equal(processPollMs([], false), false);
+  assert.equal(processPollMs([{ ...live, ended: true }], false), false);
+  assert.equal(processPollMs([live], false), 5_000);
+});

@@ -19,19 +19,6 @@ function figure(entry: CommandEntry): string | undefined {
 }
 
 /**
- * True when this chat has a command to show: one that printed or ended. A command still waiting on his answer
- * has nothing to show yet, so the pane does not open on a question.
- */
-export function hasCommands(turns: Turn[], run: RunView | null): boolean {
-  return commandEntries(turns, run?.parts).some((entry) => entry.state !== "running" || entry.output !== "");
-}
-
-/** The newest command's id, so a pane he closed opens again for the next one. */
-export function newestCommandId(turns: Turn[], run: RunView | null): string | null {
-  return commandEntries(turns, run?.parts).at(-1)?.id ?? null;
-}
-
-/**
  * The terminal pane: the newest command with its live output, its exit code and time, Stop while
  * it runs, and this chat's earlier commands. About 420 px wide; it folds to a strip.
  */

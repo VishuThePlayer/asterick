@@ -8,7 +8,7 @@ import { pageEvents } from './gemini-fake-page';
 import { GEMINI_SELECTORS as S, IDLE_CONTROLS, REQUIRED_CONTROLS } from './gemini-selectors';
 import {
   artifactKind, canvasBlock, documentFile, canvasEntry, classifyNotice, cutToBytes, DriftTracker, failurePayload, finishOf, GeminiError, healthDue, interruptedVerdict,
-  limitFiles, parseGeminiArgs, retryAtOf, uniquePaths, CANVAS_FILE_BYTES,
+  limitFiles, parseGeminiArgs, retryAtOf, uniquePaths, CANVAS_FILE_BYTES, composerHolds, newFacts, stallOf, Timings, typeWaitMs,
 } from './gemini-web-rules';
 import canvasCode from './fixtures/gemini-canvas-code.html?raw';
 import canvasVirtual from './fixtures/gemini-canvas-virtual.html?raw';
@@ -272,7 +272,37 @@ describe('rules', () => {
     const payload = failurePayload(error);
     expect(payload).toMatchObject({ error: 'refused', message: 'Gemini declined.', chat_url: 'https://gemini.google.com/u/1/app/a' });
     expect(payload.detail).toHaveLength(600);
-    expect(failurePayload(new GeminiError('timeout', 't'))).toEqual({ error: 'timeout', message: 't' });
+    expect(failurePayload(new GeminiError('timeout', 't'))).toEqual({ error: 'timeout', message: 't', sent: false });
+  });
+  it('a failure carries what the request knew: stage, paths, timings, the time since the send', () => {
+    const timings = new Timings(1_000, () => 9_000);
+    const facts = { ...newFacts(['lane:A', 'type:cdp'], timings), stage: 'answering' as const, sent: true, sentAt: 4_000, promptChars: 20_000, typeVia: 'cdp' as const, composerChars: 19_990, streaming: true };
+    expect(failurePayload(new GeminiError('stalled', 'Gemini did not start answering.'), facts, 9_000)).toEqual({
+      error: 'stalled', message: 'Gemini did not start answering.', sent: true, stage: 'answering', paths: ['lane:A', 'type:cdp'], timings: { total: 8_000 },
+      since_send_ms: 5_000, streaming: true, thinking: false, prompt_chars: 20_000, type_via: 'cdp', composer_chars: 19_990,
+    });
+    // A request lost after a restart was sent, whatever else is known.
+    expect(failurePayload(new GeminiError('lost_after_send', 'lost', { sent: true }))).toMatchObject({ sent: true });
+  });
+  it('the stall rule: a Stop button or a thinking mark seen once keeps 150 s before the first word', () => {
+    const base = { sentAt: 0, high: false, sawText: false, lastGrowthAt: 0, streaming: false, thinking: false };
+    expect(stallOf({ ...base, now: 61_000 })).toBe('no_start');
+    expect(stallOf({ ...base, now: 61_000, streaming: true })).toBeNull();
+    expect(stallOf({ ...base, now: 61_000, sawIndicator: true })).toBeNull();
+    expect(stallOf({ ...base, now: 151_000, sawIndicator: true })).toBe('no_start');
+    expect(stallOf({ ...base, now: 61_000, high: true })).toBeNull();
+  });
+  it('the read-back of a typed prompt waits longer for a long one and ignores whitespace', () => {
+    expect(typeWaitMs(0)).toBe(1_000);
+    expect(typeWaitMs(20_000)).toBe(2_000);
+    expect(typeWaitMs(200_000)).toBe(6_000);
+    expect(composerHolds('Line one line two', 'Line one\nline two')).toBe(true);
+    expect(composerHolds('Line one', 'Line one\nline two')).toBe(false);
+  });
+  it('takes partials "suffix" (a bridge that reads suffixes) and refuses another shape', () => {
+    expect(parseGeminiArgs({ prompt: 'hi' })).toMatchObject({ partials: 'text' });
+    expect(parseGeminiArgs({ prompt: 'hi', partials: 'suffix' })).toMatchObject({ partials: 'suffix' });
+    expect(parseGeminiArgs({ prompt: 'hi', partials: 'diff' })).toMatch(/partials must be/);
   });
   it('three requests in a row with one degraded note are drift; one without it starts over', () => {
     const drift = new DriftTracker();

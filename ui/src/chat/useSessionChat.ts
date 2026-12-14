@@ -8,7 +8,7 @@ import { expectedBefore, settledMessages, toTurns, type Turn } from "./turns";
 
 /** The stored messages and the in-flight run for one session. */
 export function useSessionChat(session: number | null) {
-  const { stats, queued, ask, draw, resume, again, stop, attach } = useRuns();
+  const { stats, queued, ask, retry, draw, resume, again, stop, attach } = useRuns();
   const messages = useQuery({
     queryKey: ["messages", session],
     queryFn: () => api.messages(session as number),
@@ -39,6 +39,8 @@ export function useSessionChat(session: number | null) {
     // The cut is known at send, so the stored log never shows the run's own question while it streams.
     send: (text: string, choice?: Pick<ChatChoice, "model" | "thinking">, attachments?: string[]) =>
       session !== null && void ask(session, text, choice, attachments, messages.data ? expectedBefore(messages.data, text, Boolean(attachments?.length)) : null),
+    // Try again on a failed reply: no new message, so the cut is after the whole log.
+    retry: () => session !== null && void retry(session, messages.data ? expectedBefore(messages.data, null) : null),
     draw: (request: ImageAsk) => session !== null && void draw(session, request),
     resume: () => session !== null && void resume(session),
     // The new answer comes after every stored message, the earlier versions included.
