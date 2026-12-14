@@ -4,7 +4,7 @@ import { canActOn } from './allowed-sites';
 import { prepareTrustedInput as cdpPrepare, trustedClick as cdpClick, trustedKey as cdpKey, trustedType as cdpType, wakePage as cdpWake } from './cdp';
 import { raise } from './requests';
 import { serial } from './serial';
-import { geminiAct, geminiCanvas, geminiCanvasCopy, geminiCanvasModels, geminiCanvasScroll, geminiFetchImages, geminiHealth, geminiRead, geminiSnapshot, geminiWatch, type ClickKind, type GeminiActResult, type GeminiCanvas, type GeminiHealth, type GeminiReading, type GeminiSample, type WatchOutcome } from './gemini-page';
+import { geminiAct, geminiCanvas, geminiCanvasCopy, geminiCanvasModels, geminiCanvasScroll, geminiFetchImages, geminiHealth, geminiRead, geminiSnapshot, geminiWatch, type ClickKind, type GeminiActResult, type GeminiCanvas, type GeminiPrepared, type GeminiHealth, type GeminiReading, type GeminiSample, type WatchOutcome } from './gemini-page';
 import { hasProgressSink, reportPartial, reportProgress } from './gemini-progress';
 import { BACKGROUND_HOLD_MS, classOf, GeminiQueue, QueueError, type JobSpec, type Lease } from './gemini-queue';
 import {
@@ -15,7 +15,7 @@ import { CONTROL_WORDS, GEMINI_SELECTORS, IDLE_CONTROLS, REQUIRED_CONTROLS, type
 import {
   artifactKind, backsOff, documentFile, Backoff, CaptchaPause, canvasBlock, canvasEntry, chatIdOf, chatUrl, classifyNotice, DEGRADED_NOTES, DriftTracker, failurePayload, finishOf, firstSentence,
   GEMINI_CALLERS, GEMINI_HOST, GeminiError, healthDue, HEALTH_EVERY_MS, imagePrompt, interruptedVerdict, isGeminiUrl, isNewChatUrl, isToolPrompt, limitFiles, matchModel, matchThinking,
-  geminiArgsRefusal, modelMissing, newChatUrl, onAccount, Pacer, stablePrefix, Timings, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
+  geminiArgsRefusal, labelModel, labelThinking, modelMissing, newChatUrl, onAccount, Pacer, stablePrefix, Timings, type PickerHint, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, slotOwner, uniquePaths, useTemporary, watchBudget,
   DEFAULT_POOL, MAX_POOL, type Artifact, type CanvasPart, type CanvasReadBy, type GeminiArgs, type InFlight, type PauseState,
 } from './gemini-web-rules';
 
@@ -347,7 +347,7 @@ const cancelledError = () => new GeminiError('cancelled', 'The caller cancelled 
 /** A control the request cannot do without is missing: the page changed. Fails in seconds, naming the control. */
 const driftError = (control: Control) => new GeminiError('selector_drift', `Gemini's page changed: ${CONTROL_WORDS[control] ?? control} (${control}) was not found. Neon is degraded until Comma is updated.`, { detail: control });
 
-async function newChat(tabId: number, user: number, log: string[], notes: string[]): Promise<GeminiSample> {
+async function newChat(tabId: number, user: number, log: string[], notes: string[]): Promise<GeminiSample & { prepared: GeminiPrepared | null }> {
   // A CAPTCHA already on the page is reported before anything is clicked or loaded.
   const before = await sample(tabId).catch(() => null);
   if (before?.blocked) throw captchaError();
@@ -370,18 +370,19 @@ async function newChat(tabId: number, user: number, log: string[], notes: string
     const path = (() => { try { return new URL(url).pathname.split('/app')[0] || '/'; } catch { return url; } })();
     throw new GeminiError('wrong_account', `Edge is on a different Google account (${account || path}), not account /u/${user}. Switch to that account in the Gemini tab, or change the Neon account in Settings.`);
   }
-  await closeDialogs(tabId, notes);
-  // A freshly opened tab shows the prompt box before the model picker: wait for the picker too.
-  await until(() => act(tabId, { op: 'picker-current' }), button => button.ok, 10_000);
-  return seen;
+  await closeDialogs(tabId, notes, seen);
+  // A freshly opened tab shows the prompt box before the model picker: wait for the picker too. The same page call
+  // reads what the request looks at next (the picker's label, Temporary chat, tools, account), so they cost no more.
+  const ready = await until(() => act(tabId, { op: 'prepare' }), read => read.ok, 10_000);
+  return { ...seen, prepared: ready.prepare ?? null };
 }
 
 /**
  * A promo or notice over the page is closed with Escape, and only with Escape: no button in it is ever pressed, so no
  * terms are ever accepted for anyone. One that stays is `dialog`, for a person to close.
  */
-async function closeDialogs(tabId: number, notes: string[]) {
-  let seen = await sample(tabId).catch(() => null);
+async function closeDialogs(tabId: number, notes: string[], known: GeminiSample | null = null) {
+  let seen = known ?? await sample(tabId).catch(() => null);
   if (!seen?.dialog) return;
   for (let round = 0; round < 2 && seen?.dialog; round += 1) {
     await act(tabId, { op: 'escape' });
@@ -407,9 +408,9 @@ const readConfig = async (): Promise<GeminiConfig> => ({ temp: 'auto', ...((awai
  * temporary chat", and the page shows "Just stopping by?"). True only when confirmed; anything else is a normal chat for
  * this request, noted `temp:unavailable` (three in a row show as drift in gemini_status).
  */
-async function startTemporary(tabId: number, log: string[], notes: string[]): Promise<boolean> {
+async function startTemporary(tabId: number, log: string[], notes: string[], known = ''): Promise<boolean> {
   const state = async () => (await act(tabId, { op: 'temp-state' })).text;
-  let now = await state();
+  let now = known || await state();
   if (now === 'absent') { notes.push('temp:unavailable'); log.push('temp:no-toggle'); return false; }
   if (now !== 'on') {
     const pressed = await press(tabId, 'temp-toggle', undefined, async () => (await state()) === 'on', log);
@@ -438,7 +439,16 @@ async function closePicker(tabId: number) {
   await trustedKey(tabId, 'Escape').catch(() => undefined);
 }
 
-async function chooseModel(tabId: number, wanted: string, log: string[]): Promise<string> {
+/** What each lane last set its picker to: a hint only (the title-to-name map); the label on the page decides. */
+const laneHint: Array<PickerHint | null> = [null, null];
+
+/**
+ * Sets the model. The picker's label is read first (in the request's one `prepare` call): when it already names the
+ * wanted model, nothing is clicked (`model:same`). Else the picker is opened once. Says the model and the label after.
+ */
+async function chooseModel(tabId: number, wanted: string, log: string[], label = '', lane = 0): Promise<{ model: string; label: string }> {
+  const shown = labelModel(label, wanted, laneHint[lane] ?? null);
+  if (shown) { log.push('model:same'); modelCache.current = label; return { model: shown, label }; }
   const { names, titles, current } = await readPicker(tabId, log);
   if (names.length) Object.assign(modelCache, { names, at: Date.now() });
   // A model can be asked for by its name ("Neon") or by the title the picker shows over it ("Deeper analysis").
@@ -447,9 +457,10 @@ async function chooseModel(tabId: number, wanted: string, log: string[]): Promis
   if (!match) { await closePicker(tabId); throw modelMissing(wanted, names); }
   const chosen = await press(tabId, 'option', match, async () => !(await act(tabId, { op: 'picker-names' })).ok || (await act(tabId, { op: 'picker-current' })).text.toLowerCase().includes(match.toLowerCase()), log);
   if (!chosen) { await closePicker(tabId); throw new GeminiError('failed', `Could not select the model "${match}".`); }
-  await sleep(400);
-  modelCache.current = (await act(tabId, { op: 'picker-current' })).text || current;
-  return match;
+  const after = await until(() => act(tabId, { op: 'picker-current' }), read => read.text.toLowerCase().includes(match.toLowerCase()), 1_500);
+  modelCache.current = after.text || current;
+  laneHint[lane] = { model: match, thinking: laneHint[lane]?.thinking ?? '', names, titles, at: Date.now() };
+  return { model: match, label: modelCache.current };
 }
 
 /**
@@ -457,8 +468,10 @@ async function chooseModel(tabId: number, wanted: string, log: string[]): Promis
  * differs. A level is a wish, not a gate: when the control is missing (Auto has none), locked, or has no such level,
  * nothing fails; the answer just says `thinking_set: false`.
  */
-async function chooseThinking(tabId: number, wanted: string, log: string[]): Promise<boolean> {
+async function chooseThinking(tabId: number, wanted: string, log: string[], label = ''): Promise<boolean> {
   if (!wanted) return false;
+  // The label shows the level too ("Neon High"): the same level needs no click at all.
+  if (labelThinking(label) === wanted.toLowerCase()) { log.push('thinking:same-label'); return true; }
   try {
     const opened = await press(tabId, 'picker', undefined, async () => (await act(tabId, { op: 'picker-names' })).ok, log);
     if (!opened || !(await act(tabId, { op: 'point', kind: 'thinking' })).ok) { log.push('thinking:absent'); await closePicker(tabId); return false; }
@@ -468,7 +481,7 @@ async function chooseThinking(tabId: number, wanted: string, log: string[]): Pro
     if (!read || !match) { log.push('thinking:absent'); await closePicker(tabId); return false; }
     if (read.text.toLowerCase() === match.toLowerCase()) { log.push('thinking:same'); await closePicker(tabId); return true; }
     const set = await press(tabId, 'thinking-option', match, async () => !(await act(tabId, { op: 'thinking-names' })).ok || (await act(tabId, { op: 'thinking-current' })).text.toLowerCase() === match.toLowerCase(), log);
-    await sleep(300);
+    await sleep(100);
     await closePicker(tabId);
     log.push(set ? 'thinking:set' : 'thinking:failed');
     return set;
@@ -488,10 +501,10 @@ const activeTools = async (tabId: number) => (await act(tabId, { op: 'tool-chips
  * Switches off every tool chip the request did not ask for (a Deep Research or Video chip left picked would turn the
  * answer into something else), and picks Canvas when asked. True when Canvas is picked for this request.
  */
-async function settleTools(tabId: number, args: GeminiArgs, prompt: string, log: string[], notes: string[]): Promise<boolean> {
+async function settleTools(tabId: number, args: GeminiArgs, prompt: string, log: string[], notes: string[], known: string[] | null = null): Promise<boolean> {
   const wantCanvas = args.canvas && args.mode === 'text' && !isToolPrompt(prompt);
   const wanted = (name: string) => (wantCanvas && /^canvas$/i.test(name)) || (args.mode === 'image' && /\bimages?\b/i.test(name));
-  for (const name of await activeTools(tabId)) {
+  for (const name of known ?? await activeTools(tabId)) {
     if (wanted(name)) continue;
     const off = await press(tabId, 'tool-off', name, async () => !(await activeTools(tabId)).some(item => item.toLowerCase() === name.toLowerCase()), log);
     notes.push(`tool-chip:${off ? 'off' : 'stuck'}:${toolSlug(name)}`);
@@ -1056,15 +1069,21 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     stopIfGone(lease, args.requestId);
     // A plain text one-shot runs in Temporary chat (nothing lands in his history); Canvas, pictures and kept chats in a
     // normal chat that is deleted after the answer is read. Not confirmed: a normal chat, noted `temp:unavailable`.
-    const temp = useTemporary(args, await readConfig()) ? await startTemporary(tabId, log, notes) : false;
+    const prepared = fresh.prepared;
+    const temp = useTemporary(args, await readConfig()) ? await startTemporary(tabId, log, notes, prepared?.temp ?? '') : false;
     timings.lap('temp');
-    const model = await chooseModel(tabId, args.model, log);
+    const lane = lease?.lane ?? 0;
+    const picked = await chooseModel(tabId, args.model, log, prepared?.label ?? '', lane);
+    const model = picked.model;
     timings.lap('model');
-    const thinkingSet = await chooseThinking(tabId, args.thinking, log);
+    const thinkingSet = await chooseThinking(tabId, args.thinking, log, picked.label);
+    if (thinkingSet && laneHint[lane]) laneHint[lane]!.thinking = args.thinking;
     timings.lap('thinking');
+    // No picker was opened: the tool chips read with the label still hold.
+    const untouched = log.includes('model:same') && (!args.thinking || log.includes('thinking:same-label'));
     if (args.images.length) { await attachFiles(tabId, args.images, log); timings.lap('attach'); }
     let prompt = args.mode === 'image' ? imagePrompt(args.prompt, args.images.length > 0, args.aspect) : args.prompt;
-    const canvasSet = await settleTools(tabId, args, prompt, log, notes);
+    const canvasSet = await settleTools(tabId, args, prompt, log, notes, untouched && prepared ? prepared.tools : null);
     // Canvas asked for on a page with no such control: asked for in words instead.
     if (args.canvas && args.mode === 'text' && !canvasSet && !isToolPrompt(prompt) && prompt.length < 29_900) prompt = `${prompt}\n\nUse Canvas for this.`;
     await closeDialogs(tabId, notes);
@@ -1166,7 +1185,7 @@ async function attemptOnce(tabId: number, owner: string, args: GeminiArgs, log: 
     // The model the picker shows after the answer: a quiet switch to another model (a limit) is said, not hidden.
     const after = (await act(tabId, { op: 'picker-current' }).catch(() => null))?.text ?? '';
     if (after && model && !after.toLowerCase().includes(model.toLowerCase()) && !model.toLowerCase().includes(after.toLowerCase())) notes.push('model_downgraded');
-    const accountLabel = (await act(tabId, { op: 'account' }).catch(() => null))?.text.replace(/^google account:?\s*/i, '') ?? '';
+    const accountLabel = (prepared?.account || (await act(tabId, { op: 'account' }).catch(() => null))?.text || '').replace(/^google account:?\s*/i, '');
     // A chat with a Canvas (read or not) or one the caller keeps stays for "Open in Gemini"; any other is deleted.
     const keptReason: ChatReason | null = args.keepChat ? 'caller' : canvas ? 'canvas' : null;
     // A kept chat needs its id now (for "Open in Gemini"); any other may get it after the answer is returned.

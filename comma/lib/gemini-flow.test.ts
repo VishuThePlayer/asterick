@@ -448,6 +448,45 @@ describe('the answer so far, while it streams', () => {
   });
 });
 
+describe('the picker, read from its label first', () => {
+  it('a label that already names the model: no picker click; another model: the picker opens once', async () => {
+    const first = body((await drive(ask({ model: 'Neon' }))).value);
+    expect(first.model).toBe('Neon');
+    expect(sim.pickerOpens).toBe(1);
+    await lanesIdle();
+    const again = body((await drive(ask({ model: 'Neon' }))).value);
+    expect(again).toMatchObject({ model: 'Neon', model_after: 'Neon' });
+    expect(again.paths).toContain('model:same');
+    expect(sim.pickerOpens).toBe(1);
+    await lanesIdle();
+    expect(body((await drive(ask({ model: 'Auto' }))).value).model).toBe('Auto');
+    expect(sim.pickerOpens).toBe(2);
+  });
+  it('a label the lane\'s hint disagrees with: the label wins (the page reset the model)', async () => {
+    await drive(ask({ model: 'Neon' }));
+    await lanesIdle();
+    sim.setLabel('Auto');
+    const again = body((await drive(ask({ model: 'Neon' }))).value);
+    expect(again.paths).not.toContain('model:same');
+    expect(sim.pickerOpens).toBe(2);
+    expect(again.model).toBe('Neon');
+  });
+  it('a model asked for by its title is matched to the label through the hint; the level in the label skips the submenu', async () => {
+    await drive(ask({ model: 'Deeper analysis' }));
+    await lanesIdle();
+    sim.setLabel('Neon High');
+    const same = body((await drive(ask({ model: 'Deeper analysis', thinking: 'high' }))).value);
+    expect(same.paths).toEqual(expect.arrayContaining(['model:same', 'thinking:same-label']));
+    expect(same.thinking_set).toBe(true);
+    expect(sim.pickerOpens).toBe(1);
+    await lanesIdle();
+    // Another level only: the model stays, the picker opens for the level (this page has no level submenu).
+    const other = body((await drive(ask({ model: 'Neon', thinking: 'low' }))).value);
+    expect(other.paths).toEqual(expect.arrayContaining(['model:same', 'thinking:absent']));
+    expect(sim.pickerOpens).toBe(2);
+  });
+});
+
 describe('the chat id, beside the watch', () => {
   const quick = '<message-content><div class="markdown"><p>Quick.</p></div></message-content>';
   it('a short answer is returned before its chat id shows; the id is registered after and the chat deleted', async () => {

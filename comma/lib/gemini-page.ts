@@ -562,8 +562,10 @@ export function geminiHealth(sel: GeminiSelectors, idle: string[], required: str
 }
 
 export type ClickKind = 'upload-menu' | 'upload-item' | 'picker' | 'more' | 'menu-delete' | 'dialog-delete' | 'option' | 'new-chat' | 'thinking' | 'thinking-option' | 'canvas' | 'canvas-off' | 'canvas-close' | 'canvas-code-tab' | 'tool-off' | 'tools-menu' | 'tool-item' | 'temp-toggle' | 'sidebar-toggle';
-type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' } | { op: 'temp-state' } | { op: 'first-turn' } | { op: 'sidebar-state' };
-export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[] };
+type Op = { op: 'type'; text: string } | { op: 'send' } | { op: 'click'; kind: ClickKind; name?: string } | { op: 'point'; kind: ClickKind | 'composer' | 'send'; name?: string } | { op: 'composer-text' } | { op: 'picker-names' } | { op: 'picker-current' } | { op: 'chat-menu'; chatId: string } | { op: 'chat-listed'; chatId: string } | { op: 'thinking-names' } | { op: 'thinking-current' } | { op: 'escape' } | { op: 'tool-chips' } | { op: 'account' } | { op: 'temp-state' } | { op: 'first-turn' } | { op: 'sidebar-state' } | { op: 'prepare' };
+/** What a fresh new-chat page shows, read in one page call (`prepare`) instead of one call per control. */
+export type GeminiPrepared = { label: string; temp: string; account: string; tools: string[]; dialog: boolean; composer: boolean; blocked: boolean };
+export type GeminiActResult = { ok: boolean; text: string; x?: number; y?: number; names?: string[]; titles?: string[]; prepare?: GeminiPrepared };
 
 /** One small action on the page. `click` presses from script; `point` says where a real click would land. */
 export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
@@ -640,6 +642,15 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
     return anchor.parentElement ?? anchor;
   };
   const panel = panelOf;
+  /** 'on' needs both signals (the toggle offers to turn it off, and the page's marker); one alone is not enough. */
+  const tempState = () => {
+    const toggle = pick('temp-toggle')[0];
+    if (!toggle) return 'absent';
+    const on = /turn off temporary chat/i.test(named(toggle));
+    const marker = pick('temp-marker').length > 0;
+    return on && marker ? 'on' : on ? 'toggle-only' : marker ? 'marker-only' : 'off';
+  };
+  const pickerLabel = () => { const button = pickerButton(); const text = button ? named(button) : ''; return /currently (.+)$/i.exec(text)?.[1]?.trim() ?? text; };
   const target = (kind: string, name?: string, chatId = ''): Element | null => {
     switch (kind) {
       case 'composer': return composer();
@@ -710,23 +721,21 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
       const open = models().filter(m => !m.locked);
       return { ok: open.length > 0, text: open.map(m => m.name).join(', '), names: open.map(m => m.name), titles: open.map(m => m.title) };
     }
-    case 'picker-current': {
-      const button = pickerButton();
-      const text = button ? named(button) : '';
-      return { ok: !!button, text: /currently (.+)$/i.exec(text)?.[1]?.trim() ?? text };
-    }
+    case 'picker-current': return { ok: !!pickerButton(), text: pickerLabel() };
     case 'thinking-names': { const found = levels(); return { ok: found.length > 0, text: found.map(l => l.name).join(', '), names: found.map(l => l.name) }; }
     case 'thinking-current': { const found = levels(); return { ok: found.length > 0, text: found.find(l => l.checked)?.name ?? '', names: found.map(l => l.name) }; }
     case 'chat-menu': return { ok: !!moreFor(action.chatId), text: moreFor(action.chatId)?.getAttribute('aria-label') ?? '' };
     case 'chat-listed': return { ok: !!chatLink(action.chatId), text: '' };
     case 'tool-chips': { const names = toolChips().map(chip => chip.name); return { ok: true, text: names.join(', '), names }; }
-    case 'temp-state': {
-      // 'on' needs both signals (the toggle offers to turn it off, and the page's marker); one alone is not enough.
-      const toggle = pick('temp-toggle')[0];
-      if (!toggle) return { ok: false, text: 'absent' };
-      const on = /turn off temporary chat/i.test(named(toggle));
-      const marker = pick('temp-marker').length > 0;
-      return { ok: true, text: on && marker ? 'on' : on ? 'toggle-only' : marker ? 'marker-only' : 'off' };
+    case 'temp-state': { const state = tempState(); return { ok: state !== 'absent', text: state }; }
+    // One read of everything a request looks at before it types: the picker's label, Temporary chat, the account, the
+    // picked tools, a notice over the page, the prompt box and a CAPTCHA. `ok` once the model picker is there.
+    case 'prepare': {
+      const account = pick('account-button')[0];
+      const dialog = pick('dialog').some(el => !/delete (this )?(chat|conversation)/i.test(el.textContent ?? ''));
+      const blocked = pick('captcha').length > 0 || (!composer() && /unusual traffic|not a robot/i.test(document.body?.textContent ?? ''));
+      const prepared = { label: pickerLabel(), temp: tempState(), account: account ? named(account) : '', tools: toolChips().map(chip => chip.name), dialog, composer: !!composer(), blocked };
+      return { ok: !!pickerButton(), text: prepared.label, prepare: prepared };
     }
     case 'first-turn': {
       const turn = pick('user-turn')[0];

@@ -66,6 +66,10 @@ export class FakeGemini {
   turnLabel: '' | 'hidden' | 'plain' = '';
   /** The sidebar starts collapsed: its chat rows are not in the page until "Main menu" is pressed. */
   sidebarCollapsed = false;
+  /** Times the model picker was opened. */
+  pickerOpens = 0;
+  /** Times New chat was pressed. */
+  newChatClicks = 0;
   /** Times "Main menu" was pressed. */
   sidebarOpens = 0;
   /** Chats the owner made himself, listed in the sidebar of every page (id -> title). */
@@ -168,6 +172,7 @@ export class FakeGemini {
       const name = el.getAttribute('aria-label') ?? el.textContent?.trim() ?? '';
       if (el.closest('[role="dialog"]') && !el.closest('#delete-dialog')) { this.dialogClicks.push(name); return; }
       if (/^main menu$/i.test(name)) { this.sidebarOpens += 1; if (!page.chatsEl.parentNode) doc.querySelector('side-navigation')!.appendChild(page.chatsEl); return; }
+      if (/^new chat$/i.test(name)) { this.newChatClicks += 1; }
       if (/^new chat$/i.test(name)) { this.navigate(tabId, `https://gemini.google.com/u/1/app`); return; }
       if (/^turn (on|off) temporary chat$/i.test(name)) {
         page.temp = !page.temp;
@@ -176,7 +181,7 @@ export class FakeGemini {
         if (page.temp && !this.tempNoMarker) doc.querySelector('#main')!.insertAdjacentHTML('afterbegin', '<h1 id="temp-heading">Just stopping by?</h1>');
         return;
       }
-      if (/mode picker/i.test(name)) { if (!doc.querySelector('#picker-menu')) doc.body.insertAdjacentHTML('beforeend', MENU); return; }
+      if (/mode picker/i.test(name)) { this.pickerOpens += 1; if (!doc.querySelector('#picker-menu')) doc.body.insertAdjacentHTML('beforeend', MENU); return; }
       if (el.getAttribute('role') === 'menuitemradio') {
         const picked = el.textContent?.includes('Neon') ? 'Neon' : 'Auto';
         doc.querySelector('[data-test-id="bard-mode-menu-button"]')!.setAttribute('aria-label', `Open mode picker, currently ${picked}`);
@@ -209,6 +214,9 @@ export class FakeGemini {
       if (/^close( panel)?$/i.test(name)) doc.querySelectorAll('immersive-panel, [data-panel]').forEach(panel => panel.remove());
     });
   }
+
+  /** What the picker's label says on every tab (the page can reset the model by itself). */
+  setLabel(text: string) { for (const page of this.pages.values()) page.document.querySelector('[data-test-id="bard-mode-menu-button"]')!.setAttribute('aria-label', `Open mode picker, currently ${text}`); }
 
   private label() { return this.turnLabel === 'hidden' ? '<span class="cdk-visually-hidden">You said </span>' : this.turnLabel === 'plain' ? '<span>You said </span>' : ''; }
 

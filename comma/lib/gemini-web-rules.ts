@@ -497,6 +497,24 @@ export function stablePrefix(text: string): string {
   return text.slice(0, Math.max(0, cut)).replace(/\s+$/, '');
 }
 
+/** What a lane last set its picker to: a hint only (the label on the page decides; the page can reset the model). */
+export type PickerHint = { model: string; thinking: string; names: string[]; titles: string[]; at: number };
+const wordIn = (text: string, word: string) => !!word && new RegExp(`(^|[^\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'iu').test(text);
+/**
+ * The model the picker's label already shows, when it is the one wanted, or null (then the picker is opened). A model
+ * asked for by its title ("Deeper analysis") is found through the lane's hint, which only maps titles to names: the
+ * label alone decides whether the model is set.
+ */
+export function labelModel(label: string, wanted: string, hint: PickerHint | null = null): string | null {
+  if (!label || !wanted) return null;
+  if (wordIn(label, wanted)) return hint?.names.find(name => name.toLowerCase() === wanted.toLowerCase()) ?? wanted;
+  const title = hint ? matchModel(hint.titles, wanted) : null;
+  const name = title && hint ? hint.names[hint.titles.indexOf(title)] ?? '' : '';
+  return name && wordIn(label, name) ? name : null;
+}
+/** The thinking level the picker's label shows ("Neon High"), or ''. */
+export const labelThinking = (label: string): string => /(^|\s)(low|medium|high)(\s|$)/i.exec(label)?.[2]?.toLowerCase() ?? '';
+
 /** Fields of Comma's gemini_status the bridge's GET /v1/comma/gemini-status passes on as they are (the contract test checks it). */
 export const STATUS_PASSTHROUGH = ['lanes', 'lane_b_place', 'cleanup', 'split_api'] as const;
 

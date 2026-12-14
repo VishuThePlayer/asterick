@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseHTML } from 'linkedom';
 import * as page from './gemini-page';
 import { GEMINI_SELECTORS as S } from './gemini-selectors';
-import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, slotOwner, stablePrefix, Timings, type PauseState } from './gemini-web-rules';
+import { Backoff, backsOff, canvasBlock, CaptchaPause, chatIdOf, finishOf, isToolPrompt, onAccount, RequestLog, watchBudget, classifyNotice, DEFAULT_POOL, imagePrompt, matchModel, matchThinking, NOT_PAUSED, Pacer, parseGeminiArgs, pathOf, pauseVerdict, slotOwner, stablePrefix, Timings, labelModel, labelThinking, type PauseState } from './gemini-web-rules';
 import done from './fixtures/gemini-done.html?raw';
 import streaming from './fixtures/gemini-streaming.html?raw';
 import quota from './fixtures/gemini-quota.html?raw';
@@ -478,5 +478,23 @@ describe('Timings', () => {
     timings.firstText(1_900, 1_300);
     now += 20;
     expect(timings.report()).toEqual({ queued: 200, open: 80, first_text: 200, total: 300 });
+  });
+});
+
+describe('the picker label', () => {
+  const hint = { model: 'Neon', thinking: '', names: ['Auto', 'Neon'], titles: ['Auto', 'Deeper analysis'], at: 0 };
+  it('names the wanted model as a whole word; a title is mapped through the hint; anything else opens the picker', () => {
+    expect(labelModel('Neon', 'Neon')).toBe('Neon');
+    expect(labelModel('Neon High', 'neon', hint)).toBe('Neon');
+    expect(labelModel('Neon', 'Deeper analysis', hint)).toBe('Neon');
+    expect(labelModel('Neon', 'Deeper analysis')).toBeNull();
+    expect(labelModel('Neonate', 'Neon')).toBeNull();
+    expect(labelModel('Auto', 'Neon', hint)).toBeNull();
+    expect(labelModel('', 'Neon', hint)).toBeNull();
+  });
+  it('reads the level from the label, or nothing', () => {
+    expect(labelThinking('Neon High')).toBe('high');
+    expect(labelThinking('Neon')).toBe('');
+    expect(labelThinking('Highlands')).toBe('');
   });
 });
