@@ -127,8 +127,10 @@ learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:
 shiplog = ["relay:claude:sonnet", "relay:claude:haiku"]
 # Bake-off 2026-12-13: Sonnet 6.0, Opus 6.15, Neon 5.92, Nemotron 5.48, gpt-oss 3.35. Sonnet first; then
 # Gemini web Neon through Relay; then Nemotron.
-reply = ["relay:claude:sonnet", "relay:gemini-web:Neon", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "glm"]
-quote = ["relay:claude:sonnet", "relay:gemini-web:Neon", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "groq:openai/gpt-oss-120b", "glm"]
+# 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
+reply = ["relay:claude:sonnet", "relay:gemini-web:Neon", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite"]
+# 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
+quote = ["relay:claude:sonnet", "relay:gemini-web:Neon", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite"]
 # Public posts only: the description of how he writes, built about once a week.
 study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
 # The second reader ("check"): decides whether a post is worth a reply at all, then fact-checks
@@ -138,7 +140,8 @@ study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55
 # not lead it. On
 # 2026-12-12 two replies written by Flash-Lite and passed by Groq's gpt-oss-120b invented an
 # airport and a stay under one-line posts about Hyderabad and Indore.
-check = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "groq:openai/gpt-oss-120b", "relay:claude:haiku", "glm"]
+# 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
+check = ["gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "relay:claude:sonnet", "relay:claude:haiku"]
 # The reviewer, which compares a draft with posts whose outcome is known and, once measured and
 # trusted, chooses which draft goes out. Never glm: a score from a judge nobody measured is not a
 # score. `asterick calibrate --db <copy> --judge <step>` measures one step on its own.
