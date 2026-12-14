@@ -587,7 +587,8 @@ export function aiRead(sel: AiSelectors): AiReading {
       case 'ms-code-block': { const pres = [...el.querySelectorAll('pre')]; return pres.length ? pres.map(pre => walk(pre, listDepth)).join('') : kids(); }
       case 'blockquote': return `\n\n${kids().trim().split('\n').map(line => `> ${line}`).join('\n')}\n\n`;
       case 'ul': case 'ol': {
-        const items = [...el.children].filter(child => child.tagName.toLowerCase() === 'li');
+        // The items sit in ms-cmark-node wrappers (`ol > ms-cmark-node > li`, seen live): every li whose own list is this one.
+        const items = [...el.querySelectorAll('li')].filter(item => item.parentElement?.closest('ol, ul') === el);
         const lines = items.map((item, index) => `${'  '.repeat(listDepth)}${tag === 'ol' ? `${index + 1}.` : '-'} ${[...item.childNodes].map(child => walk(child, listDepth + 1)).join('').trim().replace(/\n{2,}/g, '\n')}`);
         return `\n${lines.join('\n')}\n${listDepth === 0 ? '\n' : ''}`;
       }
