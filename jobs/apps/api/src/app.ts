@@ -17,6 +17,7 @@ import { ExtensionBridge } from "./bridge.js";
 import { DATA_DIR } from "./paths.js";
 import { GEMINI_CLIENTS, GEMINI_STATUS_PASSTHROUGH, GeminiStatus, geminiTimeout, capsFromEnv, geminiDefaults, readOutput, resolveImages, shapeReply } from "./gemini-web.js";
 import { DeltaFeed, parseChatBody, PING_MS, runGeminiWeb, SeenIds, withBridgeTime, type GeminiDeps } from "./gemini-chat.js";
+import { aistudioArgs, aistudioRefusal, aistudioTimeout, isAistudioTool } from "./aistudio.js";
 import { RunManager } from "./runs.js";
 import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
@@ -291,6 +292,14 @@ export function createApp(services: Services) {
       const reply = await shapeReply(client, output);
       geminiStatus.observe(reply);
       return context.json(reply);
+    }
+    // AI Studio: the read-only tools of phase 0 for Asterick, Relay and the aistudio-probe shell client; the other
+    // aistudio tools answer not_built. Not counted against the caps (nothing is run).
+    if (isAistudioTool(body.tool)) {
+      const refused = aistudioRefusal(client, body.tool);
+      if (refused) return context.json(refused.body, refused.status);
+      const output = await services.bridge.call(`caller:${client}`, body.tool, aistudioArgs(body.tool, body.args), aistudioTimeout(body.tool));
+      return context.json(await shapeReply(client, output));
     }
     const readOnly = [
       "read_page",

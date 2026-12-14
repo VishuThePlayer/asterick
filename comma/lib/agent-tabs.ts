@@ -255,8 +255,10 @@ export const GEMINI_GUARANTEED = 1;
 export const GEMINI_MAX = 2;
 /** A Gemini lease ends this long after it was taken unless taken again (an open tab of its owner counts on its own). */
 export const GEMINI_LEASE_MS = 10 * 60_000;
+/** Owners of AI Studio's tab. One Google account, so it shares Gemini's places (plan 1.1 step 4: one budget for both sites). */
+export const AISTUDIO_OWNER_PREFIX = 'aistudio:';
 export type TabKind = 'general' | 'gemini';
-const kindOf = (owner: string): TabKind => (owner.startsWith(GEMINI_OWNER_PREFIX) ? 'gemini' : 'general');
+const kindOf = (owner: string): TabKind => (owner.startsWith(GEMINI_OWNER_PREFIX) || owner.startsWith(AISTUDIO_OWNER_PREFIX) ? 'gemini' : 'general');
 
 /**
  * May one more tab of `kind` open, given the places in use (`general`: other tabs open or promised; `gemini`: Gemini
@@ -322,7 +324,7 @@ export class TabBudget {
   }
   /** A place for `owner`'s Gemini tab, held until the returned function is called; null when the budget is full. Never waits. */
   async tryLease(kind: 'gemini', owner: string, ttlMs = GEMINI_LEASE_MS): Promise<(() => void) | null> {
-    if (kindOf(owner) !== kind) throw new Error(`A Gemini lease is for a Gemini owner (${GEMINI_OWNER_PREFIX}...), not "${owner}".`);
+    if (kindOf(owner) !== kind) throw new Error(`A Gemini lease is for a Gemini owner (${GEMINI_OWNER_PREFIX}... or ${AISTUDIO_OWNER_PREFIX}...), not "${owner}".`);
     const use = await this.places();
     // An owner that already has its tab (or a lease) takes no new place.
     if (!use.holders.has(owner) && !budgetAllows('gemini', use, this.limit)) return null;

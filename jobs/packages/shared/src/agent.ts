@@ -51,6 +51,30 @@ export const BrowserToolNameSchema = z.enum([
   'gemini_snapshot',
   /** Free every Gemini lane, queue entry and tab-budget lease (laptop-only admin reset; logged). */
   'gemini_reset',
+  // Google AI Studio, driven the same way (docs/design/aistudio-swap-plan.md 6.1). Phase 0 builds health, snapshot
+  // and models; the others answer not_built until their phase.
+  /** Ask an AI Studio model in the user's own signed-in tab (text or a picture). Asterick and Relay only. */
+  'aistudio_chat',
+  /** Cancel a running aistudio_chat request by its request_id. */
+  'aistudio_cancel',
+  /** Per known model id: its label, the id read back and its thinking control (cached; no prompt spent). */
+  'aistudio_models',
+  /** AI Studio's lanes, pause and cleanup (reads storage only). */
+  'aistudio_status',
+  /** Which selector of each AI Studio control matches on a new chat (reads only; types and runs nothing). */
+  'aistudio_health',
+  /** Take a kept AI Studio chat off the kept list and delete it. */
+  'aistudio_forget',
+  /** The AI Studio tab as a fixture, personal parts blanked; may open one allow-listed menu first (a dev tool). */
+  'aistudio_snapshot',
+  /** Free every AI Studio lane (laptop-only admin reset). */
+  'aistudio_reset',
+  /** Start or continue a Build app (detached: it runs server-side). */
+  'aistudio_build',
+  /** The state of a Build app, read by its URL. */
+  'aistudio_build_status',
+  /** Export a Build app as a zip. */
+  'aistudio_export',
 ]);
 export type BrowserToolName = z.infer<typeof BrowserToolNameSchema>;
 

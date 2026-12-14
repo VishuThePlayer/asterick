@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { KNOWN, unknownArgs } from '../../../../comma/lib/message-box';
 import { geminiArgsRefusal, STATUS_PASSTHROUGH } from '../../../../comma/lib/gemini-web-rules';
+import { aistudioArgsRefusal } from '../../../../comma/lib/aistudio-rules';
 import { createApp } from '../src/app.js';
 import type { ExtensionBridge } from '../src/bridge.js';
 import { RunManager } from '../src/runs.js';
@@ -101,5 +102,66 @@ describe('the bridge sends Comma only arguments it takes', () => {
   it('covers every gemini tool Comma knows, so a new one cannot slip past', async () => {
     const seen = new Set((await bridgeCalls()).map(call => call.tool));
     expect(Object.keys(KNOWN).filter(tool => tool.startsWith('gemini_') && !seen.has(tool))).toEqual([]);
+  });
+});
+
+/** Every aistudio tool through /v1/comma/call, as Asterick, Relay and the phase-0 shell probes call it. */
+async function aistudioCalls() {
+  const dir = await mkdtemp(join(tmpdir(), 'asterick-contract-'));
+  const calls: Array<Call & { runId: string; timeoutMs: number | undefined }> = [];
+  const bridge = { connected: true, call: async (runId: string, tool: string, args: Record<string, unknown>, timeoutMs?: number) => { calls.push({ runId, tool, args, timeoutMs }); return { text: '{"ok":true}' }; } } as unknown as ExtensionBridge;
+  const app = createApp(new Services(new JsonStore(join(dir, 'store.json')), new SettingsStore(dir, {}), new CredentialVault(dir), bridge, new RunManager(), () => undefined));
+  const call = async (client: string, tool: string, args?: Record<string, unknown>) => {
+    const reply = await app.request('/v1/comma/call', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify({ tool, client, ...(args ? { args } : {}) }) });
+    return { status: reply.status, body: await reply.json() as Record<string, unknown> };
+  };
+  return { calls, call };
+}
+
+describe('the bridge passes the read-only aistudio tools to Comma (phase 0)', () => {
+  it('health, snapshot and models, with the arguments Asterick and the probes send and with none, pass Comma\'s checks', async () => {
+    const { calls, call } = await aistudioCalls();
+    for (const client of ['asterick', 'relay', 'aistudio-probe']) {
+      await call(client, 'aistudio_health', { refresh: true, user: 1 });
+      await call(client, 'aistudio_health');
+      await call(client, 'aistudio_models', { refresh: true, user: 1 });
+      await call(client, 'aistudio_models');
+      await call(client, 'aistudio_snapshot', { url: 'https://aistudio.google.com/u/1/prompts/new_chat?model=gemini-4-neon', open: 'more-actions' });
+      await call(client, 'aistudio_snapshot');
+    }
+    // A caller that sends more than a tool takes: the bridge passes on only what it takes.
+    await call('asterick', 'aistudio_health', { refresh: true, model: 'gemini-4-neon', pool: 2 });
+    expect(calls).toHaveLength(19);
+    const refused = calls.flatMap(({ tool, args }) => [unknownArgs(tool, args), aistudioArgsRefusal(tool, args)].filter(Boolean).map(why => `${tool} ${JSON.stringify(args)}: ${why}`));
+    expect(refused).toEqual([]);
+    expect(calls.at(-1)!.args).toEqual({ refresh: true });
+    expect(calls.find(item => item.runId === 'caller:aistudio-probe')).toBeTruthy();
+    expect(new Set(calls.filter(item => item.tool === 'aistudio_models').map(item => item.timeoutMs))).toEqual(new Set([120_000]));
+    expect(new Set(calls.filter(item => item.tool !== 'aistudio_models').map(item => item.timeoutMs))).toEqual(new Set([60_000]));
+  });
+
+  it('the other eight answer not_built without reaching Comma; the probe client may only read', async () => {
+    const { calls, call } = await aistudioCalls();
+    const unbuilt = Object.keys(KNOWN).filter(tool => tool.startsWith('aistudio_') && !['aistudio_health', 'aistudio_snapshot', 'aistudio_models'].includes(tool));
+    expect(unbuilt).toHaveLength(8);
+    for (const tool of unbuilt) {
+      const reply = await call('asterick', tool, tool === 'aistudio_chat' ? { prompt: 'hi', thinking: 'medium' } : {});
+      expect(reply.status, tool).toBe(501);
+      expect(reply.body).toMatchObject({ ok: false, error: { code: 'not_built' } });
+      expect((await call('aistudio-probe', tool)).body).toMatchObject({ ok: false, error: { code: 'forbidden_caller' } });
+    }
+    expect((await call('someone-else', 'aistudio_health')).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it('covers every aistudio tool Comma knows, so a new one cannot slip past', async () => {
+    const { calls, call } = await aistudioCalls();
+    const answered = new Set<string>();
+    for (const tool of Object.keys(KNOWN).filter(name => name.startsWith('aistudio_'))) {
+      const reply = await call('asterick', tool);
+      if (reply.status === 200 || (reply.body.error as { code?: string } | undefined)?.code === 'not_built') answered.add(tool);
+    }
+    expect(Object.keys(KNOWN).filter(tool => tool.startsWith('aistudio_') && !answered.has(tool))).toEqual([]);
+    expect(calls.map(item => item.tool).sort()).toEqual(['aistudio_health', 'aistudio_models', 'aistudio_snapshot']);
   });
 });

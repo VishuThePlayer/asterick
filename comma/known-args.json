@@ -70,7 +70,64 @@
       "chat_id"
     ],
     "gemini_snapshot": [],
-    "gemini_reset": []
+    "gemini_reset": [],
+    "aistudio_chat": [
+      "prompt",
+      "system",
+      "model",
+      "thinking",
+      "mode",
+      "images",
+      "search",
+      "schema",
+      "chat_id",
+      "keep_chat",
+      "aspect_ratio",
+      "resolution",
+      "background",
+      "user",
+      "request_id",
+      "deadline_ms",
+      "priority",
+      "partials"
+    ],
+    "aistudio_cancel": [
+      "request_id"
+    ],
+    "aistudio_models": [
+      "refresh",
+      "user"
+    ],
+    "aistudio_status": [],
+    "aistudio_health": [
+      "refresh",
+      "user"
+    ],
+    "aistudio_forget": [
+      "chat_id"
+    ],
+    "aistudio_snapshot": [
+      "url",
+      "open"
+    ],
+    "aistudio_reset": [],
+    "aistudio_build": [
+      "prompt",
+      "app_id",
+      "images",
+      "user",
+      "request_id",
+      "deadline_ms"
+    ],
+    "aistudio_build_status": [
+      "app_id",
+      "user"
+    ],
+    "aistudio_export": [
+      "app_id",
+      "user",
+      "request_id"
+    ]
   },
   "values": {
     "thinking": [
@@ -101,6 +158,56 @@
     "partials": [
       "text",
       "suffix"
+    ]
+  },
+  "aistudio_values": {
+    "thinking": [
+      "off",
+      "low",
+      "medium",
+      "high"
+    ],
+    "aspect_ratio": [
+      "16:9",
+      "1:1",
+      "4:5",
+      "3:2",
+      "2:3"
+    ],
+    "mode": [
+      "text",
+      "image"
+    ],
+    "resolution": [
+      "1K",
+      "2K"
+    ],
+    "background": [
+      "auto",
+      "opaque",
+      "transparent"
+    ],
+    "priority": [
+      "user",
+      "auto",
+      "background"
+    ],
+    "deadline_ms": [
+      30000,
+      900000
+    ],
+    "partials": [
+      "text",
+      "suffix"
+    ],
+    "open": [
+      "more-actions",
+      "thinking",
+      "model-picker",
+      "tools-menu",
+      "turn-menu",
+      "export-menu",
+      "system"
     ]
   }
 }

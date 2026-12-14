@@ -1,0 +1,45 @@
+<!-- HAND-MADE PLACEHOLDER (2026-12-15), the new chat with its prompt box gone (drift): written from the accessibility names seen live on
+     aistudio.google.com/u/1/prompts/new_chat?model=gemini-4-neon, not captured. Replace with a real
+     aistudio_snapshot fixture (node scripts/aistudio-fixture.mjs new-chat) once the probes run. -->
+<html><body>
+<ms-app>
+<nav>
+  <a href="/u/1/library">History</a>
+  <a href="/u/1/apps">New app</a>
+  <a href="/u/1/apps">My apps</a>
+  <a aria-label="Google Account: Test User (test@example.com)" href="#">T</a>
+</nav>
+<ms-toolbar>
+  <button class="mode-title">Playground</button>
+  <button aria-label="New chat"><span class="material-symbols-outlined">add</span></button>
+  <button aria-label="Share prompt"><span class="material-symbols-outlined">share</span></button>
+  <button aria-label="Get code">code</button>
+  <button aria-label="View more actions"><span class="material-symbols-outlined">more_vert</span></button>
+</ms-toolbar>
+<ms-prompt-input-wrapper>
+  <div class="chip">Grounding with Google Search <button aria-label="Remove Grounding with Google Search">close</button></div>
+  <div class="composer-gone"></div>
+  <button aria-label="Insert images, videos, audio, or files">add_circle</button>
+  <button aria-label="Open tools menu">build</button>
+  <ms-run-button><button disabled aria-label="Run Ctrl">Run <span>Ctrl</span><span class="material-symbols-outlined">keyboard_return</span></button></ms-run-button>
+</ms-prompt-input-wrapper>
+<ms-run-settings>
+  <button aria-label="Close run settings panel">close</button>
+  <button aria-label="No API key selected">key</button>
+  <ms-model-selector><button><span class="title">Gemini 4 Neon</span> <span class="id">gemini-4-neon</span> <span class="blurb">Frontier-level reasoning and coding.</span></button></ms-model-selector>
+  <button><span>System instructions</span> <span>Optional tone and style instructions for the model</span></button>
+  <div class="setting">
+    <span id="thinking-label">Thinking Level</span>
+    <mat-select role="combobox" aria-labelledby="thinking-label"><div class="mat-mdc-select-trigger"><span class="mat-mdc-select-value-text">High</span></div></mat-select>
+  </div>
+  <button role="switch" aria-checked="false" aria-label="Structured outputs"></button>
+  <button aria-label="Edit JSON schema" disabled>Edit</button>
+  <button role="switch" aria-checked="false" aria-label="Code execution"></button>
+  <button role="switch" aria-checked="false" aria-label="Function calling"></button>
+  <button role="switch" aria-checked="true" aria-label="Grounding with Google Search"></button>
+  <button role="switch" aria-checked="false" aria-label="Browse the url context"></button>
+  <button aria-label="Reset default settings">refresh</button>
+</ms-run-settings>
+</ms-app>
+<div class="cdk-overlay-container"></div>
+</body></html>

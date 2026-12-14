@@ -1,0 +1,173 @@
+/**
+ * Pure rules of the aistudio_* tools (docs/design/aistudio-swap-plan.md 2.1, 2.2, 6.1): addresses, the arguments each
+ * tool takes, and the thinking map. Imports only site-neutral files, so deleting Gemini web later is a clean cut.
+ */
+import { ASPECT_RATIOS, MAX_DEADLINE_MS, MIN_DEADLINE_MS, PARTIAL_SHAPES, PRIORITIES } from './site-rules';
+import { SNAPSHOT_OPENERS } from './aistudio-selectors';
+
+export const AISTUDIO_HOST = 'aistudio.google.com';
+/** Callers allowed to use the aistudio tools (the bridge checks too; the extension is the authority). */
+export const AISTUDIO_CALLERS: ReadonlySet<string> = new Set(['caller:asterick', 'caller:asterick-auto', 'caller:relay']);
+/** The shell probes of phase 0: allowed only the read-only tools (health, snapshot, models). */
+export const AISTUDIO_PROBE_CALLER = 'caller:aistudio-probe';
+export const AISTUDIO_READ_CALLERS: ReadonlySet<string> = new Set([...AISTUDIO_CALLERS, AISTUDIO_PROBE_CALLER]);
+/** The tab owner of one AI Studio slot (TabKind 'gemini' in agent-tabs.ts: one budget for both Google sites). */
+export const aiOwner = (slot: number) => `aistudio:shared:${slot}`;
+
+/** The model used when a request names none. */
+export const AI_DEFAULT_MODEL = 'gemini-4-neon';
+/** The ids aistudio_models reads (the API ids; a URL with an unknown id silently opens Neon, so each is read back). */
+export const AI_KNOWN_MODELS: readonly string[] = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-pro-latest', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-nano-banana-3', 'gemini-3.1-flash-image'];
+export const MODEL_ID = /^[a-z0-9][a-z0-9.-]{1,60}$/;
+/** The prompt limit for one request (2.3: AI Studio takes far more than Gemini web's 28,000; raised once typing is timed). */
+export const AISTUDIO_PROMPT_CHARS = 60_000;
+
+export type AiThinking = 'off' | 'low' | 'medium' | 'high';
+export const AI_THINKING: readonly AiThinking[] = ['off', 'low', 'medium', 'high'];
+export const AI_MODES: readonly string[] = ['text', 'image'];
+export const AI_RESOLUTIONS: readonly string[] = ['1K', '2K'];
+export const AI_BACKGROUNDS: readonly string[] = ['auto', 'opaque', 'transparent'];
+
+// ---- addresses ----
+
+/** A page of AI Studio for account `user`: aiUrl(1, 'library') is https://aistudio.google.com/u/1/library. */
+export const aiUrl = (user: number, path: string) => `https://${AISTUDIO_HOST}/u/${user}/${path.replace(/^\/+/, '')}`;
+/** A new chat on a model, chosen by URL (2.1): one navigation, no menu to drift. */
+export const newChatUrl = (user: number, modelId: string) => aiUrl(user, `prompts/new_chat?model=${encodeURIComponent(modelId)}`);
+export const isAiStudioUrl = (url: string) => { try { const u = new URL(url); return u.protocol === 'https:' && u.host === AISTUDIO_HOST; } catch { return false; } };
+/** The id in /prompts/<id> ('' for new_chat and anything else). */
+export const promptIdOf = (url: string): string => {
+  try { const id = /\/prompts\/([A-Za-z0-9_-]{6,})\/?$/.exec(new URL(url).pathname)?.[1] ?? ''; return id === 'new_chat' ? '' : id; } catch { return ''; }
+};
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The Build app's id in /apps/<uuid> ('' for /apps and anything else). */
+export const appIdOf = (url: string): string => {
+  try { const id = /\/apps\/([^/]+)\/?$/.exec(new URL(url).pathname)?.[1] ?? ''; return UUID.test(id) ? id.toLowerCase() : ''; } catch { return ''; }
+};
+export type AiUrlKind = 'new-chat' | 'prompt' | 'library' | 'apps' | 'app' | 'login' | 'other' | 'off-site';
+/** What kind of page an address is (aistudio-page.ts aiHealth works the same out in the page). */
+export function urlKind(url: string): AiUrlKind {
+  let u: URL;
+  try { u = new URL(url); } catch { return 'off-site'; }
+  if (u.host === 'accounts.google.com') return 'login';
+  if (u.host !== AISTUDIO_HOST) return 'off-site';
+  const path = u.pathname.replace(/^\/u\/\d+/, '').replace(/\/$/, '');
+  if (path === '/prompts/new_chat') return 'new-chat';
+  if (promptIdOf(url)) return 'prompt';
+  if (path === '/library') return 'library';
+  if (path === '/apps') return 'apps';
+  if (appIdOf(url)) return 'app';
+  return 'other';
+}
+
+/**
+ * The model button's text, "<Label> <api-id> <blurb>" ("Gemini 4 Neon gemini-4-neon Frontier-level…"), as its label
+ * and id: the id is the first word in lower case with a dash (the label's words are capitalised or plain numbers).
+ */
+export function modelLabelParts(text: string): { label: string; id: string } {
+  const words = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const at = words.findIndex(word => MODEL_ID.test(word) && word.includes('-') && /[a-z]/.test(word));
+  return at < 0 ? { label: words.join(' '), id: '' } : { label: words.slice(0, at).join(' '), id: words[at]! };
+}
+
+// ---- arguments ----
+
+const isUser = (value: unknown) => value === undefined || (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < 10);
+const requestIdRefusal = (value: unknown) => value === undefined || value === '' || (typeof value === 'string' && /^[\w.-]{0,80}$/.test(value)) ? null : 'request_id must be up to 80 letters, digits, dots, dashes or underscores.';
+const deadlineRefusal = (value: unknown) => value === undefined || value === 0 || (typeof value === 'number' && Number.isFinite(value) && value >= MIN_DEADLINE_MS && value <= MAX_DEADLINE_MS) ? null : `deadline_ms must be between ${MIN_DEADLINE_MS} and ${MAX_DEADLINE_MS}.`;
+const imagesRefusal = (value: unknown) => value === undefined || (Array.isArray(value) && value.length <= 6 && value.every(item => typeof item === 'string' && item)) ? null : 'images must be a list of at most 6 file paths.';
+const flagRefusal = (raw: Record<string, unknown>, name: string) => raw[name] === undefined || typeof raw[name] === 'boolean' ? null : `${name} must be true or false.`;
+const oneOf = (raw: Record<string, unknown>, name: string, values: readonly string[]) => raw[name] === undefined || raw[name] === '' || values.includes(raw[name] as string) ? null : `${name} must be one of ${values.join(', ')}.`;
+const appIdRefusal = (value: unknown, required: boolean) => (value === undefined && !required) || (typeof value === 'string' && UUID.test(value)) ? null : `app_id ${required ? 'is required: ' : 'must be '}the id of a Build app (a UUID).`;
+const chatIdRefusal = (value: unknown, required: boolean) => (value === undefined && !required) || (typeof value === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(value)) ? null : `chat_id ${required ? 'is required: ' : 'must be '}the id of a kept chat.`;
+const accountRefusal = (raw: Record<string, unknown>) => flagRefusal(raw, 'refresh') ?? (isUser(raw.user) ? null : 'user must be an account number from 0 to 9.');
+
+function chatRefusal(raw: Record<string, unknown>): string | null {
+  const prompt = typeof raw.prompt === 'string' ? raw.prompt.trim() : '';
+  if (!prompt) return 'prompt is required.';
+  if (prompt.length > AISTUDIO_PROMPT_CHARS) return `prompt is longer than ${AISTUDIO_PROMPT_CHARS} characters.`;
+  if (raw.system !== undefined && typeof raw.system !== 'string') return 'system must be text.';
+  if (raw.model !== undefined && raw.model !== '' && (typeof raw.model !== 'string' || !MODEL_ID.test(raw.model))) return 'model must be an AI Studio model id such as gemini-4-neon.';
+  if (raw.schema !== undefined && (typeof raw.schema !== 'object' || raw.schema === null || Array.isArray(raw.schema))) return 'schema must be a JSON schema object.';
+  if (!isUser(raw.user)) return 'user must be an account number from 0 to 9.';
+  return oneOf(raw, 'thinking', AI_THINKING) ?? oneOf(raw, 'mode', AI_MODES) ?? imagesRefusal(raw.images) ?? flagRefusal(raw, 'search') ?? chatIdRefusal(raw.chat_id, false)
+    ?? flagRefusal(raw, 'keep_chat') ?? oneOf(raw, 'aspect_ratio', ASPECT_RATIOS) ?? oneOf(raw, 'resolution', AI_RESOLUTIONS) ?? oneOf(raw, 'background', AI_BACKGROUNDS)
+    ?? requestIdRefusal(raw.request_id) ?? deadlineRefusal(raw.deadline_ms) ?? oneOf(raw, 'priority', PRIORITIES) ?? oneOf(raw, 'partials', PARTIAL_SHAPES);
+}
+
+/**
+ * What an aistudio tool's own check refuses in a call's arguments, or null (unknown names are message-box.ts's job).
+ * The tools run it, and so do the callers' contract tests, as with geminiArgsRefusal.
+ */
+export function aistudioArgsRefusal(tool: string, raw: Record<string, unknown>): string | null {
+  switch (tool) {
+    case 'aistudio_chat': return chatRefusal(raw);
+    case 'aistudio_cancel': return typeof raw.request_id === 'string' && raw.request_id ? requestIdRefusal(raw.request_id) : 'request_id is required.';
+    case 'aistudio_models': case 'aistudio_health': return accountRefusal(raw);
+    case 'aistudio_forget': return chatIdRefusal(raw.chat_id, true);
+    case 'aistudio_snapshot':
+      if (raw.url !== undefined && (typeof raw.url !== 'string' || !isAiStudioUrl(raw.url))) return `url must be an https://${AISTUDIO_HOST}/ address.`;
+      return raw.open === undefined || raw.open === '' || (SNAPSHOT_OPENERS as readonly unknown[]).includes(raw.open) ? null : `open must be one of ${SNAPSHOT_OPENERS.join(', ')}.`;
+    case 'aistudio_build': {
+      const prompt = typeof raw.prompt === 'string' ? raw.prompt.trim() : '';
+      if (!prompt) return 'prompt is required.';
+      if (prompt.length > AISTUDIO_PROMPT_CHARS) return `prompt is longer than ${AISTUDIO_PROMPT_CHARS} characters.`;
+      if (!isUser(raw.user)) return 'user must be an account number from 0 to 9.';
+      return appIdRefusal(raw.app_id, false) ?? imagesRefusal(raw.images) ?? requestIdRefusal(raw.request_id) ?? deadlineRefusal(raw.deadline_ms);
+    }
+    case 'aistudio_build_status': return appIdRefusal(raw.app_id, true) ?? (isUser(raw.user) ? null : 'user must be an account number from 0 to 9.');
+    case 'aistudio_export': return appIdRefusal(raw.app_id, true) ?? (isUser(raw.user) ? null : 'user must be an account number from 0 to 9.') ?? requestIdRefusal(raw.request_id);
+    default: return null;
+  }
+}
+
+// ---- the thinking map (2.2) ----
+
+/** The levels a level list may offer, lowest first. */
+export const LEVEL_ORDER = ['minimal', 'low', 'medium', 'high'] as const;
+/** A thinking budget: an on/off toggle (when the model allows off), its range, and whether "dynamic" is offered. */
+export type BudgetControl = { toggle: boolean; min: number; max: number; dynamic: boolean };
+export type ThinkingApply =
+  | { kind: 'level'; level: string }
+  | { kind: 'budget'; on: boolean; budget: number | 'dynamic' | null }
+  | { kind: 'none' };
+/** `noted`: '' when applied as asked, else `thinking:<asked>-><applied>` (the quiet note; never a failure). */
+export type ThinkingMap = { apply: ThinkingApply; applied: string; noted: string };
+
+const LOW_BUDGET = 1_024;
+const MEDIUM_BUDGET = 8_192;
+const note = (asked: AiThinking, applied: string) => (applied === asked ? '' : `thinking:${asked}->${applied}`);
+
+/**
+ * The page setting for an asked level, from the control the page shows: a live level list (labels as the page writes
+ * them: a subset of Minimal, Low, Medium, High, any case) or a budget. A level not offered goes to the next one up,
+ * else the next one down (the UI lane is free, so quality wins a tie); off always goes down: the lowest level, the
+ * toggle off, or the least budget. Budgets: low 1,024 (or the least if that is higher), medium 8,192, high the most
+ * or dynamic.
+ */
+export function mapThinking(asked: AiThinking, control: readonly string[] | BudgetControl): ThinkingMap {
+  if (Array.isArray(control)) {
+    const offered = LEVEL_ORDER.map(level => ({ level, label: (control as readonly string[]).find(item => item.trim().toLowerCase() === level) }))
+      .filter((item): item is { level: (typeof LEVEL_ORDER)[number]; label: string } => item.label !== undefined);
+    if (!offered.length) return { apply: { kind: 'none' }, applied: '', noted: 'thinking:absent' };
+    let pick = offered[0]!;
+    if (asked !== 'off') {
+      const want = LEVEL_ORDER.indexOf(asked);
+      pick = offered.find(item => LEVEL_ORDER.indexOf(item.level) >= want) ?? offered[offered.length - 1]!;
+    }
+    return { apply: { kind: 'level', level: pick.label.trim() }, applied: pick.level, noted: note(asked, pick.level) };
+  }
+  const budget = control as BudgetControl;
+  const clamp = (value: number) => Math.min(budget.max, Math.max(budget.min, value));
+  if (asked === 'off') {
+    if (budget.toggle) return { apply: { kind: 'budget', on: false, budget: null }, applied: 'off', noted: '' };
+    return { apply: { kind: 'budget', on: true, budget: budget.min }, applied: `budget-${budget.min}`, noted: note(asked, `budget-${budget.min}`) };
+  }
+  if (asked === 'high') {
+    if (budget.dynamic) return { apply: { kind: 'budget', on: true, budget: 'dynamic' }, applied: 'high', noted: '' };
+    return { apply: { kind: 'budget', on: true, budget: budget.max }, applied: 'high', noted: '' };
+  }
+  const want = asked === 'low' ? LOW_BUDGET : MEDIUM_BUDGET;
+  const value = clamp(want);
+  return { apply: { kind: 'budget', on: true, budget: value }, applied: value === want ? asked : `budget-${value}`, noted: value === want ? '' : note(asked, `budget-${value}`) };
+}
