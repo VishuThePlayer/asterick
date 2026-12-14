@@ -73,7 +73,10 @@ fn test_ship_log(store: &Store) -> Arc<crate::shiplog::ShipLog> {
 )]
 async fn test_app_with_jobs(jobs_url: &str) -> App {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let config = Config::load(&root.join("asterick.toml")).unwrap();
+    // A fixed test copy, not the live asterick.toml: the owner's own settings must not move these tests.
+    let config =
+        Config::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/asterick.toml"))
+            .unwrap();
     let store = Store::open_in_memory().unwrap();
     let kept = store.clone();
     let handle = OwnHandle::from("me");

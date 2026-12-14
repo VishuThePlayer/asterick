@@ -1,0 +1,368 @@
+# A fixed copy of asterick.toml for the server's route tests (test_app), so a change to the live file
+# (an owner's setting such as auto_reply_any) cannot break them. Tests of the committed file read ../../asterick.toml.
+bind = "127.0.0.1:8790"
+database = "data/asterick.sqlite"
+web_dir = "web/dist"
+system_prompt = """
+You are a helpful general assistant. Answer clearly and directly; say so when you are not sure, \
+and never invent facts or numbers. When tools are available, use them to read real data. Be \
+concise unless asked for more."""
+
+[model]
+# The local model: any OpenAI-compatible endpoint, llama.cpp shown. It sees everything, including
+# what must stay private. Gemini and Groq are set up under [providers].
+base_url = "http://127.0.0.1:8080/v1"
+name = "glm-4.7-flash"
+window = 16384
+output = 2048
+max_steps = 40
+# GLM and Qwen spend output tokens on hidden reasoning; off is faster and fits JSON budgets.
+thinking = false
+
+# Cloud providers that take over from the model above. Keys are never in this file: each table
+# lists the environment variables that hold its keys (key_envs; the old single key_env still
+# works). Keys are read from the process environment, then from the saved Windows user
+# environment, so one added later works after a restart. A provider with no key set is left out of
+# every route. With several keys, the one used least recently goes first; a 429 leaves that key
+# alone for that model for 60 s, a 402 or a daily-quota 429 until the provider's day resets, a 401
+# or 403 until restart; then the next key, then the next route step. Every model's limits below
+# apply to each key, so three keys give three times the quota. All are free tiers that the provider may use to improve its products, so they only
+# ever see public X posts, web pages and images (see [routing]).
+[providers]
+# Work whose route starts with a cloud model runs this many at once: stories in a drafting run,
+# posts a reply pass judges (one is sent, the rest wait for the pace), pictures of a post, the
+# reviewer's calls. Work for glm goes one at a time through the GPU gate, as does any work once
+# every cloud quota is spent. The limits below still hold per key.
+parallel = 3
+
+[providers.gemini]
+key_envs = ["GEMINI_API_KEY"]
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+timeout_seconds = 60
+# What Asterick holds itself to per model: requests a minute, tokens a minute, requests a day
+# (0 is no limit). Google shows the real per-project numbers only at aistudio.google.com/rate-limit
+# behind a sign-in, so these are cautious guesses: raise them to what that page says. The daily
+# count resets at midnight US Pacific time, 13:30 IST in winter.
+[providers.gemini.limits]
+"gemini-3.5-flash" = { rpm = 10, tpm = 200000, rpd = 20 }
+"gemini-3.5-flash-lite" = { rpm = 15, tpm = 200000, rpd = 20 }
+"gemini-3.1-flash-lite" = { rpm = 15, tpm = 200000, rpd = 500 }
+
+# Named exceptions to the rule above, chosen by the user on 2026-12-12 (chat on 2026-12-13).
+# Notes and the never-mention list stay on the local model, and a never-mention term still keeps
+# any request at home.
+[providers.privacy]
+# Original posts (the writer, editor and reviser) may go to the cloud only if this is true. The
+# code strips the personal profile from a cloud request, and a never-mention term keeps any request
+# at home.
+posts_to_cloud = true
+# Learning (turning his decisions on drafts into rules) may go to the cloud too, and so may what it
+# produced: the rules, lessons and example drafts the writer is taught. Without this the cloud
+# writers, which write almost everything, never saw a single learned rule. Chosen by the user on
+# 2026-12-12; set it to false and both stay on the local model. A never-mention term still keeps a
+# request at home.
+learning_to_cloud = true
+# Chat may go to the cloud, so a question is answered when the local model is down. On unless set
+# to false; with it false, a cloud step on the chat route stops Asterick from starting.
+chat_to_cloud = true
+
+# Relay (C:\coding\relay) now fronts Claude only; Gemini, Groq and OpenRouter are called directly
+# with the keys above. It holds the Claude login, so there is no key here. Route steps read
+# "relay:claude:<sonnet|opus>" (never Haiku: a Haiku step is refused). It counts as cloud for the privacy rule. If Relay is not
+# running the call fails at once and the next step is tried; Asterick never starts it.
+[providers.relay]
+base_url = "http://127.0.0.1:8799/v1"
+caller = "asterick"
+# The thinking level sent with a Gemini web step (comma:gemini-web:<name>, or relay:gemini-web:<name>)
+# when the chat picked none (the bake-off ran Neon at high).
+gemini_thinking = "high"
+
+# Optional caps on any route step, counted from the provider ledger. None is set, so every step is
+# unlimited here; a provider that refuses (429, 503) still hands over to the next step. A cap names
+# the step, a per_day and/or per_hour limit, and optionally the kinds of work that count and are
+# held to it (all when left out). Once reached, the step is passed over. For example:
+# [[providers.caps]]
+# step = "relay:claude:sonnet"
+# per_day = 25
+# tasks = ["reply", "quote", "check"]
+
+[providers.groq]
+key_envs = ["GROQ_API_KEY"]
+base_url = "https://api.groq.com/openai/v1"
+timeout_seconds = 30
+[providers.groq.limits]
+"openai/gpt-oss-120b" = { rpm = 20, tpm = 6000, rpd = 500 }
+"qwen/qwen3.8-27b" = { rpm = 20, tpm = 6000, rpd = 500 }
+"openai/gpt-oss-20b" = { rpm = 20, tpm = 6000, rpd = 500 }
+
+# OpenRouter's free models (route steps "openrouter:<model>"): 20 requests a minute and 50 a day
+# per key. A reasoning model that answers with empty content counts as a failure and the next step
+# is tried; a leading <think> block is stripped.
+[providers.openrouter]
+key_envs = ["OPENROUTER_API_KEY"]
+base_url = "https://openrouter.ai/api/v1"
+timeout_seconds = 60
+[providers.openrouter.limits]
+"nvidia/nemotron-3-ultra-550b-a55b:free" = { rpm = 15, tpm = 0, rpd = 45 }
+"nvidia/nemotron-3.5-super-vl:free" = { rpm = 15, tpm = 0, rpd = 45 }
+
+# For each kind of work, the providers to try in order. "glm" is the local model above; the others
+# are "gemini:<model>", "groq:<model>", "openrouter:<model>", "relay:claude:<sonnet|opus>" (Claude Haiku is refused wherever a step is named), "comma:gemini-web:<name>" (Gemini web straight to Comma) and "relay:gemini-web:<name>" (the same through Relay). A provider is skipped when it fails (429, 5xx, a timeout,
+# a model that is down) or is at its own limit above, and the next one is tried.
+#
+# The privacy rule is enforced in code, not here. Only study, reply, quote, vision and check work may
+# name a cloud provider, and what they send is public X content, web pages and images: notes, the
+# profile and the never-mention list stay on glm. chat, post (original posts) and learn may name
+# one only because of an exception in [providers.privacy] above (chat_to_cloud, posts_to_cloud,
+# learning_to_cloud). Naming a cloud provider for one of them without its exception stops
+# Asterick from starting. A kind left out keeps its default.
+[routing]
+# Auto: Sonnet through Relay, gpt-oss, Nemotron, Flash-Lite, then the
+# local model. A step whose client takes no tools (Relay, OpenRouter, Gemini) answers without them.
+chat = ["relay:claude:sonnet", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "gemini:gemini-3.1-flash-lite", "glm"]
+# Free cloud models first, direct; Claude (through Relay) only after them, since it shares the
+# user's plan; GLM last.
+post = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
+learn = ["gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "groq:openai/gpt-oss-120b", "relay:claude:sonnet", "glm"]
+# Posts about his own projects (ship log, episodes, the weekly post, encores): Claude through Relay
+# only, for now. Opus is Sonnet's own fallback (never Haiku). Relay has no cap of its own; the
+# calls share the Claude plan. Back to the free models by listing them here instead.
+shiplog = ["relay:claude:sonnet", "relay:claude:opus"]
+# Bake-off 2026-12-13: Sonnet 6.0, Opus 6.15, Neon 5.92, Nemotron 5.48, gpt-oss 3.35. Sonnet first; then
+# Gemini web Neon through Relay; then Nemotron.
+# 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
+reply = ["relay:claude:sonnet", "comma:gemini-web:Neon", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite"]
+# 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
+quote = ["relay:claude:sonnet", "comma:gemini-web:Neon", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite"]
+# Public posts only: the description of how he writes, built about once a week.
+study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "relay:claude:sonnet", "glm"]
+# The second reader ("check"): decides whether a post is worth a reply at all, then fact-checks
+# what was written, whether it fits and whether it invents a scene the post never mentions. It is
+# never the model that wrote what it checks, and as the judge of replies it is never weaker than
+# their writer: with Sonnet writing the judge is Opus. Flash judges what Neon or the Gemini API
+# wrote when Opus cannot answer; it is never asked to judge Sonnet. When no model strong enough
+# answers, the reply is left for you, the channel shows an alert and waits 15 minutes.
+# 2026-12-14: with Flash and Flash-Lite out of quota this route fell to Haiku (Sonnet, the writer,
+# is skipped), and 40 replies were skipped. On
+# 2026-12-12 two replies written by Flash-Lite and passed by Groq's gpt-oss-120b invented an
+# airport and a stay under one-line posts about Hyderabad and Indore.
+# 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
+check = ["relay:claude:opus", "gemini:gemini-3.5-flash"]
+# The reviewer, which compares a draft with posts whose outcome is known and, once measured and
+# trusted, chooses which draft goes out. Never glm: a score from a judge nobody measured is not a
+# score. Opus, the strongest model, and no light fallback after it.
+# `asterick calibrate --db <copy> --judge <step>` measures one step on its own.
+judge = ["relay:claude:opus"]
+vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "gemini:gemini-flash-lite-latest", "gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3.5-super-vl:free"]
+
+# The chat page's model picker: every model he may pick for one chat, in the picker's order. Every
+# other model on a route above is offered after these. Auto (the default) walks the chat route; a
+# picked model is asked alone and its error is shown, never swapped for another. A Gemini web model
+# is any name in Gemini's own picker ("comma:gemini-web:<name>"); it is paced by Comma's limit, not
+# here. A chat locked to this machine uses the private_chat route, which may only be ["glm"].
+# Caps on a model's chat calls are set in the picker; [[providers.caps]] above apply as well.
+# Claude is Sonnet or Opus only: "relay:claude:haiku" here stops Asterick from starting.
+[chat]
+models = ["relay:claude:sonnet", "relay:claude:opus", "comma:gemini-web:Neon", "comma:gemini-web:Hydrogen", "gemini:gemini-3.5-flash", "gemini:gemini-3.1-flash-lite", "groq:openai/gpt-oss-120b", "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "glm"]
+
+[x]
+handle = "vishubissa1"
+# Reading your profile every 6 hours gives each post views at roughly 1h/6h/24h/72h ages.
+refresh_every_minutes = 360
+
+[jobs]
+# The job engine (jobs/apps/api), reached by the UI through /api/jobs/*.
+endpoint = "http://127.0.0.1:8787/v1"
+# Skills the job engine reads; Asterick lists them too.
+skills_dir = "jobs/skills"
+
+# Comma, the browser extension, through the job engine.
+[comma]
+endpoint = "http://127.0.0.1:8787/v1/comma/call"
+
+# Neon (Gemini web) for Asterick's own work: straight to Comma through the jobs API's
+# /v1/gemini/chat (streamed; the bridge is taken from [comma] endpoint). via = "relay" sends the
+# comma:gemini-web steps through Relay as before: the switch if the direct client misbehaves.
+[neon]
+via = "comma"
+
+# The reply loop reads the accounts pinned on /x/replies for fresh posts to answer, all day, aiming at
+# every 2 hours per account; it stretches the gap to stay inside its share of the read budget
+# (reads are spaced 32 s apart; the daily ceilings of 1,200 scheduled and 1,500 in all only stop
+# a runaway loop).
+[reply_first]
+# Fresh posts are the whole game for replies (being early under a post that is taking off), so
+# each watched account is read every 20 minutes.
+cadence_minutes = 20
+# Reading only 09:00 to 23:00 (was all day): night reads buy nothing.
+window_start = "09:00"
+window_end = "23:00"
+utc_offset_minutes = 330
+
+# The search watch: saved X searches, with X's own operators, run on a schedule. Their fresh posts
+# (30 minutes old at most when answered) become reply candidates like a watched account's posts: the
+# same velocity score, the soft per-author penalty and the same checks. Authors found this way are
+# offered as watched accounts in Setup. The saved list is edited on /x/setup; the queries below are
+# only the first list, saved once.
+#
+# backend = "web" runs a search through Comma in the user's own browser session, calling the
+# search endpoint the x.com web app uses (no tab; it counts against the read budget and the 30 s
+# read pacing). It relies on an undocumented endpoint, so it can break when X changes its site, and
+# automated use of a logged-in account carries risk. After two failures in a row the watch uses
+# xAI's X Search tool instead, when XAI_API_KEY is set, and tries the web path again 3 hours later.
+# backend = "xai" runs every search through xAI. It is billed per post fetched ($5 per 1,000), so
+# daily_post_cap holds it: no call is made once 24 hours have fetched that many.
+[x_search]
+enabled = true
+backend = "web"
+every_minutes = 20
+per_call = 40
+daily_post_cap = 1500
+model = "grok-4.7"
+queries = [
+    "local llm min_faves:20 lang:en",
+    "ollama OR llama.cpp OR mlx min_faves:15 lang:en",
+    "claude code min_faves:30 lang:en",
+    "ai agents min_faves:50 lang:en",
+    "rust lang:en min_faves:20",
+    "crypto min_faves:100 lang:en",
+]
+
+[abilities]
+enabled = ["x", "jobs"]
+
+[skills]
+# The repository's own skills, tracked by git. Each is a file or a folder with SKILL.md.
+dir = "skills"
+
+[projects]
+# Minutes between reads of each opted-in repo's commit subjects; 0 reads only on Refresh.
+read_every_minutes = 30
+# Projects come from GitHub: every few hours Asterick lists your repos with the gh CLI, makes each
+# a project (active when pushed in the last 30 days; private ones are never posted about unless you
+# switch "may post" on) and reads recent commits through gh, no cloning. A repo found under
+# clone_root is read with git instead. 0 switches the sync off.
+github_every_hours = 3
+clone_root = 'C:\coding'
+
+# Repos added as projects at start-up when they are not one yet, readable and postable (the user's
+# choice, 2026-12-12). Asterick and Portfolio came in with migration 0017; Comma lives inside Asterick.
+[[projects.repos]]
+name = "Vider"
+path = 'C:\coding\vider'
+summary = "My engine that turns a short scene description into an animated GIF."
+
+[[projects.repos]]
+name = "Relay"
+path = 'C:\coding\relay'
+summary = "My local OpenAI-compatible endpoint that lets my projects use Claude."
+
+# Posts from his own work (docs/design/todo-x-growth-voice.md): each evening the day's commits,
+# numbers from commit messages and design notes, and media (Vider renders, screenshots of this
+# app) become one ship-log story, drafted in his voice through the normal gate. Switches below bring back the Monday post, the
+# Sunday week plan of up to 7 angles and the monthly encore. A sharp fall
+# in his 7-day median views pauses the posts autopilot and says why.
+[ship_log]
+enabled = true
+# From this local time the day's own ship log is made; before it, yesterday's.
+evening = "18:00"
+utc_offset_minutes = 330
+# Screenshots of the app for Asterick stories: headless Chrome with a fresh profile, against the
+# app below. Empty takes none.
+chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+app_url = "http://127.0.0.1:8790"
+shots_dir = "data/shots"
+# The Monday post about last week, the Sunday week plan and the monthly encore are off (2026-12-13,
+# with the safety layer): only the day's ship log and the episodes are made. Set to true to bring
+# one back.
+weekly_post = false
+week_plan = false
+encore = false
+
+# The safety layer (docs/design/x-pipeline-plan-fable-review.md, a.2). Each channel has a mode in
+# X Manager: Off, Draft or Auto. Draft, the default, runs the whole pipeline and stops before the
+# press: the reply or post waits on Today for his Send, five at most. Auto presses it, inside the
+# limits below, which are ceilings: X Manager may set lower values, and raising one takes an edit
+# here and a restart. The off switch always wins over the mode.
+[autopilot]
+# Runs everything but the press: Comma is never called, and what would have been pressed is logged
+# as skipped with a dry_run check. Set true on a copy to test.
+dry_run = false
+
+# Autopilot: this file switches nothing on. Each channel has its own mode in X Manager (the "Autopilot"
+# tab): Off, Draft (the default to start with: it only writes drafts and sends nothing) or Auto (sends
+# on its own within the caps below, and asks first). A channel in Auto pauses itself on an X wall, a failed press, two items in a row that
+# never turned up on X, or a post you deleted from X's scheduled list. enabled = false here removes a channel altogether.
+#
+# In Auto, originals and quotes go out on their own (the user's rule, 2026-12-12: "I don't want to
+# click to post anymore"). A draft first rests hold_minutes in Suggestions, where Hold is one tap; then, if
+# it clears the gate, Comma presses Post at once (press = "post", chosen by the user on 2026-12-12)
+# or schedules it through X's own "Schedule post" at least an hour ahead (press = "schedule"). A
+# post that went out is looked for on the profile like a reply, and a failed press pauses the
+# channel.
+#
+# The gate: every pass/fail check must clear: house rules, no copied wording, one post per story,
+# fresh at the minute it goes out, the source read again and every claim backed by it
+# (grounding), and a second model that did not write it saying nothing is unsupported, mutable or
+# embarrassing (risk). The editor's marks out of ten decide nothing: that rubric scored his real
+# posts below drafts, and no draft ever cleared the old bars (total 8, voice 8, grounding 10,
+# risk 2).
+#
+# Which passing draft goes out: the newest one that clears the checks, at most interim_per_day a
+# day (the reviewer that could choose among them was removed, so the checks are the only gate).
+[autopilot.posts]
+enabled = true
+press = "schedule"
+hold_minutes = 30
+interim_per_day = 1
+# Posts about his own projects (ship log, episodes, the weekly post) have their own count and gap,
+# spread over his best hours, so news and remix originals never take their slots.
+project_per_day = 2
+project_gap_minutes = 240
+# In Auto, only a post about his own projects with at least this mark out of ten goes out on its
+# own; any other draft waits for his approval.
+auto_min_score = 8.5
+min_gap_hours = 3
+window_start = "09:00"
+window_end = "23:00"
+# Never less than 60, whatever is written here.
+lead_minutes = 60
+utc_offset_minutes = 330
+# A news story must be this young at the minute it goes out; a reaction to a post on X, younger.
+news_max_age_hours = 24
+x_max_age_hours = 12
+
+# Replies cannot be scheduled on X, so the autopilot presses Reply itself, only under a fresh post
+# from a watched account that passes every check, and at a pace that avoids mutes.
+[autopilot.replies]
+# Authors that are never replied to or quoted, whatever finds their posts (watched accounts,
+# searches, the feed, pasted links): their posts never become candidates, and they are never offered
+# as watched accounts. Any case, without the @. Setup adds more; these can only be removed here.
+# The user asked on 2026-12-12 that nothing is ever sent to @ramxcodes.
+skip_authors = ["ramxcodes"]
+# Only posts worth a reply: at least this many views, or an author with at least this many
+# followers (a younger post below both waits for traffic). A cheap model then decides reply or skip
+# from what the post says, and skip is the default with no clear angle; skips are logged with why.
+min_views = 1000
+min_followers = 5000
+enabled = true
+# Limits on replies sent in Auto (ceilings; Draft sends nothing). 2 an hour and 8 a day, one to
+# an author a day, so the account does not answer like a machine.
+per_hour = 2
+per_day = 8
+per_author_per_day = 1
+# Only these kinds are sent on their own; a reaction is always a draft.
+auto_kinds = ["add", "take", "question"]
+# 2026-12-15, the owner: send any reply that clears every check, list or not ("don't wait for me").
+# The gap after each reply is drawn between these, so the account does not answer like a clock.
+min_gap_minutes = 20
+max_gap_minutes = 40
+# Sends only inside these hours (reading has its own window under [reply_first]).
+window_start = "09:30"
+window_end = "22:30"
+# The post answered must be younger than this when a reply is sent on its own; a reply that
+# passed and waits for the pace is dropped once its post is older
+# (docs/design/reply-pipeline-v2.md). A draft for him may answer a post up to two hours old.
+max_age_minutes = 30
+draft_max_age_minutes = 120
+utc_offset_minutes = 330
