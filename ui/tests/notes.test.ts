@@ -43,3 +43,13 @@ test("a batch question keeps every file for the one card", () => {
   assert.ok(parts[0]?.kind === "permission");
   assert.deepEqual(parts[0].files, files);
 });
+
+test("the Build note stays a line (it carries the Switch to Files action) and folder notes become the card", async () => {
+  const { noteParts, BUILD_SWITCH } = await import("../src/chat/parts/notes.ts");
+  const parts = noteParts([
+    { code: BUILD_SWITCH, text: "Build is set to Artifact, so nothing in the folder was changed. Switch Build to Files to let it edit the project." },
+    { code: "no_folder", text: "No working folder is set." },
+  ]);
+  assert.deepEqual(parts.map((part) => part.kind), ["no_folder", "note"]);
+  assert.equal((parts[1] as { code: string }).code, "build_switch");
+});

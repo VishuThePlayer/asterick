@@ -614,8 +614,11 @@ impl ChatImages {
         stage: &mut &'static str,
         events: &mpsc::Sender<AgentEvent>,
     ) {
-        // Never backwards; "queued" again only to say how many are ahead.
-        let moved = stage_rank(next) > stage_rank(stage) || (next == "queued" && ahead.is_some());
+        // Never backwards, but for "queued": said again to tell how many are ahead, and after
+        // "sending" when Relay or Comma holds the request for a free Gemini tab (the card would
+        // otherwise say "Sending the prompt" all the while it waits).
+        let moved = stage_rank(next) > stage_rank(stage)
+            || (next == "queued" && (ahead.is_some() || *stage == "sending"));
         if !moved {
             return;
         }
@@ -868,7 +871,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(stages, ["sending", "drawing", "fetching", "saving"]);
+        // Comma said it waited for a tab first: the card says so, then moves on as Gemini works.
+        assert_eq!(stages, ["sending", "queued", "sending", "drawing", "fetching", "saving"]);
         let Some(AgentEvent::ImageDone { images: done, .. }) = events.last() else {
             panic!("no done: {events:?}");
         };

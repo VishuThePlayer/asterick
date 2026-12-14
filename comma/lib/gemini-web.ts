@@ -8,9 +8,9 @@ import { geminiAct, geminiCanvas, geminiCanvasCopy, geminiCanvasModels, geminiCa
 import { reportProgress } from './gemini-progress';
 import { CONTROL_WORDS, GEMINI_SELECTORS, IDLE_CONTROLS, REQUIRED_CONTROLS, type Control } from './gemini-selectors';
 import {
-  artifactKind, backsOff, Backoff, CaptchaPause, canvasBlock, canvasEntry, chatIdOf, chatUrl, classifyNotice, DEGRADED_NOTES, DriftTracker, expireKept, failurePayload, finishOf, firstSentence,
+  artifactKind, backsOff, documentFile, Backoff, CaptchaPause, canvasBlock, canvasEntry, chatIdOf, chatUrl, classifyNotice, DEGRADED_NOTES, DriftTracker, expireKept, failurePayload, finishOf, firstSentence,
   GEMINI_CALLERS, GEMINI_HOST, GeminiError, healthDue, HEALTH_EVERY_MS, imagePrompt, interruptedVerdict, isGeminiUrl, isNewChatUrl, isToolPrompt, keepChat, limitFiles, matchModel, matchThinking,
-  modelMissing, newChatUrl, onAccount, Pacer, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, SlotPool, slotOwner, sweepCandidates, uniquePaths, watchBudget,
+  geminiArgsRefusal, modelMissing, newChatUrl, onAccount, Pacer, parseGeminiArgs, pathOf, pauseVerdict, recordInFlight, RequestLog, SlotPool, slotOwner, sweepCandidates, uniquePaths, watchBudget,
   DEFAULT_POOL, MAX_POOL, MAX_WAITING, type Artifact, type CanvasPart, type CanvasReadBy, type GeminiArgs, type InFlight, type KeptChat, type PauseState,
 } from './gemini-web-rules';
 
@@ -507,8 +507,9 @@ export async function geminiWeb(context: Context, raw: Record<string, unknown>):
 
 /** Cancels a running request by its id: before the prompt is sent nothing is typed; after, the watch stops and its chat is deleted. */
 export async function geminiCancel(raw: Record<string, unknown>): Promise<Result> {
-  const id = typeof raw.request_id === 'string' ? raw.request_id : '';
-  if (!id) return fail(new GeminiError('bad_args', 'request_id is required.'));
+  const refused = geminiArgsRefusal('gemini_cancel', raw);
+  if (refused) return fail(new GeminiError('bad_args', refused));
+  const id = raw.request_id as string;
   return ok({ request_id: id, known: requests.cancel(id) });
 }
 
@@ -598,8 +599,8 @@ async function readOpenPanel(tabId: number, canvas: GeminiCanvas, log: string[])
   const title = canvas.title || 'canvas';
   if (canvas.kind === 'document') {
     const doc = await inPage<GeminiReading>(tabId, geminiRead, [SEL, 'canvas-doc']).catch(() => undefined);
-    const text = doc?.text || canvas.files[0]?.code || '';
-    return text.trim() ? { files: [{ path: `${slugOf(title)}.md`, language: 'markdown', code: text }], partial: false, readBy: 'document' } : { files: [], partial: false, readBy: null };
+    const file = documentFile(title, doc?.text ?? '', canvas.files[0]?.code ?? '');
+    return file ? { files: [file], partial: false, readBy: 'document' } : { files: [], partial: false, readBy: null };
   }
   const models = await inPage<CanvasPart[]>(tabId, geminiCanvasModels, [canvas.hint], 'MAIN').catch(() => undefined) ?? [];
   if (models.length) return { files: models.map((file, index) => ({ ...file, path: file.path || canvas.files[index]?.path || `${slugOf(title)}.${EXT[file.language] ?? 'txt'}` })), partial: false, readBy: 'monaco' };
@@ -645,6 +646,8 @@ async function readCanvas(tabId: number, log: string[]): Promise<CanvasRead | nu
       if (!canvas?.open) continue;
       // A code Canvas may open on its Preview: its Code tab shows the editor.
       if ((await act(tabId, { op: 'click', kind: 'canvas-code-tab' })).ok) canvas = await until(look, value => !!value?.open && value.kind !== '', 3_000, 300) ?? canvas;
+      // A panel still being written, or not yet filled, is read once it settles (an early read finds nothing).
+      if (canvas.busy || canvas.kind === '') canvas = await until(look, value => !!value?.open && !value.busy && value.kind !== '', 5_000, 300) ?? canvas;
       const got = await readOpenPanel(tabId, canvas, log);
       if (!got.files.length) continue;
       read += 1;
@@ -884,8 +887,9 @@ export async function geminiHealthTool(context: Context, raw: Record<string, unk
  * request). Only a chat this tool kept can be named; any other id is left alone.
  */
 export async function geminiForget(context: Context, raw: Record<string, unknown>): Promise<Result> {
-  const id = typeof raw.chat_id === 'string' ? raw.chat_id : '';
-  if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) return fail(new GeminiError('bad_args', 'chat_id is required: the id of a kept chat.'));
+  const refused = geminiArgsRefusal('gemini_forget', raw);
+  if (refused) return fail(new GeminiError('bad_args', refused));
+  const id = raw.chat_id as string;
   if (!GEMINI_CALLERS.has(context.runId)) return fail(new GeminiError('forbidden_caller', 'gemini_forget is only for Asterick and Relay.'));
   const entry = (await readKept()).find(item => item.id === id);
   if (!entry) return ok({ chat_id: id, known: false, deleted: false });

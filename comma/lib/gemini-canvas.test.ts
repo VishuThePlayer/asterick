@@ -7,12 +7,14 @@ import * as page from './gemini-page';
 import { pageEvents } from './gemini-fake-page';
 import { GEMINI_SELECTORS as S, IDLE_CONTROLS, REQUIRED_CONTROLS } from './gemini-selectors';
 import {
-  artifactKind, canvasBlock, canvasEntry, classifyNotice, cutToBytes, DriftTracker, expireKept, failurePayload, finishOf, GeminiError, healthDue, interruptedVerdict, keepChat, KEPT_MAX, KEPT_MS,
+  artifactKind, canvasBlock, documentFile, canvasEntry, classifyNotice, cutToBytes, DriftTracker, expireKept, failurePayload, finishOf, GeminiError, healthDue, interruptedVerdict, keepChat, KEPT_MAX, KEPT_MS,
   limitFiles, parseGeminiArgs, retryAtOf, sweepCandidates, uniquePaths, CANVAS_FILE_BYTES, type KeptChat,
 } from './gemini-web-rules';
 import canvasCode from './fixtures/gemini-canvas-code.html?raw';
 import canvasVirtual from './fixtures/gemini-canvas-virtual.html?raw';
 import canvasDoc from './fixtures/gemini-canvas-doc.html?raw';
+import canvasRich from './fixtures/gemini-canvas-richtext.html?raw';
+import canvasRichCode from './fixtures/gemini-canvas-richtext-code.html?raw';
 import canvasMulti from './fixtures/gemini-canvas-multi.html?raw';
 import canvasStreaming from './fixtures/gemini-canvas-streaming.html?raw';
 import canvasUnreadable from './fixtures/gemini-canvas-unreadable.html?raw';
@@ -110,6 +112,42 @@ describe('Canvas fixtures', () => {
     expect(canvas.kind).toBe('document');
     expect(canvas.files[0]?.path).toBe('launch-plan.md');
     expect(page.geminiRead(S, 'canvas-doc').text).toBe('# Launch plan\n\nFirst, **ship** the beta.\n\n- Invite ten users\n- Collect notes');
+  });
+
+  it('live DOM (2026-12-14): a rich-text Canvas in an unknown panel is found from "Canvas editor" and read, title without "Export"', () => {
+    load(canvasRich);
+    const canvas = page.geminiCanvas(S);
+    expect(canvas).toMatchObject({ found: true, open: true, title: 'x.txt', kind: 'document', busy: false, chips: [{ title: 'x.txt', kind: 'document' }] });
+    expect(canvas.files).toEqual([{ path: 'x.txt', language: 'text', code: 'hi' }]);
+    // The tooltip is not the document's text.
+    expect(page.geminiRead(S, 'canvas-doc').text).toBe('hi');
+    expect(documentFile(canvas.title, 'hi', canvas.files[0]!.code)).toEqual({ path: 'x.txt', language: 'text', code: 'hi' });
+    // Its Close button is found inside the panel, so the panel can be closed.
+    expect(page.geminiAct({ op: 'point', kind: 'canvas-close' }, S).ok).toBe(true);
+  });
+
+  it('live DOM: a rich-text Canvas with prose and a code block is a document with the code fenced', () => {
+    load(canvasRichCode);
+    const canvas = page.geminiCanvas(S);
+    expect(canvas).toMatchObject({ title: 'Setup guide', kind: 'document' });
+    const markdown = page.geminiRead(S, 'canvas-doc').text;
+    expect(markdown).toBe('# Setup guide\n\nInstall it, then run:\n\n```python\nimport sys\nprint(sys.argv)\n```\n\nThat is all.');
+    expect(documentFile(canvas.title, markdown, '')).toEqual({ path: 'setup-guide.md', language: 'markdown', code: markdown });
+  });
+
+  it('live DOM: a rich-text Canvas that is only a code block, titled as a file, is that file with its code as written', () => {
+    load(canvasRichCode.replace(/Setup guide/g, 'app.py').replace(/<h1>.*?<\/h1><p>Install it, then run:<\/p>/, '').replace('<p>That is all.</p>', ''));
+    const canvas = page.geminiCanvas(S);
+    expect(canvas).toMatchObject({ title: 'app.py', kind: 'code' });
+    expect(canvas.files).toEqual([{ path: 'app.py', language: 'python', code: 'import sys\nprint(sys.argv)' }]);
+    expect(documentFile('app.py', '```python\nimport sys\nprint(sys.argv)\n```', 'import sys print(sys.argv)')).toEqual({ path: 'app.py', language: 'python', code: 'import sys\nprint(sys.argv)' });
+  });
+
+  it('a title is read without the button labels next to it', () => {
+    const html = canvasDoc.replace('<div class="title-text">Launch plan</div>\n  <div class="ProseMirror"', '<div class="title-text">Launch plan<span>Export</span><span>Share</span></div>\n  <div class="ProseMirror"');
+    expect(html).toContain('Launch plan<span>Export');
+    load(html);
+    expect(page.geminiCanvas(S).title).toBe('Launch plan');
   });
 
   it('multi: two chips are listed in order and each opens by its index; one artifact with the page as entry', () => {

@@ -3,6 +3,8 @@
 // picture cards and the page share it without threading props through the thread.
 import { useSyncExternalStore } from "react";
 
+import type { ImageAsk } from "../api";
+
 export type ComposerExtras = {
   /** The Image chip is on: the message is a drawing request, with no chat-model step. */
   image: boolean;
@@ -29,6 +31,17 @@ export function setComposerExtras(session: number | null, change: Partial<Compos
   const next = { ...was, ...(typeof change === "function" ? change(was) : change) };
   state.set(keyOf(session), next);
   for (const listener of listeners) listener();
+}
+
+/**
+ * What the new-chat page sends first: with the Image chip on (held for the chat that does not exist yet, like the
+ * folder chip), a drawing request; otherwise the message. The held chip is turned off once it is used.
+ */
+export function firstSend(text: string): { draw: ImageAsk } | { ask: string } {
+  const held = composerExtras(null);
+  if (!held.image) return { ask: text };
+  setComposerExtras(null, { image: false, attachments: [] });
+  return { draw: { prompt: text, aspect: held.aspect } };
 }
 
 let fills = 0;

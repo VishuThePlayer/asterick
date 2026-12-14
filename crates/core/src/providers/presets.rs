@@ -107,7 +107,9 @@ pub struct Facts<'a> {
 #[must_use]
 pub fn score_kind(job: Purpose) -> Option<&'static str> {
     match job {
-        Purpose::Reply | Purpose::Quote => Some("reply"),
+        // A quote is not a reply: it is measured only by its own bake-off ("quote" scores).
+        Purpose::Reply => Some("reply"),
+        Purpose::Quote => Some("quote"),
         Purpose::Post | Purpose::ShipLog => Some("post"),
         Purpose::Judge => Some("judge"),
         _ => None,
@@ -207,6 +209,8 @@ fn best_quality(job: Purpose, steps: &[String], facts: &Facts<'_>) -> PresetOutc
     if measured.len() < 2 {
         let why = if matches!(job, Purpose::Post | Purpose::ShipLog) {
             "no post bake-off yet, so these models are unmeasured"
+        } else if job == Purpose::Quote {
+            "no quote bake-off yet, so these models are unmeasured"
         } else {
             "no measurements for this job"
         };
@@ -305,7 +309,7 @@ mod tests {
             "relay:claude:sonnet",
         ]);
         assert_eq!(
-            changed(apply(PresetId::BestQuality, Purpose::Quote, &steps, &facts)),
+            changed(apply(PresetId::BestQuality, Purpose::Reply, &steps, &facts)),
             owned(&[
                 "relay:claude:sonnet",
                 "groq:openai/gpt-oss-120b",
@@ -332,6 +336,36 @@ mod tests {
             panic!("posts were ranked by reply scores");
         };
         assert!(why.contains("unmeasured"));
+    }
+
+    #[test]
+    fn quotes_stay_unmeasured_by_reply_scores_and_use_their_own() {
+        let mut scores = reply_scores();
+        let facts = Facts { scores: &scores };
+        let steps = owned(&["groq:openai/gpt-oss-120b", "relay:claude:sonnet"]);
+        let PresetOutcome::Unchanged { why } =
+            apply(PresetId::BestQuality, Purpose::Quote, &steps, &facts)
+        else {
+            panic!("quotes were ranked by reply scores");
+        };
+        assert!(why.contains("quote bake-off"), "{why}");
+        for (step, value) in [
+            ("groq:openai/gpt-oss-120b", 4.0),
+            ("relay:claude:sonnet", 5.0),
+        ] {
+            scores.get_mut(step).unwrap().push(Score {
+                value,
+                kind: "quote".into(),
+                measured_on: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
+                drafts: Some(3),
+                source: "bake-off".into(),
+            });
+        }
+        let facts = Facts { scores: &scores };
+        assert_eq!(
+            changed(apply(PresetId::BestQuality, Purpose::Quote, &steps, &facts)),
+            owned(&["relay:claude:sonnet", "groq:openai/gpt-oss-120b"])
+        );
     }
 
     #[test]

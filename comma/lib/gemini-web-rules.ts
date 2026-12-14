@@ -76,6 +76,19 @@ export function parseGeminiArgs(raw: Record<string, unknown>): GeminiArgs | stri
   return { prompt, model: model || DEFAULT_MODEL, thinking: rawThinking as Thinking | '', aspect: rawAspect as string, images: images as string[], mode, keepChat: raw.keep_chat === true, user, pool, requestId, deadlineMs: Math.floor(deadline), canvas: raw.canvas === true };
 }
 
+/**
+ * What a gemini tool's own check refuses in a call's arguments, or null. The tools run it, and so do the contract
+ * tests of the callers (the jobs bridge, Relay), so a caller that builds a call Comma would refuse fails its tests.
+ */
+export function geminiArgsRefusal(tool: string, raw: Record<string, unknown>): string | null {
+  switch (tool) {
+    case 'gemini_web': { const parsed = parseGeminiArgs(raw); return typeof parsed === 'string' ? parsed : null; }
+    case 'gemini_cancel': return typeof raw.request_id === 'string' && raw.request_id ? null : 'request_id is required.';
+    case 'gemini_forget': return typeof raw.chat_id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(raw.chat_id) ? null : 'chat_id is required: the id of a kept chat.';
+    default: return null;
+  }
+}
+
 /** The id in /u/1/app/<id> (or /app/<id>); '' for the empty new-chat page. */
 export const chatIdOf = (url: string): string => {
   try { return /\/app\/([A-Za-z0-9_-]+)\/?$/.exec(new URL(url).pathname)?.[1] ?? ''; } catch { return ''; }
@@ -294,6 +307,26 @@ export function pauseVerdict(look: { tabOpen: boolean; composer: boolean; blocke
 export const isToolPrompt = (prompt: string): boolean => /reply with a fenced block of exactly this form/i.test(prompt) && prompt.includes('```tool');
 
 export type CanvasPart = { path: string; language: string; code: string };
+
+const DOC_LANGUAGES: Record<string, string> = { md: 'markdown', markdown: 'markdown', txt: 'text', js: 'javascript', jsx: 'jsx', ts: 'typescript', tsx: 'tsx', py: 'python', html: 'html', css: 'css', json: 'json', rs: 'rust', sh: 'shell', svg: 'svg', xml: 'xml' };
+/**
+ * A document Canvas as one file. A title that is a file name ("x.txt", "app.py") names it and keeps its text as written:
+ * the document's text (paragraphs apart), or the code of a document that is a single code block. Any other title is a markdown file of the
+ * document (its code blocks fenced). `markdown` is the document walked as markdown, `plain` its text.
+ */
+export function documentFile(title: string, markdown: string, plain: string): CanvasPart | null {
+  const named = /^[^\s/\\]+\.([a-z0-9]{1,8})$/i.exec(title.trim());
+  const ext = named?.[1]?.toLowerCase() ?? '';
+  if (!named || ext === 'md' || ext === 'markdown') {
+    const code = (markdown || plain).trim();
+    const base = title.toLowerCase().replace(/\.(md|markdown)$/i, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'canvas';
+    return code ? { path: named ? title.trim() : `${base}.md`, language: 'markdown', code } : null;
+  }
+  const block = /^(`{3,})([\w+-]*)\n([\s\S]*?)\n\1$/.exec(markdown.trim());
+  const code = (block && !block[3]!.includes(block[1]!) ? block[3]! : markdown || plain).replace(/\s+$/, '');
+  if (!code.trim()) return null;
+  return { path: title.trim(), language: DOC_LANGUAGES[ext] ?? (block?.[2] || ext), code };
+}
 /** The fence around `code`: longer than any run of backticks inside it. */
 const fenceFor = (code: string) => '`'.repeat(Math.max(3, ...[...code.matchAll(/`+/g)].map(run => run[0].length + 1)));
 /**

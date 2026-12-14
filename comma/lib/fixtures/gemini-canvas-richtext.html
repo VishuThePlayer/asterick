@@ -1,0 +1,26 @@
+<html><body>
+<!-- Mirrors the live page of 2026-12-14 (docs/design/neon-live-test.md, bug 1): a document Canvas titled "x.txt". The panel's tag
+     is unknown (none of the panel candidates match); its buttons come first, then the area named "Canvas editor". The text sits
+     in a rich-text div that is not contenteditable until clicked, named by its content, with a tooltip. Not Monaco. -->
+<main><model-response><message-content><div class="markdown"><p>I've created x.txt for you.</p></div></message-content>
+  <immersive-entry-chip><div class="title-text">x.txt</div><span>Document</span><button aria-label="Open">Open</button></immersive-entry-chip></model-response></main>
+<div class="side-sheet" data-panel>
+  <div class="toolbar">
+    <button aria-label="Expand">Expand</button>
+    <div class="toolbar-title">x.txt<span class="export-label">Export</span></div>
+    <button aria-label="Copy prompt">Copy prompt</button>
+    <button aria-label="Edit">Edit</button>
+    <span class="save-status">Changes saved</span>
+    <button aria-label="Previous version"><mat-icon>undo</mat-icon></button>
+    <button aria-label="Next version"><mat-icon>redo</mat-icon></button>
+    <button aria-label="Export">Export</button>
+    <button aria-label="Share">Share</button>
+    <button aria-label="Fullscreen"><mat-icon>fullscreen</mat-icon></button>
+    <button aria-label="Close"><mat-icon>close</mat-icon></button>
+  </div>
+  <div aria-label="Canvas editor">
+    <div class="doc-surface" aria-label="hi" aria-describedby="tip-1"><p>hi</p></div>
+    <div role="tooltip" id="tip-1">Edit directly or with Gemini. Click anywhere to type and edit directly</div>
+  </div>
+</div>
+</body></html>

@@ -14,7 +14,7 @@ export type Candidate = { css: string; name?: string };
 export const CONTROLS = [
   'composer', 'send', 'stop', 'response', 'response-body', 'thinking-mark', 'notice', 'login-link', 'attachment', 'picture',
   'picture-pending', 'captcha', 'response-error', 'picker', 'model-item', 'thinking-item', 'menu-item', 'new-chat', 'upload',
-  'canvas-chip', 'canvas-panel', 'canvas-title', 'canvas-editor', 'canvas-doc', 'canvas-copy', 'canvas-close', 'canvas-busy',
+  'canvas-chip', 'canvas-panel', 'canvas-anchor', 'canvas-title', 'canvas-editor', 'canvas-doc', 'canvas-copy', 'canvas-close', 'canvas-busy',
   'canvas-code-tab', 'tool-chip', 'tools-menu', 'tool-item', 'dialog', 'account-button', 'research-plan',
   'video', 'audio',
 ] as const;
@@ -48,8 +48,12 @@ export const GEMINI_SELECTORS: GeminiSelectors = {
   'canvas-chip': css('immersive-entry-chip', '[data-test-id*="immersive" i]', '[class*="immersive-entry"]'),
   'canvas-panel': css('immersive-panel', 'code-immersive-panel', '[data-test-id="immersive-panel"]', '[class*="immersive-panel"]', 'extended-response-panel'),
   'canvas-title': css('[data-test-id*="title" i]', '.title-text', '.immersive-title', '[class*="title"]', 'h1', 'h2'),
+  // The live page (2026-12-14) names the panel's content area "Canvas editor" (a rich-text div for a document, Monaco
+  // for code): when no panel tag matches, the panel is found from it (its nearest ancestor with the Close button).
+  'canvas-anchor': css('[aria-label="Canvas editor" i]', '[aria-label^="canvas editor" i]'),
   'canvas-editor': css('.monaco-editor', '[class*="code-editor"]', 'xap-code-editor'),
-  'canvas-doc': css('.ProseMirror', '[contenteditable="true"]', 'immersive-editor', '.markdown'),
+  // A document Canvas is rich text, editable only once clicked ("Click anywhere to type"): not always contenteditable.
+  'canvas-doc': css('.ProseMirror', '[aria-label="Canvas editor" i] [contenteditable]', '[aria-label="Canvas editor" i] [role="textbox"]', '[contenteditable="true"]', 'immersive-editor', '.markdown', '[aria-label="Canvas editor" i]'),
   'canvas-copy': [{ css: 'button', name: '^copy( code| to clipboard| contents?)?$' }, { css: 'button[data-test-id*="copy" i]' }],
   'canvas-close': [{ css: 'button', name: '^close( panel| canvas)?$' }, { css: 'button[data-test-id*="close" i]' }],
   // The panel is still being written: a busy mark, a progress bar, or its own Stop.

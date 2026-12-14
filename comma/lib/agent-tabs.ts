@@ -23,6 +23,16 @@ const SHARED_RUNS = new Set(['view', 'search', 'system']);
 /** Purpose given to the tab the user picked in the side panel; the next run may adopt it. */
 export const USER_CHOSEN_PURPOSE = 'chosen by you';
 const ADOPT_WINDOW_MS = 2 * 60_000;
+/** The user's rule (2026-12-14): at most this many tabs Comma opened are open at once, every owner together. */
+export const MAX_OPEN_TABS = 4;
+/** How long a new tab waits in the queue for a free one before it gives up. */
+export const TAB_WAIT_MS = 90_000;
+/** An outside caller's (or the shared owner's) tabs close after this long with no call. */
+export const CALLER_IDLE_MS = 2 * 60_000;
+/** A run sends no "done": it counts as ended, and its tabs close, after this long with no call. */
+export const RUN_IDLE_MS = 10 * 60_000;
+/** Tabs that are the user's to finish or keep: never closed by the cleanup (they still count toward the limit). */
+const HANDED_TO_USER = new Set([USER_CHOSEN_PURPOSE, 'your chosen tab', 'active tab', 'X composer']);
 
 /** Which owner a run id belongs to: its own id, or the shared default for non-agent calls. */
 export const ownerOf = (runId: string) => (!runId || SHARED_RUNS.has(runId) ? DEFAULT_OWNER : runId);
@@ -68,14 +78,18 @@ async function write(registry: Registry) {
 /** Owners with a call running right now, counted (one owner can have several unqueued calls). */
 const busy = new Map<string, number>();
 const busyOwners = () => new Set(busy.keys());
+/** When each owner's last call began or ended (memory only: after a restart the registry's lastUsed stands in). */
+const lastCall = new Map<string, number>();
 /** Marks the owner busy until the returned function is called: its tabs are never pruned, closed or adopted meanwhile. */
 export function markBusy(runId: string): () => void {
   const owner = ownerOf(runId);
   busy.set(owner, (busy.get(owner) ?? 0) + 1);
+  lastCall.set(owner, Date.now());
   let done = false;
   return () => {
     if (done) return;
     done = true;
+    lastCall.set(owner, Date.now());
     const left = (busy.get(owner) ?? 1) - 1;
     if (left > 0) busy.set(owner, left); else busy.delete(owner);
   };
@@ -122,7 +136,7 @@ function exclusive<T>(work: () => Promise<T>): Promise<T> {
  */
 const extensionMade = new Map<number, number>();
 const temporary = new Set<number>();
-browser.tabs.onRemoved.addListener(id => { extensionMade.delete(id); temporary.delete(id); });
+browser.tabs.onRemoved.addListener(id => { extensionMade.delete(id); temporary.delete(id); room.wake(); });
 export const isExtensionMade = (tabId: number | undefined) => tabId !== undefined && extensionMade.has(tabId);
 /** Ids of tabs Comma opened, kept in storage so a restarted worker can still tell its own orphans from the user's tabs. */
 const MADE_KEY = 'commaMadeTabs';
@@ -132,6 +146,146 @@ let madeLock: Promise<unknown> = Promise.resolve();
 function exclusiveMade<T>(work: () => Promise<T>): Promise<T> { const result = madeLock.then(work, work); madeLock = result.catch(() => undefined); return result; }
 /** Tab ids start again when the browser starts, so yesterday's ids say nothing about today's tabs. */
 export const forgetMadeIds = () => browser.storage.local.set({ [MADE_KEY]: [] });
+
+/** Owners of Gemini's tabs (its pool's slots, later its lanes) start with this. */
+export const GEMINI_OWNER_PREFIX = 'gemini-web:';
+/** Gemini's share of MAX_OPEN_TABS: 1 tab it can always open (never queued behind other tabs), and 2 at most. */
+export const GEMINI_GUARANTEED = 1;
+export const GEMINI_MAX = 2;
+export type TabKind = 'general' | 'gemini';
+const kindOf = (owner: string): TabKind => (owner.startsWith(GEMINI_OWNER_PREFIX) ? 'gemini' : 'general');
+
+/**
+ * May one more tab of `kind` open, given the places in use (`general`: other tabs open or promised; `gemini`: Gemini
+ * owners with a tab, a lease or a tab being opened)? Gemini's first tab always may; its second only under the limit.
+ * Other tabs always leave Gemini its guaranteed place. Pure, for tests.
+ */
+export function budgetAllows(kind: TabKind, use: { general: number; gemini: number }, limit: number): boolean {
+  if (kind === 'gemini') return use.gemini < GEMINI_MAX && (use.gemini < GEMINI_GUARANTEED || use.general + use.gemini < limit);
+  return use.general + Math.max(GEMINI_GUARANTEED, use.gemini) < limit;
+}
+
+/** What is open now: other tabs Comma opened, and Gemini's open tabs by owner (this worker's and an earlier one's). */
+async function budgetUse(): Promise<{ general: number; gemini: Map<string, number> }> {
+  const stored = await readMadeIds();
+  const geminiTab = new Map<number, string>();
+  for (const entry of (await read()).tabs) if (entry.tabId !== null && kindOf(entry.runId) === 'gemini') geminiTab.set(entry.tabId, entry.runId);
+  let general = 0;
+  const gemini = new Map<string, number>();
+  const gone: number[] = [];
+  for (const id of new Set([...extensionMade.keys(), ...stored])) {
+    if (!await tabExists(id)) { if (stored.has(id)) gone.push(id); continue; }
+    const owner = geminiTab.get(id);
+    if (owner) gemini.set(owner, (gemini.get(owner) ?? 0) + 1); else general += 1;
+  }
+  if (gone.length > 20) await exclusiveMade(async () => { const ids = [...await readMadeIds()].filter(id => !gone.includes(id)); await browser.storage.local.set({ [MADE_KEY]: ids }); }).catch(() => undefined);
+  return { general, gemini };
+}
+
+export const waitingText = (limit: number) => `All ${limit} Comma tabs are in use: waiting for a free tab.`;
+export const noRoomText = (limit: number, waitedMs: number) => `No free tab: ${limit} Comma tabs stayed in use for ${Math.round(waitedMs / 1000)} s while waiting for a free tab. Close one in the Comma group, or try again shortly.`;
+
+/**
+ * The limit on open Comma tabs (see budgetAllows), with one queue per kind so Gemini never waits behind other tabs:
+ * `take` gives a place for one new tab at once when the budget allows, else waits its turn (first come, first served)
+ * until a tab closes, and gives up after `timeoutMs`. The place is given back with the returned function (by then the
+ * new tab is open and counted). `tryLease` is the Gemini manager's contract: a place for a Gemini owner's tab, held
+ * until released, or null at once when the budget is full; `onPressure` tells it when other tabs wait while Gemini
+ * holds two places (so an idle second lane can close early).
+ */
+export class TabBudget {
+  private promisedGeneral = 0;
+  private promisedGemini = 0;
+  private readonly leases = new Set<string>();
+  private readonly wakers = new Set<() => void>();
+  private readonly queues: Record<TabKind, Promise<unknown>> = { general: Promise.resolve(), gemini: Promise.resolve() };
+  private readonly waiters: Record<TabKind, number> = { general: 0, gemini: 0 };
+  private readonly pressure = new Set<() => void>();
+  constructor(public limit: number, private readonly use: () => Promise<{ general: number; gemini: ReadonlyMap<string, number> }>) {}
+  /** Calls waiting for a place right now. */
+  waiting(kind?: TabKind) { return kind ? this.waiters[kind] : this.waiters.general + this.waiters.gemini; }
+  /** A tab closed, or a place was given back: the first in each queue looks again. */
+  wake() { for (const waker of [...this.wakers]) waker(); }
+  /** Places in use: Gemini's are its open tabs, its leases that have no tab yet, and its tabs being opened. */
+  private async places() {
+    const now = await this.use();
+    let gemini = this.promisedGemini;
+    for (const count of now.gemini.values()) gemini += count;
+    for (const owner of this.leases) if (!now.gemini.has(owner)) gemini += 1;
+    const holders = new Set([...now.gemini.keys(), ...this.leases]);
+    return { general: now.general + this.promisedGeneral, gemini, holders };
+  }
+  /** A place for `owner`'s Gemini tab, held until the returned function is called; null when the budget is full. Never waits. */
+  async tryLease(kind: 'gemini', owner: string): Promise<(() => void) | null> {
+    if (kindOf(owner) !== kind) throw new Error(`A Gemini lease is for a Gemini owner (${GEMINI_OWNER_PREFIX}...), not "${owner}".`);
+    const use = await this.places();
+    // An owner that already has its tab (or a lease) takes no new place.
+    if (!use.holders.has(owner) && !budgetAllows('gemini', use, this.limit)) return null;
+    this.leases.add(owner);
+    let given = false;
+    return () => { if (given) return; given = true; this.leases.delete(owner); this.wake(); };
+  }
+  /** Called when other tabs wait while Gemini holds two places. Returns the function that stops it. */
+  onPressure(listener: () => void): () => void { this.pressure.add(listener); return () => { this.pressure.delete(listener); }; }
+  take(owner: string, timeoutMs: number, onWait?: (text: string) => void): Promise<() => void> {
+    const kind = kindOf(owner);
+    // A Gemini owner holding a lease opens its tab on it.
+    if (kind === 'gemini' && this.leases.has(owner)) return Promise.resolve(() => undefined);
+    this.waiters[kind] += 1;
+    const turn = this.queues[kind].then(() => this.waitForPlace(kind, owner, timeoutMs, onWait)).finally(() => { this.waiters[kind] -= 1; });
+    this.queues[kind] = turn.catch(() => undefined);
+    return turn;
+  }
+  private async waitForPlace(kind: TabKind, owner: string, timeoutMs: number, onWait?: (text: string) => void): Promise<() => void> {
+    const began = Date.now();
+    let told = false;
+    for (;;) {
+      const use = await this.places();
+      if (budgetAllows(kind, use, this.limit)) {
+        if (kind === 'gemini') this.promisedGemini += 1; else this.promisedGeneral += 1;
+        let given = false;
+        return () => { if (given) return; given = true; if (kind === 'gemini') this.promisedGemini -= 1; else this.promisedGeneral -= 1; this.wake(); };
+      }
+      if (kind === 'general' && use.gemini >= GEMINI_MAX) for (const listener of [...this.pressure]) { try { listener(); } catch { /* a listener's failure is its own */ } }
+      if (!told) { told = true; onWait?.(waitingText(this.limit)); }
+      const left = began + timeoutMs - Date.now();
+      if (left <= 0) throw new Error(noRoomText(this.limit, Date.now() - began));
+      await new Promise<void>(resolve => {
+        const done = () => { clearTimeout(timer); this.wakers.delete(done); resolve(); };
+        // A tab closed by the user is seen through onRemoved; the timer is the fallback for anything missed.
+        const timer = setTimeout(done, Math.min(1_000, left));
+        this.wakers.add(done);
+      });
+    }
+  }
+}
+const room = new TabBudget(MAX_OPEN_TABS, budgetUse);
+/** The general tab budget's contract for Gemini (docs/design/gemini-tab-manager.md, 2.1): `tryLease` and `onPressure`. */
+export const tabBudget = { tryLease: (kind: 'gemini', owner: string) => room.tryLease(kind, owner), onPressure: (listener: () => void) => room.onPressure(listener) };
+/** For tests: a different limit (and back to MAX_OPEN_TABS). */
+export const setOpenTabLimit = (limit = MAX_OPEN_TABS) => { room.limit = limit; room.wake(); };
+/** Calls waiting for a free tab now (the side panel and tests). */
+export const tabsWaiting = (kind?: TabKind) => room.waiting(kind);
+const noteWait = (text: string) => console.info(`[tabs] ${text}`);
+/** A place for one new tab of `owner`, waiting in its kind's queue when the budget is full. */
+const takeRoom = (owner: string) => room.take(owner, TAB_WAIT_MS, noteWait);
+const NEED_ROOM = Symbol('need room');
+type Room = () => void;
+/**
+ * Runs `work` under the registry lock with no place for a new tab; when it says it needs one, takes a place for `owner`
+ * OUTSIDE the lock (a tab closing must never wait behind the queue), then runs it again with the place. The place is
+ * given back after the registry knows the new tab, so it is counted under its owner from then on.
+ */
+async function withRoom<T>(owner: string, work: (place: Room | null) => Promise<T | typeof NEED_ROOM>): Promise<T> {
+  const first = await exclusive(() => work(null));
+  if (first !== NEED_ROOM) return first as T;
+  const place = await takeRoom(owner);
+  try {
+    const second = await exclusive(() => work(place));
+    if (second === NEED_ROOM) throw new Error('Could not open a tab.');
+    return second as T;
+  } finally { place(); }
+}
 /**
  * A discarded or prerendered tab can come back under a new id. Follow it, or the registry would
  * think the tab closed and open a second copy while the first stays in the group.
@@ -147,14 +301,21 @@ browser.tabs.onReplaced?.addListener((added: number, removed: number) => {
   }).catch(() => undefined);
 });
 
-/** The one way Comma opens a tab: in the background, and marked so click watchers never mistake it for a page's. */
-export async function createTab(url: string, options: { temp?: boolean; openerTabId?: number } = {}): Promise<number> {
-  const created = await browser.tabs.create({ url, active: false, ...(options.openerTabId !== undefined ? { openerTabId: options.openerTabId } : {}) });
-  if (created.id === undefined) throw new Error('Could not open a tab.');
-  extensionMade.set(created.id, Date.now());
-  if (options.temp) temporary.add(created.id);
-  else await noteMadeId(created.id).catch(() => undefined);
-  return created.id;
+/**
+ * The one way Comma opens a tab: in the background, and marked so click watchers never mistake it for a page's.
+ * Never more than MAX_OPEN_TABS at once: with all in use it waits in the queue (`room` is a place already taken).
+ */
+export async function createTab(url: string, options: { temp?: boolean; openerTabId?: number; room?: Room } = {}): Promise<number> {
+  // A place given with `room` is the giver's to give back (after the registry knows the tab).
+  const place = options.room ?? await takeRoom('');
+  try {
+    const created = await browser.tabs.create({ url, active: false, ...(options.openerTabId !== undefined ? { openerTabId: options.openerTabId } : {}) });
+    if (created.id === undefined) throw new Error('Could not open a tab.');
+    extensionMade.set(created.id, Date.now());
+    if (options.temp) temporary.add(created.id);
+    else await noteMadeId(created.id).catch(() => undefined);
+    return created.id;
+  } finally { if (!options.room) place(); }
 }
 
 async function addToGroup(tabId: number) {
@@ -202,11 +363,11 @@ export const touchTab = (tabId: number) => exclusive(async () => {
 });
 
 /** Create a tab without stealing focus: runs work in the background. */
-const createBackgroundTab = (url: string) => createTab(url);
+const createBackgroundTab = (url: string, place: Room) => createTab(url, { room: place });
 
 /** Open the tab again at its last URL (in the background). */
-async function reopenEntry(entry: AgentTab): Promise<number> {
-  const id = await createBackgroundTab(entry.url || 'about:blank');
+async function reopenEntry(entry: AgentTab, place: Room): Promise<number> {
+  const id = await createBackgroundTab(entry.url || 'about:blank', place);
   entry.tabId = id;
   entry.made = true;
   void addToGroup(id);
@@ -217,7 +378,7 @@ async function reopenEntry(entry: AgentTab): Promise<number> {
  * The tab this run should act on. Its own tab (reopened if it was closed), else a new background tab.
  * Non-agent callers share the default owner; they fall back to the user's active tab like before.
  */
-export const runTab = (runId: string, runTitle = ''): Promise<number> => exclusive(async () => {
+export const runTab = (runId: string, runTitle = ''): Promise<number> => withRoom(ownerOf(runId), async place => {
   const registry = await read();
   const owner = ownerOf(runId);
   // A current tab that was opened by a click and has since closed gives way to the one before it, not a reopened copy.
@@ -225,7 +386,7 @@ export const runTab = (runId: string, runTitle = ''): Promise<number> => exclusi
     if (await tabExists(entry.tabId)) return entry.tabId as number;
     const earlier = registry.current[owner]!.length > 1;
     if (entry.purpose === 'opened by click' && earlier) { dropCurrent(registry, entry.key, owner); await write(registry); continue; }
-    if (entry.url && /^https?:/.test(entry.url)) { const id = await reopenEntry(entry); await write(registry); return id; }
+    if (entry.url && /^https?:/.test(entry.url)) { if (!place) return NEED_ROOM; const id = await reopenEntry(entry, place); await write(registry); return id; }
     break;
   }
   if (owner === DEFAULT_OWNER) {
@@ -247,7 +408,8 @@ export const runTab = (runId: string, runTitle = ''): Promise<number> => exclusi
       return id;
     }
   }
-  const created = await createBackgroundTab('about:blank');
+  if (!place) return NEED_ROOM;
+  const created = await createBackgroundTab('about:blank', place);
   const id = (await remember(registry, created, runTitle ? runTitle.slice(0, 40) : 'new', runId, runTitle)).tabId as number;
   await write(registry);
   return id;
@@ -273,9 +435,10 @@ export const runLiveTab = (runId?: string): Promise<number | null> => exclusive(
 });
 
 /** Open a URL in a NEW background tab owned by the run, and make it that run's current tab. */
-export const openTab = (runId: string, url: string, purpose: string, runTitle = ''): Promise<AgentTab> => exclusive(async () => {
+export const openTab = (runId: string, url: string, purpose: string, runTitle = ''): Promise<AgentTab> => withRoom(ownerOf(runId), async place => {
+  if (!place) return NEED_ROOM;
   const registry = await read();
-  const id = await createBackgroundTab(url);
+  const id = await createBackgroundTab(url, place);
   const entry = await remember(registry, id, purpose, runId, runTitle);
   if (!entry.url) entry.url = url;
   await write(registry);
@@ -341,16 +504,60 @@ export function planOrphans(orphans: Array<{ id: number; url: string; active?: b
   return { adopt, close };
 }
 
+/** An entry the cleanup may close: a tab Comma opened (or a page opened from a run's click), not one handed to the user. */
+const closable = (entry: Pick<AgentTab, 'made' | 'purpose'>) => (entry.made === true || entry.purpose === 'opened by click') && !HANDED_TO_USER.has(entry.purpose);
+/** An outside caller, or the shared owner: its tabs close after CALLER_IDLE_MS; a run's after RUN_IDLE_MS. */
+const idleLimitOf = (owner: string) => (owner === DEFAULT_OWNER || owner.startsWith('caller:') ? CALLER_IDLE_MS : RUN_IDLE_MS);
+
 /**
- * Clean up the Comma group: adopt or close tabs the registry has forgotten. Runs on startup and every minute
- * from the background worker. `slots` are the owners of single-purpose tabs (the Gemini pool), each adopting
- * one orphan that `isSlotTab` when it has no open tab of its own and no call running.
+ * Which open tabs to close because their owner is done with them, from plain data so it can be tested. Never: a tab
+ * Comma did not open (the user's own, or one the user chose in the side panel), one handed to the user (a composer),
+ * the focused tab, a tab of an owner with a call running, or a tab of a `kept` owner (the Gemini slots reuse theirs).
  */
-export const sweepOrphans = (slots: { owners: string[]; isSlotTab: (url: string) => boolean; purpose: string }): Promise<{ adopted: number; closed: number }> => exclusive(async () => {
-  if (!cleanupEnabled) return { adopted: 0, closed: 0 };
+export function planIdleClose(entries: Array<Pick<AgentTab, 'key' | 'tabId' | 'runId' | 'purpose' | 'made' | 'lastUsed'>>, rules: { now: number; open: ReadonlySet<number>; focused: ReadonlySet<number>; busy: ReadonlySet<string>; lastCall: ReadonlyMap<string, number>; kept: ReadonlySet<string> }): number[] {
+  const close = new Set<number>();
+  for (const entry of entries) {
+    if (entry.tabId === null || !rules.open.has(entry.tabId) || rules.focused.has(entry.tabId)) continue;
+    if (!closable(entry) || rules.busy.has(entry.runId) || rules.kept.has(entry.runId)) continue;
+    const last = Math.max(rules.lastCall.get(entry.runId) ?? 0, Date.parse(entry.lastUsed) || 0);
+    if (rules.now - last >= idleLimitOf(entry.runId)) close.add(entry.tabId);
+  }
+  // A tab also listed under a busy or focused owner's entry is never closed through another entry.
+  for (const entry of entries) if (entry.tabId !== null && (rules.busy.has(entry.runId) || rules.kept.has(entry.runId) || !closable(entry))) close.delete(entry.tabId);
+  return [...close];
+}
+const focusedIds = async () => new Set((await browser.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => [] as chrome.tabs.Tab[])).map(tab => tab.id).filter((id): id is number => id !== undefined));
+
+/**
+ * Closes the tab a call has just finished with (an X timeline read), when the cleanup may close it at all (see
+ * planIdleClose: never the user's own, a chosen or focused tab). The entry stays, closed, so the owner's next call
+ * reopens it at its address. True when it was closed.
+ */
+export const closeWhenDone = (runId: string, tabId: number): Promise<boolean> => exclusive(async () => {
   const registry = await read();
+  const owner = ownerOf(runId);
+  const entries = registry.tabs.filter(item => item.tabId === tabId);
+  const mine = entries.find(item => item.runId === owner);
+  if (!mine || entries.some(item => !closable(item)) || !await tabExists(tabId) || (await focusedIds()).has(tabId)) return false;
+  // Another owner's call running in this very tab keeps it.
+  if (entries.some(item => item.runId !== owner && busy.has(item.runId))) return false;
+  await browser.tabs.remove(tabId).catch(() => undefined);
+  await write(registry);
+  return true;
+});
+
+/**
+ * Clean up the Comma group: adopt or close tabs the registry has forgotten, and close the tabs owners are done with
+ * (planIdleClose). Runs on startup and every minute from the background worker. `slots` are the owners of
+ * single-purpose tabs (the Gemini pool), each adopting one orphan that `isSlotTab` when it has no open tab of its own
+ * and no call running; their tabs are reused by design, so they are never closed for being idle.
+ */
+export const sweepOrphans = (slots: { owners: string[]; isSlotTab: (url: string) => boolean; purpose: string; now?: number }): Promise<{ adopted: number; closed: number; idle: number }> => exclusive(async () => {
+  if (!cleanupEnabled) return { adopted: 0, closed: 0, idle: 0 };
+  const registry = await read();
+  const idle = await closeIdle(registry, new Set(slots.owners), slots.now ?? Date.now());
   const orphans = await orphanTabs(registry);
-  if (!orphans.length) return { adopted: 0, closed: 0 };
+  if (!orphans.length) { if (idle) await write(registry); return { adopted: 0, closed: 0, idle }; }
   const busyNow = busyOwners();
   const freeSlots: string[] = [];
   for (const owner of slots.owners) {
@@ -367,20 +574,29 @@ export const sweepOrphans = (slots: { owners: string[]; isSlotTab: (url: string)
   }
   for (const id of plan.close) await browser.tabs.remove(id).catch(() => undefined);
   await write(registry);
-  return { adopted: plan.adopt.length, closed: plan.close.length };
+  return { adopted: plan.adopt.length, closed: plan.close.length, idle };
 });
+
+/** Closes the registry's tabs whose owners are done with them; the entries stay, closed, to be reopened on the next call. */
+async function closeIdle(registry: Registry, kept: ReadonlySet<string>, now: number): Promise<number> {
+  const open = new Set<number>();
+  for (const entry of registry.tabs) if (entry.tabId !== null && await tabExists(entry.tabId)) open.add(entry.tabId);
+  const close = planIdleClose(registry.tabs, { now, open, focused: await focusedIds(), busy: busyOwners(), lastCall, kept });
+  for (const id of close) await browser.tabs.remove(id).catch(() => undefined);
+  return close.length;
+}
 
 /**
  * Make a remembered tab of this run current again (reopened at its last URL if closed).
  * With `focus` the tab is also brought to the front: only for a human clicking "Go".
  */
-export const reopen = (keyOrTabId: string | number, options: { runId?: string; focus?: boolean } = {}): Promise<AgentTab> => exclusive(async () => {
+export const reopen = (keyOrTabId: string | number, options: { runId?: string; focus?: boolean } = {}): Promise<AgentTab> => withRoom(options.runId === undefined ? '' : ownerOf(options.runId), async place => {
   const registry = await read();
   const owner = options.runId === undefined ? null : ownerOf(options.runId);
   const entry = registry.tabs.find(item => (item.key === keyOrTabId || item.tabId === Number(keyOrTabId)) && (owner === null || item.runId === owner));
   if (!entry) throw new Error(`No remembered agent tab "${keyOrTabId}"${owner ? ' for this run' : ''}. Use tabs_list.`);
   const open = await tabExists(entry.tabId);
-  if (!open) await reopenEntry(entry);
+  if (!open) { if (!place) return NEED_ROOM; await reopenEntry(entry, place); }
   if (options.focus) {
     const target = open ?? await tabExists(entry.tabId);
     if (target?.id !== undefined) {

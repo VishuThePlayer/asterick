@@ -160,9 +160,13 @@ pub fn render(messages: &[Message], tools: &[ToolSpec], code: &str) -> Vec<Messa
 /// a "User: " or "Assistant: " before each turn.
 pub const WEB_PROMPT_CHARS: usize = 28_000;
 
-/// What a shortened result keeps of its start and its end.
+/// What a shortened result keeps of its start and its end, and what a second, tighter pass keeps.
 const KEEP_HEAD: usize = 1_200;
 const KEEP_TAIL: usize = 400;
+const TIGHT_HEAD: usize = 240;
+const TIGHT_TAIL: usize = 120;
+/// The user's latest requests kept whole whatever it takes; older ones may be cut, never dropped.
+const KEEP_REQUESTS: usize = 3;
 
 fn chars(messages: &[Message]) -> usize {
     messages
@@ -171,41 +175,108 @@ fn chars(messages: &[Message]) -> usize {
         .sum()
 }
 
-/// `text` cut to its first and last characters with a line saying how much was left out.
-fn shorten(text: &str) -> String {
+/// `text` cut to its first `head` and last `tail` characters, with a line saying how much of
+/// `what` was left out. Text already that short is kept.
+fn shorten(text: &str, head: usize, tail: usize, what: &str) -> String {
     let count = text.chars().count();
-    if count <= KEEP_HEAD + KEEP_TAIL + 100 {
+    if count <= head + tail + 100 {
         return text.to_owned();
     }
-    let head: String = text.chars().take(KEEP_HEAD).collect();
-    let tail: String = text.chars().skip(count - KEEP_TAIL).collect();
-    let left = count - KEEP_HEAD - KEEP_TAIL;
-    format!("{head}\n[... {left} characters left out; read it again for more]\n{tail}")
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - tail).collect();
+    let left = count - head - tail;
+    format!("{start}\n[... {left} characters left out ({what})]\n{end}")
 }
 
-/// Fits a rendered log into `limit` characters: older tool results are cut to a head and a tail
-/// first (oldest first, the newest last), then the oldest turns are left out. The system message
-/// and the last message stay whole. True when anything was shortened.
-pub fn fit(messages: &mut Vec<Message>, limit: usize) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    System,
+    /// Something the user wrote.
+    Request,
+    /// Tool output, rendered as a user message.
+    Result,
+    Reply,
+}
+
+fn kind(message: &Message) -> Kind {
+    match message {
+        Message::System { .. } => Kind::System,
+        Message::User { content } if content.starts_with(RESULT) => Kind::Result,
+        Message::User { .. } => Kind::Request,
+        Message::Assistant { .. } | Message::Tool { .. } => Kind::Reply,
+    }
+}
+
+fn content_mut(message: &mut Message) -> &mut String {
+    match message {
+        Message::System { content }
+        | Message::User { content }
+        | Message::Assistant { content, .. }
+        | Message::Tool { content, .. } => content,
+    }
+}
+
+/// Fits a rendered log into `limit` characters without ever losing what the user asked: the
+/// user's messages are never dropped, the latest request and the last `KEEP_REQUESTS` are never
+/// cut. Tool output goes first (cut to a head and a tail, older before the current turn's), then
+/// older replies, then a tighter cut, then the newest result; only then are older requests cut,
+/// and last of all old tool output and replies become a one-line marker. The system message and
+/// the last message stay whole unless the last is a result. True when anything was shortened.
+pub fn fit(messages: &mut [Message], limit: usize) -> bool {
+    type Pick<'a> = Box<dyn Fn(usize, Kind) -> bool + 'a>;
     if chars(messages) <= limit {
         return false;
     }
+    let kinds: Vec<Kind> = messages.iter().map(kind).collect();
     let last = messages.len().saturating_sub(1);
-    let results: Vec<usize> = (0..messages.len())
-        .filter(|&at| matches!(&messages[at], Message::User { content } if content.starts_with(RESULT)))
-        .collect();
-    // Older results first; the newest is cut only if that is still not enough.
-    for &at in results.iter().filter(|&&at| at != last).chain(results.iter().filter(|&&at| at == last)) {
-        if let Message::User { content } = &mut messages[at] {
-            *content = shorten(content);
-        }
-        if chars(messages) <= limit {
-            return true;
+    let requests: Vec<usize> = (0..messages.len()).filter(|&at| kinds[at] == Kind::Request).collect();
+    // The latest request opens the current turn: it and what follows it are the newest context.
+    let latest = requests.last().copied().unwrap_or(0);
+    let kept: Vec<usize> = requests.iter().rev().take(KEEP_REQUESTS).copied().collect();
+    let old = |at: usize| at < latest;
+    let current = |at: usize| at > latest && at != last;
+    let passes: Vec<(Pick<'_>, usize, usize)> = vec![
+        (Box::new(|at, k| old(at) && k == Kind::Result), KEEP_HEAD, KEEP_TAIL),
+        (Box::new(|at, k| current(at) && k == Kind::Result), KEEP_HEAD, KEEP_TAIL),
+        (Box::new(|at, k| old(at) && k == Kind::Reply), KEEP_HEAD, KEEP_TAIL),
+        (Box::new(|at, k| old(at) && matches!(k, Kind::Result | Kind::Reply)), TIGHT_HEAD, TIGHT_TAIL),
+        (Box::new(|at, k| current(at) && k == Kind::Result), TIGHT_HEAD, TIGHT_TAIL),
+        (Box::new(|at, k| current(at) && k == Kind::Reply), KEEP_HEAD, KEEP_TAIL),
+        (Box::new(|at, k| at == last && k == Kind::Result), KEEP_HEAD, KEEP_TAIL),
+        (Box::new(|at, k| k == Kind::Request && !kept.contains(&at)), KEEP_HEAD, KEEP_TAIL),
+    ];
+    for (pick, head, tail) in &passes {
+        for at in 0..messages.len() {
+            if !pick(at, kinds[at]) {
+                continue;
+            }
+            let what = match kinds[at] {
+                Kind::Result => "tool output; read it again for more",
+                Kind::Request => "this earlier message",
+                _ => "this earlier reply",
+            };
+            let content = content_mut(&mut messages[at]);
+            *content = shorten(content, *head, *tail, what);
+            if chars(messages) <= limit {
+                return true;
+            }
         }
     }
-    let first = usize::from(matches!(messages.first(), Some(Message::System { .. })));
-    while chars(messages) > limit && messages.len() > first + 1 {
-        messages.remove(first);
+    // Still too long: old tool output and replies, then the current turn's older output, give way
+    // to a marker, oldest first. A turn stays in its place, so the log still alternates.
+    for at in (0..messages.len())
+        .filter(|&at| old(at) && matches!(kinds[at], Kind::Result | Kind::Reply))
+        .chain((0..messages.len()).filter(|&at| current(at) && kinds[at] == Kind::Result))
+    {
+        let marker = if kinds[at] == Kind::Result {
+            "[earlier tool output left out to fit]"
+        } else {
+            "[earlier reply left out to fit]"
+        };
+        marker.clone_into(content_mut(&mut messages[at]));
+        if chars(messages) <= limit {
+            break;
+        }
     }
     true
 }
@@ -857,6 +928,60 @@ mod tests {
         assert!(matches!(&turns[0], Message::System { .. }));
         assert_eq!(turns.last().map(Message::text), Some("now"));
         assert!(chars(&turns) <= WEB_PROMPT_CHARS);
+    }
+
+    /// Chat 26 (2026-12-14): the owner's long Three.js request at message 8, then the tool steps
+    /// of that turn with big file reads. The old fit cut the results, then dropped the oldest
+    /// turns, the request among them, and Neon answered "I don't have an earlier message".
+    #[test]
+    fn the_web_fit_never_drops_or_cuts_the_users_request() {
+        let result = |n: usize, fill: char| Message::User {
+            content: format!("{RESULT} read_file #c0de\n{}\nEND RESULT #c0de", fill.to_string().repeat(n)),
+        };
+        let reply = |text: &str| Message::Assistant { content: text.to_owned(), tool_calls: Vec::new() };
+        let request = format!("hey can u improve the project, make it a three js scene with a glowing globe {}", "and more detail ".repeat(250));
+        let mut messages = vec![
+            Message::System { content: format!("rules {}", "r".repeat(6_000)) },
+            Message::User { content: "hey".into() },
+            reply("Hi! What are we building?"),
+            Message::User { content: "look at the folder".into() },
+            reply("```tool\n{\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}\n```"),
+            result(9_000, 'a'),
+            reply(&"Here is what the folder holds. ".repeat(80)),
+            Message::User { content: request.clone() },
+            reply("```tool\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"index.html\"}}\n```"),
+            result(7_000, 'b'),
+            reply("```tool\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"main.js\"}}\n```"),
+            result(12_000, 'c'),
+            reply("```tool\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"style.css\"}}\n```"),
+            result(18_000, 'd'),
+        ];
+        let before = messages.len();
+        assert!(fit(&mut messages, WEB_PROMPT_CHARS));
+        assert!(chars(&messages) <= WEB_PROMPT_CHARS, "{}", chars(&messages));
+        assert_eq!(messages.len(), before, "a turn was dropped");
+        // Every message the user wrote is there, whole; the request above all.
+        let users: Vec<&str> = messages.iter().filter(|m| kind(m) == Kind::Request).map(Message::text).collect();
+        assert_eq!(users, ["hey", "look at the folder", request.as_str()]);
+        assert!(matches!(&messages[0], Message::System { content } if content.len() > 6_000));
+        // Tool output was cut with a marker that keeps its head and its tail.
+        assert!(messages[11].text().contains("characters left out"));
+        assert!(messages[11].text().ends_with("END RESULT #c0de"));
+
+        // Older requests beyond the last three may be cut to fit, but never dropped; the latest
+        // three stay whole.
+        let mut many: Vec<Message> = vec![Message::System { content: "rules".into() }];
+        for n in 0..6 {
+            many.push(Message::User { content: format!("request {n} {}", "q".repeat(9_000)) });
+            many.push(reply("ok"));
+        }
+        many.push(Message::User { content: "now".into() });
+        assert!(fit(&mut many, WEB_PROMPT_CHARS));
+        let users: Vec<&str> = many.iter().filter(|m| kind(m) == Kind::Request).map(Message::text).collect();
+        assert_eq!(users.len(), 7);
+        assert!(users[..4].iter().all(|text| text.contains("characters left out (this earlier message)")));
+        assert!(users[4..6].iter().all(|text| !text.contains("left out")));
+        assert_eq!(users[6], "now");
     }
 
     #[test]

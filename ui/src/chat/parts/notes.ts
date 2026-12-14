@@ -14,8 +14,20 @@ export function noteReducer(parts: Part[], event: AgentEvent): Part[] {
   return [...parts, line];
 }
 
-/** A stored reply's notes, as parts after its words. */
-export const noteParts = (notes: ReplyNote[] | undefined): NotePart[] => (notes ?? []).map((note) => ({ kind: "note", code: note.code, text: note.text }));
+/** Stored notes that are the Pick a folder card, not a line. */
+const FOLDER_CODES = new Set(["no_folder", "workdir_missing"]);
+
+/** A stored reply's notes, as parts after its words; the folder notes come back as one Pick a folder card. */
+export function noteParts(notes: ReplyNote[] | undefined): Part[] {
+  const list = notes ?? [];
+  const lines: Part[] = list.filter((note) => !FOLDER_CODES.has(note.code)).map((note) => ({ kind: "note", code: note.code, text: note.text }));
+  const folder = list.find((note) => note.code === "workdir_missing") ?? list.find((note) => note.code === "no_folder");
+  if (!folder) return lines;
+  return [folder.code === "workdir_missing" ? { kind: "no_folder", missing: folder.text } : { kind: "no_folder" }, ...lines];
+}
+
+/** The note whose line offers a one-tap switch of the Build chip to Files. */
+export const BUILD_SWITCH = "build_switch";
 
 /** A failure with the server's code and what it asks him to do. */
 export type TypedFailure = { message: string; code: string | null; action: FailureAction | null; retryAt: string | null; choices: string[] };

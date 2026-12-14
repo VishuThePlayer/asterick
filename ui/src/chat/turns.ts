@@ -40,8 +40,11 @@ export type PermissionPart = {
 /** What a running command printed, for the terminal pane; `id` is the tool call's. */
 export type CommandPart = { kind: "command"; id: string; output: string };
 
-/** An inline "Pick a folder" action: he asked for files or commands with no working folder set. */
-export type NoFolderPart = { kind: "no_folder" };
+/**
+ * An inline "Pick a folder" action: he asked for files or commands with no working folder set, or the folder he had
+ * picked no longer exists (`missing`, the words to show). Kept with the saved reply, so it stays until he picks one.
+ */
+export type NoFolderPart = { kind: "no_folder"; missing?: string };
 
 export type Part = { kind: "text"; text: string } | ToolPart | PermissionPart | CommandPart | PlanPart | NoFolderPart | ImagePart | NotePart;
 

@@ -272,7 +272,8 @@ export class Services {
       if (hits.length) return hits;
     } catch { /* fall through to the browser */ }
     if (!this.bridge.connected) return [];
-    const result = await this.bridge.call(runId, 'web_search', { query, ...(freshness ? { freshness } : {}) }, 30_000);
+    // Job searches are for India: the browser search keeps English results for that region (its default is us-en).
+    const result = await this.bridge.call(runId, 'web_search', { query, region: 'in-en', ...(freshness ? { freshness } : {}) }, 30_000);
     try {
       if (result.isError) return [];
       const rows = JSON.parse(result.text) as Array<{ title: string; url: string; snippet: string; engine?: string }>;

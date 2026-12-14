@@ -71,7 +71,17 @@ export function geminiWatch(baseline: number, timeoutMs: number, quietMs: number
     const picturePending = !!last && pick('picture-pending', last).els.some(el => !el.querySelector('img'));
     const blocked = /unusual traffic|not a robot/i.test(document.body?.innerText ?? document.body?.textContent ?? '') && !composer || pick('captcha').els.length > 0;
     const chips = last ? pick('canvas-chip', last).els.filter((el, _, all) => !all.some(other => other !== el && other.contains(el))) : [];
-    const panel = pick('canvas-panel').els[0] ?? null;
+    /** The open Canvas panel: a known panel tag, else the nearest ancestor of the "Canvas editor" area holding its buttons. */
+    const panelOf = (): Element | null => {
+      const matched = pick('canvas-panel').els[0] ?? null;
+      const anchor = pick('canvas-anchor').els[0] ?? null;
+      if (!anchor || matched?.contains(anchor)) return matched;
+      for (let at: Element | null = anchor.parentElement, up = 0; at && up < 6 && !pick('response', at).els.length; at = at.parentElement, up += 1) {
+        if ([...at.querySelectorAll('button')].some(b => /^(close|export|share)\b/i.test(norm(b.getAttribute('aria-label')) || norm(b.textContent)))) return at;
+      }
+      return anchor.parentElement ?? anchor;
+    };
+    const panel = panelOf();
     // Words of an element with its parts kept apart ("Snake game" "Generating"), as textContent runs them together.
     const words = (el: Element) => [...el.querySelectorAll('*')].filter(child => !child.children.length).map(child => norm(child.textContent)).filter(Boolean).join(' ') || norm(el.textContent);
     const chipBusy = chips.some(chip => /\b(generating|creating|writing|loading)\b/i.test(words(chip)) || chip.getAttribute('aria-busy') === 'true');
@@ -150,13 +160,23 @@ export function geminiRead(sel: GeminiSelectors, scope: 'answer' | 'canvas-doc' 
     }
     return { els: [] as Element[], index: -1 };
   };
+  /** The open Canvas panel: a known panel tag, else the nearest ancestor of the "Canvas editor" area holding its buttons. */
+  const panelOf = (): Element | null => {
+    const matched = pick('canvas-panel').els[0] ?? null;
+    const anchor = pick('canvas-anchor').els[0] ?? null;
+    if (!anchor || matched?.contains(anchor)) return matched;
+    for (let at: Element | null = anchor.parentElement, up = 0; at && up < 6 && !pick('response', at).els.length; at = at.parentElement, up += 1) {
+      if ([...at.querySelectorAll('button')].some(b => /^(close|export|share)\b/i.test(norm(b.getAttribute('aria-label')) || norm(b.textContent)))) return at;
+    }
+    return anchor.parentElement ?? anchor;
+  };
   const responses = pick('response');
   const responseVia = responses.index === 0 ? 'primary' : responses.index > 0 ? 'fallback' : 'none';
   const nothing: GeminiReading = { text: '', images: [], stopped: false, plan: false, video: 0, audio: 0, responseVia };
   let last: Element | null;
   let body: Element | null;
   if (scope === 'canvas-doc') {
-    const panel = pick('canvas-panel').els[0] ?? null;
+    const panel = panelOf();
     last = panel;
     body = panel ? (pick('canvas-doc', panel).els[0] ?? null) : null;
     if (!body) return nothing;
@@ -172,6 +192,7 @@ export function geminiRead(sel: GeminiSelectors, scope: 'answer' | 'canvas-doc' 
     if (node.nodeType !== 1) return '';
     const el = node as Element;
     const tag = el.tagName.toLowerCase();
+    if (el.getAttribute('role') === 'tooltip') return '';
     if (['script', 'style', 'button', 'mat-icon', 'svg', 'img', 'source-footnote', 'sources-carousel-inline', 'elicitations', 'generated-image', 'immersive-entry-chip', 'deep-research-confirmation-widget'].includes(tag)) return '';
     const kids = () => [...el.childNodes].map(child => walk(child, listDepth)).join('');
     switch (tag) {
@@ -234,8 +255,27 @@ export function geminiCanvas(sel: GeminiSelectors): GeminiCanvas {
   const outermost = (list: Element[]) => list.filter((el, _, all) => !all.some(other => other !== el && other.contains(el)));
   const last = pick('response').at(-1) ?? null;
   const chipEls = last ? outermost(pick('canvas-chip', last)) : [];
-  const panel = pick('canvas-panel')[0] ?? null;
-  const titleIn = (root: Element | null) => (root ? norm(pick('canvas-title', root)[0]?.textContent) : '');
+  /** The open Canvas panel: a known panel tag, else the nearest ancestor of the "Canvas editor" area holding its buttons. */
+  const panelOf = (): Element | null => {
+    const matched = pick('canvas-panel')[0] ?? null;
+    const anchor = pick('canvas-anchor')[0] ?? null;
+    if (!anchor || matched?.contains(anchor)) return matched;
+    for (let at: Element | null = anchor.parentElement, up = 0; at && up < 6 && !pick('response', at).length; at = at.parentElement, up += 1) {
+      if ([...at.querySelectorAll('button')].some(b => /^(close|export|share)\b/i.test(norm(b.getAttribute('aria-label')) || norm(b.textContent)))) return at;
+    }
+    return anchor.parentElement ?? anchor;
+  };
+  const panel = panelOf();
+  // A title's own words: the panel's header also holds its buttons (Export, Share ...), whose text would run on ("x.txtExport").
+  const BUTTON_WORDS = /\s*(Export|Share|Copy prompt|Copy|Close|Fullscreen|Full screen|Expand|Edit|Changes saved|Saved|Previous version|Next version|More options)$/;
+  const plain = (el: Element) => {
+    const clone = el.cloneNode(true) as Element;
+    clone.querySelectorAll('button, [role="button"], [role="tooltip"], mat-icon, .mat-icon, svg').forEach(part => part.remove());
+    let text = norm(clone.textContent);
+    for (let next = text.replace(BUTTON_WORDS, '').trim(); next && next !== text; next = text.replace(BUTTON_WORDS, '').trim()) text = next;
+    return text;
+  };
+  const titleIn = (root: Element | null) => (root ? pick('canvas-title', root).map(plain).find(Boolean) ?? '' : '');
   const kindOf = (words: string): 'code' | 'document' | '' => /\b(code|app|html|jsx|tsx|react|component|page|game|script)\b/i.test(words) ? 'code' : /\b(document|doc|essay|report|article|story|plan|letter)\b/i.test(words) ? 'document' : '';
   // Words of an element with its parts kept apart ("HelloAnimated" "Code"), as textContent runs them together.
   const words = (el: Element) => [...el.querySelectorAll('*')].filter(child => !child.children.length && !/^(mat-icon|svg|button)$/i.test(child.tagName)).map(child => norm(child.textContent)).filter(Boolean).join(' ') || norm(el.textContent);
@@ -248,8 +288,11 @@ export function geminiCanvas(sel: GeminiSelectors): GeminiCanvas {
     const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? '';
     return (mode || cls || ext).toLowerCase();
   };
+  // A title that is a file name ("x.txt", "app.py") names the file as it is.
+  const fileTitle = /^[^\s/\\]+\.[a-z0-9]{1,8}$/i.test(title) ? title : '';
   const nameOf = (tab: string, lang: string) => {
     if (/\.[a-z0-9]+$/i.test(tab)) return tab;
+    if (!tab && fileTitle) return fileTitle;
     const base = (tab || title || 'canvas').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'canvas';
     return `${base}.${extOf(lang) || (lang && lang.length <= 5 ? lang : 'txt')}`;
   };
@@ -283,7 +326,12 @@ export function geminiCanvas(sel: GeminiSelectors): GeminiCanvas {
       const lang = langOf(editor, tab);
       files.push({ path: nameOf(editors.length > 1 ? '' : tab, lang), language: lang, code: code.replace(/\s+$/, '') });
     }
-    if (!files.length) {
+    // A rich-text document with prose around its code blocks is a document (its blocks become fenced code); one that is
+    // only code blocks is code.
+    const doc = editors.length ? null : pick('canvas-doc', panel)[0] ?? null;
+    const prose = (el: Element) => { const clone = el.cloneNode(true) as Element; clone.querySelectorAll('pre, button, [role="tooltip"]').forEach(part => part.remove()); return norm(clone.textContent); };
+    const isDocument = !!doc && (!doc.querySelector('pre') || prose(doc) !== '');
+    if (!files.length && !isDocument) {
       for (const pre of panel.querySelectorAll('pre')) {
         const code = (pre.querySelector('code') ?? pre).textContent ?? '';
         if (!code.trim()) continue;
@@ -294,10 +342,12 @@ export function geminiCanvas(sel: GeminiSelectors): GeminiCanvas {
     }
     if (!files.length && !editors.length) {
       // A document Canvas: its text, as markdown (the orchestrator walks it with geminiRead for real markdown).
-      const doc = pick('canvas-doc', panel)[0] ?? null;
-      const text = ((doc as HTMLElement | null)?.innerText ?? doc?.textContent ?? '').trim();
+      // Its tooltip ("Edit directly or with Gemini ...") and buttons are not its text.
+      const bare = doc?.querySelector('[role="tooltip"], button') ? (() => { const clone = doc.cloneNode(true) as Element; clone.querySelectorAll('[role="tooltip"], button').forEach(part => part.remove()); return clone; })() : doc;
+      const text = (bare ? (bare as HTMLElement).innerText ?? bare.textContent ?? '' : '').trim();
       if (doc) kind = 'document';
-      if (text) files.push({ path: nameOf(tab, 'md'), language: 'markdown', code: text });
+      const ext = /\.([a-z0-9]+)$/i.exec(fileTitle)?.[1]?.toLowerCase() ?? '';
+      if (text) files.push({ path: nameOf(tab, 'md'), language: !ext || /^(md|markdown)$/.test(ext) ? 'markdown' : ext === 'txt' ? 'text' : langOf(null, fileTitle), code: text });
     }
   }
   return { found: !!(chipEls.length || panel), open: !!panel, title, files, partial, busy, kind, hint, copy, chips };
@@ -339,7 +389,17 @@ export async function geminiCanvasCopy(sel: GeminiSelectors): Promise<{ ok: bool
     }
     return [] as Element[];
   };
-  const panel = pick('canvas-panel')[0];
+  /** The open Canvas panel: a known panel tag, else the nearest ancestor of the "Canvas editor" area holding its buttons. */
+  const panelOf = (): Element | null => {
+    const matched = pick('canvas-panel')[0] ?? null;
+    const anchor = pick('canvas-anchor')[0] ?? null;
+    if (!anchor || matched?.contains(anchor)) return matched;
+    for (let at: Element | null = anchor.parentElement, up = 0; at && up < 6 && !pick('response', at).length; at = at.parentElement, up += 1) {
+      if ([...at.querySelectorAll('button')].some(b => /^(close|export|share)\b/i.test(norm(b.getAttribute('aria-label')) || norm(b.textContent)))) return at;
+    }
+    return anchor.parentElement ?? anchor;
+  };
+  const panel = panelOf();
   if (!panel) return { ok: false, text: '', reason: 'no-panel' };
   const button = pick('canvas-copy', panel)[0] as HTMLElement | undefined;
   if (!button) return { ok: false, text: '', reason: 'no-copy-button' };
@@ -393,7 +453,17 @@ export async function geminiCanvasScroll(sel: GeminiSelectors): Promise<{ ok: bo
     return [] as Element[];
   };
   const none = { ok: false, code: '', lines: 0, complete: false, language: '' };
-  const panel = pick('canvas-panel')[0];
+  /** The open Canvas panel: a known panel tag, else the nearest ancestor of the "Canvas editor" area holding its buttons. */
+  const panelOf = (): Element | null => {
+    const matched = pick('canvas-panel')[0] ?? null;
+    const anchor = pick('canvas-anchor')[0] ?? null;
+    if (!anchor || matched?.contains(anchor)) return matched;
+    for (let at: Element | null = anchor.parentElement, up = 0; at && up < 6 && !pick('response', at).length; at = at.parentElement, up += 1) {
+      if ([...at.querySelectorAll('button')].some(b => /^(close|export|share)\b/i.test(norm(b.getAttribute('aria-label')) || norm(b.textContent)))) return at;
+    }
+    return anchor.parentElement ?? anchor;
+  };
+  const panel = panelOf();
   const editor = panel ? pick('canvas-editor', panel)[0] : undefined;
   if (!editor) return none;
   const language = (editor.closest('[data-mode-id]')?.getAttribute('data-mode-id') ?? editor.querySelector('[data-mode-id]')?.getAttribute('data-mode-id') ?? '').toLowerCase();
@@ -555,7 +625,17 @@ export function geminiAct(action: Op, sel: GeminiSelectors): GeminiActResult {
   };
   /** The prompt box's picked tools, by the name their deselect button gives ("Deselect Deep Research" -> "Deep Research"). */
   const toolChips = () => pick('tool-chip').map(el => ({ el, name: named(el).replace(/^(deselect|turn off)\s*/i, '').trim() || label(el) })).filter(chip => chip.name);
-  const panel = () => pick('canvas-panel')[0] ?? null;
+  /** The open Canvas panel: a known panel tag, else the nearest ancestor of the "Canvas editor" area holding its buttons. */
+  const panelOf = (): Element | null => {
+    const matched = pick('canvas-panel')[0] ?? null;
+    const anchor = pick('canvas-anchor')[0] ?? null;
+    if (!anchor || matched?.contains(anchor)) return matched;
+    for (let at: Element | null = anchor.parentElement, up = 0; at && up < 6 && !pick('response', at).length; at = at.parentElement, up += 1) {
+      if ([...at.querySelectorAll('button')].some(b => /^(close|export|share)\b/i.test(norm(b.getAttribute('aria-label')) || norm(b.textContent)))) return at;
+    }
+    return anchor.parentElement ?? anchor;
+  };
+  const panel = panelOf;
   const target = (kind: string, name?: string, chatId = ''): Element | null => {
     switch (kind) {
       case 'composer': return composer();

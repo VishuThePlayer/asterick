@@ -639,6 +639,13 @@ export function pageUpload(ref: string, base64: string, fileName: string, mime: 
 }
 
 /** Parse DuckDuckGo HTML results (html.duckduckgo.com) in the user's own browser. */
+/** DuckDuckGo's HTML results for a query, in English: region us-en unless the caller names one (in-en, wt-wt ...). */
+export function webSearchUrl(query: string, freshness = '', region = ''): string {
+  const params = new URLSearchParams({ q: query, kl: /^[a-z]{2}-[a-z]{2}$/.test(region) ? region : 'us-en' });
+  if (freshness === 'day' || freshness === 'week' || freshness === 'month') params.set('df', freshness[0]!);
+  return `https://html.duckduckgo.com/html/?${params}`;
+}
+
 export function pageSearchResults(): PageResult {
   const rows = [...document.querySelectorAll('.result')].slice(0, 12).map(result => {
     const link = result.querySelector('a.result__a') as HTMLAnchorElement | null;

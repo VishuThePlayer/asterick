@@ -109,7 +109,7 @@ export class FakeGemini {
     const doc = page.document;
     doc.querySelector('#main')!.innerHTML = '';
     doc.querySelector('#picker-menu')?.remove();
-    doc.querySelector('immersive-panel')?.remove();
+    doc.querySelectorAll('immersive-panel, [data-panel]').forEach(panel => panel.remove());
     const box = doc.querySelector('rich-textarea') as Element | null;
     if (this.noComposer) box?.remove();
     doc.querySelector('#tools')!.innerHTML = this.tools.map(name => `<button aria-label="Deselect ${name}">${name}</button>`).join('');
@@ -154,11 +154,11 @@ export class FakeGemini {
       if (chip) {
         const chips = [...doc.querySelectorAll('model-response immersive-entry-chip')];
         const panel = this.current?.panels?.[chips.indexOf(chip)];
-        doc.querySelector('immersive-panel')?.remove();
+        doc.querySelectorAll('immersive-panel, [data-panel]').forEach(panel => panel.remove());
         if (panel) doc.body.insertAdjacentHTML('beforeend', panel);
         return;
       }
-      if (/^close panel$/i.test(name)) doc.querySelector('immersive-panel')?.remove();
+      if (/^close( panel)?$/i.test(name)) doc.querySelectorAll('immersive-panel, [data-panel]').forEach(panel => panel.remove());
     });
   }
 

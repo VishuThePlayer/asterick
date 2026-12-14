@@ -29,6 +29,31 @@ test("the reducer walks started, stages, done", () => {
   assert.ok(done[0]?.kind === "image" && done[0].status === "done" && done[0].images[0]?.imageId === "img_12");
 });
 
+test("a request held for a free Gemini tab says so after Sending, then moves on to drawing and fetching", () => {
+  const parts = fold([
+    started,
+    { type: "image_stage", id: "ev1", stage: "sending", at: "2026-12-14T10:00:01Z" },
+    { type: "image_stage", id: "ev1", stage: "queued", at: "2026-12-14T10:00:02Z", ahead: 0 },
+  ]);
+  const card = parts[0] as ImagePartLike;
+  assert.equal(card.stage, "queued");
+  assert.equal(stageText(card.stage, card.ahead), "Waiting for a free Gemini tab");
+  const moved = fold([
+    started,
+    { type: "image_stage", id: "ev1", stage: "sending", at: "2026-12-14T10:00:01Z" },
+    { type: "image_stage", id: "ev1", stage: "queued", at: "2026-12-14T10:00:02Z" },
+    { type: "image_stage", id: "ev1", stage: "sending", at: "2026-12-14T10:00:20Z" },
+    { type: "image_stage", id: "ev1", stage: "drawing", at: "2026-12-14T10:00:22Z" },
+    // Once Gemini draws, a stale "queued" is not a step back.
+    { type: "image_stage", id: "ev1", stage: "queued", at: "2026-12-14T10:00:23Z" },
+    { type: "image_stage", id: "ev1", stage: "fetching", at: "2026-12-14T10:00:40Z" },
+  ]);
+  assert.equal((moved[0] as ImagePartLike).stage, "fetching");
+  assert.equal(stageText("drawing", null), "Gemini is drawing");
+});
+
+type ImagePartLike = { stage: "queued" | "sending" | "drawing" | "fetching" | "saving"; ahead: number | null };
+
 test("the reducer walks started to failed, and its tool row is not drawn", () => {
   const parts = fold([started, { type: "tool_started", id: "call1", name: "generate_image", arguments: "{}" }, { type: "image_failed", id: "ev1", code: "refused", message: "no", detail: "I can't draw that. It breaks a rule." }]);
   assert.equal(parts.length, 1);

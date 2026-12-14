@@ -7,6 +7,7 @@ import { fake, resetFake } from './fake-chrome';
 import { FakeGemini, pageEvents } from './gemini-fake-page';
 import imageFixture from './fixtures/gemini-image.html?raw';
 import dialogFixture from './fixtures/gemini-dialog.html?raw';
+import richFixture from './fixtures/gemini-canvas-richtext.html?raw';
 
 vi.mock('wxt/browser', async () => ({ browser: (await import('./fake-chrome')).fake }));
 const web = await import('./gemini-web');
@@ -206,6 +207,17 @@ describe('Canvas', () => {
     const forgot = await drive(web.geminiForget(caller, { chat_id: result.kept_chat_id }));
     expect(body(forgot.value)).toMatchObject({ known: true, deleted: true });
     expect(deletedEverywhere()).toContain(result.kept_chat_id);
+  });
+  it('reads the live page\'s rich-text Canvas (unknown panel, "Canvas editor" area): x.txt with its text, title clean', async () => {
+    const chip = /<message-content>[\s\S]*<\/immersive-entry-chip>/.exec(richFixture)![0];
+    const panel = /<div class="side-sheet" data-panel>[\s\S]*?<\/div>\n<\/body>/.exec(richFixture)![0].replace(/<\/body>$/, '');
+    sim.answers = [{ html: chip, panels: [panel] }];
+    const { value } = await drive(ask({ prompt: 'create x.txt with hi' }));
+    const result = body(value);
+    expect(result.notes ?? []).not.toContain('canvas:unread');
+    expect(result.canvas).toMatchObject({ found: 1, read: 1, title: 'x.txt', read_by: ['document'] });
+    expect(result.artifacts).toEqual([expect.objectContaining({ title: 'x.txt', files: [{ path: 'x.txt', language: 'text', content: 'hi' }] })]);
+    expect(result.text).toContain('```text file="x.txt"\nhi\n```');
   });
   it('a Canvas that cannot be read says so, with the link, and never fails the answer', async () => {
     sim.answers = [{ html: CHIP, panels: ['<immersive-panel><div class="title-text">HelloAnimated</div><iframe title="preview"></iframe></immersive-panel>'] }];

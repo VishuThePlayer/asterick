@@ -79,7 +79,7 @@ export type AgentEvent =
   /** The reply stopped at the output limit after its continues; sent just before `finished`. */
   | { type: "truncated" }
   /** He asked for files or commands and the chat has no working folder: offer Pick a folder. */
-  | { type: "no_folder" }
+  | { type: "no_folder"; missing?: string }
   /** A tool asks him before it reads, edits or runs something; the summary and detail are the server's. */
   | { type: "permission_asked"; id: string; tool: string; summary: string; detail: string; choices: PermissionChoice[]; warning: string | null; files?: BatchFile[] | null }
   /** That question was answered or ran out of time; `label` is the line the card folds to. */

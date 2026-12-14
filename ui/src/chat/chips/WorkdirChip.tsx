@@ -11,7 +11,8 @@ import "../parts/permission.css";
 import type { ChipProps } from "./index";
 
 type Folder = { name: string; path: string };
-type Workdir = { workdir: string | null; root: string; folders: Folder[] };
+/** `exists` is false when the folder was picked and has since been deleted. */
+type Workdir = { workdir: string | null; exists?: boolean; root: string; folders: Folder[] };
 /** One level of the folder browser, at any depth under the clone root. */
 type FolderList = { root: string; under: string; parent: string | null; pickable: boolean; folders: Folder[] };
 /** The git worktree a chat works in: never merged, never pushed. */
@@ -88,9 +89,10 @@ export function WorkdirChip({ session, disabled, workdir: draft = null, onWorkdi
   }, [disabled]);
 
   const workdir = session === null ? draft : (current.data?.workdir ?? null);
+  const gone = session !== null && workdir !== null && current.data?.exists === false;
   const inCopy = workdir !== null && copy.data != null;
-  const name = workdir ? folderName(workdir) : "No folder";
-  const title = workdir ?? "Pick a folder for this chat's file tools to read";
+  const name = workdir ? `${folderName(workdir)}${gone ? " (missing)" : ""}` : "No folder";
+  const title = gone ? `The working folder ${workdir} no longer exists. Pick another.` : (workdir ?? "Pick a folder for this chat's file tools to read");
   const list = browse.data;
 
   return (
@@ -98,7 +100,7 @@ export function WorkdirChip({ session, disabled, workdir: draft = null, onWorkdi
       <button
         ref={chip}
         type="button"
-        className="choice-chip"
+        className={gone ? "choice-chip choice-chip-warn" : "choice-chip"}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`Working folder: ${name}`}

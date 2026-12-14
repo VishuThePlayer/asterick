@@ -1,0 +1,94 @@
+{
+  "generated_by": "comma/scripts/known-args.mjs from comma/lib/message-box.ts; do not edit",
+  "common": [
+    "tab",
+    "client",
+    "inline",
+    "passive",
+    "runId"
+  ],
+  "known": {
+    "key": [
+      "keys",
+      "key",
+      "ref"
+    ],
+    "type": [
+      "ref",
+      "text",
+      "clear",
+      "secret"
+    ],
+    "scroll": [
+      "direction",
+      "amount",
+      "ref",
+      "x",
+      "y"
+    ],
+    "video_frames": [
+      "ref",
+      "count",
+      "from",
+      "to",
+      "at"
+    ],
+    "download": [
+      "url"
+    ],
+    "gemini_web": [
+      "prompt",
+      "model",
+      "images",
+      "mode",
+      "keep_chat",
+      "user",
+      "pool",
+      "thinking",
+      "aspect_ratio",
+      "request_id",
+      "deadline_ms",
+      "canvas"
+    ],
+    "gemini_cancel": [
+      "request_id"
+    ],
+    "gemini_models": [
+      "refresh",
+      "user",
+      "pool"
+    ],
+    "gemini_status": [],
+    "gemini_health": [
+      "refresh",
+      "user",
+      "pool"
+    ],
+    "gemini_forget": [
+      "chat_id"
+    ],
+    "gemini_snapshot": []
+  },
+  "values": {
+    "thinking": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "aspect_ratio": [
+      "16:9",
+      "1:1",
+      "4:5",
+      "3:2",
+      "2:3"
+    ],
+    "mode": [
+      "text",
+      "image"
+    ],
+    "deadline_ms": [
+      30000,
+      900000
+    ]
+  }
+}

@@ -1,9 +1,11 @@
+/// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { commands, pageReacts, resetFake } from './fake-chrome';
 import { detachNow, trustedKey, trustedType, trustedWheel } from './cdp';
 import { installPage, removePage } from './dom';
-import { messageBoxAllowed, unknownArgs } from './message-box';
-import { pageFocusRef, pageMessageBox, pageScrollerAt, pageText } from './page-scripts';
+import { knownArgsJson, messageBoxAllowed, unknownArgs } from './message-box';
+import knownArgs from '../known-args.json?raw';
+import { pageFocusRef, pageMessageBox, pageScrollerAt, pageText, webSearchUrl } from './page-scripts';
 
 beforeEach(resetFake);
 afterEach(removePage);
@@ -133,6 +135,26 @@ describe('arguments', () => {
     expect(unknownArgs('key', { keys: 'Enter', tab: 't1' })).toBeNull();
     expect(unknownArgs('key', { shortcut: 'Enter' })).toMatch(/does not take "shortcut"/);
     expect(unknownArgs('click', { anything: 1 })).toBeNull();
+  });
+
+  // Relay (Rust) checks the calls it builds against a checked-in copy of these lists: both copies must be current.
+  // Fix a failure with `node scripts/known-args.mjs`, then commit comma/known-args.json and Relay's src/comma_known_args.json.
+  it('the checked-in JSON of the argument lists is not stale, here or in Relay', () => {
+    // Line endings aside: a checkout with core.autocrlf (as Relay's) turns them into CRLF.
+    const lf = (text: string) => text.replace(/\r\n/g, '\n');
+    expect(lf(knownArgs)).toBe(knownArgsJson());
+    const relay = Object.values(import.meta.glob<string>('../../../relay/src/comma_known_args.json', { query: '?raw', import: 'default', eager: true }));
+    for (const copy of relay) expect(lf(copy)).toBe(knownArgsJson());
+  });
+});
+
+describe('web_search', () => {
+  it('asks DuckDuckGo in English (us-en) unless a region is named', () => {
+    const params = (url: string) => new URL(url).searchParams;
+    expect(params(webSearchUrl('three.js bloom')).get('kl')).toBe('us-en');
+    expect(params(webSearchUrl('react jobs', 'week', 'in-en')).get('kl')).toBe('in-en');
+    expect(params(webSearchUrl('react jobs', 'week', 'in-en')).get('df')).toBe('w');
+    expect(params(webSearchUrl('x', '', 'korean please')).get('kl')).toBe('us-en');
   });
 });
 
