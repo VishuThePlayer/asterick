@@ -351,6 +351,8 @@ per_day = 8
 per_author_per_day = 1
 # Only these kinds are sent on their own; a reaction is always a draft.
 auto_kinds = ["add", "take", "question"]
+# 2026-12-15, the owner: send any reply that clears every check, list or not ("don't wait for me").
+auto_reply_any = true
 # The gap after each reply is drawn between these, so the account does not answer like a clock.
 min_gap_minutes = 20
 max_gap_minutes = 40

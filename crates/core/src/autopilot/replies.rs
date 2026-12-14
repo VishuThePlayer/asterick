@@ -150,7 +150,7 @@ impl Pass<'_> {
         if self.mode != ChannelMode::Auto {
             return Some("the channel is on Draft".to_owned());
         }
-        if !flagged {
+        if !flagged && !settings.auto_reply_any {
             return Some("its account or search is not on the auto-reply list".to_owned());
         }
         author_pacing(now, self.sent, handle, settings).map(str::to_owned)
@@ -2416,6 +2416,19 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn auto_reply_any_sends_an_unlisted_post_but_keeps_the_other_gates() {
+        let none = Vec::new();
+        let auto = Pass { mode: ChannelMode::Auto, room: 5, sent: &none };
+        let now = Utc::now();
+        let listed_only = ReplySettings::default();
+        assert!(auto.why_not_auto(&listed_only, ("someone", false), now).is_some());
+        let any = ReplySettings { auto_reply_any: true, ..ReplySettings::default() };
+        assert_eq!(auto.why_not_auto(&any, ("someone", false), now), None);
+        let draft = Pass { mode: ChannelMode::Draft, room: 5, sent: &none };
+        assert!(draft.why_not_auto(&any, ("someone", false), now).is_some());
     }
 
     #[tokio::test]

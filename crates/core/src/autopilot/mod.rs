@@ -226,6 +226,10 @@ pub struct ReplySettings {
     /// Handles (without `@`, any case) that are never replied to or quoted, whatever finds their
     /// posts. Setup can add more; these cannot be removed there.
     pub skip_authors: Vec<String>,
+    /// When on, a reply that clears every other check is sent on its own even if its account or
+    /// search is not on the auto-reply list. The owner's switch (2026-12-15): "don't wait for me".
+    /// The caps, quiet hours, the judge and the safety checks still apply.
+    pub auto_reply_any: bool,
     /// A post is answered only when it has reached this many views, or its author has
     /// `min_followers`: a reply under a post nobody sees is seen by nobody.
     pub min_views: i64,
@@ -248,6 +252,7 @@ impl Default for ReplySettings {
             max_age_minutes: 30,
             utc_offset_minutes: 330,
             skip_authors: Vec::new(),
+            auto_reply_any: false,
             min_views: 1_000,
             min_followers: 5_000,
         }
