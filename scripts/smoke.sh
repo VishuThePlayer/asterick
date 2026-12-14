@@ -19,15 +19,18 @@ r=$(curl -s -m 40 127.0.0.1:8790/api/chat/models | py "import sys,json;print(len
 curl -s -m 3 127.0.0.1:8787/health | grep -q '"extensionConnected":true' && ok "job engine :8787 + Comma connected" || bad "job engine down or Comma not connected"
 # Comma build freshness: the build on disk must be what Edge runs. Probe a behaviour only the current build has.
 # gemini_snapshot only exists in the current build and is not counted against the Gemini caps.
-p=$(call '{"tool":"gemini_snapshot","client":"asterick","args":{}}' 60)
+p=$(call '{"tool":"aistudio_snapshot","client":"asterick","args":{}}' 60)
 if echo "$p" | grep -q '"ok":true'; then ok "Comma runs the current build"
 elif echo "$p" | grep -qiE "unknown tool|not a tool|does not exist"; then bad "Comma is stale (reload: POST :8787/v1/extension/reload) -> ${p:0:200}"
 else echo "WARN Comma freshness inconclusive -> ${p:0:200}"; fi
 # Gemini web caps: Neon is skipped (replies fall back down the route) while a cap is reached.
 q=$(curl -s -m 5 127.0.0.1:8787/v1/comma/gemini-status "${H[@]}" 2>/dev/null); [ -n "$q" ] && echo "INFO Gemini caps: ${q:0:200}"
-g=$(call '{"tool":"gemini_health","client":"asterick","args":{}}' 100)
-echo "$g" | grep -q '"ok":true' && ok "Gemini web health" || bad "Gemini health -> ${g:0:200}"
-if echo "$g" | grep -q '"ok":true' && ! echo "$g" | grep -q '"captcha":"not-shown"'; then echo "WARN Gemini shows a CAPTCHA: owner must solve it (never automated)"; fi
+# AI Studio replaced Gemini web (2026-12-15); Gemini web is dormant, so it is only informational now.
+a=$(call '{"tool":"aistudio_health","client":"asterick","args":{}}' 100)
+echo "$a" | grep -q '"ok":true' && ok "AI Studio health" || bad "AI Studio health -> ${a:0:200}"
+echo "$a" | grep -q '"captcha":true' && echo "WARN AI Studio shows a CAPTCHA: owner must solve it (never automated)"
+g=$(call '{"tool":"gemini_health","client":"asterick","args":{}}' 30)
+echo "$g" | grep -q '"ok":true' && echo "INFO Gemini web (dormant) health ok" || echo "INFO Gemini web (dormant) health not ok"
 t=$(curl -s -m 5 127.0.0.1:8787/v1/remote/status "${H[@]}" | py "import sys,json;d=json.load(sys.stdin);print(d.get('url') or '')")
 [ -n "$t" ] && { c=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$t/"); [ "$c" = 200 ] && ok "tunnel $t" || bad "tunnel $t -> HTTP $c"; } || echo "INFO tunnel off"
 # GLM is our llama-server on :8080; Ollama also runs a llama-server process of its own, so check the port.
