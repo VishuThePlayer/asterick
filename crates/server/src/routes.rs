@@ -127,7 +127,7 @@ pub fn router(state: AppState, web_dir: &std::path::Path) -> Router {
         .route("/api/x/feed", get(x_feed))
         .route("/api/events", get(events))
         .route("/api/tasks", get(list_tasks))
-        .route("/api/tasks/{id}", get(get_task))
+        .route("/api/tasks/{id}", get(get_task).delete(dismiss_task))
         .route("/api/tasks/{id}/cancel", post(cancel_task))
         .route("/api/system", get(system))
         .route("/api/system/stream", get(system_stream))
@@ -270,14 +270,20 @@ async fn list_messages(
     let fresh = headers
         .get(axum::http::header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|seen| seen.split(',').any(|one| one.trim().trim_start_matches("W/") == tag));
+        .is_some_and(|seen| {
+            seen.split(',')
+                .any(|one| one.trim().trim_start_matches("W/") == tag)
+        });
     // Kept by the browser but asked about every time, so the page never reads a stale log.
     let revalidate = (axum::http::header::CACHE_CONTROL, "no-cache".to_owned());
     let etag = (axum::http::header::ETAG, tag);
     if fresh {
         return Ok((StatusCode::NOT_MODIFIED, [etag, revalidate]).into_response());
     }
-    let kind = (axum::http::header::CONTENT_TYPE, "application/json".to_owned());
+    let kind = (
+        axum::http::header::CONTENT_TYPE,
+        "application/json".to_owned(),
+    );
     Ok(([etag, kind, revalidate], body).into_response())
 }
 
@@ -408,7 +414,14 @@ async fn save_artifact(
     Json(body): Json<SaveArtifact>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, axum::Error>>>, ApiError> {
     use asterick_core::artifacts::{MAX_FILE_BYTES, MAX_FILES, safe_path};
-    if state.agent.store.chat_setup(session).await?.workdir.is_none() {
+    if state
+        .agent
+        .store
+        .chat_setup(session)
+        .await?
+        .workdir
+        .is_none()
+    {
         return Err(ApiError::Conflict(
             "no_workdir: pick a working folder for this chat first".to_owned(),
         ));
@@ -452,7 +465,10 @@ pub(crate) enum Run {
     /// The Image chip: a picture with no chat-model step.
     Draw(asterick_core::images::DrawArgs),
     /// A picture saved into the working folder, under an optional name.
-    SaveImage { image: String, name: Option<String> },
+    SaveImage {
+        image: String,
+        name: Option<String>,
+    },
 }
 
 pub(crate) async fn stream_run(
@@ -465,7 +481,11 @@ pub(crate) async fn stream_run(
     let note = state.abilities.note(&kind).await?;
     // The page draws every stored message, earlier versions of answers too: `before` counts them all.
     let shown = state.agent.store.session_messages_timed(session).await?;
-    let last = shown.iter().rev().find(|timed| !timed.superseded).map(|timed| &timed.message);
+    let last = shown
+        .iter()
+        .rev()
+        .find(|timed| !timed.superseded)
+        .map(|timed| &timed.message);
     // A question in the chat once: the same words sent again after a run that stored them and
     // failed or was stopped are answered where they stand, not appended a second time.
     let reused = matches!(
@@ -507,9 +527,7 @@ pub(crate) async fn stream_run(
         | Run::Continue
         | Run::Save(..)
         | Run::Draw(_)
-        | Run::SaveImage { .. } => {
-            None
-        }
+        | Run::SaveImage { .. } => None,
     };
 
     let (events, receiver) = mpsc::channel(64);
@@ -559,7 +577,8 @@ pub(crate) async fn stream_run(
 
     // The page that sent it learns where the run begins in the stored log, so a reload mid-run
     // never draws the run twice.
-    let started = Event::default().json_data(serde_json::json!({ "type": "started", "before": before }));
+    let started =
+        Event::default().json_data(serde_json::json!({ "type": "started", "before": before }));
     let stream = futures_util::stream::iter(std::iter::once(started)).chain(watch(watcher));
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
@@ -961,11 +980,14 @@ async fn events(
         },
     );
     // A route change, so an open routing page reloads (or warns a draft that it is stale).
-    let routing = BroadcastStream::new(state.routing.subscribe()).filter_map(|revision| async move {
-        revision.ok().map(|revision| {
-            Event::default().json_data(serde_json::json!({ "type": "routing_changed", "revision": revision }))
-        })
-    });
+    let routing =
+        BroadcastStream::new(state.routing.subscribe()).filter_map(|revision| async move {
+            revision.ok().map(|revision| {
+                Event::default().json_data(
+                    serde_json::json!({ "type": "routing_changed", "revision": revision }),
+                )
+            })
+        });
     // A background process started, stopped or found ended, so another tab's list follows.
     let processes = state.abilities.processes().map_or_else(
         || futures_util::stream::empty().boxed(),
@@ -973,7 +995,9 @@ async fn events(
             BroadcastStream::new(processes.subscribe())
                 .filter_map(|session| async move {
                     session.ok().map(|session| {
-                        Event::default().json_data(serde_json::json!({ "type": "processes", "session": session }))
+                        Event::default().json_data(
+                            serde_json::json!({ "type": "processes", "session": session }),
+                        )
                     })
                 })
                 .boxed()
@@ -1036,6 +1060,19 @@ async fn get_task(
 ) -> Result<Json<Task>, ApiError> {
     let task = state.agent.store.task(id).await?;
     Ok(Json(task.ok_or(CancelError::Unknown(id))?))
+}
+
+/// `DELETE /api/tasks/{id}`: removes a finished pasted-link reply card (kind `reply.suggest_url`).
+/// 204; 404 for any other task or one still working.
+async fn dismiss_task(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    if state.agent.store.dismiss_link_task(id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(CancelError::Unknown(id).into())
+    }
 }
 
 async fn cancel_task(

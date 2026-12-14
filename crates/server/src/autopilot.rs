@@ -34,7 +34,8 @@
 //!                  "min_gap_minutes": 20, "max_gap_minutes": 40,
 //!                  "send_from": "09:30", "send_until": "22:30",
 //!                  "kinds": ["add", "take", "question"], "max_age_minutes": 30,
-//!                  "min_views": 1000, "min_followers": 5000 },
+//!                  "min_views": 1000, "min_followers": 5000,
+//!                  "auto_reply_any": false },  // his switch; when stored it wins over the file
 //!     "posts":   { "per_day": 2, "gap_minutes": 240, "min_score": 8.5 } },
 //!   "ceilings": { /* the same shape: the values in asterick.toml; a limit may not be looser */ },
 //!   "today": {                                // his day, in the configured zone
@@ -76,9 +77,7 @@ use asterick_core::engine::authors;
 use asterick_core::model::{ModelClient, Purpose};
 use asterick_core::providers::{Blocker, blocker};
 use asterick_core::skills::SkillLibrary;
-use asterick_core::store::{
-    ChannelState, LogRow, LowReach, NoJudge, OwnHandle, Store, StoreError,
-};
+use asterick_core::store::{ChannelState, LogRow, LowReach, NoJudge, OwnHandle, Store, StoreError};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -559,6 +558,7 @@ struct ReplyPatch {
     max_age_minutes: Option<i64>,
     min_views: Option<i64>,
     min_followers: Option<i64>,
+    auto_reply_any: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -577,7 +577,9 @@ struct LimitsPatch {
 }
 
 impl LimitsPatch {
-    fn apply(self, mut limits: Limits) -> Limits {
+    fn apply(self, mut limits: Limits, stored_any: Option<bool>) -> Limits {
+        // Saving other limits must not freeze the file's value as his own choice.
+        limits.replies.auto_reply_any = stored_any;
         if let Some(patch) = self.replies {
             let replies = &mut limits.replies;
             replies.per_hour = patch.per_hour.unwrap_or(replies.per_hour);
@@ -595,6 +597,9 @@ impl LimitsPatch {
             replies.max_age_minutes = patch.max_age_minutes.unwrap_or(replies.max_age_minutes);
             replies.min_views = patch.min_views.unwrap_or(replies.min_views);
             replies.min_followers = patch.min_followers.unwrap_or(replies.min_followers);
+            if patch.auto_reply_any.is_some() {
+                replies.auto_reply_any = patch.auto_reply_any;
+            }
         }
         if let Some(patch) = self.posts {
             let posts = &mut limits.posts;
@@ -615,7 +620,11 @@ async fn set_limits(
     let file = autopilot::published_settings();
     let ceilings = file.limits();
     let now = safety::effective(store, &file).await?.limits();
-    let wanted = patch.apply(now);
+    let stored_any = store
+        .autopilot_limits()
+        .await?
+        .and_then(|stored| stored.replies.auto_reply_any);
+    let wanted = patch.apply(now, stored_any);
     wanted
         .within(&ceilings)
         .map_err(|why| ApiError::from(StoreError::Invalid(why)))?;

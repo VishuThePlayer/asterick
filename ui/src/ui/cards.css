@@ -54,3 +54,4 @@
 .fold-toggle:hover { background: var(--hover); color: var(--text); }
 .fold-toggle svg { width: 14px; height: 14px; color: var(--text-3); transition: rotate var(--dur-enter) var(--ease-out); }
 .fold-toggle[aria-expanded="true"] svg { rotate: 90deg; }
+.agent-any { display: flex; align-items: center; gap: 10px; margin-top: 10px; color: var(--text-2); font: var(--t-caption); }

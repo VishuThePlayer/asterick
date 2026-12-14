@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Link2, Pencil } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { ArrowUpRight, Link2, Pencil, Undo2, X } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { api, type ReplySuggestions, type Task, type XPost } from "../../api";
 import { count } from "../../format";
@@ -10,7 +10,9 @@ import "../../kit/transitions/transitions.css";
 import { isOpen } from "../../shell/tasks";
 import { useWriterDown } from "../../shell/useModelDown";
 import { buttonClass } from "../../ui/Button";
+import { useToast } from "../../ui/Toast";
 import { Blindness, KIND_LABEL, TaskLine } from "../ReplyItem";
+import { UNDO_WINDOW_MS, useDeferredDiscard } from "../useDeferredDiscard";
 import { XPostCard } from "../XPostCard";
 
 /** A link to one post: x.com or twitter.com, any path that ends in /status/<digits>. */
@@ -30,6 +32,20 @@ export function PasteLink() {
   const links = useQuery({ queryKey: ["suggested-links"], queryFn: api.suggestedLinks });
   const suggest = useMutation({ mutationFn: (link: string) => api.suggestReplies(link) });
   const link = url.trim();
+  // A card's ✕ hides it at once and removes it on the server after the undo window.
+  const toast = useToast();
+  const commit = useCallback(
+    (id: number) => {
+      void api.dismissLinkTask(id).finally(() => queryClient.invalidateQueries({ queryKey: ["suggested-links"] }));
+    },
+    [queryClient],
+  );
+  const { heldIds, discard, undo } = useDeferredDiscard<number>(commit);
+  useEffect(() => {
+    if (heldIds.length === 0) return;
+    const id = toast.show({ message: "Link removed", action: { label: "Undo", icon: Undo2, onClick: undo }, duration: UNDO_WINDOW_MS, pauseOnHover: false });
+    return () => toast.dismiss(id);
+  }, [heldIds, toast, undo]);
   const writerDown = useWriterDown("replies");
   const modelDown = writerDown !== null;
 
@@ -96,9 +112,11 @@ export function PasteLink() {
         {error}
       </p>
       {links.error && <p className="error">{links.error.message}</p>}
-      {(links.data ?? []).map((task) => (
-        <LinkResult key={task.id} task={task} />
-      ))}
+      {(links.data ?? [])
+        .filter((task) => !heldIds.includes(task.id))
+        .map((task) => (
+          <LinkResult key={task.id} task={task} onDismiss={() => discard([task.id])} />
+        ))}
     </div>
   );
 }
@@ -122,27 +140,40 @@ function linkedPost(result: ReplySuggestions): XPost {
 }
 
 /** One pasted link: while it works its stage, when it fails why, when it is done the post and its options. */
-function LinkResult({ task }: { task: Task<ReplySuggestions> }) {
+function LinkResult({ task, onDismiss }: { task: Task<ReplySuggestions>; onDismiss: () => void }) {
   if (isOpen(task)) return <TaskLine progress={task.progress} state={task.state} />;
-  if (task.state === "failed") return <p className="error">{task.error ?? "That did not work."}</p>;
+  if (task.state === "failed")
+    return (
+      <p className="error">
+        {task.error ?? "That did not work."}{" "}
+        <button type="button" className="draft-card__tool" aria-label="Remove this link" title="Remove" onClick={onDismiss}>
+          <X aria-hidden="true" />
+        </button>
+      </p>
+    );
   const result = task.result;
   if (task.state !== "done" || !result) return null;
   if (result.replies.length === 0)
     return (
       <div className="sg-item">
         <XPostCard post={linkedPost(result)} />
-        <p className="quiet">Every option broke the house rules. Try again.</p>
+        <p className="quiet">
+          Every option broke the house rules. Try again.{" "}
+          <button type="button" className="draft-card__tool" aria-label="Remove this link" title="Remove" onClick={onDismiss}>
+            <X aria-hidden="true" />
+          </button>
+        </p>
         <Blindness notes={result.notes} />
       </div>
     );
-  return <LinkCard result={result} />;
+  return <LinkCard result={result} onDismiss={onDismiss} />;
 }
 
 /**
  * One pasted post as the reply card of Today (affectUI Email Draft): the post it answers, the options as variants,
  * the words edited in place, and "Reply on X" as the ink button. An edited reply opens X with the edited words.
  */
-function LinkCard({ result }: { result: ReplySuggestions }) {
+function LinkCard({ result, onDismiss }: { result: ReplySuggestions; onDismiss: () => void }) {
   const [picked, setPicked] = useState(0);
   const [edits, setEdits] = useState<Record<number, string>>({});
   const [editing, setEditing] = useState(false);
@@ -170,9 +201,14 @@ function LinkCard({ result }: { result: ReplySuggestions }) {
         setPicked(Number(id));
       }}
       tools={
-        <button type="button" className="draft-card__tool" aria-pressed={editing} aria-label="Edit" title="Edit" onMouseDown={(event) => event.preventDefault()} onClick={() => setEditing(!editing)}>
-          <Pencil aria-hidden="true" />
-        </button>
+        <>
+          <button type="button" className="draft-card__tool" aria-pressed={editing} aria-label="Edit" title="Edit" onMouseDown={(event) => event.preventDefault()} onClick={() => setEditing(!editing)}>
+            <Pencil aria-hidden="true" />
+          </button>
+          <button type="button" className="draft-card__tool" aria-label="Remove this link" title="Remove" onClick={onDismiss}>
+            <X aria-hidden="true" />
+          </button>
+        </>
       }
       hint={length >= 240 ? `${length} of 280` : text !== option.text ? "Edited by you" : undefined}
       hintOver={length > 280}

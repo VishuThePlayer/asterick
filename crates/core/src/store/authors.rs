@@ -92,6 +92,10 @@ pub struct ReplyResults {
     pub max_views: Option<i64>,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate fact the Setup table shows"
+)]
 #[derive(Debug, Clone, Serialize)]
 pub struct Author {
     pub handle: String,
@@ -109,6 +113,8 @@ pub struct Author {
     pub auto_reply: bool,
     /// The account follows him back, as he set it in Setup or a read saw it.
     pub follows_me: bool,
+    /// The last read failed for a temporary reason (the bridge was down) and is being retried.
+    pub retrying: bool,
 }
 
 /// Fresh posts per hour by where they were first seen.
@@ -544,6 +550,7 @@ impl Store {
                 )?
                 .query_map([], |row| {
                     let handle: String = row.get(0)?;
+                    let last_error: Option<String> = row.get(6)?;
                     let results = replies
                         .by_author
                         .get(&handle.to_lowercase())
@@ -556,7 +563,8 @@ impl Store {
                         followers: row.get(3)?,
                         note: row.get(4)?,
                         last_read_at: row.get(5)?,
-                        last_error: row.get(6)?,
+                        retrying: last_error.as_deref().is_some_and(crate::bridge::looks_temporary),
+                        last_error,
                         replies_sent: results.count,
                         median_views: results.median_views,
                         max_views: results.max_views,
@@ -841,6 +849,33 @@ impl Store {
                 new_candidates,
                 out_of_band,
             })
+        })
+        .await
+    }
+
+    /// Puts back accounts that were marked unreadable only for failures that were temporary (the
+    /// bridge was down). Returns how many.
+    pub async fn revive_temporary_unreadable(&self, own: OwnHandle) -> Result<usize, StoreError> {
+        let marked = crate::bridge::TEMPORARY_MARKERS
+            .iter()
+            .map(|marker| format!("lower(last_error) LIKE '%{marker}%'"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            let revived = tx.execute(
+                &format!(
+                    "UPDATE niche_authors SET status = 'candidate', errors = 0, note = NULL,
+                            next_read_at = NULL
+                     WHERE status = 'unreadable' AND last_error IS NOT NULL AND ({marked})"
+                ),
+                [],
+            )?;
+            if revived > 0 {
+                rebalance(&tx, &own)?;
+            }
+            tx.commit()?;
+            Ok(revived)
         })
         .await
     }
@@ -1694,7 +1729,10 @@ mod tests {
     async fn a_hand_set_relation_survives_a_read_and_mutuals_sort_first() {
         let store = Store::open_in_memory().unwrap();
         seeded(&store).await;
-        for (handle, id, minutes) in [("xenovacom", "stranger", 5), ("Prince_Canuma", "mutual", 60)] {
+        for (handle, id, minutes) in [
+            ("xenovacom", "stranger", 5),
+            ("Prince_Canuma", "mutual", 60),
+        ] {
             store
                 .record_author_page(
                     handle.into(),
@@ -1712,9 +1750,15 @@ mod tests {
         let order = |fresh: Vec<FreshPost>| -> Vec<String> {
             fresh.into_iter().map(|post| post.id).collect()
         };
-        assert_eq!(order(store.fresh_posts(me()).await.unwrap()), ["stranger", "mutual"]);
+        assert_eq!(
+            order(store.fresh_posts(me()).await.unwrap()),
+            ["stranger", "mutual"]
+        );
 
-        store.set_follows_me("@prince_canuma".into(), true).await.unwrap();
+        store
+            .set_follows_me("@prince_canuma".into(), true)
+            .await
+            .unwrap();
         // A read that says otherwise does not undo what he set by hand.
         store
             .note_follows_me("Prince_Canuma".into(), false, "search")
@@ -1724,15 +1768,38 @@ mod tests {
         assert!(fresh[0].follows_me && !fresh[1].follows_me);
         assert_eq!(order(fresh), ["mutual", "stranger"]);
         let panel = store.authors_panel(me()).await.unwrap();
-        let prince = panel.authors.iter().find(|a| a.handle == "Prince_Canuma").unwrap();
+        let prince = panel
+            .authors
+            .iter()
+            .find(|a| a.handle == "Prince_Canuma")
+            .unwrap();
         assert!(prince.follows_me);
 
         // A read is kept until he sets one, and then his word holds.
-        store.note_follows_me("xenovacom".into(), true, "search").await.unwrap();
-        assert!(store.fresh_posts(me()).await.unwrap().iter().all(|post| post.follows_me));
-        store.set_follows_me("xenovacom".into(), false).await.unwrap();
-        store.note_follows_me("xenovacom".into(), true, "search").await.unwrap();
-        assert_eq!(order(store.fresh_posts(me()).await.unwrap()), ["mutual", "stranger"]);
+        store
+            .note_follows_me("xenovacom".into(), true, "search")
+            .await
+            .unwrap();
+        assert!(
+            store
+                .fresh_posts(me())
+                .await
+                .unwrap()
+                .iter()
+                .all(|post| post.follows_me)
+        );
+        store
+            .set_follows_me("xenovacom".into(), false)
+            .await
+            .unwrap();
+        store
+            .note_follows_me("xenovacom".into(), true, "search")
+            .await
+            .unwrap();
+        assert_eq!(
+            order(store.fresh_posts(me()).await.unwrap()),
+            ["mutual", "stranger"]
+        );
     }
 
     #[tokio::test]
@@ -1936,6 +2003,41 @@ mod tests {
             AuthorStatus::Unreadable
         );
         assert_eq!(status_of(&store, LAST_FILLER).await, AuthorStatus::Active);
+    }
+
+    #[tokio::test]
+    async fn an_account_given_up_for_a_temporary_failure_is_put_back() {
+        let store = Store::open_in_memory().unwrap();
+        seeded(&store).await;
+        for (handle, why) in [
+            (
+                "xQc_dailyy",
+                "browser tool failed: fast path unavailable: Failed to fetch",
+            ),
+            ("WatcherGuru", "no such account"),
+        ] {
+            for _ in 0..3 {
+                store
+                    .author_failed(
+                        handle.into(),
+                        why.into(),
+                        true,
+                        TimeDelta::minutes(10),
+                        me(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        assert_eq!(store.revive_temporary_unreadable(me()).await.unwrap(), 1);
+        assert_ne!(
+            status_of(&store, "xQc_dailyy").await,
+            AuthorStatus::Unreadable
+        );
+        assert_eq!(
+            status_of(&store, "WatcherGuru").await,
+            AuthorStatus::Unreadable
+        );
     }
 
     #[tokio::test]
