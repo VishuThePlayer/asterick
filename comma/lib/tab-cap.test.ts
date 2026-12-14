@@ -39,7 +39,8 @@ describe('at most 4 Comma tabs at once', () => {
   });
 
   it('serves the queue in order, and a waiter gives up with a clear "waiting for a free tab" error', async () => {
-    tabs.setOpenTabLimit(1);
+    // A limit of 2 leaves other tabs 1 place (Gemini keeps its guaranteed one).
+    tabs.setOpenTabLimit(2);
     const first = await tabs.openTab('caller:a', 'https://a.example/', 'work');
     const order: string[] = [];
     const b = tabs.openTab('caller:b', 'https://b.example/', 'work').then(() => order.push('b'));
@@ -57,12 +58,12 @@ describe('at most 4 Comma tabs at once', () => {
     vi.useFakeTimers();
     const late = tabs.createTab('https://d.example/').catch((error: Error) => error.message);
     await vi.advanceTimersByTimeAsync(tabs.TAB_WAIT_MS + 2_000);
-    expect(await late).toMatch(/No free tab: 1 Comma tabs .*waiting for a free tab/);
+    expect(await late).toMatch(/No free tab: 2 Comma tabs .*waiting for a free tab/);
     expect(fakeTabs()).toHaveLength(1);
   });
 
   it('a closed tab reopened by runTab waits for a place too', async () => {
-    tabs.setOpenTabLimit(1);
+    tabs.setOpenTabLimit(2);
     const mine = await tabs.openTab('caller:a', 'https://a.example/', 'work');
     await fake.tabs.remove(mine.tabId as number);
     const other = await tabs.openTab('caller:b', 'https://b.example/', 'work');
@@ -73,6 +74,58 @@ describe('at most 4 Comma tabs at once', () => {
     await fake.tabs.remove(other.tabId as number);
     await again;
     expect((await fake.tabs.get(reopened!)).url).toBe('https://a.example/');
+  });
+});
+
+describe('Gemini\'s share: 1 tab guaranteed, 2 at most, through a lease', () => {
+  it('the budget rule', () => {
+    const allows = (kind: 'general' | 'gemini', general: number, gemini: number) => tabs.budgetAllows(kind, { general, gemini }, 4);
+    // Other tabs always leave Gemini one place, and one less while Gemini holds two.
+    expect([allows('general', 2, 0), allows('general', 3, 0), allows('general', 2, 1), allows('general', 1, 2), allows('general', 2, 2)]).toEqual([true, false, true, true, false]);
+    // Gemini's first tab always opens; its second only under the limit; never a third.
+    expect([allows('gemini', 3, 0), allows('gemini', 3, 1), allows('gemini', 2, 1), allows('gemini', 0, 2)]).toEqual([true, false, true, false]);
+  });
+
+  it('Gemini\'s first tab never waits behind other tabs; a lease for a second is refused when the budget is full', async () => {
+    for (const host of ['a', 'b', 'c']) await tabs.openTab(`caller:${host}`, `https://${host}.example/`, 'work');
+    const blocked = tabs.openTab('caller:d', 'https://d.example/', 'work');
+    await vi.waitFor(() => expect(tabs.tabsWaiting('general')).toBe(1));
+    // Gemini opens its guaranteed tab at once, ahead of the waiting tab.
+    const first = await tabs.openTab(slot, 'https://gemini.google.com/u/1/app', 'gemini web');
+    expect(openIds()).toContain(first.tabId);
+    expect(await tabs.tabBudget.tryLease('gemini', 'gemini-web:lane-b')).toBeNull();
+    // The slot that already has its tab gets its lease (it takes no new place).
+    const own = await tabs.tabBudget.tryLease('gemini', slot);
+    expect(own).not.toBeNull();
+    own!();
+    await fake.tabs.remove(fakeTabs().find(tab => tab.url === 'https://a.example/')!.id);
+    await blocked;
+    expect(tabs.tabsWaiting()).toBe(0);
+    await expect(tabs.tabBudget.tryLease('gemini', 'caller:not-gemini' as string)).rejects.toThrow(/Gemini owner/);
+  });
+
+  it('a lease holds Gemini\'s second place until released, opens its tab without queueing, and other waiters raise pressure', async () => {
+    await tabs.openTab('caller:a', 'https://a.example/', 'work');
+    await tabs.openTab(slot, 'https://gemini.google.com/u/1/app', 'gemini web');
+    const laneB = 'gemini-web:shared:1';
+    const lease = await tabs.tabBudget.tryLease('gemini', laneB);
+    expect(lease).not.toBeNull();
+    // At most 2 for Gemini: a third owner gets nothing.
+    expect(await tabs.tabBudget.tryLease('gemini', 'gemini-web:shared:2')).toBeNull();
+    const second = await tabs.openTab(laneB, 'https://gemini.google.com/u/1/app', 'gemini web');
+    expect(openIds()).toContain(second.tabId);
+    // 1 other + 2 Gemini: one more other tab fits, the next waits and tells Gemini.
+    await tabs.openTab('caller:b', 'https://b.example/', 'work');
+    let pressed = 0;
+    const stop = tabs.tabBudget.onPressure(() => { pressed += 1; });
+    const waiting = tabs.openTab('caller:c', 'https://c.example/', 'work');
+    await vi.waitFor(() => expect(pressed).toBeGreaterThan(0));
+    stop();
+    // Gemini closes its idle second lane and gives the place back: the waiter opens.
+    await fake.tabs.remove(second.tabId as number);
+    lease!();
+    await waiting;
+    expect(tabs.tabsWaiting()).toBe(0);
   });
 });
 

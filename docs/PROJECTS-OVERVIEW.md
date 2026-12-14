@@ -96,7 +96,7 @@ body (send from a FILE with curl --data-binary @file):
 - **Message and send guards:** an outside caller can't type into chat, reply or comment boxes, and pressing Send needs the user's approval in the panel. **The exception** is Asterick's own chat on port 8790.
 - **Password and card fields** are never filled. Secrets are never filled.
 - **CAPTCHA:** pause and tell the user; never solve or evade one.
-- **Tabs:** each owner has its own tabs, kept in a "Comma" tab group. Orphan tabs are swept, and Gemini tabs are capped at 2 (only for `gemini_web`). At most 4 tabs Comma opened are open at once, every owner together (Gemini's count too); a 5th waits in a queue (90 s, "waiting for a free tab"). Tabs close when their work is done: an X timeline read closes its tab, an outside caller's tabs close after about 2 min with no call (a run's after 10 min), plus `close_tab`. Never closed: the user's own tabs, a tab chosen in the side panel, the focused tab, a tab mid-call, an X composer handed to the user.
+- **Tabs:** each owner has its own tabs, kept in a "Comma" tab group. Orphan tabs are swept, and Gemini tabs are capped at 2 (only for `gemini_web`). At most 4 tabs Comma opened are open at once, every owner together (Gemini's count too: it always gets 1, never queued behind other tabs, and at most 2 through `tabBudget.tryLease`); a 5th waits in a queue (90 s, "waiting for a free tab"). Tabs close when their work is done: an X timeline read closes its tab, an outside caller's tabs close after about 2 min with no call (a run's after 10 min), plus `close_tab`. Never closed: the user's own tabs, a tab chosen in the side panel, the focused tab, a tab mid-call, an X composer handed to the user.
 
 ---
 
