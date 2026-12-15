@@ -9,10 +9,11 @@ import { motionTokens } from "../../kit/arc/motion-tokens";
 import { listItem, stagger } from "../../ui/motion";
 import { SkeletonList } from "../../ui/Skeleton";
 import { DecisionList } from "../../kit/affect/DecisionInbox";
+import { AUTO_ANY_NOTE } from "../cardNotice";
 import { ChannelCard } from "../ChannelCard";
 import { byPriority } from "../fresh";
 import { useAutopilot, useFreshPosts, useMe, useNow } from "../hooks";
-import { isReady, limitOf, modeOf } from "../pilot";
+import { autoReplyAny, isReady, limitOf, modeOf } from "../pilot";
 import { ReplyItem } from "../ReplyItem";
 import { useTargetTriage } from "../useTargetTriage";
 import { PasteLink } from "./PasteLink";
@@ -66,8 +67,8 @@ export function RepliesSection({ paste = true }: { paste?: boolean }) {
             <Link className="link" to="/x/setup#automation">
               Limits
             </Link>
-            <Link className="link" to="/x/setup#accounts">
-              Who gets Auto
+            <Link className="link" to="/x/setup#accounts" title={autoReplyAny(data) === true ? AUTO_ANY_NOTE : undefined}>
+              {autoReplyAny(data) === true ? "Who gets Auto (no effect: any reply that passes)" : "Who gets Auto"}
             </Link>
           </>
         )}

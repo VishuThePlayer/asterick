@@ -89,6 +89,7 @@
 .setup-table td.num { color: var(--text-2); font: var(--t-caption); font-variant-numeric: tabular-nums; }
 .setup-table .ctl { width: 1%; padding: 0 var(--s-2) 0 var(--s-4); text-align: right; }
 .setup-table td.ctl { line-height: 0; }
+.setup-table [data-idle] { opacity: 0.45; }
 .setup-table .act { width: 1%; padding: 0 0 0 var(--s-4); text-align: right; }
 .setup-table .act:last-child { padding-right: var(--s-1); }
 .setup-table td.grow { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); font: var(--t-caption); }

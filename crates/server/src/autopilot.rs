@@ -41,7 +41,9 @@
 //!   "today": {                                // his day, in the configured zone
 //!     "replies": { "sent": 0, "drafted": 0, "remaining": 8, "limit": 8, "waiting": 0 },
 //!     "posts":   { "sent": 0, "drafted": 0, "remaining": 2, "limit": 2, "waiting": 0 } },
-//!   "dry_run": false                          // [autopilot] dry_run: nothing is pressed on X
+//!   "dry_run": false,                         // [autopilot] dry_run: nothing is pressed on X
+//!   "auto_falls_back_at": "..."               // last `seen` + 18 h: when Auto drops to Draft unless
+//!                                             // he opens X Manager first; null before the first `seen`
 //! }
 //! ```
 //!
@@ -353,6 +355,9 @@ struct Panel {
     today: Today,
     /// `[autopilot] dry_run`: nothing is pressed or opened on X.
     dry_run: bool,
+    /// When a channel on Auto drops to Draft by itself for want of him opening X Manager: the
+    /// last time he opened it plus 18 hours. `null` until he has opened it once.
+    auto_falls_back_at: Option<chrono::DateTime<Utc>>,
 }
 
 async fn view(
@@ -450,6 +455,10 @@ async fn panel(State(state): State<AppState>) -> Result<Json<Panel>, ApiError> {
         settings: file,
         x_scheduled_url: X_SCHEDULED_URL,
         low_reach: store.low_reach_replies().await?,
+        auto_falls_back_at: store
+            .autopilot_seen()
+            .await?
+            .map(|seen| seen + safety::UNSEEN_FALLBACK),
     }))
 }
 

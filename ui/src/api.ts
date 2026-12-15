@@ -710,6 +710,8 @@ export type Autopilot = {
   today?: Partial<Record<AutopilotChannelName, AutopilotToday>>;
   /** Every press is skipped and logged as "would have". */
   dry_run?: boolean;
+  /** When Auto drops to Draft by itself if he does not open X Manager first: last opened plus 18 h. Null before the first open. */
+  auto_falls_back_at?: string | null;
 };
 export type AutopilotMode = "off" | "draft" | "auto";
 /** Nested by channel, then by limit name; x/pilot.ts names the ones the UI shows. */

@@ -904,13 +904,24 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
 
     // He opened X Manager.
     assert!(app.store.autopilot_seen().await.unwrap().is_none());
+    assert!(
+        get(&app, "/api/autopilot").await["auto_falls_back_at"].is_null(),
+        "no fall-back time before he has opened X Manager"
+    );
     let seen = client
         .post(format!("{}/api/autopilot/seen", app.base))
         .send()
         .await
         .unwrap();
     assert_eq!(seen.status(), 204);
-    assert!(app.store.autopilot_seen().await.unwrap().is_some());
+    let seen_at = app.store.autopilot_seen().await.unwrap().unwrap();
+    let falls_at: chrono::DateTime<chrono::Utc> = get(&app, "/api/autopilot").await
+        ["auto_falls_back_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(falls_at - seen_at, chrono::TimeDelta::hours(18));
 
     // Stop everything: both channels off, and the reading of accounts off.
     assert!(

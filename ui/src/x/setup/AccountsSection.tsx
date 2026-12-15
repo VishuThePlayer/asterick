@@ -13,6 +13,8 @@ import { SkeletonList } from "../../ui/Skeleton";
 import { Switch } from "../../ui/Switch";
 import { Tooltip } from "../../ui/Tooltip";
 import { useAuthors, useAutopilot, useSearches } from "../hooks";
+import { AUTO_ANY_NOTE } from "../cardNotice";
+import { autoReplyAny } from "../pilot";
 
 /** Why an account is on the list and not read. Amber and red only where he can do something about it. */
 const STATUS: Record<AuthorStatus, { label: string; tone?: "attention" | "danger" }> = {
@@ -27,6 +29,12 @@ const STATUS: Record<AuthorStatus, { label: string; tone?: "attention" | "danger
 const RETRYING: { label: string; tone?: "attention" | "danger" } = { label: "Temporary: retrying" };
 
 type Act = (action: () => Promise<unknown>) => void;
+
+/** True while "send any reply that passes" is on: the per-account and per-search Auto switches then change nothing. */
+const useAnyReply = () => {
+  const data = useAutopilot().data;
+  return data !== undefined && autoReplyAny(data) === true;
+};
 
 /** The accounts the reply loop reads, what his replies to each did, and the loop's own switch. */
 export function AccountsSection() {
@@ -46,6 +54,7 @@ export function AccountsSection() {
     onSettled: refresh,
   });
   const act: Act = (action) => change.mutate(action);
+  const anyReply = useAnyReply();
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -85,7 +94,9 @@ export function AccountsSection() {
           </div>
           <p className="setup-about">
             {flagged
-              ? "Auto sends a reply by itself only under an account whose Auto switch is on. Every other account still gives you drafts."
+              ? anyReply
+                ? AUTO_ANY_NOTE
+                : "Auto sends a reply by itself only under an account whose Auto switch is on. Every other account still gives you drafts."
               : "The Auto switch per account comes with the new server build. Until then no account is marked."}
           </p>
           {failure && (
@@ -119,7 +130,7 @@ export function AccountsSection() {
                       </th>
                     )}
                     {flagged && (
-                      <th scope="col" className="ctl">
+                      <th scope="col" className="ctl" data-idle={anyReply || undefined} title={anyReply ? AUTO_ANY_NOTE : undefined}>
                         Auto
                       </th>
                     )}
@@ -347,6 +358,7 @@ function RowActions({ children }: { children: ReactNode }) {
 }
 
 function AuthorRow({ author, flagged, mutuals, onChange }: { author: Author; flagged: boolean; mutuals: boolean; onChange: Act }) {
+  const anyReply = useAnyReply();
   const replied = author.replies_sent > 0;
   return (
     <tr>
@@ -381,12 +393,12 @@ function AuthorRow({ author, flagged, mutuals, onChange }: { author: Author; fla
         </td>
       )}
       {flagged && (
-        <td className="ctl">
+        <td className="ctl" data-idle={anyReply || undefined}>
           {author.auto_reply !== undefined && (
             <Switch
               checked={author.auto_reply}
               label={`Auto replies under @${author.handle}`}
-              title={author.auto_reply ? "Auto may reply here by itself" : "Drafts only: nothing is sent here by itself"}
+              title={anyReply ? "No effect while any reply that passes is on" : author.auto_reply ? "Auto may reply here by itself" : "Drafts only: nothing is sent here by itself"}
               onChange={(auto) => onChange(() => api.setAuthorAuto(author.handle, auto))}
             />
           )}
@@ -442,6 +454,7 @@ function Searches() {
   const data = searches.data;
   const failure = add.error ?? change.error ?? searches.error;
   const flagged = data?.searches.some((search) => search.auto_reply !== undefined) ?? false;
+  const anyReply = useAnyReply();
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (query.trim()) add.mutate(query.trim());
@@ -462,7 +475,7 @@ function Searches() {
       </div>
       <p className="setup-about">
         Saved X searches, run on a schedule. Use X's own operators, like <code>rust lang:en min_faves:20</code>. Fresh posts they find are offered for replies like a watched account's. Auto is off by default: X's rules forbid automated
-        replies found by keyword search. Turn it on at your own risk.
+        replies found by keyword search. Turn it on at your own risk.{anyReply ? ` ${AUTO_ANY_NOTE}` : ""}
       </p>
       {searches.isLoading && <SkeletonList rows={3} height={36} />}
       {data?.watch.off_reason && <p className="error">{data.watch.off_reason}</p>}
@@ -495,7 +508,7 @@ function Searches() {
                   <span className="sr-only">Pause or remove</span>
                 </th>
                 {flagged && (
-                  <th scope="col" className="ctl">
+                  <th scope="col" className="ctl" data-idle={anyReply || undefined} title={anyReply ? AUTO_ANY_NOTE : undefined}>
                     Auto
                   </th>
                 )}
@@ -514,6 +527,7 @@ function Searches() {
 }
 
 function SearchRow({ search, flagged, onChange }: { search: SavedSearch; flagged: boolean; onChange: Act }) {
+  const anyReply = useAnyReply();
   const slowed = !search.paused && search.gap_minutes > search.every_minutes;
   return (
     <tr data-paused={search.paused || undefined}>
@@ -545,12 +559,12 @@ function SearchRow({ search, flagged, onChange }: { search: SavedSearch; flagged
         <IconButton icon={X} size="sm" label="Remove this search" onClick={() => onChange(() => api.removeSearch(search.id))} />
       </RowActions>
       {flagged && (
-        <td className="ctl">
+        <td className="ctl" data-idle={anyReply || undefined}>
           {search.auto_reply !== undefined && (
             <Switch
               checked={search.auto_reply}
               label={`Auto replies under ${search.query}`}
-              title={search.auto_reply ? "Auto may reply here by itself" : "Drafts only: nothing is sent here by itself"}
+              title={anyReply ? "No effect while any reply that passes is on" : search.auto_reply ? "Auto may reply here by itself" : "Drafts only: nothing is sent here by itself"}
               onChange={(auto) => onChange(() => api.setSearchAuto(search.id, auto))}
             />
           )}
