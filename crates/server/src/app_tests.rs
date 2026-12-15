@@ -847,7 +847,15 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
     assert_eq!(panel["limits"]["replies"]["kinds"], json!(["take"]));
     assert_eq!(panel["ceilings"]["replies"]["per_day"], 8);
     assert_eq!(panel["today"]["replies"]["remaining"], 5);
-    assert_eq!(panel["limits"]["replies"]["auto_reply_any"], false);
+    // The file now sends to any account (the owner's 2026-12-15 choice); his own switch turns it off.
+    assert_eq!(
+        put("/api/autopilot/limits", json!({"replies": {"auto_reply_any": false}})).await.status(),
+        200
+    );
+    assert_eq!(
+        get(&app, "/api/autopilot").await["limits"]["replies"]["auto_reply_any"],
+        false
+    );
     let any = put(
         "/api/autopilot/limits",
         json!({"replies": {"auto_reply_any": true}}),
@@ -1319,7 +1327,7 @@ async fn get_routing_lists_every_job_with_its_source() {
     let app = test_app().await;
     let state = get(&app, "/api/routing").await;
     assert_eq!(state["revision"], 0);
-    assert_eq!(state["jobs"].as_array().unwrap().len(), 13);
+    assert_eq!(state["jobs"].as_array().unwrap().len(), 12);
     let reply = job(&state, "reply");
     assert_eq!(reply["source"], "code_default");
     assert_eq!(reply["steps"].as_array().unwrap().len(), 8);
@@ -1601,7 +1609,7 @@ async fn test_route_does_not_start_the_local_model() {
     assert!(run["results"][0]["words"].as_str().unwrap().contains("does not start it"));
     assert_eq!(app.model.calls.load(Ordering::SeqCst), 0);
     // A draft is held to the rules before anything is called.
-    let (status, _) = post_json(&app, "/api/routing/judge/test", json!({ "steps": ["glm"] })).await;
+    let (status, _) = post_json(&app, "/api/routing/reply/test", json!({ "steps": [FLASH, FLASH] })).await;
     assert_eq!(status, 422);
 }
 
