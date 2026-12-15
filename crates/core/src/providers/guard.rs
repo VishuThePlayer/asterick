@@ -280,7 +280,6 @@ mod tests {
             Purpose::Quote,
             Purpose::Vision,
             Purpose::Check,
-            Purpose::Judge,
         ] {
             assert!(for_cloud(task, &[system("a public post")], &never).is_ok());
         }

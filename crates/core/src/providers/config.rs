@@ -125,8 +125,6 @@ pub enum RoutingError {
     NoVision { task: Purpose, step: String },
     #[error("the route for {0:?} is empty")]
     Empty(Purpose),
-    #[error("the judge never uses the local model, so its route may not name {0:?}")]
-    JudgeLocal(String),
     #[error(
         "{step:?} writes {writer:?} work and is the check route's only model, so nothing would read what it wrote"
     )]
@@ -664,9 +662,29 @@ impl ProvidersConfig {
 
 /// `[routing]`: for each kind of work, the providers to try in order. A kind left out keeps its
 /// default.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Default)]
 pub struct RoutingConfig(HashMap<Purpose, Vec<String>>);
+
+/// The reviewer route that was removed (nothing ever called it; `check` does the judging). A file
+/// that still names it loads, and the key is ignored, so an old `asterick.toml` does not stop
+/// the server from starting.
+const RETIRED_ROUTES: [&str; 1] = ["judge"];
+
+impl<'de> Deserialize<'de> for RoutingConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let named = HashMap::<String, Vec<String>>::deserialize(deserializer)?;
+        let mut routes = HashMap::new();
+        for (name, steps) in named {
+            if RETIRED_ROUTES.contains(&name.as_str()) {
+                tracing::warn!(route = name, "asterick.toml names a route that no longer exists; it is ignored");
+                continue;
+            }
+            let task = Purpose::deserialize(serde::de::value::StrDeserializer::<D::Error>::new(&name))?;
+            routes.insert(task, steps);
+        }
+        Ok(Self(routes))
+    }
+}
 
 const NEMOTRON: &str = "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free";
 /// The bake-off's order (2026-12-13): Sonnet through Relay (6.0), Gemini web Neon (5.92, measured
@@ -696,11 +714,6 @@ const STUDY_ROUTE: [&str; 4] = [
 /// Neon or the Gemini API wrote when Opus cannot answer, and takes the worth step then too.
 /// The local model is last for the steps that judge nothing, on a machine with no cloud at all.
 const CHECK_ROUTE: [&str; 3] = ["relay:claude:opus", "gemini:gemini-3.5-flash", "glm"];
-
-/// The reviewer compares a draft with posts whose outcome is known. It is a judge, so it is the
-/// strongest model there is and not the one that writes most posts, and it never falls back to a
-/// light model or the local one: a score from a judge nobody measured is not a score.
-const JUDGE_ROUTE: [&str; 1] = ["relay:claude:opus"];
 
 impl RoutingConfig {
     /// One kind of work with the given steps, the rest at their defaults.
@@ -755,7 +768,6 @@ impl RoutingConfig {
             Purpose::Reply | Purpose::Quote => &REPLY_ROUTE,
             Purpose::Study => &STUDY_ROUTE,
             Purpose::Check => &CHECK_ROUTE,
-            Purpose::Judge => &JUDGE_ROUTE,
             Purpose::Vision => &[
                 "gemini:gemini-3.5-flash-lite",
                 "gemini:gemini-3.5-flash",
@@ -901,7 +913,7 @@ mod tests {
             assert!(!steps.iter().any(|step| is_haiku(step)), "{task:?}: {steps:?}");
         }
         // A file that names it does not load, and says which step.
-        for task in [Purpose::Judge, Purpose::Check, Purpose::ShipLog, Purpose::Reply] {
+        for task in [Purpose::Check, Purpose::ShipLog, Purpose::Reply] {
             let config = routing(&[(task, &["relay:claude:sonnet", "relay:claude:haiku"])]);
             assert_eq!(
                 config.resolve_with(PrivacyConfig {
@@ -916,7 +928,6 @@ mod tests {
 
     #[test]
     fn the_default_judges_are_opus_first_and_never_a_light_model() {
-        assert_eq!(JUDGE_ROUTE, ["relay:claude:opus"]);
         assert_eq!(CHECK_ROUTE[..2], ["relay:claude:opus", "gemini:gemini-3.5-flash"]);
         // Sonnet writes replies first, so the model that judges them must not be weaker.
         assert_eq!(REPLY_ROUTE[0], "relay:claude:sonnet");
@@ -924,6 +935,24 @@ mod tests {
             super::super::strength::strength(CHECK_ROUTE[0])
                 >= super::super::strength::strength(REPLY_ROUTE[0])
         );
+        // The reviewer route is gone; its Opus-only effect lives on `check`: of the default steps,
+        // only Opus may judge Sonnet's replies (Flash, Flash-Lite and the local model may not).
+        let judges: Vec<&str> = CHECK_ROUTE
+            .into_iter()
+            .filter(|step| super::super::strength::may_judge(Some(REPLY_ROUTE[0]), step))
+            .collect();
+        assert_eq!(judges, ["relay:claude:opus"]);
+    }
+
+    #[test]
+    fn a_file_that_still_names_the_retired_judge_route_loads_and_ignores_it() {
+        let config: RoutingConfig = serde_json::from_value(json!({
+            "judge": ["relay:claude:opus"],
+            "check": ["relay:claude:opus", "gemini:gemini-3.5-flash"],
+        }))
+        .unwrap();
+        assert_eq!(config.named().len(), 1);
+        assert!(serde_json::from_value::<RoutingConfig>(json!({ "nonsense": ["glm"] })).is_err());
     }
 
     #[test]
@@ -1232,12 +1261,6 @@ mod tests {
     }
 
     #[test]
-    fn the_file_is_held_to_the_judge_rule() {
-        let config = routing(&[(Purpose::Judge, &["gemini:gemini-3.1-flash-lite", "glm"])]);
-        assert!(matches!(config.resolve(), Err(RoutingError::JudgeLocal(_))));
-    }
-
-    #[test]
     fn the_file_is_held_to_the_checker_rule() {
         let config = routing(&[(Purpose::Check, &["relay:claude:sonnet"])]);
         assert!(matches!(
@@ -1265,7 +1288,7 @@ mod tests {
         let laid = file.overlaid(&overrides);
         assert_eq!(laid.route(Purpose::Reply), ["gemini:gemini-3.5-flash"]);
         assert_eq!(laid.route(Purpose::Quote), ["relay:claude:sonnet", "glm"]);
-        assert_eq!(laid.route(Purpose::Judge), JUDGE_ROUTE);
+        assert_eq!(laid.route(Purpose::Check), CHECK_ROUTE);
         assert_eq!(file.route(Purpose::Reply), ["relay:claude:sonnet", "glm"]);
     }
 

@@ -35,7 +35,6 @@ pub enum Rule {
     PrivateOnCloud,
     Locked,
     NoVision,
-    JudgeLocal,
     NoChecker,
     Duplicate,
     Unknown,
@@ -93,7 +92,6 @@ pub fn title(job: Purpose) -> &'static str {
         Purpose::Learn => "Learning",
         Purpose::Study => "Voice study",
         Purpose::Check => "Second reader",
-        Purpose::Judge => "Reviewer",
         Purpose::Vision => "Pictures",
         Purpose::Image => "Drawing",
         Purpose::PrivateChat => "Private chat",
@@ -117,14 +115,6 @@ fn duplicates(table: &HashMap<Purpose, Vec<String>>) -> Vec<(Purpose, String)> {
         }
     }
     found
-}
-
-/// The reviewer's local step, if it has one.
-fn judge_local(table: &HashMap<Purpose, Vec<String>>) -> Option<String> {
-    route(table, Purpose::Judge)
-        .iter()
-        .find(|step| step.as_str() == "glm")
-        .cloned()
 }
 
 /// Each writer step that would leave the second reader with no other model, with every writer
@@ -170,14 +160,11 @@ fn writer_words(writers: &[Purpose], overridden: &[Purpose]) -> String {
         .join(" or ")
 }
 
-/// The checks `asterick.toml` is held to at start beyond each step on its own: no step twice, no
-/// local reviewer, and always a second reader that is not the writer.
+/// The checks `asterick.toml` is held to at start beyond each step on its own: no step twice, and
+/// always a second reader that is not the writer.
 pub(super) fn cross_checks(table: &HashMap<Purpose, Vec<String>>) -> Result<(), RoutingError> {
     if let Some((task, step)) = duplicates(table).into_iter().next() {
         return Err(RoutingError::Duplicate { task, step });
-    }
-    if let Some(step) = judge_local(table) {
-        return Err(RoutingError::JudgeLocal(step));
     }
     if let Some((writers, step)) = no_checker(table).into_iter().next() {
         return Err(RoutingError::NoChecker {
@@ -352,14 +339,6 @@ pub fn validate(table: &HashMap<Purpose, Vec<String>>, ctx: &RuleContext<'_>) ->
             format!("{step} is on {} twice.", title(job)),
         ));
     }
-    if let Some(step) = judge_local(table) {
-        bad.push(violation(
-            Rule::JudgeLocal,
-            Purpose::Judge,
-            Some(&step),
-            "The reviewer never uses the local model: a score from a judge nobody measured is not a score.".to_owned(),
-        ));
-    }
     for (writers, step) in no_checker(table) {
         bad.push(violation(
             Rule::NoChecker,
@@ -420,18 +399,16 @@ fn warnings(
             ));
         }
     }
-    for job in [Purpose::Check, Purpose::Judge] {
-        for step in route(table, job).iter().filter(|step| is_paced(step)) {
-            out.push(violation(
-                Rule::PacedOnBusyJob,
-                job,
-                Some(step),
-                format!(
-                    "{step} runs for every candidate on {} and is paced by Comma; it may slow the autopilot.",
-                    title(job).to_lowercase()
-                ),
-            ));
-        }
+    for step in route(table, Purpose::Check).iter().filter(|step| is_paced(step)) {
+        out.push(violation(
+            Rule::PacedOnBusyJob,
+            Purpose::Check,
+            Some(step),
+            format!(
+                "{step} runs for every candidate on {} and is paced by Comma; it may slow the autopilot.",
+                title(Purpose::Check).to_lowercase()
+            ),
+        ));
     }
     for job in Purpose::ALL {
         let steps = route(table, job);
@@ -593,7 +570,7 @@ mod tests {
 
     #[test]
     fn haiku_is_refused_on_every_route_with_words_that_say_what_to_pick() {
-        for job in [Purpose::Judge, Purpose::Check, Purpose::Reply, Purpose::Chat] {
+        for job in [Purpose::Check, Purpose::Reply, Purpose::Chat] {
             let report = check(&[(job, &["relay:claude:opus", "relay:claude:haiku"])]);
             let haiku: Vec<&Violation> = report
                 .violations
@@ -629,12 +606,6 @@ mod tests {
         assert!(!rules(&strong.warnings).contains(&Rule::WeakJudge));
         // The defaults themselves raise no such warning.
         assert!(!rules(&check(&[]).warnings).contains(&Rule::WeakJudge));
-    }
-
-    #[test]
-    fn the_judge_may_not_name_glm() {
-        let report = check(&[(Purpose::Judge, &[LITE, "glm"])]);
-        assert_eq!(rules(&report.violations), [Rule::JudgeLocal]);
     }
 
     #[test]
@@ -748,8 +719,8 @@ mod tests {
     }
 
     #[test]
-    fn gemini_web_on_check_or_judge_is_a_warning() {
-        let report = check(&[(Purpose::Judge, &["relay:gemini-web:Neon", LITE])]);
+    fn gemini_web_on_check_is_a_warning() {
+        let report = check(&[(Purpose::Check, &["relay:gemini-web:Neon", LITE])]);
         assert!(report.passes());
         assert!(rules(&report.warnings).contains(&Rule::PacedOnBusyJob));
     }
@@ -783,7 +754,7 @@ mod tests {
     fn ai_studio_picture_models_are_on_the_image_route_only() {
         for step in ["comma:aistudio:gemini-nano-banana-3", "comma:aistudio:gemini-3.1-flash-image"] {
             assert!(!rules(&check(&[(Purpose::Image, &[step])]).violations).contains(&Rule::Pictures), "{step}");
-            for job in [Purpose::Chat, Purpose::Reply, Purpose::Judge] {
+            for job in [Purpose::Chat, Purpose::Reply, Purpose::Check] {
                 let report = check(&[(job, &[step, SONNET])]);
                 let refused = report.violations.iter().find(|violation| violation.rule == Rule::Pictures);
                 assert!(refused.is_some_and(|violation| violation.message.contains("only draws pictures")), "{job:?} {step}: {report:?}");

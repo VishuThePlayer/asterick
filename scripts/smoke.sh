@@ -25,12 +25,20 @@ elif echo "$p" | grep -qiE "unknown tool|not a tool|does not exist"; then bad "C
 else echo "WARN Comma freshness inconclusive -> ${p:0:200}"; fi
 # Gemini web caps: Neon is skipped (replies fall back down the route) while a cap is reached.
 q=$(curl -s -m 5 127.0.0.1:8787/v1/comma/gemini-status "${H[@]}" 2>/dev/null); [ -n "$q" ] && echo "INFO Gemini caps: ${q:0:200}"
-# AI Studio replaced Gemini web (2026-12-15); Gemini web is dormant, so it is only informational now.
+# AI Studio replaces Gemini web at the phase 4 cutover. Until then, while any route in asterick.toml still
+# names comma:gemini-web (a step that is not in a comment), Gemini web health is a real check; once none
+# does it is only informational. The cutover commit removes the steps and so the check with them.
+toml="$(dirname "$0")/../asterick.toml"
+gw=$(grep -v '^[[:space:]]*#' "$toml" 2>/dev/null | grep -c 'comma:gemini-web')
 a=$(call '{"tool":"aistudio_health","client":"asterick","args":{}}' 100)
 echo "$a" | grep -q '"ok":true' && ok "AI Studio health" || bad "AI Studio health -> ${a:0:200}"
 echo "$a" | grep -q '"captcha":true' && echo "WARN AI Studio shows a CAPTCHA: owner must solve it (never automated)"
 g=$(call '{"tool":"gemini_health","client":"asterick","args":{}}' 30)
-echo "$g" | grep -q '"ok":true' && echo "INFO Gemini web (dormant) health ok" || echo "INFO Gemini web (dormant) health not ok"
+if [ "${gw:-0}" -gt 0 ]; then
+  echo "$g" | grep -q '"ok":true' && ok "Gemini web health (a route still names comma:gemini-web)" || bad "Gemini web health (a route still names comma:gemini-web) -> ${g:0:200}"
+else
+  echo "$g" | grep -q '"ok":true' && echo "INFO Gemini web (dormant) health ok" || echo "INFO Gemini web (dormant) health not ok"
+fi
 t=$(curl -s -m 5 127.0.0.1:8787/v1/remote/status "${H[@]}" | py "import sys,json;d=json.load(sys.stdin);print(d.get('url') or '')")
 [ -n "$t" ] && { c=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$t/"); [ "$c" = 200 ] && ok "tunnel $t" || bad "tunnel $t -> HTTP $c"; } || echo "INFO tunnel off"
 # GLM is our llama-server on :8080; Ollama also runs a llama-server process of its own, so check the port.

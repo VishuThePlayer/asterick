@@ -137,7 +137,7 @@ study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55
 # The second reader ("check"): decides whether a post is worth a reply at all, then fact-checks
 # what was written, whether it fits and whether it invents a scene the post never mentions. It is
 # never the model that wrote what it checks, and as the judge of replies it is never weaker than
-# their writer: with Sonnet writing the judge is Opus. Flash judges what Neon or the Gemini API
+# their writer: with Sonnet writing the judge is Opus (there is no separate reviewer route). Flash judges what Neon or the Gemini API
 # wrote when Opus cannot answer; it is never asked to judge Sonnet. When no model strong enough
 # answers, the reply is left for you, the channel shows an alert and waits 15 minutes.
 # 2026-12-14: with Flash and Flash-Lite out of quota this route fell to Haiku (Sonnet, the writer,
@@ -146,11 +146,6 @@ study = ["gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3-ultra-550b-a55
 # airport and a stay under one-line posts about Hyderabad and Indore.
 # 2026-12-14, the owner: Relay + Gemini only while GLM is off (it crashed the PC); no Nemotron, gpt-oss or glm.
 check = ["relay:claude:opus", "gemini:gemini-3.5-flash"]
-# The reviewer, which compares a draft with posts whose outcome is known and, once measured and
-# trusted, chooses which draft goes out. Never glm: a score from a judge nobody measured is not a
-# score. Opus, the strongest model, and no light fallback after it.
-# `asterick calibrate --db <copy> --judge <step>` measures one step on its own.
-judge = ["relay:claude:opus"]
 vision = ["gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "gemini:gemini-flash-lite-latest", "gemini:gemini-3.5-flash", "openrouter:nvidia/nemotron-3.5-super-vl:free"]
 
 # The chat page's model picker: every model he may pick for one chat, in the picker's order. Every
@@ -184,7 +179,7 @@ endpoint = "http://127.0.0.1:8787/v1/comma/call"
 [neon]
 via = "comma"
 
-# The reply loop reads the accounts pinned on /x/replies for fresh posts to answer, all day, aiming at
+# The reply loop reads the accounts on Setup > Accounts for fresh posts to answer, all day, aiming at
 # every 2 hours per account; it stretches the gap to stay inside its share of the read budget
 # (reads are spaced 32 s apart; the daily ceilings of 1,200 scheduled and 1,500 in all only stop
 # a runaway loop).
@@ -287,15 +282,15 @@ encore = false
 # as skipped with a dry_run check. Set true on a copy to test.
 dry_run = false
 
-# Autopilot: this file switches nothing on. Each channel has its own mode in X Manager (the "Autopilot"
-# tab): Off, Draft (the default to start with: it only writes drafts and sends nothing) or Auto (sends
+# Autopilot: this file switches nothing on. Each channel has its own mode on its card in X Manager
+# (Today): Off, Draft (the default to start with: it only writes drafts and sends nothing) or Auto (sends
 # on its own within the caps below, and asks first). A channel in Auto pauses itself on an X wall, a failed press, two items in a row that
 # never turned up on X, or a post you deleted from X's scheduled list. enabled = false here removes a channel altogether.
 #
 # In Auto, originals and quotes go out on their own (the user's rule, 2026-12-12: "I don't want to
-# click to post anymore"). A draft first rests hold_minutes in Suggestions, where Hold is one tap; then, if
-# it clears the gate, Comma presses Post at once (press = "post", chosen by the user on 2026-12-12)
-# or schedules it through X's own "Schedule post" at least an hour ahead (press = "schedule"). A
+# click to post anymore"). A draft first rests hold_minutes as a draft, where Hold is one tap; then, if
+# it clears the gate, Comma schedules it through X's own "Schedule post" at least an hour ahead
+# (press = "schedule", the setting now) or presses Post at once (press = "post"). A
 # post that went out is looked for on the profile like a reply, and a failed press pauses the
 # channel.
 #
@@ -339,8 +334,8 @@ x_max_age_hours = 12
 # The user asked on 2026-12-12 that nothing is ever sent to @ramxcodes.
 skip_authors = ["ramxcodes"]
 # Only posts worth a reply: at least this many views, or an author with at least this many
-# followers (a younger post below both waits for traffic). A cheap model then decides reply or skip
-# from what the post says, and skip is the default with no clear angle; skips are logged with why.
+# followers (a younger post below both waits for traffic). Gemini Flash then decides reply or skip
+# (the second reader's route if Flash cannot) from what the post says, and skip is the default with no clear angle; skips are logged with why.
 min_views = 1000
 min_followers = 5000
 enabled = true

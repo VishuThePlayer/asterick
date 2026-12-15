@@ -1356,7 +1356,6 @@ async fn put_with_a_stale_revision_is_409_and_changes_nothing() {
 async fn put_that_breaks_a_rule_is_422_and_changes_nothing() {
     let app = test_app().await;
     for changes in [
-        json!({ "judge": [LITE, "glm"] }),
         json!({ "check": ["relay:claude:sonnet"] }),
         json!({ "reply": [FLASH, FLASH] }),
         json!({ "reply": ["gemini:gemini-9-ultra"] }),
@@ -1369,8 +1368,8 @@ async fn put_that_breaks_a_rule_is_422_and_changes_nothing() {
     }
     assert_eq!(app.store.route_revisions(10).await.unwrap().len(), 0);
     assert_eq!(app.router.table().revision, 0);
-    let (_, report) = post_json(&app, "/api/routing/check", json!({ "changes": { "judge": [LITE, "glm"] } })).await;
-    assert_eq!(report["violations"][0]["rule"], "judge_local");
+    let (_, report) = post_json(&app, "/api/routing/check", json!({ "changes": { "reply": [FLASH, FLASH] } })).await;
+    assert_eq!(report["violations"][0]["rule"], "duplicate");
 }
 
 #[tokio::test]
@@ -1422,14 +1421,14 @@ async fn undo_to_a_state_that_no_longer_passes_is_refused() {
     let app = test_app().await;
     // A state from before a rule existed, then a change after it.
     let old = RoutingSnapshot {
-        overrides: [(asterick_core::model::Purpose::Judge, vec![LITE.to_owned(), "glm".to_owned()])].into(),
+        overrides: [(asterick_core::model::Purpose::Reply, vec![FLASH.to_owned(), FLASH.to_owned()])].into(),
         local_off: false,
     };
     app.store.save_routing(None, old, "manual".into(), None).await.unwrap();
     app.store.save_routing(None, RoutingSnapshot::default(), "manual".into(), None).await.unwrap();
     let (status, refused) = post_json(&app, "/api/routing/undo", json!({ "revision": 2, "base_revision": 2 })).await;
     assert_eq!(status, 422, "{refused}");
-    assert_eq!(refused["violations"][0]["rule"], "judge_local");
+    assert_eq!(refused["violations"][0]["rule"], "duplicate");
 }
 
 #[tokio::test]
@@ -1459,7 +1458,7 @@ async fn a_cards_writer_state_is_its_routes_own_and_not_the_local_models() {
 #[tokio::test]
 async fn haiku_is_refused_on_every_route_and_in_a_chat_and_is_never_offered() {
     let app = test_app().await;
-    for job in ["judge", "check", "shiplog", "reply"] {
+    for job in ["check", "shiplog", "reply"] {
         let changes = json!({ job: ["relay:claude:opus", "relay:claude:haiku"] });
         let (status, refused) = put_json(&app, "/api/routing", json!({ "base_revision": 0, "changes": changes })).await;
         assert_eq!(status, 422, "{job}: {refused}");
@@ -1473,11 +1472,10 @@ async fn haiku_is_refused_on_every_route_and_in_a_chat_and_is_never_offered() {
     assert_eq!(state["revision"], 0);
     assert!(!state.to_string().to_lowercase().contains("haiku"), "{state}");
     assert!(!crate::config::ChatConfig::default().models.iter().any(|step| step.contains("haiku")));
-    // The owner's file: the judges are Opus first, and it names Haiku nowhere.
+    // The owner's file: the second reader (the judge) is Opus first, and it names Haiku nowhere.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let file = Config::load(&root.join("asterick.toml")).unwrap();
     let routes = file.routing.steps();
-    assert_eq!(routes[&asterick_core::model::Purpose::Judge], ["relay:claude:opus"]);
     assert_eq!(routes[&asterick_core::model::Purpose::Check], ["relay:claude:opus", FLASH]);
     assert_eq!(routes[&asterick_core::model::Purpose::ShipLog], ["relay:claude:sonnet", "relay:claude:opus"]);
     assert!(!routes.values().flatten().chain(&file.chat.models).any(|step| step.contains("haiku")));

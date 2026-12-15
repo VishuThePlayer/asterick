@@ -22,9 +22,9 @@ use crate::engine::his_voice;
 use crate::engine::reply::{self, ReplyError, Suggestions};
 use crate::engine::verify::{self, Verdict};
 use crate::engine::write::WriteError;
-use crate::model::{Avoiding, Labelled, Lane, ModelClient, Purpose};
+use crate::model::{Avoiding, Labelled, Lane, ModelClient, Pinned, Purpose};
 use crate::privacy;
-use crate::providers::{NO_JUDGE, strength};
+use crate::providers::{HopSpec, NO_JUDGE, strength};
 use crate::skills::SkillLibrary;
 use crate::store::{FreshPost, LogRow, NewEntryOwned, OwnHandle, Store, StoreError};
 use crate::trace::{self, Kind, State};
@@ -583,12 +583,31 @@ async fn work_on(
     Ok(Worked::Done(Tick::Idle("every round was rejected")))
 }
 
+/// The step that reads "is it worth a reply?" before the second reader's route does. Not Claude.
+const WORTH_FIRST: &str = "gemini:gemini-3.5-flash";
+
 /// Before anything is written: is there a reply worth sending under the post? A model that wrote
 /// nothing decides, and skip is the default. `Some` is the skip, logged with its reason.
 async fn not_worth_it(ctx: &Ctx<'_>, post: &FreshPost) -> Result<Option<Tick>, StoreError> {
     let reader = Labelled::new(ctx.model, Lane::Background, "Autopilot: worth a reply?")
         .task(Purpose::Check);
-    match verify::worth_replying(&reader, &post.text, post.quoted_text.as_deref()).await {
+    // Flash reads first: the question is cheap, and Claude's plan is spared the calls that end in
+    // a skip. When Flash cannot answer (no quota, no key, a bad answer) the second reader's own
+    // route reads it, as before. There is no cap on either.
+    let first = WORTH_FIRST.parse::<HopSpec>().ok().map(|step| Pinned::new(&reader, step));
+    let read = match &first {
+        Some(flash) => {
+            match verify::worth_replying(flash, &post.text, post.quoted_text.as_deref()).await {
+                Ok(worth) => Ok(worth),
+                Err(error) => {
+                    tracing::debug!(post = post.id, %error, "Flash could not read worth; the route does");
+                    verify::worth_replying(&reader, &post.text, post.quoted_text.as_deref()).await
+                }
+            }
+        }
+        None => verify::worth_replying(&reader, &post.text, post.quoted_text.as_deref()).await,
+    };
+    match read {
         Ok(worth) if worth.reply => Ok(None),
         Ok(worth) => {
             tracing::info!(post = post.id, why = worth.reason, "not worth a reply");
@@ -1948,6 +1967,59 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((worth.reply, worth.reason.as_str()), (true, "the 7B size"));
+    }
+
+    /// A second reader that records which step each request was pinned to, and refuses a pinned
+    /// request when told Flash is out.
+    struct Pins {
+        asked: Mutex<Vec<Option<String>>>,
+        flash_down: bool,
+        answers: Value,
+    }
+
+    #[async_trait]
+    impl ModelClient for Pins {
+        async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+            let pin = request.pin.as_ref().map(|spec| format!("{}:{}", spec.provider.as_str(), spec.model));
+            self.asked.lock().unwrap().push(pin.clone());
+            if self.flash_down && pin.is_some() {
+                return Err(ModelError::Unavailable("out of quota".to_owned()));
+            }
+            let events = [
+                Ok(ChatEvent::TextDelta(self.answers.to_string())),
+                Ok(ChatEvent::Done {
+                    finish: FinishReason::Stop,
+                    usage: None,
+                }),
+            ];
+            Ok(Box::pin(stream::iter(events)))
+        }
+    }
+
+    #[tokio::test]
+    async fn worth_asks_flash_first_and_the_route_only_when_flash_cannot() {
+        let skip = json!({"decision": "skip", "angle": "", "reason": "nothing to add"});
+        let setup = Setup::new(skip.clone());
+        let post = fresh(KALSHI);
+        for (flash_down, expected) in [
+            (false, vec![Some("gemini:gemini-3.5-flash")]),
+            (true, vec![Some("gemini:gemini-3.5-flash"), None]),
+        ] {
+            let pins = Pins { asked: Mutex::new(Vec::new()), flash_down, answers: skip.clone() };
+            let ctx = Ctx { model: &pins, ..setup.ctx() };
+            let tick = not_worth_it(&ctx, &post).await.unwrap();
+            assert!(matches!(tick, Some(Tick::Skipped { .. })), "{tick:?}");
+            let asked = pins.asked.lock().unwrap().clone();
+            let expected: Vec<Option<String>> = expected.into_iter().map(|step| step.map(str::to_owned)).collect();
+            assert_eq!(asked, expected, "flash_down {flash_down}");
+        }
+    }
+
+    #[test]
+    fn the_first_worth_reader_is_never_claude() {
+        assert!(!WORTH_FIRST.contains("claude"));
+        assert!(!crate::providers::is_haiku(WORTH_FIRST));
+        assert!(WORTH_FIRST.parse::<HopSpec>().is_ok());
     }
 
     const KALSHI: &str =

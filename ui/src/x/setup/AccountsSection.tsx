@@ -313,7 +313,6 @@ function ReadFacts() {
   const reading = useAuthors().data;
   const searches = useSearches().data;
   const autopilot = useAutopilot().data;
-  const feed = useQuery({ queryKey: ["ship-log"], queryFn: api.shipLog, refetchInterval: 60_000 }).data?.feed;
   const loop = reading?.reply_loop;
   if (!loop) return null;
   const accounts = reading.authors.filter((author) => author.status === "active").length;
@@ -338,11 +337,6 @@ function ReadFacts() {
       {low && low.read > 0 && (
         <Fact name="Under 5 views after 1 h" tone={low.read >= 20 && low.low / low.read > 0.4 ? "attention" : undefined} about="Autopilot replies that had under 5 views an hour after they went out, of those read then (last 14 days). Auto stops itself when 3 of the last 5 are this low.">
           <b>{low.low}</b> of {low.read} replies
-        </Fact>
-      )}
-      {feed && (
-        <Fact name="Home timeline" tone={feed.includes("slowed") ? "attention" : undefined} about="Your home timeline's reading state.">
-          {feed.replace(/^Feed:\s*/i, "")}
         </Fact>
       )}
     </div>

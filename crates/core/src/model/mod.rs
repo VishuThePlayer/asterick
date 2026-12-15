@@ -99,9 +99,6 @@ pub enum Purpose {
     /// The autopilot's second reader: reads a reply or post it did not write, which is public text
     /// or text about to be public. Routed away from the writer's own model.
     Check,
-    /// The reviewer: compares a draft with posts of his whose outcome is known. Public text only,
-    /// and never the local model.
-    Judge,
     /// Drawing a picture he asked for in a chat (the Image chip, or the `generate_image` tool).
     /// The prompt is sent to an image model on purpose; a locked chat refuses before routing.
     Image,
@@ -110,7 +107,7 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 12] = [
         Self::Chat,
         Self::PrivateChat,
         Self::Post,
@@ -121,7 +118,6 @@ impl Purpose {
         Self::Quote,
         Self::Vision,
         Self::Check,
-        Self::Judge,
         Self::Image,
         Self::Other,
     ];
@@ -132,7 +128,7 @@ impl Purpose {
     pub fn is_public(self) -> bool {
         matches!(
             self,
-            Self::Study | Self::Reply | Self::Quote | Self::Vision | Self::Check | Self::Judge
+            Self::Study | Self::Reply | Self::Quote | Self::Vision | Self::Check
         )
     }
 
@@ -167,7 +163,6 @@ impl Purpose {
             Self::Quote => "quote",
             Self::Vision => "vision",
             Self::Check => "check",
-            Self::Judge => "judge",
             Self::Image => "image",
             Self::Other => "other",
         }
@@ -651,6 +646,32 @@ impl<'a> Judging<'a> {
 impl ModelClient for Judging<'_> {
     async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
         self.inner.chat_judging(request, &self.writer).await
+    }
+
+    fn parallel(&self, task: Purpose) -> usize {
+        self.inner.parallel(task)
+    }
+}
+
+/// Asks one route step first (a pin) for every request that does not name one itself. The
+/// caller decides what a failure of that step means: this never falls back on its own.
+pub struct Pinned<'a> {
+    inner: &'a dyn ModelClient,
+    step: HopSpec,
+}
+
+impl<'a> Pinned<'a> {
+    #[must_use]
+    pub fn new(inner: &'a dyn ModelClient, step: HopSpec) -> Self {
+        Self { inner, step }
+    }
+}
+
+#[async_trait]
+impl ModelClient for Pinned<'_> {
+    async fn chat(&self, request: ChatRequest<'_>) -> Result<ChatStream, ModelError> {
+        let pin = request.pin.clone().or_else(|| Some(self.step.clone()));
+        self.inner.chat(ChatRequest { pin, ..request }).await
     }
 
     fn parallel(&self, task: Purpose) -> usize {

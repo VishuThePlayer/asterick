@@ -220,17 +220,17 @@ mod tests {
     #[tokio::test]
     async fn settings_are_kept_and_overwritten() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(store.setting("learning.auto").await.unwrap(), None);
+        assert_eq!(store.setting("sync.test_flag").await.unwrap(), None);
         store
-            .set_setting("learning.auto", "false".into())
+            .set_setting("sync.test_flag", "false".into())
             .await
             .unwrap();
         store
-            .set_setting("learning.auto", "true".into())
+            .set_setting("sync.test_flag", "true".into())
             .await
             .unwrap();
         assert_eq!(
-            store.setting("learning.auto").await.unwrap().as_deref(),
+            store.setting("sync.test_flag").await.unwrap().as_deref(),
             Some("true")
         );
     }
