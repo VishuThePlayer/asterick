@@ -314,15 +314,19 @@ pub fn user_prompt(
     others: &[(String, String)],
     context: &[SearchResult],
 ) -> String {
+    // Everything here is someone else's public text. A path, address or link someone pasted in it
+    // (a dev's "/Users/..." under a code post) would make every cloud step refuse the whole reply
+    // as a local path, so it is scrubbed like the search results are, not refused.
+    let (text, extra) = (privacy::scrub(text), privacy::scrub(extra));
     let mut prompt = format!("POST by @{handle}\n{text}{extra}\n\nEXISTING REPLIES\n");
     for (other, text) in others {
-        prompt.push_str(&["- @", other, ": ", text, "\n"].concat());
+        prompt.push_str(&["- @", other, ": ", &privacy::scrub(text), "\n"].concat());
     }
     prompt.push_str("\nCONTEXT FROM WEB SEARCH\n");
     for result in context.iter().take(SEARCH_RESULTS) {
         prompt.push_str(&["- ", &result.title, ": ", &result.snippet, "\n"].concat());
     }
-    if about_growth(text) {
+    if about_growth(&text) {
         prompt.push('\n');
         prompt.push_str(RANKING);
     }
@@ -1092,6 +1096,17 @@ pub(crate) mod tests {
         assert!(!stove.contains("RANKING NOTES"));
         assert!(about_growth("How I'm growing on X this year"));
         assert!(!about_growth("growing tomatoes"));
+    }
+
+    /// A path someone pasted under a dev post is someone else's public text: it is scrubbed, so the
+    /// prompt no longer reads as a local path and the cloud writers take it (live, 2026-12-22: a
+    /// reply under @theo was refused by every step for "a local path").
+    #[test]
+    fn paths_in_the_post_and_its_replies_are_scrubbed_so_the_prompt_can_leave() {
+        let others = [("dev".to_owned(), "mine lives in /Users/sam/code/t3 and C:\\work\\app".to_owned())];
+        let prompt = user_prompt("theo", "see ~/x and /home/theo/notes.md", " [picture]", &others, &[]);
+        assert_eq!(crate::privacy::leak(&prompt), None, "{prompt}");
+        assert!(prompt.contains("@dev: mine lives in [removed]"), "{prompt}");
     }
 
     #[test]
