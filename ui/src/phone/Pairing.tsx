@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Field";
+import "./phone.css";
 
 /** Phone codes are 8 characters, show-mode codes 12. */
 const CODE_LENGTHS = [8, 12];

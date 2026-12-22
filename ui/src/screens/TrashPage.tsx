@@ -5,8 +5,10 @@ import { Link } from "react-router";
 import { api, type TrashedChat } from "../api";
 import { daysLeft, deletedByText } from "../chat/chatGone";
 import { useIsRemote } from "../shell/authSession";
+import { WorkspaceHeader } from "../shell/WorkspaceHeader";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
+import { ScrollPage } from "../components/ScrollPage";
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
@@ -26,8 +28,9 @@ export function TrashPage() {
   const failed = restore.error ?? purge.error ?? empty.error;
 
   return (
-    <section className="trash-page" aria-label="Trash">
-      <h1>Trash</h1>
+    <div className="workspace">
+      <WorkspaceHeader title="Trash" />
+      <ScrollPage>
       <p className="quiet">Deleted chats stay here, whole, until their purge day. Restore brings one back with its pictures.</p>
       {failed && (
         <p className="error" role="alert">
@@ -58,7 +61,8 @@ export function TrashPage() {
           </Button>
         </p>
       )}
-    </section>
+      </ScrollPage>
+    </div>
   );
 }
 

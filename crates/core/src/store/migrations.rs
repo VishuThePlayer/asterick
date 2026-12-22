@@ -54,6 +54,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0049_session_ids_never_reused.sql"),
     include_str!("../../migrations/0050_superseded_answers.sql"),
     include_str!("../../migrations/0051_no_haiku.sql"),
+    include_str!("../../migrations/0052_reply_lookups.sql"),
 ];
 
 /// The first line of a migration that rebuilds a table: it runs with foreign keys off, because
@@ -695,7 +696,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 0053 (not yet listed: it follows the reserved 0052) on a database at 0051: the saved
+    /// What the fresh posts list asks of every candidate ("answered?", "quoted?") reads an index, never the whole table.
+    #[test]
+    fn answered_and_quoted_lookups_use_their_index() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply(&mut conn).unwrap();
+        for (column, index) in [("reply_to_id", "posts_reply_to"), ("quoted_id", "posts_quoted")] {
+            let steps: Vec<String> = conn
+                .prepare(&format!(
+                    "EXPLAIN QUERY PLAN SELECT 1 FROM posts c WHERE NOT EXISTS (
+                         SELECT 1 FROM posts r WHERE r.handle = 'a' COLLATE NOCASE AND r.{column} = c.id)"
+                ))
+                .unwrap()
+                .query_map([], |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(steps.iter().any(|step| step.contains(index)), "{steps:?}");
+        }
+    }
+
+    /// 0053 (not yet listed) on an up-to-date database: the saved
     /// `judge` route and the two learning settings go, the rest stays, and a second run changes
     /// nothing.
     #[test]

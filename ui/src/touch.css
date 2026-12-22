@@ -1,0 +1,75 @@
+/* Phones and tablets. Everything sits under :root, so it wins over what the kit and the screens set for a
+   mouse, whichever stylesheet a screen's chunk loads later. */
+
+/* The notch and the home bar (viewport-fit=cover): the app stays inside them, its ground runs under them. */
+:root { --remote-h: 0px; }
+:root {
+  .shell { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  &:not(:has(.remote-banner)) .shell { padding-top: env(safe-area-inset-top); }
+
+  /* Show mode's banner: one short strip above the app on a narrow screen, where the pill would cover the title. */
+  .remote-banner-short { display: none; }
+  @media (max-width: 1023px) {
+    &:has(.remote-banner) { --remote-h: calc(24px + env(safe-area-inset-top)); }
+    .remote-banner { position: relative; top: auto; left: auto; transform: none; display: flex; align-items: flex-end; justify-content: center; height: var(--remote-h); padding: 0 var(--s-3) 3px; border-radius: 0; }
+    .remote-banner-long { display: none; }
+    .remote-banner-short { display: inline; }
+    .shell { height: calc(100dvh - var(--remote-h)); }
+    .sidebar, .context-panel { top: var(--remote-h); padding-bottom: max(var(--s-3), env(safe-area-inset-bottom)); }
+    .sidebar { width: min(19rem, 84vw); }
+    .recents { min-width: 0; }
+  }
+
+  /* The composer's chips on a phone: two lines, every chip in reach. The mode takes the second, end to end. */
+  @container (max-width: 480px) {
+    .chip-row:not(.chip-tray) { flex-wrap: wrap; gap: var(--s-2); }
+    .chip-row > .choice-chips { flex: 1 1 0; }
+    .chip-row .choice-model { width: 100%; justify-content: space-between; }
+    .chip-row .choice-model .chip-word { max-width: none; }
+    .chip-row > .mode-chip { order: 1; flex: 1 0 100%; display: grid; }
+    .chip-row > .mode-chip > * { display: flex; }
+    .chip-row > .mode-chip button { flex: 1 1 auto; }
+    .chip-tray { flex-wrap: wrap; }
+  }
+  @media (max-width: 639px) {
+    .chip-area { padding-inline: 0; }
+    .dock-fade { padding: 0 var(--s-3) var(--s-2); }
+    .thread { padding: var(--s-7) var(--s-3) var(--s-5); }
+    .settings-nav { flex-wrap: nowrap; margin-inline: 0; overflow-x: auto; scrollbar-width: none; }
+    .settings-nav > * { flex: none; }
+  }
+
+  /* A finger: nothing to press is under 36 px, the main ones are 40, and there are no keys to name. */
+  @media (pointer: coarse) and (hover: none) {
+    .btn-sm { height: 36px; padding: 0 var(--s-3); }
+    .btn-md { height: 40px; }
+    .btn-lg { height: 44px; }
+    .workspace-title { min-height: 40px; }
+    .field:not(.field-area, .pairing-code) { height: 40px; }
+    .pairing-code { height: 52px; }
+    .pairing-code::placeholder { font-size: 15px; letter-spacing: 0; }
+    .icon-btn-sm { width: 36px; height: 36px; }
+    .icon-btn-md { width: 40px; height: 40px; }
+    .choice-chip, .no-folder-pick { height: 36px; }
+    .choice-row, .recent-menu-row { padding-block: 10px; }
+    .tab { height: 40px; }
+    [role="radiogroup"] > * > button[role="radio"], [role="radiogroup"] > button[role="radio"] { height: 34px; }
+    .stat-strip, .workspace-header > .stat-strip { height: 36px; }
+    .stat-item { align-items: center; min-height: 36px; }
+    .jump-nav a { align-items: center; min-height: 32px; }
+    .recents-trash, .working-chip, .service-line { min-height: 36px; }
+    .sidebar a[href], .sidebar .sidebar-nav button { min-height: 40px; }
+    .side-pane-close { width: 40px; height: 40px; }
+    .composer-attachment button { width: 32px; height: 32px; }
+
+    /* The toggle lies over the thread, so words that scroll under it do not show through. */
+    .sidebar-toggle { top: var(--s-3); left: var(--s-1); border-radius: var(--r-sm); background: var(--bg); }
+
+    kbd, .ui-kbdc { display: none; }
+    .keys kbd, .keys .ui-kbdc { display: inline-flex; }
+    .chat-empty-keys { visibility: hidden; }
+
+    /* Safari zooms the page into a field whose words are under 16 px, and stays there. */
+    :is(input:not([type="checkbox"], [type="radio"], [type="range"], .pairing-code), textarea, select) { font-size: 16px !important; }
+  }
+}

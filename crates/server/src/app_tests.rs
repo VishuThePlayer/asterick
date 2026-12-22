@@ -777,12 +777,13 @@ fn the_committed_file_holds_the_safety_layers_ceilings() {
         asterick_core::autopilot::Press::Schedule
     );
     let replies = &config.autopilot.replies;
-    assert_eq!((replies.per_hour, replies.per_day), (2, 8));
-    assert_eq!(replies.per_author_per_day, 1);
-    assert_eq!((replies.min_gap_minutes, replies.max_gap_minutes), (20, 40));
+    // The owner, 2026-12-22: "no reply limit"; these only stop a runaway loop.
+    assert_eq!((replies.per_hour, replies.per_day), (60, 1000));
+    assert_eq!(replies.per_author_per_day, 5);
+    assert_eq!((replies.min_gap_minutes, replies.max_gap_minutes), (2, 6));
     assert_eq!(
         (&*replies.window_start, &*replies.window_end),
-        ("09:30", "22:30")
+        ("08:00", "23:59")
     );
     assert_eq!(replies.auto_kinds, ["add", "take", "question"]);
     let reading = &config.reply_first;
@@ -809,9 +810,9 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
     assert_eq!(panel["replies"]["mode"], "draft");
     assert_eq!(panel["posts"]["mode"], "draft");
     assert_eq!(panel["dry_run"], false);
-    assert_eq!(panel["ceilings"]["replies"]["per_hour"], 2);
-    assert_eq!(panel["limits"]["replies"]["per_day"], 8);
-    assert_eq!(panel["today"]["replies"]["remaining"], 8);
+    assert_eq!(panel["ceilings"]["replies"]["per_hour"], 60);
+    assert_eq!(panel["limits"]["replies"]["per_day"], 1000);
+    assert_eq!(panel["today"]["replies"]["remaining"], 1000);
     assert_eq!(panel["today"]["replies"]["waiting"], 0);
 
     // A mode, then limits at or below the ceilings; anything looser is refused and not stored.
@@ -823,9 +824,9 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
     );
     assert_eq!(get(&app, "/api/autopilot").await["replies"]["mode"], "auto");
     for loose in [
-        json!({"replies": {"per_hour": 3}}),
+        json!({"replies": {"per_hour": 61}}),
         json!({"replies": {"kinds": ["reaction"]}}),
-        json!({"replies": {"send_from": "08:00"}}),
+        json!({"replies": {"send_from": "07:00"}}),
         json!({"posts": {"per_day": 9}}),
         json!({"replies": {"nonsense": 1}}),
     ] {
@@ -834,7 +835,7 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
     }
     assert_eq!(
         get(&app, "/api/autopilot").await["limits"]["replies"]["per_hour"],
-        2
+        60
     );
     let tighter = put(
         "/api/autopilot/limits",
@@ -845,7 +846,7 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
     let panel = get(&app, "/api/autopilot").await;
     assert_eq!(panel["limits"]["replies"]["per_day"], 5);
     assert_eq!(panel["limits"]["replies"]["kinds"], json!(["take"]));
-    assert_eq!(panel["ceilings"]["replies"]["per_day"], 8);
+    assert_eq!(panel["ceilings"]["replies"]["per_day"], 1000);
     assert_eq!(panel["today"]["replies"]["remaining"], 5);
     // The file now sends to any account (the owner's 2026-12-15 choice); his own switch turns it off.
     assert_eq!(
