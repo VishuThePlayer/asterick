@@ -11,6 +11,7 @@ import { focusNow, isUndoKey } from "../kit/arc/toastKeys";
 import { ModelDownNotice } from "../shell/ModelDownNotice";
 import { useChatDown } from "../shell/useModelDown";
 import { Button } from "../ui/Button";
+import { isTouch } from "../ui/isTouch";
 import { Skeleton } from "../ui/Skeleton";
 import { chatStateOf, goneText, type ChatState } from "./chatGone";
 import { ChatSharedContext, type ChatShared } from "./chatShared";
@@ -99,7 +100,7 @@ export function NewChat() {
         )}
       </div>
       <Composer
-        autoFocus
+        autoFocus={!isTouch()}
         running={false}
         disabled={start.isPending || (chatDown && !choice.private)}
         placeholder={chatDown && !choice.private ? "No model is connected" : "How can I help you today?"}
@@ -113,7 +114,7 @@ export function NewChat() {
           Could not start the chat: {start.error.message}
         </p>
       ) : (
-        <p className="chat-empty-note">
+        <p className="chat-empty-note chat-empty-keys">
           <kbd>Enter</kbd> sends, <kbd>Shift</kbd> <kbd>Enter</kbd> starts a new line
         </p>
       )}

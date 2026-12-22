@@ -15,6 +15,7 @@ import { ArrowUp, Square } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 
+import { isTouch } from "../../ui/isTouch";
 import { motionTokens } from "./motion-tokens";
 import styles from "./chat-composer.module.css";
 
@@ -85,11 +86,14 @@ export function ChatComposer({ onSend, running = false, onStop, placeholder = "M
     onSend(text.trim());
     setText("");
     setSent((count) => count + 1);
-    areaRef.current?.focus();
+    // On a phone the keyboard goes away, so the reply has the screen.
+    if (isTouch()) areaRef.current?.blur();
+    else areaRef.current?.focus();
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    // A phone's keyboard has no Shift+Enter: there Enter starts a line and the button sends.
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !isTouch()) {
       event.preventDefault();
       send();
     }

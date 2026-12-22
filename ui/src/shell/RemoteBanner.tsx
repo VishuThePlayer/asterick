@@ -10,7 +10,8 @@ export function RemoteBanner({ endsAt, onEnded }: { endsAt: number; onEnded: () 
   const at = new Date(endsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   return (
     <div className="remote-banner" role="status">
-      Remote — running on Vitthal's laptop, ends at {at}
+      <span className="remote-banner-long">Remote — running on Vitthal's laptop, ends at {at}</span>
+      <span className="remote-banner-short">Remote, ends at {at}</span>
     </div>
   );
 }
