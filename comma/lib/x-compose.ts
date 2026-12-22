@@ -19,7 +19,8 @@ type ComposeOp =
   | { op: 'sched-confirm' }
   | { op: 'sched-chip' }
   | { op: 'final'; name: string }
-  | { op: 'closed' };
+  | { op: 'closed' }
+  | { op: 'notice'; name: string };
 
 type Located = { ok: boolean; text: string; x?: number; y?: number };
 
@@ -138,6 +139,15 @@ function pageCompose(sendSource: string, scheduleSource: string, allowSource: st
       return hit ? point(hit, request.name) : { ok: false, text: `No "${request.name}" button in the composer.` };
     }
     case 'closed': return { ok: ![...document.querySelectorAll('textarea')].some(item => shown(item) && item.closest('[role=dialog]')), text: '' };
+    case 'notice': {
+      // What X shows when it keeps the composer open: its toast or alert words, and whether the press button is disabled.
+      const said = [...document.querySelectorAll('[data-testid="toast"], [role=alert], [role=status]')].filter(shown)
+        .map(item => (item.textContent ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+      const press = [...composer.querySelectorAll('button, [role=button]')].find(item => shown(item) && nameOf(item).toLowerCase() === request.name.toLowerCase());
+      const disabled = press ? press.getAttribute('aria-disabled') === 'true' || (press as HTMLButtonElement).disabled === true : null;
+      const parts = [said.length ? `X said: "${[...new Set(said)].join(' / ').slice(0, 200)}"` : 'X showed no message', disabled === null ? `no ${request.name} button` : disabled ? `${request.name} is disabled` : `${request.name} is enabled`];
+      return { ok: said.length > 0, text: parts.join('; ') };
+    }
     case 'describe': {
       const items = [...top.querySelectorAll('button, [role=button], input, [role=option], img')].filter(shown).slice(0, 25)
         .map(item => `${item.tagName.toLowerCase()}${item.getAttribute('role') ? `[${item.getAttribute('role')}]` : ''} "${nameOf(item).slice(0, 40)}"`);
@@ -219,7 +229,7 @@ export async function fillComposer(tabId: number, args: ComposeArgs, grant: Gran
     const press = await click({ op: 'final', name: 'Reply' });
     if (!press.ok) return fail(press.text);
     const closed = await until({ op: 'closed' }, 10);
-    return closed.ok ? { ...base, ok: true, sent: true, note: 'Reply sent.' } : fail('the composer stayed open after Reply');
+    return closed.ok ? { ...base, ok: true, sent: true, note: 'Reply sent.' } : fail(`the composer stayed open after Reply (${(await page({ op: 'notice', name: 'Reply' })).text})`);
   };
   /** Presses Post for the posts autopilot and waits for X to close the composer. */
   const post = async (base: ComposeOutcome): Promise<ComposeOutcome> => {
@@ -227,7 +237,7 @@ export async function fillComposer(tabId: number, args: ComposeArgs, grant: Gran
     const press = await click({ op: 'final', name: 'Post' });
     if (!press.ok) return fail(press.text);
     const closed = await until({ op: 'closed' }, 10);
-    return closed.ok ? { ...base, ok: true, sent: true, note: 'Posted on X.' } : fail('the composer stayed open after Post');
+    return closed.ok ? { ...base, ok: true, sent: true, note: 'Posted on X.' } : fail(`the composer stayed open after Post (${(await page({ op: 'notice', name: 'Post' })).text})`);
   };
   /** What is left to do once the text and media are in: nothing for the user's own Post press. */
   const finish = (outcome: ComposeOutcome): Promise<ComposeOutcome> => {
