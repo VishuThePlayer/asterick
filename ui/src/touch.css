@@ -33,6 +33,9 @@
   }
   @media (max-width: 639px) {
     .chip-area { padding-inline: 0; }
+    /* A table's main column keeps room for its words; the rest scrolls sideways. */
+    .data-table td.grow { min-width: 11rem; max-width: 11rem; }
+    .data-table { min-width: max-content; }
     .dock-fade { padding: 0 var(--s-3) var(--s-2); }
     .thread { padding: var(--s-7) var(--s-3) var(--s-5); }
     .settings-nav { flex-wrap: nowrap; margin-inline: 0; overflow-x: auto; scrollbar-width: none; }
