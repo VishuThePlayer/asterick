@@ -339,24 +339,25 @@ skip_authors = ["ramxcodes"]
 min_views = 1000
 min_followers = 5000
 enabled = true
-# Limits on replies sent in Auto (ceilings; Draft sends nothing). 2 an hour and 8 a day, one to
-# an author a day, so the account does not answer like a machine.
-per_hour = 2
-per_day = 8
-per_author_per_day = 1
+# Limits on replies sent in Auto (ceilings; Draft sends nothing). Raised 2026-12-22 by the owner ("don't limit it too much";
+# growth and verified impressions are the goal): then the same day "no reply limit": the counts are set high
+# enough never to bind (the code needs 1 or more). The drawn gap, the low-reach and unseen guards and the off switch still hold.
+per_hour = 60
+per_day = 1000
+per_author_per_day = 5
 # Only these kinds are sent on their own; a reaction is always a draft.
 auto_kinds = ["add", "take", "question"]
 # 2026-12-15, the owner: send any reply that clears every check, list or not ("don't wait for me").
 auto_reply_any = true
 # The gap after each reply is drawn between these, so the account does not answer like a clock.
-min_gap_minutes = 20
-max_gap_minutes = 40
+min_gap_minutes = 2
+max_gap_minutes = 6
 # Sends only inside these hours (reading has its own window under [reply_first]).
-window_start = "09:30"
-window_end = "22:30"
+window_start = "08:00"
+window_end = "23:59"
 # The post answered must be younger than this when a reply is sent on its own; a reply that
 # passed and waits for the pace is dropped once its post is older
 # (docs/design/reply-pipeline-v2.md). A draft for him may answer a post up to two hours old.
-max_age_minutes = 30
+max_age_minutes = 45
 draft_max_age_minutes = 120
 utc_offset_minutes = 330

@@ -16,10 +16,11 @@ use super::xlab::write_timeline;
 use super::{OwnHandle, Store, StoreError};
 use crate::xlab::{Post, Timeline};
 
-/// Accounts read on the schedule at one time. Raised from 5, then 20, when the user lifted the daily read
-/// budget (2026-12-12): more watched accounts means more fresh posts for replies. Busy accounts
+/// Accounts read on the schedule at one time. Raised from 5, then 20, then 30, when the user lifted the daily read
+/// budget (2026-12-12), and to 50 on 2026-12-22 (growth first: more fresh posts to answer, still inside the
+/// 1,500 reads a day): more watched accounts means more fresh posts for replies. Busy accounts
 /// are read more often and quiet ones less (see `engine::authors::cadence_for_rate`).
-pub const ACTIVE_SLOTS: usize = 30;
+pub const ACTIVE_SLOTS: usize = 50;
 /// Below this many followers a reply is seen by too few people to be worth the read.
 pub const MIN_FOLLOWERS: i64 = 500;
 /// A reply to a post older than this is buried under the others.
@@ -1537,7 +1538,9 @@ mod tests {
     /// the active slots: the last filler.
     const FILLERS: [&str; ACTIVE_SLOTS - 5] = [
         "f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08", "f09", "f10", "f11", "f12", "f13",
-        "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25",
+        "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25", "f26",
+        "f27", "f28", "f29", "f30", "f31", "f32", "f33", "f34", "f35", "f36", "f37", "f38", "f39",
+        "f40", "f41", "f42", "f43", "f44", "f45",
     ];
     const LAST_FILLER: &str = FILLERS[FILLERS.len() - 1];
 
