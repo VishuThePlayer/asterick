@@ -695,6 +695,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 0053 (not yet listed: it follows the reserved 0052) on a database at 0051: the saved
+    /// `judge` route and the two learning settings go, the rest stays, and a second run changes
+    /// nothing.
+    #[test]
+    fn dead_config_leaves_once_and_a_second_run_changes_nothing() {
+        const DEAD: &str = include_str!("../../migrations/0053_dead_config.sql");
+        let mut conn = Connection::open_in_memory().unwrap();
+        apply(&mut conn).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO route_overrides (task, steps) VALUES
+                 ('judge', '["relay:claude:opus"]'),
+                 ('reply', '["relay:claude:sonnet","relay:claude:opus"]');
+               INSERT INTO settings (key, value, updated_at) VALUES
+                 ('learning.auto', 'true', 'now'), ('learning.every_minutes', '60', 'now'), ('home_feed_state', 'ok', 'now'),
+                 ('autopilot.seen_at', '2026-12-15T00:00:00+00:00', 'now');"#,
+        )
+        .unwrap();
+        let state = |conn: &Connection| -> (String, String, i64) {
+            conn.query_row(
+                "SELECT (SELECT group_concat(task, ',') FROM route_overrides),
+                        (SELECT group_concat(key, ',') FROM (SELECT key FROM settings ORDER BY key)),
+                        (SELECT COUNT(*) FROM route_revisions)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+        };
+        conn.execute_batch(DEAD).unwrap();
+        let (routes, settings, revisions) = state(&conn);
+        assert_eq!(routes, "reply", "the judge route is gone, the others stay");
+        assert_eq!(settings, "autopilot.seen_at", "the dead settings are gone, the others stay");
+        assert_eq!(revisions, 1);
+        let source: String = conn
+            .query_row("SELECT source FROM route_revisions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(source, "migration:dead-config");
+        conn.execute_batch(DEAD).unwrap();
+        assert_eq!(state(&conn), (routes, settings, revisions), "a second run changes nothing");
+    }
+
     /// 0051 on a database at 0050 with Haiku saved on routes, in a chat and in a cap.
     #[test]
     #[allow(clippy::too_many_lines, reason = "one migration, every table it touches")]

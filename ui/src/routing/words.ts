@@ -12,7 +12,6 @@ export const JOB_WORDS: Record<Job, { title: string; line: string }> = {
   learn: { title: "Learning", line: "Reads what you approved and rejected to learn your style." },
   study: { title: "Voice study", line: "Reads your public posts to describe how you write. About once a week." },
   check: { title: "Second reader", line: "Decides if a post is worth a reply, then fact-checks the draft. Never the model that wrote it." },
-  judge: { title: "Reviewer", line: "Scores a draft against posts whose outcome is known. Never the local model." },
   vision: { title: "Pictures", line: "Describes an image in a public post." },
   image: { title: "Drawing", line: "Draws the pictures you ask for in a chat (the Image chip, or a model's generate_image). Only Gemini web (direct, or through Relay) can draw." },
   private_chat: { title: "Private chat", line: "Chats you locked to this machine. Local model only." },
@@ -20,7 +19,7 @@ export const JOB_WORDS: Record<Job, { title: string; line: string }> = {
 };
 
 /** The order the cards stand in: the autopilot's work first, then the rest. The locked two fold away. */
-export const JOB_ORDER: Job[] = ["reply", "quote", "check", "judge", "post", "shiplog", "chat", "study", "learn", "vision", "image"];
+export const JOB_ORDER: Job[] = ["reply", "quote", "check", "post", "shiplog", "chat", "study", "learn", "vision", "image"];
 export const LOCKED_JOBS: Job[] = ["private_chat", "other"];
 
 export const jobTitle = (job: Job) => JOB_WORDS[job].title;

@@ -847,7 +847,15 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
     assert_eq!(panel["limits"]["replies"]["kinds"], json!(["take"]));
     assert_eq!(panel["ceilings"]["replies"]["per_day"], 8);
     assert_eq!(panel["today"]["replies"]["remaining"], 5);
-    assert_eq!(panel["limits"]["replies"]["auto_reply_any"], false);
+    // The file now sends to any account (the owner's 2026-12-15 choice); his own switch turns it off.
+    assert_eq!(
+        put("/api/autopilot/limits", json!({"replies": {"auto_reply_any": false}})).await.status(),
+        200
+    );
+    assert_eq!(
+        get(&app, "/api/autopilot").await["limits"]["replies"]["auto_reply_any"],
+        false
+    );
     let any = put(
         "/api/autopilot/limits",
         json!({"replies": {"auto_reply_any": true}}),
@@ -904,13 +912,24 @@ async fn the_safety_routes_set_modes_and_limits_flag_accounts_and_stop_everythin
 
     // He opened X Manager.
     assert!(app.store.autopilot_seen().await.unwrap().is_none());
+    assert!(
+        get(&app, "/api/autopilot").await["auto_falls_back_at"].is_null(),
+        "no fall-back time before he has opened X Manager"
+    );
     let seen = client
         .post(format!("{}/api/autopilot/seen", app.base))
         .send()
         .await
         .unwrap();
     assert_eq!(seen.status(), 204);
-    assert!(app.store.autopilot_seen().await.unwrap().is_some());
+    let seen_at = app.store.autopilot_seen().await.unwrap().unwrap();
+    let falls_at: chrono::DateTime<chrono::Utc> = get(&app, "/api/autopilot").await
+        ["auto_falls_back_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(falls_at - seen_at, chrono::TimeDelta::hours(18));
 
     // Stop everything: both channels off, and the reading of accounts off.
     assert!(
@@ -1308,7 +1327,7 @@ async fn get_routing_lists_every_job_with_its_source() {
     let app = test_app().await;
     let state = get(&app, "/api/routing").await;
     assert_eq!(state["revision"], 0);
-    assert_eq!(state["jobs"].as_array().unwrap().len(), 13);
+    assert_eq!(state["jobs"].as_array().unwrap().len(), 12);
     let reply = job(&state, "reply");
     assert_eq!(reply["source"], "code_default");
     assert_eq!(reply["steps"].as_array().unwrap().len(), 8);
@@ -1345,7 +1364,6 @@ async fn put_with_a_stale_revision_is_409_and_changes_nothing() {
 async fn put_that_breaks_a_rule_is_422_and_changes_nothing() {
     let app = test_app().await;
     for changes in [
-        json!({ "judge": [LITE, "glm"] }),
         json!({ "check": ["relay:claude:sonnet"] }),
         json!({ "reply": [FLASH, FLASH] }),
         json!({ "reply": ["gemini:gemini-9-ultra"] }),
@@ -1358,8 +1376,8 @@ async fn put_that_breaks_a_rule_is_422_and_changes_nothing() {
     }
     assert_eq!(app.store.route_revisions(10).await.unwrap().len(), 0);
     assert_eq!(app.router.table().revision, 0);
-    let (_, report) = post_json(&app, "/api/routing/check", json!({ "changes": { "judge": [LITE, "glm"] } })).await;
-    assert_eq!(report["violations"][0]["rule"], "judge_local");
+    let (_, report) = post_json(&app, "/api/routing/check", json!({ "changes": { "reply": [FLASH, FLASH] } })).await;
+    assert_eq!(report["violations"][0]["rule"], "duplicate");
 }
 
 #[tokio::test]
@@ -1411,14 +1429,14 @@ async fn undo_to_a_state_that_no_longer_passes_is_refused() {
     let app = test_app().await;
     // A state from before a rule existed, then a change after it.
     let old = RoutingSnapshot {
-        overrides: [(asterick_core::model::Purpose::Judge, vec![LITE.to_owned(), "glm".to_owned()])].into(),
+        overrides: [(asterick_core::model::Purpose::Reply, vec![FLASH.to_owned(), FLASH.to_owned()])].into(),
         local_off: false,
     };
     app.store.save_routing(None, old, "manual".into(), None).await.unwrap();
     app.store.save_routing(None, RoutingSnapshot::default(), "manual".into(), None).await.unwrap();
     let (status, refused) = post_json(&app, "/api/routing/undo", json!({ "revision": 2, "base_revision": 2 })).await;
     assert_eq!(status, 422, "{refused}");
-    assert_eq!(refused["violations"][0]["rule"], "judge_local");
+    assert_eq!(refused["violations"][0]["rule"], "duplicate");
 }
 
 #[tokio::test]
@@ -1448,7 +1466,7 @@ async fn a_cards_writer_state_is_its_routes_own_and_not_the_local_models() {
 #[tokio::test]
 async fn haiku_is_refused_on_every_route_and_in_a_chat_and_is_never_offered() {
     let app = test_app().await;
-    for job in ["judge", "check", "shiplog", "reply"] {
+    for job in ["check", "shiplog", "reply"] {
         let changes = json!({ job: ["relay:claude:opus", "relay:claude:haiku"] });
         let (status, refused) = put_json(&app, "/api/routing", json!({ "base_revision": 0, "changes": changes })).await;
         assert_eq!(status, 422, "{job}: {refused}");
@@ -1462,11 +1480,10 @@ async fn haiku_is_refused_on_every_route_and_in_a_chat_and_is_never_offered() {
     assert_eq!(state["revision"], 0);
     assert!(!state.to_string().to_lowercase().contains("haiku"), "{state}");
     assert!(!crate::config::ChatConfig::default().models.iter().any(|step| step.contains("haiku")));
-    // The owner's file: the judges are Opus first, and it names Haiku nowhere.
+    // The owner's file: the second reader (the judge) is Opus first, and it names Haiku nowhere.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let file = Config::load(&root.join("asterick.toml")).unwrap();
     let routes = file.routing.steps();
-    assert_eq!(routes[&asterick_core::model::Purpose::Judge], ["relay:claude:opus"]);
     assert_eq!(routes[&asterick_core::model::Purpose::Check], ["relay:claude:opus", FLASH]);
     assert_eq!(routes[&asterick_core::model::Purpose::ShipLog], ["relay:claude:sonnet", "relay:claude:opus"]);
     assert!(!routes.values().flatten().chain(&file.chat.models).any(|step| step.contains("haiku")));
@@ -1592,7 +1609,7 @@ async fn test_route_does_not_start_the_local_model() {
     assert!(run["results"][0]["words"].as_str().unwrap().contains("does not start it"));
     assert_eq!(app.model.calls.load(Ordering::SeqCst), 0);
     // A draft is held to the rules before anything is called.
-    let (status, _) = post_json(&app, "/api/routing/judge/test", json!({ "steps": ["glm"] })).await;
+    let (status, _) = post_json(&app, "/api/routing/reply/test", json!({ "steps": [FLASH, FLASH] })).await;
     assert_eq!(status, 422);
 }
 

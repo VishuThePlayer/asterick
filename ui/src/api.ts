@@ -239,7 +239,7 @@ export type Made = {
 
 export type Timing = { hours: number[]; days: number[]; hours_learned: boolean; days_learned: boolean; detail: string };
 export type Reach = { median_7d: number | null; n_7d: number; baseline: number | null; n_baseline: number; fell: boolean; detail: string };
-export type ShipLog = { made: Made[]; timing: Timing; reach: Reach; feed: string };
+export type ShipLog = { made: Made[]; timing: Timing; reach: Reach };
 
 export type FormatStat = {
   format: string;
@@ -710,6 +710,8 @@ export type Autopilot = {
   today?: Partial<Record<AutopilotChannelName, AutopilotToday>>;
   /** Every press is skipped and logged as "would have". */
   dry_run?: boolean;
+  /** When Auto drops to Draft by itself if he does not open X Manager first: last opened plus 18 h. Null before the first open. */
+  auto_falls_back_at?: string | null;
 };
 export type AutopilotMode = "off" | "draft" | "auto";
 /** Nested by channel, then by limit name; x/pilot.ts names the ones the UI shows. */
@@ -1122,7 +1124,7 @@ export type GithubSynced = { repos: number; added: number; commits: number };
 export const LOCKED_EVENT = "asterick:locked";
 
 /** A kind of work the router routes, as the server names it. */
-export type Job = "chat" | "private_chat" | "post" | "shiplog" | "learn" | "study" | "reply" | "quote" | "vision" | "check" | "judge" | "image" | "other";
+export type Job = "chat" | "private_chat" | "post" | "shiplog" | "learn" | "study" | "reply" | "quote" | "vision" | "check" | "image" | "other";
 
 /** Whether a route step can take work now; mirrors `StepState` in providers/router/status.rs. */
 export type RouteStepState =

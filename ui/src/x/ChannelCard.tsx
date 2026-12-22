@@ -5,7 +5,7 @@ import { api, type Autopilot, type AutopilotChannelName, type AutopilotMode } fr
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Meter } from "../kit/arc/Meter";
 import { friendlyIds } from "../modelNames";
-import { quietWords } from "./cardNotice";
+import { AUTO_ANY_ASK, autoAskWords, fallbackWords, quietWords } from "./cardNotice";
 import { useWriterDown } from "../shell/useModelDown";
 import { AgentCard } from "../ui/AgentCard";
 import { Button } from "../ui/Button";
@@ -31,11 +31,6 @@ const STATE: Record<AutopilotChannelName, Record<AutopilotMode, string>> = {
   },
 };
 
-const AUTO_ASK: Record<AutopilotChannelName, string> = {
-  replies: "Auto sends replies on X without you, only under accounts and searches flagged Auto, and stops itself at the caps.",
-  posts: "Auto schedules project posts on X without you when a version clears the 8.5 bar.",
-};
-
 type Props = {
   channel: AutopilotChannelName;
   /** The heading of the section this channel runs. */
@@ -58,6 +53,7 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
   const queryClient = useQueryClient();
   const toast = useToast();
   const [asking, setAsking] = useState(false);
+  const [askingAny, setAskingAny] = useState(false);
   const resume = useMutation({
     mutationFn: () => api.resumeAutopilot(channel),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["autopilot"] }),
@@ -67,6 +63,7 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
     mutationFn: (on: boolean) => api.setAutopilotLimits({ replies: { auto_reply_any: on } }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["autopilot"] }),
     onError: (failure) => toast.show({ message: failure.message, tone: "error" }),
+    onSettled: () => setAskingAny(false),
   });
   const name = CHANNEL_WORD[channel];
   if (!data) {
@@ -122,10 +119,21 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
         )
       }
       confirm={
-        asking && (
+        askingAny ? (
+          <div className="agent-confirm" role="alertdialog" aria-label="Send any reply that passes?">
+            <span>{AUTO_ANY_ASK}</span>
+            <Button size="sm" variant="ghost" onClick={() => setAskingAny(false)}>
+              Keep it off
+            </Button>
+            <Button size="sm" variant="primary" autoFocus loading={setAny.isPending} onClick={() => setAny.mutate(true)}>
+              Turn it on
+            </Button>
+          </div>
+        ) : (
+          asking && (
           <div className="agent-confirm" role="alertdialog" aria-label={`Turn on Auto for ${name.toLowerCase()}?`}>
             <span>
-              {AUTO_ASK[channel]}{" "}
+              {autoAskWords(channel, anyReply)}{" "}
               <Link className="link" to="/x/setup#automation">
                 See the caps.
               </Link>
@@ -143,6 +151,7 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
               Turn on Auto
             </Button>
           </div>
+          )
         )
       }
       alert={
@@ -172,10 +181,11 @@ export function ChannelCard({ channel, title, titleId, status, sentFallback = nu
     >
       {channel === "replies" && autoReplyAny(data) !== undefined && (
         <label className="agent-any">
-          <Switch checked={anyReply} label="Send any reply that passes" busy={setAny.isPending} onChange={(on) => setAny.mutate(on)} />
+          <Switch checked={anyReply} label="Send any reply that passes" busy={setAny.isPending} onChange={(on) => (on ? setAskingAny(true) : setAny.mutate(false))} />
           <span>Send any reply that passes (not only listed accounts)</span>
         </label>
       )}
+      {channel === "replies" && mode === "auto" && fallbackWords(data.auto_falls_back_at) && <p className="agent-any">{fallbackWords(data.auto_falls_back_at)}</p>}
       {children?.(data)}
     </AgentCard>
   );

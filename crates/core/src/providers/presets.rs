@@ -108,7 +108,7 @@ pub struct Facts<'a> {
 }
 
 /// The kind of measured work that ranks a job: reply scores rank replies and quotes, post scores
-/// posts and project posts, judge scores the reviewer. A writing score never ranks `check`.
+/// posts and project posts. A writing score never ranks `check`.
 #[must_use]
 pub fn score_kind(job: Purpose) -> Option<&'static str> {
     match job {
@@ -116,7 +116,6 @@ pub fn score_kind(job: Purpose) -> Option<&'static str> {
         Purpose::Reply => Some("reply"),
         Purpose::Quote => Some("quote"),
         Purpose::Post | Purpose::ShipLog => Some("post"),
-        Purpose::Judge => Some("judge"),
         _ => None,
     }
 }
@@ -386,15 +385,10 @@ mod tests {
         let scores = reply_scores();
         let facts = Facts { scores: &scores };
         let steps = owned(&["groq:openai/gpt-oss-120b", "relay:claude:sonnet"]);
-        for job in [Purpose::Check, Purpose::Judge] {
-            assert!(
-                matches!(
-                    apply(PresetId::BestQuality, job, &steps, &facts),
-                    PresetOutcome::Unchanged { .. }
-                ),
-                "{job:?}"
-            );
-        }
+        assert!(matches!(
+            apply(PresetId::BestQuality, Purpose::Check, &steps, &facts),
+            PresetOutcome::Unchanged { .. }
+        ));
     }
 
     #[test]
