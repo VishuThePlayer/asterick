@@ -62,7 +62,9 @@ describe('the picture rules', () => {
     const args = parseAiChatArgs({ prompt: 'a fox', mode: 'image', aspect_ratio: '16:9', search: true, images: ['C:\\in\\a.png'] }) as AiChatArgs;
     expect(args).toMatchObject({ mode: 'image', model: 'gemini-nano-banana-3', aspect: '16:9', resolution: '1K', background: 'auto', search: false, images: ['C:\\in\\a.png'] });
     expect(parseAiChatArgs({ prompt: 'a fox', mode: 'image', resolution: '2K', background: 'transparent', model: 'gemini-3.1-flash-image' })).toMatchObject({ resolution: '2K', background: 'transparent', model: 'gemini-3.1-flash-image' });
-    expect(parseAiChatArgs({ prompt: 'hi', images: ['C:\\in\\a.png'] })).toMatchObject({ code: 'bad_args', message: 'images is for mode "image" only.' });
+    // Input pictures are read in text mode too (Asterick's vision fallback); only the picture settings are refused.
+    expect(parseAiChatArgs({ prompt: 'describe it', images: ['C:\\in\\a.png'] })).toMatchObject({ mode: 'text', images: ['C:\\in\\a.png'] });
+    expect(parseAiChatArgs({ prompt: 'hi', images: ['C:\\in\\a.png'], background: 'opaque' })).toMatchObject({ code: 'bad_args', message: 'background is for mode "image" only.' });
     expect(parseAiChatArgs({ prompt: 'hi', aspect_ratio: '1:1', resolution: '1K' })).toMatchObject({ code: 'bad_args' });
     expect(parseAiChatArgs({ prompt: 'hi', images: [] })).toMatchObject({ mode: 'text', images: [] });
     expect(parseAiChatArgs({ prompt: 'hi', chat_id: 'abc' })).toMatchObject({ code: 'not_built' });
@@ -254,6 +256,18 @@ describe('aistudio_chat, mode image', () => {
     expect(result.paths).not.toContain('attach:unconfirmed');
     expect(sim.atSend[0]!.attached).toBe(1);
     expect(result.picture).toMatchObject({ via: 'fetch' });
+  });
+
+  it('a text request whose picture never shows in the page fails upload_failed before anything is typed (no made-up description)', async () => {
+    pageReacts.current = (method, params) => {
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.querySelector') return { nodeId: String(params.selector).includes('data-test-upload-file-input') ? 7 : 0 };
+      return {}; // the file is set, but no chip ever appears
+    };
+    sim.answers = [{ html: '<p>A woman in a teal dress.</p>', streamMs: 500 }];
+    const result = body(await drive(web.aistudioChat(caller, { prompt: 'Describe this picture', mode: 'text', request_id: `see-${(ids += 1)}`, images: ['C:\\data\\aistudio\\asterick\\in\\fox.png'] })));
+    expect(result).toMatchObject({ error: 'upload_failed', sent: false });
+    expect(sim.atSend).toHaveLength(0);
   });
 
   it('words and no picture are no_image (the picture watch ends it, not the deadline)', async () => {

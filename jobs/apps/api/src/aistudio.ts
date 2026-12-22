@@ -70,15 +70,15 @@ export const AISTUDIO_CHAT_LATER: readonly string[] = ["conversation"];
 /** Body fields only a picture request (`mode: "image"`, phase 3) takes; refused on a text request for the same reason. */
 export const AISTUDIO_PICTURE_FIELDS: readonly string[] = ["aspect_ratio", "resolution", "background"];
 /** Why a chat body asks for something not built yet, or null; also a `schema` or `json` of the wrong kind, and picture fields on a text request. */
-export function aistudioLaterRefusal(body: unknown, images: unknown[]): string | null {
+export function aistudioLaterRefusal(body: unknown, _images: unknown[]): string | null {
   const given = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
   if (given.schema !== undefined && given.schema !== null && (typeof given.schema !== "object" || Array.isArray(given.schema))) return "schema must be a JSON schema object.";
   if (given.json !== undefined && given.json !== null && typeof given.json !== "boolean") return "json must be true or false.";
   const later = AISTUDIO_CHAT_LATER.filter((key) => given[key] !== undefined && given[key] !== null);
   if (later.length) return `${later.join(", ")} ${later.length === 1 ? "is" : "are"} not built yet for AI Studio (phase 2b).`;
   if (given.mode === "image") return given.schema !== undefined && given.schema !== null ? "schema is for text answers, not for mode \"image\"." : null;
+  // Input pictures are allowed in text mode: Comma attaches them for the model to read (vision fallback).
   const picture = AISTUDIO_PICTURE_FIELDS.filter((key) => given[key] !== undefined && given[key] !== null);
-  if (images.length) picture.push("images");
   return picture.length ? `${picture.join(", ")} ${picture.length === 1 ? "is" : "are"} for mode "image" only.` : null;
 }
 

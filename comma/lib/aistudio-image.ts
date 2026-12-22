@@ -94,7 +94,7 @@ export const ATTACH_CONFIRM_MS = 15_000;
  * button's own file chooser, intercepted. Waits for the page to show them; `upload_failed` (nothing typed) when the
  * page offered no way in.
  */
-export async function attachImages(d: ImageDriver, files: string[], log: string[]): Promise<void> {
+export async function attachImages(d: ImageDriver, files: string[], log: string[], strict = false): Promise<void> {
   const how = await setInputFiles(d.tabId, files, {
     selectors: SEL['file-input'].map(candidate => candidate.css), prepare: () => d.cdp.prepare(),
     openChooser: async () => { const point = await d.act({ op: 'point', kind: 'upload' }); if (point.ok && point.x !== undefined && point.y !== undefined) await d.cdp.click(point.x, point.y); },
@@ -102,7 +102,20 @@ export async function attachImages(d: ImageDriver, files: string[], log: string[
   if (!how) throw new SiteError('upload_failed', 'AI Studio offered no file input or upload dialog. Nothing was typed.', { sent: false });
   log.push(`attach:${how}`);
   const seen = await until(async () => (await d.act({ op: 'attached' })).count ?? 0, count => count >= files.length, ATTACH_CONFIRM_MS, 300);
-  if (seen < files.length) log.push('attach:unconfirmed');
+  if (seen < files.length) {
+    log.push('attach:unconfirmed');
+    // A text request reads its pictures: sent without them, the model describes a picture it never saw.
+    // Stop before anything is typed, so the caller's next step answers instead of a made-up description.
+    if (strict) {
+      // What the page holds, so the next selector fix is read off the error rather than guessed (tags and counts only, no text).
+      const probe = `(() => { const box = document.querySelector('ms-prompt-box, ms-prompt-input-wrapper'); const input = document.querySelector('input[type="file"][data-test-upload-file-input]');
+        const tags = box ? [...new Set([...box.querySelectorAll('*')].map(e => e.tagName.toLowerCase()).filter(t => t.startsWith('ms-') || t === 'img'))].join(',') : 'none';
+        return 'input files ' + (input ? input.files.length : 'none') + '; composer ' + (box ? box.tagName.toLowerCase() + ' [' + (box.className || '') + '] ' + tags : 'none') + '; gate ' + !!document.querySelector('ms-payment-gate-view'); })()`;
+      const seenOnPage = await chrome.debugger.sendCommand({ tabId: d.tabId }, 'Runtime.evaluate', { expression: probe, returnByValue: true })
+        .then(out => String((out as { result?: { value?: unknown } }).result?.value ?? ''), () => '');
+      throw new SiteError('upload_failed', `AI Studio showed ${seen} of ${files.length} attached picture(s). Nothing was typed.${seenOnPage ? ` (${seenOnPage})` : ''}`, { sent: false });
+    }
+  }
 }
 
 /** The chrome.downloads shape watchDownloads reads (a test hands in its own). */

@@ -705,7 +705,7 @@ async function attempt(run: Run): Promise<Result> {
   // A page with no Aspect ratio control is asked in words (as Gemini web is).
   const prompt = image?.aspectInPrompt ? `${asked}\n\nAspect ratio ${args.aspect}.` : asked;
   // Input pictures (plan 3 item 3), before anything is typed.
-  if (args.images.length) { stopIfGone(lease, args.requestId); await attachImages(driver(run.tabId), args.images, log); timings.lap('attach'); }
+  if (args.images.length) { stopIfGone(lease, args.requestId); await attachImages(driver(run.tabId), args.images, log, args.mode === 'text'); timings.lap('attach'); }
   now = strict ? await nativeState(run.tabId, args, args.thinking, 'system-box') : await state(run.tabId);
   stopIfGone(lease, args.requestId);
   if (!await R.onSite(run.tabId)) throw new TabLeft();

@@ -62,6 +62,14 @@ describe('the picture fields of /v1/aistudio/chat', () => {
     expect(big).toContain(join('aistudio', 'asterick', 'in'));
     await expect(resolveImages('asterick', [dataUrl(Buffer.alloc(MAX_IMAGE_BYTES + 1))], dataDir)).rejects.toThrow(/20 MB/);
   });
+  it('a text request may carry input pictures for the model to read (the vision fallback); they reach Comma as files', async () => {
+    const { calls, chat } = setup();
+    const read = await chat({ client: 'asterick', request_id: `see-${(ids += 1)}`, prompt: 'Describe this picture', mode: 'text', model: 'gemini-4-neon', images: [dataUrl(png())] });
+    expect(read.status).toBe(200);
+    expect(calls[0]!.args).toMatchObject({ mode: 'text' });
+    const [path] = calls[0]!.args.images as string[];
+    expect(dirname(path!)).toBe(join(dataDir, 'aistudio', 'asterick', 'in'));
+  });
 });
 
 describe('pictures saved and served', () => {

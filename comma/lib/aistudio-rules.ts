@@ -199,8 +199,12 @@ export type AiChatArgs = {
 export const AI_DEFAULT_THINKING: AiThinking = 'medium';
 /** Arguments not built yet: refused (`not_built`) rather than silently ignored. */
 export const AI_CHAT_LATER: readonly string[] = ['chat_id'];
-/** Arguments that only a picture request takes: refused in text mode (they would change nothing, unseen). */
-export const AI_PICTURE_ARGS: readonly string[] = ['images', 'aspect_ratio', 'resolution', 'background'];
+/**
+ * Arguments that only a picture request takes: refused in text mode (they would change nothing, unseen).
+ * `images` is not one of them: in text mode the pictures are attached for the model to read (Asterick's
+ * vision fallback describes a post's pictures this way when the Gemini API cannot).
+ */
+export const AI_PICTURE_ARGS: readonly string[] = ['aspect_ratio', 'resolution', 'background'];
 /** The arguments of aistudio_chat, or a refusal (the code and the words). */
 export function parseAiChatArgs(raw: Record<string, unknown>): AiChatArgs | { code: 'bad_args' | 'not_built'; message: string } {
   const refused = aistudioArgsRefusal('aistudio_chat', raw);

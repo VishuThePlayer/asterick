@@ -127,9 +127,14 @@ export const AISTUDIO_SELECTORS: AiSelectors = {
   // "Insert images, videos, audio, or files" on chat models, "Insert images, videos, or files" on Nano Banana 3 (fixtures).
   upload: [{ css: 'button', name: '^insert images, videos,( audio,)? or files$' }],
   // Read only (CDP DOM.setFileInputFiles fills it): input.file-input[data-test-upload-file-input], in every fixture.
-  'file-input': css('input[type="file"][data-test-upload-file-input]', 'ms-prompt-input-wrapper input[type="file"]', 'input[type="file"]'),
-  // UNVERIFIED: a file waiting in the prompt box before the send.
-  attachment: css('ms-prompt-input-wrapper ms-image-chunk', 'ms-prompt-input-wrapper img', 'ms-prompt-input-wrapper [class*="file-chip"]', 'ms-prompt-input-wrapper [class*="media-chip"]'),
+  'file-input': css('input[type="file"][data-test-upload-file-input]', 'ms-prompt-box input[type="file"]', 'ms-prompt-input-wrapper input[type="file"]', 'input[type="file"]'),
+  // A file waiting in the prompt box before the send. The composer is ms-prompt-box on the page of 2026-12-22
+  // (ms-prompt-input-wrapper is gone); an empty ms-prompt-box holds no <img>, so a thumbnail there is the picture.
+  // The ms-prompt-box chip itself is still unverified live; the old wrapper is kept in case the page goes back.
+  attachment: css(
+    'ms-prompt-box ms-image-chunk', 'ms-prompt-box ms-file-chunk', 'ms-prompt-box img', 'ms-prompt-box [class*="file-chip"]', 'ms-prompt-box [class*="media-chip"]',
+    'ms-prompt-input-wrapper ms-image-chunk', 'ms-prompt-input-wrapper img', 'ms-prompt-input-wrapper [class*="file-chip"]', 'ms-prompt-input-wrapper [class*="media-chip"]',
+  ),
   // Image models' Run settings (Nano Banana 3, fixture aistudio-image-settings.html of 2026-12-14): Aspect ratio and
   // Resolution are mat-selects; Background and Output format are radio groups (ms-button-toggle, button[role=radio]
   // with aria-checked and data-value auto / opaque / transparent); Image search is a switch under Search.
