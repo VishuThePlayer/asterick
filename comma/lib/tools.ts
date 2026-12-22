@@ -553,6 +553,10 @@ const keysOf = (args: Record<string, unknown>) => typeof args.keys === 'string' 
 
 /** Execute one bridge request: an agent run's, or an outside caller's ("caller:<name>"). */
 export async function executeTool(request: BridgeRequest): Promise<BridgeResponse> {
+  if (request.runId === 'caller:vider' && (!['aistudio_chat', 'aistudio_cancel'].includes(request.tool) ||
+      ['tab', 'keep', 'ref'].some(key => key in request.args))) {
+    return { kind: 'result', id: request.id, ok: false, text: 'Vider is limited to AI Studio chat and cancellation.' };
+  }
   const owner = ownerOf(request.runId);
   // The live view polls this; it is the user looking, not an agent acting.
   if (request.tool === 'screenshot' && request.args.passive === true) return (await gateAndRun(request)).response;
@@ -1131,8 +1135,8 @@ async function runTool(request: BridgeRequest, approveSubmit?: (label: string) =
       case 'aistudio_snapshot': result = await aistudioSnapshotTool(context, a); break;
       case 'aistudio_models': result = await aistudioModels(context, a); break;
       case 'aistudio_chat': result = await aistudioChat(context, a); break;
-      case 'aistudio_cancel': result = await aistudioCancel(a); break;
-      case 'aistudio_status': result = await aistudioStatus(); break;
+      case 'aistudio_cancel': result = await aistudioCancel(a, context.runId); break;
+      case 'aistudio_status': result = await aistudioStatus(context.runId); break;
       case 'aistudio_forget': result = await aistudioForget(context, a); break;
       case 'aistudio_reset': result = await aistudioReset(context); break;
       case 'aistudio_build': case 'aistudio_build_status': case 'aistudio_export': result = notBuilt(request.tool); break;

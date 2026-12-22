@@ -2,7 +2,7 @@
 // typed and set, what is deleted or kept, when the answer counts as done, and the tab and restart rules (plan 7, phase 1).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseHTML } from 'linkedom';
-import { fake, fakeTabs, resetFake } from './fake-chrome';
+import { fake, fakeTabs, resetFake, scriptRunner } from './fake-chrome';
 import { FakeAiStudio } from './aistudio-fake-page';
 import { pageEvents } from './gemini-fake-page';
 import { probeHashOf } from './chat-registry';
@@ -364,6 +364,261 @@ describe('phase 2: System instructions (2.3), in the field (config system: field
 });
 
 const SCHEMA = { type: 'object', required: ['decision'], propertyOrdering: ['decision'], properties: { decision: { type: 'string', enum: ['reply', 'skip'] } } };
+describe('Vider native settings', () => {
+  const native = (extra: Record<string, unknown> = {}) => web.aistudioChat({ runId: 'caller:vider', runTitle: 'test' }, {
+    request_id: 'vider-' + (++ids), prompt: 'Choose.', mode: 'text', thinking: 'high', model: 'gemini-4-neon',
+    system: 'Pick one.', schema: SCHEMA, search: false, keep_chat: false, ...extra,
+  });
+  it.each(['gemini-4-hydrogen','gemini-pro-latest','gemini-3.8-flash','gemini-3.5-flash-lite'])('verifies the exact selected text model %s', async model => {
+    sim.answers = [{ html: '', json: '{"decision":"skip"}' }];
+    expect(body((await drive(native({ model }))).value)).toMatchObject({
+      model, settings_verified: true, schema_via: 'dialog', thinking_applied: 'high', json: { decision: 'skip' },
+    });
+    expect(sim.sent).toEqual(['Choose.']);
+    expect((await status()).capabilities.native_text_models_v1).toBe(true);
+  });
+  it('rejects image-only and unknown models without spending a prompt', async () => {
+    for (const model of ['gemini-nano-banana-3','gemini-3.1-flash-image','gemini-unknown']) {
+      expect(body((await drive(native({ model }))).value)).toMatchObject({ error: 'bad_args' });
+    }
+    expect(sim.sent).toEqual([]);
+  });
+  it('does not send if a different text model replaces the requested one during setup', async () => {
+    const task = native({model: 'gemini-4-hydrogen'});
+    await drive(task, () => sim.schemaOpens > 0);
+    for (const page of sim.pages.values()) {
+      const card = page.document.querySelector('.model-selector-card');
+      if (card) {
+        card.querySelector('.title')!.textContent = 'Gemini 4 Neon';
+        card.querySelector('[data-test-id="model-name"]')!.textContent = 'gemini-4-neon';
+      }
+    }
+    expect(body((await drive(task)).value)).toMatchObject({ error: 'model_not_found', sent: false });
+    expect(sim.sent).toEqual([]);
+  });
+  it('reads and caches actual options, excluding locked cards, without spending a prompt', async () => {
+    sim.locked.add('gemini-4-hydrogen');
+    const first = body((await drive(web.aistudioModels(caller, {}))).value);
+    expect(first.models).toHaveLength(7);
+    expect(first.models).toContainEqual(expect.objectContaining({ id: 'gemini-4-hydrogen', available: false }));
+    expect(first.models).toContainEqual(expect.objectContaining({ id: 'gemini-4-neon', available: true,
+      thinking: expect.objectContaining({levels: expect.arrayContaining(['High']),closed:true}) }));
+    expect(body((await drive(web.aistudioModels(caller, {}))).value)).toMatchObject({cached: true,models:first.models});
+    expect(sim.sent).toEqual([]);
+  });
+  it('reads both fields back and confirms only Structured outputs is on, without changing defaults', async () => {
+    sim.answers = [{ html: '', json: '{"decision":"skip"}' }];
+    sim.startSwitches = { 'Grounding with Google Search': true, 'Code execution': true };
+    const id = 'vider-' + (++ids);
+    const result = body((await drive(native({ request_id: id }))).value);
+    expect(result).toMatchObject({ request_id: id, settings_verified: true, schema_via: 'dialog', system_applied: 'field',
+      thinking_applied: 'high', model_label: 'Gemini 4 Neon', tools_disabled: true, temporary: true, json: { decision: 'skip' } });
+    expect(sim.schemaOpens).toBeGreaterThanOrEqual(2);
+    expect(sim.systemOpens).toBeGreaterThanOrEqual(2);
+    expect(sim.atSend[0]).toMatchObject({ system: 'Pick one.', thinking: 'High', temp: true, switches: {
+      'Structured outputs': true, 'Code execution': false, 'Grounding with Google Search': false } });
+    expect(JSON.parse(sim.atSend[0]!.schema)).toEqual(SCHEMA);
+    expect(body((await drive(native({ request_id: id }))).value)).toEqual(result);
+    expect(sim.sent).toEqual(['Choose.']);
+    expect((await status()).capabilities.native_settings_v1).toBe(true);
+    const normal = body((await drive(ask({ request_id: id, system: 'Other.' }))).value);
+    expect(normal.settings_verified).toBeUndefined();
+    expect(sim.sent[1]).toBe('Other.\n\nSay hello');
+    expect(sim.atSend[1]!.switches['Structured outputs']).toBe(false);
+  });
+  it.each([
+    ['temporary_required', () => { sim.noTemp = true; }],
+    ['bad_schema', () => { sim.schemaSaveDisabled = true; }],
+    ['system_unverified', () => { sim.systemEntry = 'Existing user instruction'; }],
+    ['tools_unverified', () => { sim.startSwitches = { 'Function calling': true }; }],
+  ] as const)('does not send on %s', async (code, set) => {
+    set();
+    const r = body((await drive(native())).value);
+    expect(r).toMatchObject({ error: code, sent: false });
+    expect(sim.sent).toEqual([]);
+    expect(JSON.stringify(r)).not.toContain('Pick one.');
+  });
+  it('reports a sanitized array error after Save, without typing a prompt or rewriting coordinates', async () => {
+    const coords = { type: 'array', items: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 } };
+    const schema = { type: 'object', properties: { path: coords }, required: ['path'] };
+    sim.schemaSaveError = 'Array rejected: private-example-name';
+    const reply = body((await drive(native({ schema }))).value);
+    expect(reply).toMatchObject({ error: 'schema_save_array', detail: 'schema-save', sent: false });
+    expect(sim.sent).toEqual([]);
+    expect(sim.systemOpens).toBe(0);
+    expect(JSON.stringify(reply)).not.toContain('private-example-name');
+    expect(JSON.parse([...sim.schemaDraft.values()][0]!)).toEqual(schema);
+  });
+  it('preserves the flat coordinate schema exactly and leaves the answer grouped as the caller requested', async () => {
+    const coords = { type: 'array', items: { type: 'number' } };
+    const schema = { type: 'object', properties: { path: coords, profile: coords, spine: coords }, required: ['path'] };
+    const answer = { path: [1, 2, 3, 4, 5, 6], profile: [0, 1, 1, 2], spine: [] };
+    sim.answers = [{ html: '', json: JSON.stringify(answer) }];
+    const reply = body((await drive(native({ schema }))).value);
+    expect(JSON.parse(sim.atSend[0]!.schema)).toEqual(schema);
+    expect(reply).toMatchObject({ json: answer, schema_via: 'dialog', settings_verified: true });
+    expect(sim.sent).toEqual(['Choose.']);
+  });
+  it('fails if thinking drifts after initial selection', async () => {
+    const task = native();
+    await drive(task, () => sim.schemaOpens > 0);
+    for (const page of sim.pages.values()) {
+      const label = page.document.querySelector('mat-select[aria-label="Thinking Level"] .mat-mdc-select-min-line');
+      if (label) label.textContent = 'Low';
+    }
+    expect(body((await drive(task)).value)).toMatchObject({ error: 'thinking_unverified', sent: false });
+    expect(sim.sent).toEqual([]);
+  });
+  it.each(['low', 'medium'])('verifies explicitly requested %s thinking', async thinking => {
+    sim.answers = [{ html: '', json: '{"decision":"skip"}' }];
+    expect(body((await drive(native({ thinking }))).value)).toMatchObject({ thinking_asked: thinking, thinking_applied: thinking, settings_verified: true });
+  });
+  // The bridge gives Comma 290 s from a 300 s request. All time here is simulated.
+  it.each(['Thinking', 'Stop only'])('waits past 150 s of active High generation (%s) for a verified native answer', async indicator => {
+    sim.answers = [{ html: '', ...(indicator === 'Thinking' ? { thinkingMs: 190_000 } : { streamMs: 190_000 }), json: '{"decision":"skip"}' }];
+    const { value, ms } = await drive(native({ deadline_ms: 290_000 }));
+    expect(body(value)).toMatchObject({ finish: 'stop', settings_verified: true, thinking_applied: 'high', json: { decision: 'skip' } });
+    expect(ms).toBeGreaterThan(190_000);
+    expect(ms).toBeLessThan(275_000);
+    expect(sim.sent).toHaveLength(1);
+  });
+  it('charges setup to the deadline and reserves time to return even when High never finishes', async () => {
+    sim.answers = [{ html: '', thinkingMs: 420_000 }];
+    const { value, ms } = await drive(native({ deadline_ms: 290_000 }));
+    expect(body(value)).toMatchObject({ error: 'timeout', sent: true });
+    expect(ms).toBeGreaterThanOrEqual(275_000);
+    expect(ms).toBeLessThan(276_000);
+    expect(sim.sent).toHaveLength(1);
+  });
+  it('never sends after setup exhausts the answer budget', async () => {
+    setProgressSink(event => {
+      if (event.kind === 'progress' && event.stage === 'typing') vi.setSystemTime(Date.now() + 275_000);
+    });
+    const { value } = await drive(native({ deadline_ms: 290_000 }));
+    expect(body(value)).toMatchObject({ error: 'timeout', sent: false });
+    expect(sim.sent).toHaveLength(0);
+  });
+  it('keeps the hard deadline during a missed read and never repeats the send', async () => {
+    const run = scriptRunner.current!;
+    const start = Date.now();
+    let hung = 0;
+    scriptRunner.current = call => {
+      if (Date.now() - start >= 270_000 && call.func.name === 'aiWatch' && Number(call.args?.[1]) > 0) {
+        hung++;
+        return new Promise(() => {});
+      }
+      return run(call);
+    };
+    sim.answers = [{ html: '', thinkingMs: 420_000 }];
+    const { value, ms } = await drive(native({ deadline_ms: 290_000 }));
+    expect(body(value)).toMatchObject({ error: 'timeout', stage: 'answering', sent: true });
+    expect(hung).toBe(1);
+    expect(ms).toBeGreaterThanOrEqual(275_000);
+    expect(ms).toBeLessThan(276_000);
+    expect(sim.sent).toHaveLength(1);
+  });
+  it('still recognizes an explicit quota notice without waiting out the deadline', async () => {
+    sim.answers = [{ html: '', notice: 'You exceeded your current quota. Try again in 20 minutes.' }];
+    const { value, ms } = await drive(native({ deadline_ms: 290_000 }));
+    expect(body(value)).toMatchObject({ error: 'quota', sent: true });
+    expect(ms).toBeLessThan(30_000);
+    expect(sim.sent).toHaveLength(1);
+  });
+  it('still cancels during extended High thinking without a resend', async () => {
+    sim.answers = [{ html: '', thinkingMs: 240_000 }];
+    const id = 'vider-' + (++ids);
+    const running = native({ request_id: id, deadline_ms: 290_000 });
+    expect((await drive(running, undefined, 180_000)).settled).toBe(false);
+    await web.aistudioCancel({ request_id: id }, 'caller:vider');
+    const { value, ms } = await drive(running);
+    expect(body(value)).toMatchObject({ error: 'cancelled' });
+    expect(ms).toBeLessThan(2_000);
+    expect(sim.stopClicks).toBe(1);
+    expect(sim.sent).toHaveLength(1);
+  });
+  it.each(['thinking panel', 'empty model turn'])('waits for High JSON when Stop vanishes during a long %s', async scenario => {
+    sim.answers = [{ html: '', json: '{"decision":"skip"}', ...(scenario === 'thinking panel' ? { thinkingMs: 190_000 } : { streamMs: 190_000 }) }];
+    const running = native({ deadline_ms: 290_000 });
+    expect((await drive(running, undefined, 140_000)).settled).toBe(false);
+    // Run is visible for several full 15 s watches before JSON arrives.
+    for (const page of sim.pages.values()) page.document.querySelector('#run')!.textContent = 'Run';
+    const { value } = await drive(running);
+    expect(body(value)).toMatchObject({ finish: 'stop', settings_verified: true, json: { decision: 'skip' } });
+    expect(sim.sent).toHaveLength(1);
+  });
+  it('keeps checking High answers when page mutations are faster than the observer debounce', async () => {
+    // An update every 25 ms used to postpone the 50 ms check indefinitely.
+    vi.stubGlobal('MutationObserver', class {
+      timer: ReturnType<typeof setInterval> | undefined;
+      constructor(readonly changed: () => void) {}
+      observe() { this.timer = setInterval(this.changed, 25); }
+      disconnect() { clearInterval(this.timer); }
+    });
+    try {
+      sim.answers = [{ html: '', thinkingMs: 38_000, json: '{"decision":"skip"}' }];
+      const { value } = await drive(native({ deadline_ms: 290_000 }));
+      expect(body(value)).toMatchObject({ finish: 'stop', json: { decision: 'skip' } });
+      expect(sim.sent).toHaveLength(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it.each([true, false])('bounds a stuck High page read and retries only that read once (recovers: %s)', async recovers => {
+    const run = scriptRunner.current!;
+    let hung = 0;
+    let sentAt = 0;
+    setProgressSink(event => { if (event.kind === 'progress' && event.stage === 'sent') sentAt = Date.now(); });
+    scriptRunner.current = call => {
+      if (sentAt && Date.now() - sentAt >= 135_000 && call.func.name === 'aiWatch' && Number(call.args?.[1]) > 0 && (!recovers || hung === 0)) {
+        hung++;
+        return new Promise(() => {});
+      }
+      return run(call);
+    };
+    sim.answers = [{ html: '', thinkingMs: 190_000, json: '{"decision":"skip"}' }];
+    const { value, ms } = await drive(native({ deadline_ms: 290_000 }));
+    expect(sim.sent).toHaveLength(1);
+    if (recovers) {
+      expect(body(value)).toMatchObject({ finish: 'stop', json: { decision: 'skip' } });
+      expect(hung).toBe(1);
+    } else {
+      expect(body(value)).toMatchObject({ error: 'tab_unresponsive', stage: 'answering', sent: true });
+      expect(hung).toBe(2);
+      expect(ms).toBeLessThan(190_000);
+    }
+  });
+  it('restricts watch diagnostics to allowlisted facts about the latest local failure', async () => {
+    const failure = { error: 'tab_unresponsive', stage: 'answering', since_send_ms: 160_000,
+      timings: { total: 176_000 }, streaming: true, thinking: false, detail: 'private', message: 'private' };
+    const entry = { id: '@vider/vider-private', phase: 'done', at: Date.now(), result: { ok: false, text: JSON.stringify(failure) } };
+    await fake.storage.local.set({ [web.IN_FLIGHT_KEY]: [entry] });
+    const local = async () => body(await web.aistudioStatus('caller:asterick'));
+    expect((await local()).capabilities.native_high_watch_v2).toBe(true);
+    expect((await local()).capabilities.native_worker_poll).toBe(true);
+    expect((await local()).last_native_watch_failure).toEqual({ code: 'tab_unresponsive', age_ms: 0, total_ms: 176_000,
+      since_send_ms: 160_000, stop_seen: true, thinking_seen: false });
+    expect(body(await web.aistudioStatus('caller:relay')).last_native_watch_failure).toBeUndefined();
+    await fake.storage.local.set({ [web.IN_FLIGHT_KEY]: [entry, { ...entry, id: '@vider/vider-later', result: undefined }] });
+    expect((await local()).last_native_watch_failure).toBeNull();
+    await fake.storage.local.set({ [web.IN_FLIGHT_KEY]: [{ ...entry, result: { ok: false, text: JSON.stringify({ ...failure, error: 'private' }) } }] });
+    expect((await local()).last_native_watch_failure).toBeNull();
+  });
+  it.each(['no deadline', 'medium', 'another caller'])('keeps the 150 s first-word guard for %s', async scenario => {
+    sim.answers = [{ html: '', thinkingMs: 230_000 }];
+    const running = scenario === 'another caller' ? ask({ thinking: 'high', deadline_ms: 290_000 })
+      : native({ thinking: scenario === 'medium' ? 'medium' : 'high', deadline_ms: scenario === 'no deadline' ? 0 : 290_000 });
+    const { value, ms } = await drive(running);
+    expect(body(value)).toMatchObject({ error: 'stalled', sent: true });
+    expect(ms).toBeGreaterThanOrEqual(150_000);
+    expect(ms).toBeLessThan(180_000);
+  });
+  it('isolates cancellations and rejects unsupported settings', async () => {
+    const id = 'vider-' + (++ids);
+    await web.aistudioCancel({ request_id: id }, 'caller:vider');
+    expect(body((await drive(native({ request_id: id }))).value)).toMatchObject({ error: 'cancelled' });
+    expect(body(await native({ thinking: 'off' }))).toMatchObject({ error: 'bad_args' });
+    expect((await drive(ask({ request_id: id }))).value.ok).toBe(true);
+  });
+});
+
 describe('phase 2: a schema, by default in the prompt (2.5)', () => {
   it('leaves Structured outputs off, asks for the JSON in the prompt, and reads the first JSON object of the answer', async () => {
     sim.startSwitches = { 'Structured outputs': true };

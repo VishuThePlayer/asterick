@@ -59,6 +59,7 @@ const MODELS: Record<string, { label: string; levels: string[]; start: string; i
   'gemini-3.1-flash-image': { label: 'Nano Banana 2', levels: [], start: '', image: { aspects: ['Auto', '1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9'], resolutions: ['1K'], background: false } },
   'gemini-4-neon': { label: 'Gemini 4 Neon', levels: ['Low', 'Medium', 'High', 'Extra High'], start: 'High' },
   'gemini-4-hydrogen': { label: 'Gemini 4 Hydrogen', levels: ['Low', 'Medium', 'High'], start: 'Medium' },
+  'gemini-3.8-flash': { label: 'Gemini 3.8 Flash', levels: ['Low', 'Medium', 'High'], start: 'Medium' },
   'gemini-3.5-flash-lite': { label: 'Gemini 3.5 Flash-Lite', levels: ['Minimal', 'Low', 'Medium', 'High'], start: 'Minimal' },
   'gemini-pro-latest': { label: 'Gemini Pro Latest', levels: ['Low', 'High'], start: 'High' },
   'gemini-4-carbon': { label: 'Gemini 4 Carbon', levels: ['High'], start: 'High' },
@@ -84,6 +85,8 @@ export class FakeAiStudio {
   systemEntry = '+ Create new instruction';
   /** The schema dialog's Save stays disabled (a schema it does not take). */
   schemaSaveDisabled = false;
+  /** A validation message that appears only when the enabled Save is pressed. */
+  schemaSaveError = '';
   systemOpens = 0;
   schemaOpens = 0;
   /** The next answers, one per prompt; the last one repeats. */
@@ -322,6 +325,12 @@ ${model.background ? `<div data-test-id="imageBackgroundContainer"><ms-button-to
         return;
       }
       if (el.closest('#schema-dialog')) {
+        if (/^save the current schema$/i.test(name) && this.schemaSaveError) {
+          const error = doc.createElement('mat-error');
+          error.textContent = this.schemaSaveError;
+          doc.querySelector('#schema-dialog')!.append(error);
+          return;
+        }
         if (/^save the current schema$/i.test(name) && el.getAttribute('aria-disabled') !== 'true') { page.schema = this.schemaDraft.get(page) ?? page.schema; this.closeOverlay(page); return; }
         if (!/^save the current schema$/i.test(name)) this.dialogClicks.push(name);
         return;

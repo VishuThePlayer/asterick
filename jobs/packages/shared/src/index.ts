@@ -1,4 +1,5 @@
 import { z } from 'zod';
+export { studioModels, studioTextModel, studioTextReadback } from './aistudio-models.js';
 
 export const ComplianceTierSchema = z.enum(['T0_PARTNER_API', 'T1_DELEGATED_BROWSER', 'T2_EXTENSION_ASSISTED', 'T3_PREPARE_ONLY']);
 export type ComplianceTier = z.infer<typeof ComplianceTierSchema>;

@@ -4,6 +4,7 @@
  */
 import { ASPECT_RATIOS, MAX_DEADLINE_MS, MIN_DEADLINE_MS, PARTIAL_SHAPES, PRIORITIES, retryAtOf } from './site-rules';
 import { SNAPSHOT_OPENERS } from './aistudio-selectors';
+import { studioModels } from '@asterick/shared';
 
 export const AISTUDIO_HOST = 'aistudio.google.com';
 /** Callers allowed to use the aistudio tools (the bridge checks too; the extension is the authority). */
@@ -19,7 +20,7 @@ export const AI_DEFAULT_MODEL = 'gemini-4-neon';
 /** The model a picture request runs on when it names none (plan 3 item 1; then gemini-3.1-flash-image when it is out). */
 export const AI_IMAGE_MODEL = 'gemini-nano-banana-3';
 /** The ids aistudio_models reads (the API ids; a URL with an unknown id silently opens Neon, so each is read back). */
-export const AI_KNOWN_MODELS: readonly string[] = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-pro-latest', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-nano-banana-3', 'gemini-3.1-flash-image'];
+export const AI_KNOWN_MODELS: readonly string[] = studioModels.map(row => row.id);
 export const MODEL_ID = /^[a-z0-9][a-z0-9.-]{1,60}$/;
 /** The prompt limit for one request (2.3: AI Studio takes far more than Gemini web's 28,000; raised once typing is timed). */
 export const AISTUDIO_PROMPT_CHARS = 60_000;

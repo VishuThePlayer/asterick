@@ -15,7 +15,10 @@ export const PARTIAL_SHAPES: readonly PartialShape[] = ['text', 'suffix'];
 /** Every failure code a site driver answers with (Gemini web's list, and AI Studio's own at the end). */
 export type SiteCode = 'bad_args' | 'forbidden_caller' | 'site_not_allowed' | 'not_logged_in' | 'quota' | 'refused' | 'timeout' | 'model_not_found' | 'no_composer' | 'upload_failed' | 'captcha' | 'captcha_paused' | 'backoff' | 'busy' | 'failed' | 'wrong_account' | 'cancelled' | 'empty' | 'tab_unresponsive'
   | 'selector_drift' | 'needs_confirmation' | 'dialog' | 'no_image' | 'image_unreadable' | 'lost_after_send' | 'comma_offline' | 'stalled'
-  | 'model_locked' | 'bad_json' | 'chat_changed' | 'chat_gone' | 'not_built';
+  | 'model_locked' | 'bad_json' | 'chat_changed' | 'chat_gone' | 'not_built'
+  | 'temporary_required' | 'thinking_unverified' | 'system_unverified' | 'tools_unverified' | 'settings_unverified'
+  | 'schema_empty' | 'schema_reverted' | 'schema_properties_changed' | 'schema_required_changed'
+  | 'schema_constraints_changed' | 'schema_unreadable';
 
 /** What a failure carries besides its code and words: when to try again, the kept chat to open, and the site's own words. `sent`: the prompt had reached the site (a request lost after a restart). */
 export type SiteErrorExtra = { retryAt?: string; chatUrl?: string; detail?: string; sent?: boolean };
@@ -186,7 +189,8 @@ export const backsOff = (code: string): boolean => !['bad_args', 'forbidden_call
   // These say what the page did with one request; trying the path again at once is fine.
   'no_image', 'image_unreadable',
   // Nothing was sent, so no quota was used; waiting would only hide the drift message behind "backoff".
-  'selector_drift', 'comma_offline'].includes(code);
+  'selector_drift', 'comma_offline', 'temporary_required', 'thinking_unverified', 'system_unverified',
+  'tools_unverified', 'settings_unverified'].includes(code);
 
 /** After a failure a path waits 1, 2, 4, then 8 minutes before it is tried again; a success starts over. */
 export class Backoff {

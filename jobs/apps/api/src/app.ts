@@ -22,6 +22,7 @@ import {
 } from "./aistudio.js";
 import type { GeminiToolReply } from "./gemini-web.js";
 import { RunManager } from "./runs.js";
+import { VIDER, nativeCatalog, nativeRefusal, nativeReply, supportsNative, supportsNativeModels } from "./aistudio-native.js";
 import { Services } from "./services.js";
 import { SettingsStore } from "./settings.js";
 import { JsonStore } from "./store.js";
@@ -82,6 +83,15 @@ export function createApp(services: Services) {
   const aistudio = aistudioSite(aistudioCaps);
   const aistudioPage: { live: Record<string, unknown> } = { live: {} };
   const aistudioIds = new SeenIds();
+  const studioClients = new Set([...GEMINI_CLIENTS, VIDER]);
+  const modelsForVider = nativeCatalog(services.bridge);
+  const nativeReady = async (model: unknown) => {
+    try {
+      if (!services.bridge.connected) return false;
+      const live = await services.bridge.call("caller:asterick", "aistudio_status", {}, 4_000);
+      return !live.isError && supportsNative(JSON.parse(live.text), model);
+    } catch { return false; }
+  };
 
   app.use(
     "*",
@@ -277,6 +287,7 @@ export function createApp(services: Services) {
     const client = /^[a-z0-9-]{1,40}$/.test(body.client ?? "") ? (body.client as string) : null;
     if (!client)
       return context.json({ error: 'client is required: a short name of 1-40 lowercase letters, digits or dashes.' }, 400);
+    if (client === VIDER) return context.json({ error: "Vider can only use /v1/aistudio/chat." }, 403);
     // Gemini's web chat: only Asterick and Relay, and a long timeout (an answer or a picture can take minutes).
     if (body.tool === "gemini_cancel") {
       if (!GEMINI_CLIENTS.has(client)) return context.json({ error: "gemini_web is only for Asterick and Relay." }, 403);
@@ -440,12 +451,24 @@ export function createApp(services: Services) {
     const startedAt = Date.now();
     const decoded = decodeUtf8Json(await context.req.arrayBuffer());
     if ("error" in decoded) return context.json({ ok: false, error: { code: "bad_args", message: decoded.error } }, 400);
-    const parsed = parseChatBody(decoded.value, GEMINI_CLIENTS, AISTUDIO_CHAT_PASSED, "aistudio_chat", { lift: true });
+    const parsed = parseChatBody(decoded.value, studioClients, AISTUDIO_CHAT_PASSED, "aistudio_chat", { lift: true });
     if ("status" in parsed) return context.json({ ok: false, error: parsed.error }, parsed.status);
+    const refused = nativeRefusal(parsed.client, decoded.value);
+    if (refused) return context.json({ ok: false, error: { code: "bad_args", sent: false, message: refused } }, 400);
     const later = aistudioLaterRefusal(decoded.value, parsed.images);
     if (later) return context.json({ ok: false, error: { code: "bad_args", message: later } }, 400);
     // A picture's inputs (plan 3 item 3) as files Comma attaches; none is sent as no field at all.
     const args = { ...parsed.args };
+    if (parsed.client === VIDER) {
+      if (!await nativeReady(args.model)) return context.json(nativeReply({ ok: false, error: {
+        code: services.bridge.connected ? "native_unavailable" : "comma_offline", sent: false, message: "",
+      } }, parsed.requestId), 503);
+      args.priority = "background";
+      args.thinking ??= "high";
+      const counted = aistudioIds.first("@vider/" + parsed.requestId);
+      const reply = await runSiteChat(aistudioDeps, aistudio, VIDER, args, parsed.waitMs, counted);
+      return context.json(nativeReply(withBridgeTime(reply, startedAt), parsed.requestId, args.thinking, args.model));
+    }
     if (parsed.images.length) {
       try { args.images = await resolveImages(parsed.client, parsed.images, DATA_DIR, fetch, AISTUDIO_FOLDER); }
       catch (error) { return context.json({ ok: false, error: { code: "bad_args", message: errorText(error) } }, 400); }
@@ -459,23 +482,37 @@ export function createApp(services: Services) {
     if ("error" in decoded) return context.json({ ok: false, error: { code: "bad_args", message: decoded.error } }, 400);
     const body = (decoded.value ?? {}) as { client?: unknown; request_id?: unknown };
     const client = typeof body.client === "string" ? body.client : "";
-    if (!GEMINI_CLIENTS.has(client)) return context.json({ ok: false, error: { code: "forbidden_caller", message: "aistudio_chat is only for Asterick and Relay." } }, 403);
+    if (!studioClients.has(client)) return context.json({ ok: false, error: { code: "forbidden_caller", message: "Unsupported AI Studio caller." } }, 403);
+    if (client === VIDER && (typeof body.request_id !== "string" || !/^vider-[\w.-]{1,74}$/.test(body.request_id)))
+      return context.json({ ok: false, error: { code: "bad_args", message: "A Vider request_id is required." } }, 400);
     if (typeof body.request_id !== "string" || !body.request_id) return context.json({ ok: false, error: { code: "bad_args", message: "request_id is required." } }, 400);
     const output = await services.bridge.call(`caller:${client}`, "aistudio_cancel", { request_id: body.request_id }, 10_000);
     return context.json(await shapeReply(client, output));
   });
+  // This route never accepts prompt, account, navigation or tool arguments.
+  app.get("/v1/comma/aistudio-models", async context => {
+    const origin = context.req.header("origin");
+    if ((origin && !ALLOWED_ORIGIN.test(origin)) || context.req.header("sec-fetch-site") === "cross-site")
+      return context.json({ models: [] }, 403);
+    context.header("Cache-Control", "no-store");
+    return context.json({ models: await modelsForVider() });
+  });
   // Lanes, the CAPTCHA pause, drift, the last health read, cleanup and AI Studio's caps (reads no page).
   app.get("/v1/comma/aistudio-status", async (context) => {
+    // Never advertise native support from a cached result after a disconnect or downgrade.
+    let native = false, nativeModels = false;
     try {
       const live = await services.bridge.call("caller:asterick", "aistudio_status", {}, 4_000);
       if (!live.isError) {
         const word = JSON.parse(live.text) as Record<string, unknown> & { paused?: boolean; since?: string; message?: string };
         aistudioPause.adopt(word);
+        native = services.bridge.connected && supportsNative(word);
+        nativeModels = native && supportsNativeModels(word);
         aistudioPage.live = Object.fromEntries(AISTUDIO_STATUS_PASSTHROUGH.filter((key) => word[key] !== undefined).map((key) => [key, word[key]]));
       }
     } catch { /* the extension is not connected: the last known state stands */ }
     // Learned limits (2.9) are not built yet: the caps are the configured guesses.
-    return context.json({ ...aistudioPage.live, ...aistudioPause.snapshot(), caps: aistudioCaps.usage(), learned_limits: {} });
+    return context.json({ ...aistudioPage.live, ...aistudioPause.snapshot(), caps: aistudioCaps.usage(), learned_limits: {}, capabilities: { native_settings_v1: native, native_text_models_v1: nativeModels } });
   });
   // Laptop only, as /v1/comma/gemini-reset: frees every AI Studio lane, queued request and tab-budget lease in Comma.
   app.post("/v1/comma/aistudio-reset", async (context) => {

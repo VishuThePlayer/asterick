@@ -255,6 +255,7 @@ export type AiOp =
   | { op: 'state' } | { op: 'click'; kind: AiClick; name?: string } | { op: 'point'; kind: AiClick | AiBox; name?: string }
   | { op: 'type'; text: string } | { op: 'composer-text' } | { op: 'composer-clear' }
   | { op: 'fill'; box: AiBox; text: string } | { op: 'box-text'; box: AiBox } | { op: 'box-clear'; box: AiBox } | { op: 'system-entry' }
+  | { op: 'schema-select' | 'schema-commit' | 'schema-focused' | 'schema-status' | 'schema-rejection' }
   | { op: 'thinking-options' } | { op: 'menu-items' } | { op: 'dialog' } | { op: 'first-turn' } | { op: 'escape' } | { op: 'show-code' }
   | { op: 'select-options' } | { op: 'image-settings' } | { op: 'attached' } | { op: 'picture-point' };
 export type AiSwitch = { name: string; checked: boolean; disabled: boolean };
@@ -300,7 +301,15 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
   const dialogText = () => norm(dialogs().map(el => el.textContent ?? '').join(' ')).slice(0, 300);
   const dialogSaying = (test: RegExp) => dialogs().find(el => test.test(norm(el.textContent))) ?? null;
   const composer = () => (pick('composer')[0] ?? null) as HTMLTextAreaElement | null;
-  const boxOf = (box: AiBox) => (box === 'composer' ? composer() : (pick(box)[0] ?? null)) as HTMLTextAreaElement | null;
+  const boxOf = (box: AiBox) => {
+    if (box === 'composer') return composer();
+    const el = pick(box)[0] as HTMLTextAreaElement | undefined;
+    if (box === 'schema-box' && el) {
+      const panel = el.closest('mat-dialog-container, [role="dialog"]');
+      if (!panel || (!/^enter a json schema/i.test(named(el)) && !panel.querySelector('button[aria-label="Save the current schema"]'))) return null;
+    }
+    return el ?? null;
+  };
   /** The value through the element's own setter (Angular's form control listens to the input event). */
   const fill = (box: HTMLTextAreaElement, text: string) => {
     box.focus?.();
@@ -359,7 +368,11 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
       case 'system-close': return pick('system-close')[0] ?? null;
       // Disabled until Structured outputs is on: not a target then.
       case 'schema-edit': return pick('schema-edit').find(el => !disabled(el)) ?? null;
-      case 'schema-save': return pick('schema-save')[0] ?? null;
+      case 'schema-save': {
+        const editor = boxOf('schema-box');
+        const pane = editor?.closest('mat-dialog-container, [role="dialog"]');
+        return pane ? pick('schema-save', pane)[0] ?? pane.querySelector('button[aria-label="Save the current schema"]') : null;
+      }
       case 'more-actions': return pick('more-actions')[0] ?? null;
       case 'temp-toggle': return pick('temp-toggle')[0] ?? null;
       case 'temp-continue': { const box = dialogSaying(/won.t be saved|temporary chat/i); return box ? (pick('temp-continue', box)[0] ?? null) : null; }
@@ -415,6 +428,60 @@ export function aiAct(action: AiOp, sel: AiSelectors, required: string[] = []): 
       return { ok: true, text: 'value' };
     }
     case 'composer-text': return { ok: true, text: composer()?.value ?? '' };
+    case 'schema-status': case 'schema-rejection': {
+      // No page words, user property names, or schema values leave the tab.
+      const editor = boxOf('schema-box');
+      const panel = editor?.closest('mat-dialog-container, [role="dialog"]');
+      const save = target('schema-save');
+      if (!editor || !panel || !save) return { ok: false, text: 'missing' };
+      if (action.op === 'schema-status' && !disabled(save)) return { ok: true, text: 'ready' };
+      const errors = [...panel.querySelectorAll('mat-error,[role=alert],.error,[class*=error-message],[class*=validation],.error-text,[class*=error]:not(button)'), ...pick('notice')].filter(shown);
+      // Ignore the editor, embedded examples and form controls when matching validation text.
+      const clone = panel.cloneNode(true) as Element;
+      clone.querySelectorAll('textarea,pre,code,input,button,script,style').forEach(n => n.remove());
+      // Syntax highlighting can duplicate the entire JSON as ordinary text behind
+      // a textarea. Compare against diagnostics only, never field names in that mirror.
+      const diagnostic = (s: string) => norm(s).replace(/\{.*\}/g, ' ').replace(/^.*?API documentation for examples\.?/i, '');
+      const explicit = diagnostic(errors.map(e => e.textContent).join(' '));
+      const warning = explicit.length > 8 ? explicit : diagnostic(clone.textContent ?? '');
+      const hints: [string, RegExp][] = [
+        ['fields', /(?:only|up to|at most|exceed\w*|maximum|limit)\D{0,32}\d+\D{0,12}(?:fields?|properties|parameters|nodes|elements)/i],
+        ['nested_arrays', /nested arrays?|arrays? of arrays?|array.{0,45}(?:nested|contain.*?array)/i],
+        ['complex', /complex|state budget|too many states|constraint limit/i],
+        ['duplicate', /duplicate|must be unique/i],
+        ['name', /property name|field name|name must|invalid name|reserved|unsupported key/i],
+        ['integer', /int64|int32|expected.*integer|integer.*(?:must|expected)/i],
+        ['length', /too (?:large|long)|character limit|maximum (?:length|size)|exceeds? .{0,12}(?:characters|bytes)|(?:more than|at most) [\d,]+ characters/i],
+        ['depth', /too deep|depth|nested (?:arrays?|objects?)|nesting|levels? of/i],
+        ['properties', /too many|property count|number of (?:fields|properties)|(?:more than|at most) \d+ (?:properties|fields)|maximum.*properties/i],
+        ['bounds', /minItems|maxItems|min_items|max_items/i],
+        ['array', /\bitems\b|array/i],
+        ['reserved', /invalid (?:value|key)|identifier/i],
+        ['limit', /limit|exceeded|must be less|too (?:many|long|large)|maximum/i],
+        ['enum', /\benum(?:s|eration)?\b/i],
+        ['ordering', /propertyOrdering|property_ordering/i],
+        ['required', /\brequired\b/i],
+        ['unsupported', /not (?:supported|allowed|permitted|recognized)|unknown (?:key|property|field)|unsupported|unrecognized/i],
+        ['type', /\btype\b|array items|expected (?:a |an )?(?:string|integer|object|array)/i],
+        ['json', /invalid json|parse error|syntax error|unexpected (?:end|token)/i],
+      ];
+      const hits = hints.filter(([, pattern]) => pattern.test(warning)).map(([category]) => category);
+      return { ok: false, text: hits.slice(0, 3).join('_') || (errors.length ? 'invalid' : disabled(save) ? 'disabled' : 'open') };
+    }
+    case 'schema-select': case 'schema-commit': case 'schema-focused': {
+      const editor = boxOf('schema-box');
+      if (!editor || !editor.closest('mat-dialog-container, [role="dialog"]') || disabled(editor) || editor.readOnly)
+        return { ok: false, text: '' };
+      if (action.op === 'schema-focused') return { ok: document.activeElement === editor && editor.selectionStart === editor.value.length, text: '' };
+      if (action.op === 'schema-select') {
+        editor.focus();
+        editor.select?.();
+        return { ok: !laidOut || document.activeElement === editor, text: '' };
+      }
+      editor.dispatchEvent(new window.Event('change', { bubbles: true }));
+      editor.blur?.();
+      return { ok: true, text: '' };
+    }
     case 'box-text': { const box = boxOf(action.box); return box ? { ok: true, text: box.value ?? '' } : { ok: false, text: '' }; }
     case 'box-clear': { const box = boxOf(action.box); if (!box) return { ok: false, text: `no ${action.box}` }; fill(box, ''); return { ok: !box.value, text: 'emptied' }; }
     // The saved-instruction picker's shown value ("+ Create new instruction" while none is chosen).
@@ -502,7 +569,9 @@ export type AiWatchOutcome = { reason: AiWatchReason; sample: AiSample; sawIndic
  * the last mark of an earlier round.
  */
 export type AiPictureWatch = { since: number; markBefore: number; startMs: number; goneMs: number };
-export type AiWatchOptions = { quietMs?: number; bareQuietMs?: number; emptyMs?: number; indicatorBefore?: boolean; stage?: string; picture?: AiPictureWatch };
+/** One read without waiting for a page timer. The worker carries quiet time across reads. */
+export type AiWatchTick = { startedAt: number; lastLength: number; stableSince: number };
+export type AiWatchOptions = { quietMs?: number; bareQuietMs?: number; emptyMs?: number; indicatorBefore?: boolean; stage?: string; picture?: AiPictureWatch; workerTick?: AiWatchTick };
 
 /**
  * Without `timeoutMs` (0): what the page shows now. With it: resolves when the answer after `baseline` model turns is
@@ -578,7 +647,7 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
       composer, login: location.hostname === 'accounts.google.com' || (!composer && pick('login-link').els.length > 0),
       blocked: pick('captcha').els.length > 0 || (!composer && /unusual traffic|not a robot/i.test(document.body?.textContent ?? '')),
       stop: pick('stop').els.length > 0, run: pick('run').els.length > 0, turns: turns.els.length, userTurns: pick('user-turn').els.length,
-      text: text.slice(0, 400), textLength: text.length, thinking: thinkingNow, footer,
+      text: opts.workerTick ? '' : text.slice(0, 400), textLength: text.length, thinking: thinkingNow, footer,
       notice: norm(pick('notice').els.map(el => el.textContent).join(' ')).slice(0, 300),
       dialog: norm(pick('dialog').els.map(el => el.textContent).join(' ')).slice(0, 300),
       via: turns.index === 0 ? 'primary' : turns.index > 0 ? 'fallback' : 'none',
@@ -591,9 +660,9 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
   const bareQuietMs = opts.bareQuietMs ?? 1_500;
   const emptyMs = opts.emptyMs ?? 10_000;
   return new Promise(resolve => {
-    const startedAt = Date.now();
-    let lastLength = -1;
-    let stableSince = Date.now();
+    const startedAt = opts.workerTick?.startedAt ?? Date.now();
+    let lastLength = opts.workerTick?.lastLength ?? -1;
+    let stableSince = opts.workerTick?.stableSince ?? Date.now();
     let observer: MutationObserver | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let sawIndicator = opts.indicatorBefore === true;
@@ -601,7 +670,7 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
     let firstTextAt = 0;
     const picture = opts.picture;
     let markAt = picture?.markBefore ?? 0;
-    let lastPictures = -1;
+    let lastPictures = opts.workerTick ? 0 : -1;
     const finish = (reason: AiWatchReason, now: AiSample, extra: { footerAbsent?: boolean; stage?: string } = {}) => {
       observer?.disconnect();
       if (timer) clearTimeout(timer);
@@ -637,13 +706,17 @@ export function aiWatch(baseline: number, timeoutMs: number, sel: AiSelectors, o
       } else if (answered && !now.stop && now.run) {
         if (now.textLength > 0 && now.footer && quiet >= quietMs) return end('done');
         if (now.textLength > 0 && !now.footer && sawIndicator && quiet >= bareQuietMs) return end('done', { footerAbsent: true });
-        if (!now.textLength && !now.thinking && (now.footer || sawIndicator) && quiet >= emptyMs) return end(now.notice ? 'notice' : 'empty');
+        // Native JSON may remain blank while Studio replaces its thinking panel.
+        // Its worker enforces an absolute deadline, and notices still end the watch.
+        if (!opts.workerTick && !now.textLength && !now.thinking && (now.footer || sawIndicator) && quiet >= emptyMs) return end(now.notice ? 'notice' : 'empty');
       }
       if (!now.stop && now.notice && !now.textLength && Date.now() - startedAt > 1_500) return end('notice');
-      if (Date.now() - startedAt > timeoutMs) return end('timeout');
+      if (opts.workerTick || Date.now() - startedAt > timeoutMs) return end('timeout');
       timer = setTimeout(check, 250);
     };
-    if (typeof MutationObserver !== 'undefined') {
+    // A busy activity panel can mutate faster than the observer's 50 ms debounce.
+    // Background timers can also be delayed, so the native High worker owns its tick.
+    if (!opts.workerTick && typeof MutationObserver !== 'undefined') {
       observer = new MutationObserver(() => { if (ended || !timer) return; clearTimeout(timer); timer = setTimeout(check, 50); });
       observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'aria-disabled', 'aria-checked'] });
     }

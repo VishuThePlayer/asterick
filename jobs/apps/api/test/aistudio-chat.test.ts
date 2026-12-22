@@ -20,11 +20,19 @@ type Script = (call: Call, progress: ProgressBoard) => Promise<{ text: string; i
 const answer = (text = 'Hello there.', extra: Record<string, unknown> = {}) => ({ text: JSON.stringify({ text, model: 'gemini-4-hydrogen', thinking_asked: 'medium', thinking_applied: 'medium', timings: { answer: 900, total: 1500 }, ...extra }) });
 const failure = (code: string, sent: boolean) => ({ isError: true, text: JSON.stringify({ error: code, message: code, sent }) });
 
-async function setup(script: Script = async () => answer()) {
+async function setup(script: Script = async () => answer(), capability = false, catalog?: { models: unknown[]; locked_models?: string[] }) {
   const dir = await mkdtemp(join(tmpdir(), 'asterick-aistudio-'));
   const calls: Call[] = [];
   const progress = new ProgressBoard();
-  const bridge = { connected: true, progress, call: async (runId: string, tool: string, args: Record<string, unknown>, timeoutMs?: number) => { const call = { runId, tool, args, timeoutMs }; calls.push(call); return tool === 'aistudio_chat' ? script(call, progress) : { text: JSON.stringify({ request_id: args.request_id, known: true }) }; } } as unknown as ExtensionBridge;
+  const bridge = { connected: true, progress, call: async (runId: string, tool: string, args: Record<string, unknown>, timeoutMs?: number) => {
+    const call = { runId, tool, args, timeoutMs };
+    calls.push(call);
+    if (tool === 'aistudio_status' && capability) return { text: JSON.stringify({
+      capabilities: { native_settings_v1: true, native_text_models_v1: Boolean(catalog) }, locked_models: catalog?.locked_models,
+    }) };
+    if (tool === 'aistudio_models' && catalog) return { text: JSON.stringify(catalog) };
+    return tool === 'aistudio_chat' ? script(call, progress) : { text: JSON.stringify({ request_id: args.request_id, known: true }) };
+  } } as unknown as ExtensionBridge;
   const app = createApp(new Services(new JsonStore(join(dir, 'store.json')), new SettingsStore(dir, {}), new CredentialVault(dir), bridge, new RunManager(), () => undefined));
   const chat = (body: Record<string, unknown>) => app.request('/v1/aistudio/chat', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asterick': '1' }, body: JSON.stringify(body) });
   const caps = async () => ((await (await app.request('/v1/comma/aistudio-status')).json()) as { caps: Record<string, { hour: number; day: number; hourly_cap: number; daily_cap: number }> }).caps;
@@ -79,6 +87,91 @@ describe('POST /v1/aistudio/chat', () => {
 });
 
 const SCHEMA = { type: 'object', required: ['decision', 'reason'], properties: { decision: { type: 'string', enum: ['reply', 'skip'] }, reason: { type: 'string' } } };
+describe('isolated native client', () => {
+  const req = { client: 'vider', request_id: 'vider-an-id', mode: 'text', model: 'gemini-4-neon', thinking: 'high',
+    prompt: 'Choose.', system: 'Pick one.', schema: SCHEMA, search: false, keep_chat: false, stream: false,
+    require_settings: true, schema_mode: 'native', system_mode: 'native' };
+  const meta = { request_id: req.request_id, settings_verified: true, model: req.model, model_label: 'Gemini 4 Neon',
+    thinking_asked: 'high', thinking_applied: 'high', system_applied: 'field', schema_via: 'dialog', schema_applied: true,
+    temporary: true, chat_cleanup: 'temporary', finish: 'stop', search_applied: false, tools_disabled: true };
+  it('confirms the extension supports native mode and validates the response', async () => {
+    const { chat, calls, app } = await setup(async () => answer('{"decision":"reply","reason":"OK"}', meta), true);
+    const r = await (await chat(req)).json();
+    expect(r).toMatchObject({ ok: true, result: { ...meta, json: { decision: 'reply' } } });
+    expect(calls[1]).toMatchObject({ tool: 'aistudio_chat', runId: 'caller:vider', args: { system: req.system, prompt: req.prompt,
+      schema: SCHEMA, priority: 'background', thinking: 'high' } });
+    expect(await (await app.request('/v1/comma/aistudio-status')).json()).toMatchObject({ capabilities: { native_settings_v1: true } });
+  });
+  it('shares discovery and lists only verified text models and levels, without exposing page data', async () => {
+    const row = (id: string, label: string, id_read = id) => ({ id, label, id_read, available: true, account: 'private',
+      thinking: { kind: 'levels', closed: true, levels: ['Low', 'HIGH', 'private', 'High'] } });
+    const lite = row('gemini-3.5-flash-lite', 'Gemini 3.5 Flash Lite');
+    const { app, calls } = await setup(undefined, true, { locked_models: ['gemini-pro-latest'], models: [
+      row('gemini-4-hydrogen', 'Gemini 4 Hydrogen'), row('gemini-4-neon', 'Gemini 4 Neon', 'gemini-4-hydrogen'),
+      row('gemini-pro-latest', 'Gemini Pro Latest'), row('gemini-3.8-flash', 'unverified private'), lite, lite,
+      row('gemini-3.1-flash-image', 'Gemini 3.1 Flash Image'), row('private-model', 'private'),
+    ] });
+    const path = '/v1/comma/aistudio-models';
+    expect((await app.request(path, { headers: { origin: 'https://example.org' } })).status).toBe(403);
+    expect(calls).toEqual([]);
+    const [a, b] = await Promise.all([app.request(path), app.request(path)]);
+    expect(a.headers.get('cache-control')).toBe('no-store');
+    const result = await a.json() as { models: { available: boolean; thinking: string[] }[] };
+    expect(result).toEqual(await b.json());
+    expect(result.models).toHaveLength(7);
+    expect(result.models.filter(row => row.available)).toEqual([
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', id_read: 'gemini-4-hydrogen', available: true, thinking: ['high', 'low'] },
+    ]);
+    expect(result.models.filter(row => !row.available).every(row => row.thinking.length === 0)).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(calls.map(c => c.tool)).toEqual(['aistudio_status', 'aistudio_models']);
+  });
+  it('requires the alternate-model extension capability and rejects fallback even after an otherwise valid reply', async () => {
+    const request = { ...req, model: 'gemini-4-hydrogen' };
+    const old = await setup(undefined, true);
+    expect(await (await old.chat(request)).json()).toMatchObject({ ok: false, error: { code: 'native_unavailable', sent: false } });
+    expect(old.calls.map(c => c.tool)).toEqual(['aistudio_status']);
+    const live = await setup(async () => answer('{"decision":"reply","reason":"OK"}', {
+      ...meta, model: request.model, model_label: 'Gemini 4 Hydrogen',
+    }), true, { models: [] });
+    expect(await (await live.app.request('/v1/comma/aistudio-status')).json()).toMatchObject({ capabilities: { native_text_models_v1: true } });
+    expect(await (await live.chat(request)).json()).toMatchObject({ ok: true, result: { model: request.model } });
+    expect(live.calls.at(-1)).toMatchObject({ tool: 'aistudio_chat', args: { model: request.model } });
+    const wrong = await setup(async () => answer('{"decision":"reply","reason":"OK"}', meta), true, { models: [] });
+    for (const model of ['gemini-3.1-flash-image', 'gemini-unknown']) expect((await wrong.chat({ ...req, model })).status).toBe(400);
+    expect(wrong.calls).toEqual([]);
+    expect(await (await wrong.chat(request)).json()).toMatchObject({ ok: false, error: { code: 'settings_unverified' } });
+  });
+  it('does not send anything to a legacy extension and rejects partial opt-in or history', async () => {
+    const { chat, calls, app } = await setup();
+    for (const bad of [{ schema_mode: 'prompt' }, { system_mode: undefined }, { require_settings: false }, { stream: true },
+      { messages: [{ role: 'user', content: 'Other' }] }, { client: 'asterick' }, { request_id: 'wrong-id' }, { search: true },
+      { thinking: 'off' }, { keep_chat: true }, { mode: 'image' }, { images: ['fake'] }])
+      expect((await chat({ ...req, ...bad })).status).toBe(400);
+    const res = await app.request('/v1/comma/call', { method: 'POST', headers: { 'x-asterick': '1' }, body: JSON.stringify({ client: 'vider', tool: 'tabs_list' }) });
+    expect(res.status).toBe(403);
+    expect(calls).toEqual([]);
+    expect(await (await chat(req)).json()).toMatchObject({ ok: false, error: { code: 'native_unavailable', sent: false } });
+    expect(calls.map(c => c.tool)).toEqual(['aistudio_status']);
+  });
+  it.each([undefined, 'medium', 'low'])('defaults to high and verifies an explicit level (%s)', async thinking => {
+    const { chat, calls } = await setup(async () => answer('{"decision":"reply","reason":"OK"}', {
+      ...meta, thinking_asked: thinking ?? 'high', thinking_applied: thinking ?? 'high',
+    }), true);
+    expect(await (await chat({ ...req, thinking })).json()).toMatchObject({ ok: true });
+    expect(calls[1]?.args.thinking).toBe(thinking ?? 'high');
+  });
+  it('rejects emulation, mismatched readback and invalid JSON without leaking response snippets', async () => {
+    for (const drift of [{ schema_via: 'prompt' }, { thinking_applied: 'low' }, { system_applied: 'in-prompt' }, { settings_verified: false }, { temporary: false }]) {
+      const { chat } = await setup(async () => answer('{"decision":"reply","reason":"OK"}', { ...meta, ...drift }), true);
+      expect(await (await chat(req)).json()).toMatchObject({ ok: false, error: { code: 'settings_unverified' } });
+    }
+    const { chat } = await setup(async () => answer('private test string', meta), true);
+    const err = await (await chat(req)).json();
+    expect(err).toMatchObject({ ok: false, error: { code: 'bad_json', sent: true } });
+    expect(JSON.stringify(err)).not.toContain('private test string');
+  });
+});
 describe('structured answers (2.5)', () => {
   it('a reply that fits the schema: done carries `json` (Comma\'s, or read from the text)', async () => {
     let reply = answer('{"decision":"reply","reason":"A question."}', { json: { decision: 'reply', reason: 'A question.' } });

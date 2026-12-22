@@ -1,5 +1,8 @@
 import { browser } from 'wxt/browser';
 import { canActOn } from './allowed-sites';
+import { closeWhenDone, openTab } from './agent-tabs';
+import { nativeSchema, sameNativeSchema, schemaDifference, assertNativeState, VIDER_CALLER, nativeId, isNative, publicId } from './aistudio-native';
+import { studioTextModel } from '@asterick/shared';
 import {
   aiAct, aiCopyMarkdown, aiHealth, aiJson, aiRead, aiSnapshot, aiThinking, aiWatch,
   type AiActResult, type AiBox, type AiClick, type AiJsonRead, type AiHealth, type AiOp, type AiReading, type AiSample, type AiSnapshot, type AiState, type AiThinkingRead, type AiWatchOutcome,
@@ -72,6 +75,14 @@ async function act(tabId: number, action: AiOp): Promise<AiActResult> {
   return (await R.inPage<AiActResult>(tabId, aiAct, [action, SEL, ['composer', 'run']])) ?? { ok: false, text: 'page script returned nothing' };
 }
 const state = async (tabId: number): Promise<AiState> => (await act(tabId, { op: 'state' })).state!;
+// Angular may still be animating a dismissed dialog after the new control
+// state becomes visible. Never read through a modal or dismiss an unknown one.
+async function nativeState(tabId: number, args: AiChatArgs, thinking?: string, step = 'tool-switch') {
+  const page = await until(() => state(tabId), s => !s.dialog && !!s.model.id && s.composer && s.run, 2_000);
+  if (page.dialog) throw new SiteError('dialog', 'A dialog is still open.', { detail: step });
+  assertNativeState(page, args.user, thinking, args.model);
+  return page;
+}
 const sample = async (tabId: number): Promise<AiSample> => (await R.inPage<AiSample>(tabId, aiWatch, [0, 0, SEL]))!;
 const escape = (tabId: number) => act(tabId, { op: 'escape' }).catch(() => undefined);
 
@@ -279,33 +290,91 @@ async function fillBox(tabId: number, box: AiBox, text: string, same: (shown: st
  * its hash differs from the one last saved on this tab and the switch was already on when the page loaded (a page that
  * reset its settings shows it off). A schema the dialog will not save is `bad_schema`, before anything is typed.
  */
-async function settleSchema(tabId: number, schema: Record<string, unknown>, wasOn: boolean, log: string[]): Promise<void> {
+async function settleSchema(tabId: number, schema: Record<string, unknown>, wasOn: boolean, log: string[], strict = false): Promise<void> {
   const hash = schemaHash(schema);
-  if (wasOn && schemaOnTab.get(tabId) === hash) { log.push('schema:same'); return; }
+  if (!strict && wasOn && schemaOnTab.get(tabId) === hash) { log.push('schema:same'); return; }
   const open = async () => (await act(tabId, { op: 'box-text', box: 'schema-box' })).ok;
-  if (!await press(tabId, 'schema-edit', undefined, open, log)) throw driftError('schema-edit');
-  const want = JSON.stringify(schema);
-  const same = (shown: string) => { try { return JSON.stringify(JSON.parse(shown)) === want; } catch { return false; } };
-  if (same((await act(tabId, { op: 'box-text', box: 'schema-box' })).text)) log.push('schema:box-same');
+  // Enabling Structured outputs can open the schema editor automatically.
+  // Never click Edit behind that modal or accept another dialog's textarea.
+  if (!await open() && !await press(tabId, 'schema-edit', undefined, open, log)) throw driftError('schema-edit');
+  const initial = (await act(tabId, { op: 'box-text', box: 'schema-box' })).text;
+  const want = JSON.stringify(strict ? nativeSchema(schema, initial) : schema);
+  const same = (shown: string) => { try { return strict ? sameNativeSchema(schema, shown) : JSON.stringify(JSON.parse(shown)) === want; } catch { return false; } };
+  if (same(initial)) log.push('schema:box-same');
+  else if (strict) {
+    // Keep the editor's form model in sync. Do not transiently clear/recreate the
+    // textarea or type into whichever element happens to be focused.
+    await R.cdp.prepare(tabId);
+    if (!(await act(tabId, { op: 'schema-select' })).ok) throw driftError('schema-box');
+    await R.cdp.type(tabId, want);
+    const holds = async () => same((await act(tabId, { op: 'box-text', box: 'schema-box' })).text);
+    if (!await until(holds, Boolean, Math.min(30_000, 2500 + 6 * want.length)))
+      throw new SiteError('bad_schema', 'Schema editor did not accept the requested JSON.', { detail: 'schema-input' });
+    // Some versions parse on keyup. One trailing space is JSON whitespace.
+    if ((await act(tabId, { op: 'schema-focused' })).ok) await R.cdp.key(tabId, 'Space');
+    await sleep(900);
+    await act(tabId, { op: 'schema-commit' });
+    await sleep(500);
+    if (!await holds()) throw new SiteError('bad_schema', 'Schema changed before Save.', { detail: 'schema-commit' });
+  }
   // Live 2026-12-15 one run's answer came wrapped in the dialog's example schema (`{"response": string}`) after the box
   // was set from the page: so the saved schema is read back below before anything is typed.
   else if (!await fillBox(tabId, 'schema-box', JSON.stringify(schema), same, log, true)) log.push('schema:typed-unseen');
-  if (!await press(tabId, 'schema-save', undefined, async () => !(await open()), log)) {
+  if (strict) {
+    // Long schemas can be validated after the input event and blur. Do not
+    // press a disabled button, even via the trusted click path.
+    const availability = await until(() => act(tabId, { op: 'schema-status' }), r => r.ok, 4_000, 250);
+    if (!availability.ok) {
+      const code = availability.text === 'disabled' ? 'bad_schema' : 'schema_save_' + availability.text;
+      throw new SiteError(code, 'The native schema editor did not enable Save.', { detail: 'schema-save' });
+    }
+  }
+  if (strict) {
+    const saved = await act(tabId, { op: 'click', kind: 'schema-save' });
+    if (!saved.ok || !await until(async () => !(await open()), Boolean, 1_500)) {
+      const reason = await act(tabId, { op: 'schema-rejection' });
+      throw new SiteError('schema_save_' + reason.text, 'The native schema editor remained open after Save.', { detail: 'schema-save' });
+    }
+  } else if (!await press(tabId, 'schema-save', undefined, async () => !(await open()), log)) {
     // The dialog's own words (its error line) say why.
     const said = (await act(tabId, { op: 'dialog' }).catch(() => null))?.text.replace(/^.*?API documentation for examples\.?/i, '').trim() ?? '';
     await escape(tabId);
-    throw new SiteError('bad_schema', `AI Studio did not take the schema (Save stayed disabled, or the dialog stayed open). Nothing was typed.${said ? ` It says: ${said.slice(0, 240)}` : ''}`, { detail: 'schema-save' });
+    throw new SiteError('bad_schema', `AI Studio did not take the schema (Save stayed disabled, or the dialog stayed open). Nothing was typed.${!strict && said ? ` It says: ${said.slice(0, 240)}` : ''}`, { detail: 'schema-save' });
   }
   // Read back: the dialog opened again must hold the schema (else nothing is typed: a run on the wrong schema is a lost prompt).
   if (!await press(tabId, 'schema-edit', undefined, open, log)) throw driftError('schema-edit');
-  const shown = (await act(tabId, { op: 'box-text', box: 'schema-box' })).text;
+  const readBack = async () => (await act(tabId, { op: 'box-text', box: 'schema-box' })).text;
+  const shown = strict ? await until(readBack, same, 2_000) : await readBack();
   const kept = same(shown);
-  if (!kept) log.push(`schema:readback(len=${shown.length},head=${toolSlug(shown.slice(0, 40))})`);
-  await escape(tabId);
-  if (!await until(async () => !(await open()), Boolean, 1_500)) { await R.cdp.key(tabId, 'Escape').catch(() => undefined); await until(async () => !(await open()), Boolean, 1_500); }
-  if (!kept) throw new SiteError('bad_schema', 'AI Studio did not keep the schema (the dialog, opened again, holds another one). Nothing was typed.', { detail: 'schema-readback' });
+  if (!kept) log.push(`schema:readback(len=${shown.length})`);
+  // Some versions leave the schema dialog open on Escape. Use its own
+  // Save control to close the unchanged, just-verified schema when possible.
+  if (!(strict && kept && await press(tabId, 'schema-save', undefined, async () => !(await open()), log))) {
+    await escape(tabId);
+    if (!await until(async () => !(await open()), Boolean, 1_500)) { await R.cdp.key(tabId, 'Escape').catch(() => undefined); await until(async () => !(await open()), Boolean, 1_500); }
+  }
+  if (!kept) throw new SiteError(strict ? schemaDifference(schema, shown, initial) : 'bad_schema', 'AI Studio did not keep the schema (the dialog, opened again, holds another one). Nothing was typed.', { detail: 'schema-readback' });
   log.push('schema:kept');
-  schemaOnTab.set(tabId, hash);
+  if (!strict) schemaOnTab.set(tabId, hash);
+}
+
+// Only touch an empty, unselected instruction on a new temporary tab. Reopen
+// the panel to check the app's saved value, not just the textarea we typed in.
+async function nativeSystem(tabId: number, text: string, log: string[]) {
+  const read = () => act(tabId, { op: 'box-text', box: 'system-box' });
+  const open = () => press(tabId, 'system', undefined, async () => (await read()).ok, log);
+  const reject = () => new SiteError('system_unverified', 'A separate new system field could not be verified.');
+  if (!await open()) throw reject();
+  const entry = await act(tabId, { op: 'system-entry' });
+  if (!entry.ok || !AI_SYSTEM_NEW_ENTRY.test(entry.text) || (await read()).text.trim()) throw reject();
+  if (!await fillBox(tabId, 'system-box', text, shown => systemSame(shown, text), log)) throw reject();
+  await sleep(400);
+  await closeSystem(tabId, log);
+  if ((await read()).ok || !await open()) throw reject();
+  const confirmed = await read();
+  await closeSystem(tabId, log);
+  if (!confirmed.ok || !systemSame(confirmed.text, text) || (await read()).ok) throw reject();
+  return true;
 }
 
 /** Closes the System instructions panel: Close panel, else Escape. */
@@ -428,15 +497,21 @@ export const WATCH_ROUND_MS = 15_000;
 /** How often a running watch looks for a cancel. */
 const CANCEL_POLL_MS = 250;
 const WATCH_LATE_MS = 15_000;
+const NATIVE_SAMPLE_MS = 750;
+const NATIVE_READ_LIMIT_MS = 12_000;
 type Watched = AiWatchOutcome & { stalledMs?: number };
 /** `picture`: a picture request (plan 3 item 4): the picture stall rule (PICTURE_START_MS, PICTURE_GONE_MS) instead of the text one. */
-type WatchCtx = { tabId: number; baseline: number; totalMs: number; requestId: string; lease: Lease | null; sentAt: number; high: boolean; log: string[]; facts: FailFacts | null; seenId: (id: string) => Promise<void>; picture?: boolean };
+type WatchCtx = { tabId: number; baseline: number; stopAt: number; requestId: string; lease: Lease | null; sentAt: number; high: boolean; log: string[]; facts: FailFacts | null; seenId: (id: string) => Promise<void>; picture?: boolean; nativeHighDeadline?: boolean };
 /**
- * Waits for the answer in short in-page watches (aiWatch: a MutationObserver raced against this worker's own timer),
+ * Waits for the answer in short in-page watches (aiWatch raced against this worker's own timer),
  * reporting `thinking` and `answering` as they show. Before every round the tab must still be on the site (1.2).
  */
 async function watchAnswer(ctx: WatchCtx): Promise<Watched> {
-  const stop = Date.now() + ctx.totalMs;
+  const stop = ctx.stopAt;
+  const checkDeadline = () => {
+    if (ctx.nativeHighDeadline && Date.now() >= stop)
+      throw new SiteError('timeout', 'AI Studio did not finish answering in time.', { sent: true });
+  };
   let sawIndicator = false;
   let sawText = false;
   let firstTextAt = 0;
@@ -444,21 +519,53 @@ async function watchAnswer(ctx: WatchCtx): Promise<Watched> {
   let length = 0;
   let grewAt = Date.now();
   let markAt = 0;
+  const workerTick = ctx.nativeHighDeadline ? { startedAt: ctx.sentAt, lastLength: -1, stableSince: ctx.sentAt } : null;
+  let nextWake = 0;
+  let retryUsed = false;
   for (;;) {
+    checkDeadline();
     if (await R.pause.isPaused() && (await sample(ctx.tabId).catch(() => null))?.blocked !== false) throw R.pausedError();
     stopIfGone(ctx.lease, ctx.requestId);
     if (!await R.onSite(ctx.tabId)) throw new TabLeft();
-    await R.cdp.wake(ctx.tabId).catch(() => undefined);
+    if (!workerTick || Date.now() >= nextWake) {
+      await R.cdp.wake(ctx.tabId).catch(() => undefined);
+      nextWake = Date.now() + WATCH_ROUND_MS;
+    }
+    checkDeadline();
     const watchMs = Math.min(WATCH_ROUND_MS, Math.max(1_000, stop - Date.now()));
     // A cancel (or the lane taken back) ends the wait at once, not at the end of the 15 s round (live 2026-12-15: a
     // cancel 4 s into the answer was too late, the answer came back). The page's own watch then just runs out.
     let poll: ReturnType<typeof setInterval> | null = null;
-    const gone = new Promise<'gone'>(resolve => { poll = setInterval(() => { try { stopIfGone(ctx.lease, ctx.requestId); } catch { resolve('gone'); } }, CANCEL_POLL_MS); });
-    const raced = await Promise.race([R.bounded(browser.scripting.executeScript({ target: { tabId: ctx.tabId }, func: aiWatch as (...args: unknown[]) => unknown, args: [ctx.baseline, watchMs, SEL, { stage, indicatorBefore: sawIndicator, ...(ctx.picture ? { picture: { since: ctx.sentAt, markBefore: markAt, startMs: PICTURE_START_MS, goneMs: PICTURE_GONE_MS } } : {}) }] }), watchMs + WATCH_LATE_MS, 'answer watch'), gone]).finally(() => { if (poll) clearInterval(poll); });
-    if (raced === 'gone') stopIfGone(ctx.lease, ctx.requestId);
+    const gone = new Promise<never>((_, reject) => {
+      poll = setInterval(() => {
+        // A background tab's page timers may be late. Use the worker clock as well.
+        try { stopIfGone(ctx.lease, ctx.requestId); checkDeadline(); } catch (error) { reject(error); }
+      }, CANCEL_POLL_MS);
+    });
+    const options = {
+      stage, indicatorBefore: sawIndicator, ...(workerTick ? { workerTick } : {}),
+      ...(ctx.picture ? { picture: { since: ctx.sentAt, markBefore: markAt, startMs: PICTURE_START_MS, goneMs: PICTURE_GONE_MS } } : {}),
+    };
+    const watch = browser.scripting.executeScript({ target: { tabId: ctx.tabId }, func: aiWatch as (...args: unknown[]) => unknown, args: [ctx.baseline, watchMs, SEL, options] });
+    const readLimit = workerTick ? NATIVE_READ_LIMIT_MS : watchMs + WATCH_LATE_MS;
+    const raced = await Promise.race([R.bounded(watch, readLimit, 'answer watch'), gone]).catch(error => {
+      // One missed snapshot is not proof of a frozen tab. Wake and resample the
+      // same owned tab once. There is no navigation, second send or fresh budget.
+      if (!workerTick || retryUsed || !(error instanceof SiteError) || error.code !== 'tab_unresponsive') throw error;
+      retryUsed = true;
+      nextWake = 0;
+      workerTick.lastLength = -1;
+      return null;
+    }).finally(() => { if (poll) clearInterval(poll); });
+    checkDeadline();
+    if (raced === null) continue;
     const [watched] = raced as unknown as Array<{ result?: unknown }>;
     const outcome = watched?.result as AiWatchOutcome | undefined;
     if (!outcome) throw new SiteError('failed', 'The page stopped answering.', { sent: true });
+    if (workerTick && (workerTick.lastLength !== outcome.sample.textLength || outcome.sample.stop)) {
+      workerTick.lastLength = outcome.sample.textLength;
+      workerTick.stableSince = Date.now();
+    }
     sawIndicator ||= outcome.sawIndicator;
     sawText ||= outcome.sawText;
     firstTextAt ||= outcome.firstTextAt;
@@ -473,9 +580,16 @@ async function watchAnswer(ctx: WatchCtx): Promise<Watched> {
     }
     // A picture has its own stall rule, run in the page (aiWatch `picture`).
     const still = (outcome.reason === 'timeout' || outcome.reason === 'stage') && !ctx.picture ? stallOf({ sentAt: ctx.sentAt, now: Date.now(), high: ctx.high, sawText, lastGrowthAt: grewAt, streaming: outcome.sample.stop, thinking: outcome.sample.thinking, sawIndicator }) : null;
-    if (still === 'no_start') { ctx.log.push('answer:stalled'); throw new SiteError('stalled', 'AI Studio did not start answering.', { sent: true }); }
+    // Run/Stop and thinking marks can both disappear before the first JSON is
+    // rendered. With a native High deadline only explicit errors or the hard
+    // stop end that wait. Keep the normal no-growth guard once text is visible.
+    if (still === 'no_start' && !ctx.nativeHighDeadline) {
+      ctx.log.push('answer:stalled');
+      throw new SiteError('stalled', 'AI Studio did not start answering.', { sent: true });
+    }
     if (still === 'no_growth') { ctx.log.push('answer:stalled'); return { ...outcome, reason: 'done', sawIndicator, sawText, firstTextAt, stalledMs: Date.now() - grewAt }; }
     if ((outcome.reason !== 'timeout' && outcome.reason !== 'stage') || Date.now() >= stop) return { ...outcome, sawIndicator, sawText, firstTextAt };
+    if (workerTick) await sleep(Math.min(NATIVE_SAMPLE_MS, Math.max(0, stop - Date.now())));
   }
 }
 /** The tab left the site mid-request (1.2): it is his now. */
@@ -540,23 +654,35 @@ async function attempt(run: Run): Promise<Result> {
   timings.lap('open');
   facts.stage = 'setup';
   stopIfGone(lease, args.requestId);
-  const config = await readConfig();
+  const strict = isNative(args.requestId);
+  const config: AiStudioConfig = strict ? { temp: 'auto', schema: 'dialog', system: 'field' } : await readConfig();
   const temp = await settleTemporary(run.tabId, !args.keepChat && config.temp !== 'off', now, log, notes);
+  if (strict) {
+    if (!temp) throw new SiteError('temporary_required', 'Temporary Chat could not be enabled.');
+    await nativeState(run.tabId, args);
+  }
   const thinking = await settleThinking(run.tabId, args.thinking, log, notes);
+  if (strict && thinking.applied !== args.thinking) throw new SiteError('thinking_unverified', 'Thinking level did not match.');
   const structuredWasOn = now.switches.find(item => AI_STRUCTURED_SWITCH.test(item.name))?.checked === true;
   let schemaVia: 'dialog' | 'prompt' | '' = !args.schema ? '' : config.schema === 'dialog' ? 'dialog' : 'prompt';
+  // Search can become disabled when Structured outputs is enabled. Turn it
+  // off first so a disabled but still checked switch never passes as off.
+  if (strict) await settleTools(run.tabId, false, false, log, notes);
   let searchApplied = await settleTools(run.tabId, args.search, schemaVia === 'dialog', log, notes);
+  if (strict && !await until(async () => (await act(run.tabId, { op: 'box-text', box: 'schema-box' })).ok, Boolean, 800))
+    await nativeState(run.tabId, args, args.thinking, 'schema-edit');
   timings.lap('settings');
   // A picture request (plan 3 item 2): its settings, each read back. An image model without a Thinking control is not drift.
   if (args.mode === 'image' && notes.includes('thinking:absent')) { notes.splice(notes.indexOf('thinking:absent'), 1); log.push('thinking:none'); }
   const image = args.mode === 'image' ? await settleImage(driver(run.tabId), args, log, notes) : null;
   if (image) timings.lap('image');
   stopIfGone(lease, args.requestId);
-  const systemInField = await settleSystem(run.tabId, args.system, await state(run.tabId), log, notes, config.system);
+  let systemInField = strict ? false : await settleSystem(run.tabId, args.system, await state(run.tabId), log, notes, config.system);
   timings.lap('system');
   if (args.schema && schemaVia === 'dialog') {
     stopIfGone(lease, args.requestId);
-    try { await settleSchema(run.tabId, args.schema, structuredWasOn, log); } catch (error) {
+    try { await settleSchema(run.tabId, args.schema, structuredWasOn, log, strict); } catch (error) {
+      if (strict) throw error;
       // A schema the dialog will not set and confirm does not fail the job: Structured outputs off, the schema in the prompt.
       if (!(error instanceof SiteError) || (error.code !== 'bad_schema' && error.code !== 'selector_drift')) throw error;
       log.push(`schema:dialog-failed(${error.code})`);
@@ -565,6 +691,11 @@ async function attempt(run: Run): Promise<Result> {
       searchApplied = await settleTools(run.tabId, args.search, false, log, notes);
     }
     timings.lap('schema');
+  }
+  if (strict) {
+    stopIfGone(lease, args.requestId);
+    await nativeState(run.tabId, args, args.thinking, 'schema-readback');
+    systemInField = await nativeSystem(run.tabId, args.system, log);
   }
   if (schemaVia === 'prompt') notes.push('schema:in-prompt');
   // System instructions that could not be set go in front of the prompt, as the stateless flattening does; a schema
@@ -575,7 +706,7 @@ async function attempt(run: Run): Promise<Result> {
   const prompt = image?.aspectInPrompt ? `${asked}\n\nAspect ratio ${args.aspect}.` : asked;
   // Input pictures (plan 3 item 3), before anything is typed.
   if (args.images.length) { stopIfGone(lease, args.requestId); await attachImages(driver(run.tabId), args.images, log); timings.lap('attach'); }
-  now = await state(run.tabId);
+  now = strict ? await nativeState(run.tabId, args, args.thinking, 'system-box') : await state(run.tabId);
   stopIfGone(lease, args.requestId);
   if (!await R.onSite(run.tabId)) throw new TabLeft();
   reportProgress(args.requestId, 'typing');
@@ -589,6 +720,17 @@ async function attempt(run: Run): Promise<Result> {
   timings.lap('type');
   stopIfGone(lease, args.requestId);
   if (!await R.onSite(run.tabId)) throw new TabLeft();
+  if (strict) {
+    now = await nativeState(run.tabId, args, args.thinking);
+    if (!systemInField || schemaVia !== 'dialog' || searchApplied || !now.runEnabled ||
+        !composerHolds((await act(run.tabId, { op: 'composer-text' })).text, args.prompt))
+      throw new SiteError('settings_unverified', 'Settings changed before sending.');
+    stopIfGone(lease, args.requestId);
+  }
+  const nativeHighDeadline = strict && args.thinking === 'high' && run.deadlineAt > 0;
+  const answerDeadline = run.deadlineAt - DEADLINE_MARGIN_MS;
+  if (nativeHighDeadline && Date.now() >= answerDeadline)
+    throw new SiteError('timeout', 'No answer time remained after setup.', { sent: false });
   facts.stage = 'sending';
   const probeHash = probeHashOf(prompt);
   await sendPrompt(run.tabId, now.turns, prompt, log, facts);
@@ -610,8 +752,9 @@ async function attempt(run: Run): Promise<Result> {
   };
   let kept = false;
   try {
-    const budget = Math.max(30_000, (run.deadlineAt || Date.now() + 240_000) - Date.now() - DEADLINE_MARGIN_MS);
-    const outcome = await watchAnswer({ tabId: run.tabId, baseline: now.turns, totalMs: budget, requestId: args.requestId, lease, sentAt, high: args.thinking === 'high', log, facts, seenId: register, picture: args.mode === 'image' });
+    const stopAt = nativeHighDeadline ? answerDeadline
+      : Math.max(Date.now() + 30_000, (run.deadlineAt || Date.now() + 240_000) - DEADLINE_MARGIN_MS);
+    const outcome = await watchAnswer({ tabId: run.tabId, baseline: now.turns, stopAt, requestId: args.requestId, lease, sentAt, high: args.thinking === 'high', log, facts, seenId: register, picture: args.mode === 'image', nativeHighDeadline });
     facts.stage = 'reading';
     if (outcome.stalledMs) timings.stalled(outcome.stalledMs);
     timings.lap('answer');
@@ -666,6 +809,7 @@ async function attempt(run: Run): Promise<Result> {
     if (args.keepChat && !made) await register(await idSoon());
     const chat = made as Made;
     let chatId = '';
+    if (strict && (chat || !(await state(run.tabId)).temp)) throw new SiteError('temporary_required', 'Temporary mode did not hold.', { sent: true });
     let chatUrl = '';
     if (chat && args.keepChat) { await R.changeRegistry(registry => keepRecord(registry, chat.id, 'caller', Date.now())); kept = true; chatId = chat.id; chatUrl = chatUrlOf(chat.user, chat.id); }
     const late = !temp && !chat;
@@ -676,7 +820,8 @@ async function attempt(run: Run): Promise<Result> {
       system_applied: !args.system ? 'none' : systemInField ? 'field' : 'in-prompt', schema_applied: !!args.schema, ...(schemaVia ? { schema_via: schemaVia } : {}),
       ui_seconds: answer.seconds, finish: outcome.stalledMs ? 'stalled' : 'stop', chat_id: chatId, chat_url: chatUrl,
       temporary: temp && !chat, chat_cleanup: temp && !chat ? 'temporary' : kept ? 'kept' : chat || late ? 'after' : 'none',
-      account: args.user, request_id: args.requestId, queued_ms: run.queuedMs, page_loads: log.filter(item => item.startsWith('load:')).length,
+      ...(strict ? { settings_verified: true, tools_disabled: true } : { account: args.user }),
+      request_id: publicId(args.requestId), queued_ms: run.queuedMs, page_loads: log.filter(item => item.startsWith('load:')).length,
       // The picture: how it was read and its real size (0 when it came as a file), the settings as asked and as shown.
       // Its bytes ride beside the text (`images`, data URLs) or, after a Download, as a file in `downloads` the bridge moves.
       ...(picture ? {
@@ -703,7 +848,7 @@ async function attempt(run: Run): Promise<Result> {
     // The tab left the site after the send: the answer is read again by the prompt's address when it has one.
     if (error instanceof TabLeft) {
       await R.handBack(run.tabId, run.owner, run.lane, log);
-      if (!chat) throw lostError();
+      if (strict || !chat) throw lostError();
       const tabId = await R.slotTab(run.owner, args.user, 'AI Studio', log, run.lane, chatUrlOf(chat.user, chat.id));
       run.tabId = tabId;
       return await recoverInTab(tabId, { id: args.requestId, phase: 'sent', at: Date.now(), chatId: chat.id, owner: run.owner, user: args.user, probe: probeHash }, log, notes, args);
@@ -737,7 +882,7 @@ async function recoverInTab(tabId: number, entry: StoredRequest, log: string[], 
   if (entry.chatId && promptIdOf((await browser.tabs.get(tabId)).url ?? '') !== entry.chatId) throw lostError();
   // The last model turn: waited for when it is still being written (baseline one below what shows, or none yet).
   const baseline = Math.max(0, look.turns > 0 && look.turns >= look.userTurns ? look.turns - 1 : look.turns);
-  const outcome = await watchAnswer({ tabId, baseline, totalMs: 120_000, requestId: entry.id, lease: null, sentAt: entry.at, high: false, log, facts: null, seenId: async () => undefined });
+  const outcome = await watchAnswer({ tabId, baseline, stopAt: Date.now() + 120_000, requestId: entry.id, lease: null, sentAt: entry.at, high: false, log, facts: null, seenId: async () => undefined });
   if (outcome.reason !== 'done') throw lostError();
   if (outcome.footerAbsent) notes.push('footer:absent');
   const answer = await readAnswer(tabId, log, notes);
@@ -768,6 +913,18 @@ const requestHoldMs = (deadlineAt: number, arrived: number) => Math.max(30_000, 
 export async function aistudioChat(context: Context, raw: Record<string, unknown>): Promise<Result> {
   const args = parseAiChatArgs(raw);
   if ('code' in args) return fail(new SiteError(args.code, args.message));
+  // The bridge grants caller:vider only after receiving all three opt-ins.
+  // No other route, caller or extension-wide preference can enable this profile.
+  if (context.runId === VIDER_CALLER) {
+    if (!/^vider-[\w.-]{1,74}$/.test(args.requestId) || raw.mode !== 'text' || !studioTextModel(raw.model) ||
+        !['low', 'medium', 'high'].includes(raw.thinking as string) || raw.search !== false || raw.keep_chat !== false || !args.system ||
+        !args.schema || String(args.schema.type).toLowerCase() !== 'object' || !args.schema.properties || args.images.length)
+      return fail(new SiteError('bad_args', 'Vider requires an isolated native text request with schema and system instructions.'));
+    args.requestId = nativeId(args.requestId);
+    args.priority = 'background';
+  } else if (!AISTUDIO_CALLERS.has(context.runId)) {
+    return fail(new SiteError('forbidden_caller', 'This caller may not use AI Studio chat.'));
+  }
   const arrived = Date.now();
   const deadlineAt = args.deadlineMs ? arrived + args.deadlineMs : 0;
   if (args.requestId && !requests.has(args.requestId)) {
@@ -775,6 +932,7 @@ export async function aistudioChat(context: Context, raw: Record<string, unknown
     const verdict = interruptedVerdict(earlier);
     if (verdict === 'replay' && earlier?.result) return earlier.result;
     if (verdict === 'lost' && earlier) {
+      if (isNative(args.requestId)) return fail(lostError());
       if (earlier.phase !== 'sent') { await R.markInFlight(args.requestId, 'lost'); return fail(lostError()); }
       const { result } = requests.run(args.requestId, () => recoverSent(context, args, earlier));
       return result;
@@ -811,7 +969,8 @@ async function recoverSent(context: Context, args: AiChatArgs, entry: StoredRequ
 }
 
 async function chatOnce(context: Context, args: AiChatArgs, deadlineAt: number, arrived: number): Promise<Result> {
-  const path = `chat:${args.model}`;
+  const strict = isNative(args.requestId);
+  const path = strict ? 'native:vider' : `chat:${args.model}`;
   if (requests.cancelled(args.requestId)) return fail(cancelledError());
   if (lockedModels.has(args.model)) return fail(new SiteError('model_locked', `${args.model} showed AI Studio's Unlock dialog: it is out until the models are read again (aistudio_models refresh).`, { sent: false }));
   const refused = await R.refuseWhileWaiting(path);
@@ -824,7 +983,7 @@ async function chatOnce(context: Context, args: AiChatArgs, deadlineAt: number, 
   let lease: Lease;
   try { lease = await R.takeLane({ id, kind: 'request', cls: classOf(context.runId, args.priority), label: context.runId, deadlineAt, holdMs: requestHoldMs(deadlineAt, arrived) }); }
   catch (error) { return fail(error, facts); }
-  const owner = R.site.owner(lease.lane);
+  const owner = strict ? 'aistudio:vider:' + lease.lane : R.site.owner(lease.lane);
   const idle = R.markBusy(owner);
   log.push(`lane:${lease.lane === 0 ? 'A' : 'B'}`);
   const notes: string[] = [];
@@ -841,13 +1000,24 @@ async function chatOnce(context: Context, args: AiChatArgs, deadlineAt: number, 
     const stopped = await R.refuseWhileWaiting(path);
     if (stopped) throw stopped;
     stopIfGone(lease, args.requestId);
-    await gate(context, owner, args.user);
-    run.tabId = await R.slotTab(owner, args.user, `AI Studio (${context.runId.replace(/^caller:/, '')})`, log, lease.lane, newChatUrl(args.user, args.model));
+    await gate(context, owner, args.user, strict ? new Set([VIDER_CALLER]) : AISTUDIO_CALLERS);
+    if (strict) {
+      // Use the same queue and tab budget, but never adopt or navigate a previous
+      // client's warm tab. Only this request's newly created tab can be retired.
+      const entry = await openTab(owner, newChatUrl(args.user, args.model), PURPOSE, 'AI Studio (Vider)');
+      if (entry.tabId === null) throw new SiteError('failed', 'Could not open a dedicated AI Studio tab.');
+      run.tabId = entry.tabId;
+      await R.keepTab(run.tabId);
+      await R.loaded(run.tabId);
+      if (!await R.onSite(run.tabId)) throw new SiteError('settings_unverified', 'Dedicated tab unavailable.');
+    } else {
+      run.tabId = await R.slotTab(owner, args.user, `AI Studio (${context.runId.replace(/^caller:/, '')})`, log, lease.lane, newChatUrl(args.user, args.model));
+    }
     stopIfGone(lease, args.requestId);
     let result: Result;
     try { result = await attempt(run); } catch (error) {
       // The tab left the site before the send: his now; the request starts over in a new tab (nothing was typed there).
-      if (!(error instanceof TabLeft) || facts.sent) throw error;
+      if (strict || !(error instanceof TabLeft) || facts.sent) throw error;
       await R.handBack(run.tabId, owner, lease.lane, log);
       run.tabId = await R.slotTab(owner, args.user, 'AI Studio', log, lease.lane, newChatUrl(args.user, args.model));
       result = await attempt(run);
@@ -855,21 +1025,34 @@ async function chatOnce(context: Context, args: AiChatArgs, deadlineAt: number, 
     R.backoff.succeeded(path);
     // The result is stored before any cleanup starts, and returned before the first delete click (a picture's bytes are
     // not: up to 20 MB does not belong in session storage; a repeat in this worker's life is answered from memory).
-    await R.markInFlight(args.requestId, 'done', { result: result.images ? { ok: result.ok, text: result.text } : result });
+    await R.markInFlight(args.requestId, 'done', strict ? {} : { result: result.images ? { ok: result.ok, text: result.text } : result });
     debt = true;
     return result;
   } catch (error) {
     const raw = error instanceof TabLeft ? lostError() : error;
     const known = lease.state === 'revoked' ? new SiteError('cancelled', `AI Studio took this request's tab back (${lease.why}).`) : await R.settle(raw, run.tabId >= 0 ? run.tabId : null, owner, path, async tabId => (await sample(tabId)).blocked);
     await R.onStuck(known, run.tabId >= 0 ? run.tabId : null, lease.lane, log);
-    const result = fail(known, facts);
+    const result = strict
+      ? fail(new SiteError(known.code, 'Native AI Studio request failed.', {
+          ...(known.extra.retryAt ? { retryAt: known.extra.retryAt } : {}),
+          ...(known.extra.sent ? { sent: true } : {}),
+          ...(known.extra.detail && /^(schema-(input|commit|save|readback|edit|box)|tool-switch|system-box)$/.test(known.extra.detail) ? { detail: known.extra.detail } : {}),
+        }), { ...facts, paths: [] })
+      : fail(known, facts);
     await R.markInFlight(args.requestId, 'done', { result });
     debt = known.code !== 'captcha' && known.code !== 'captcha_paused' && known.code !== 'tab_unresponsive';
     return result;
   } finally {
     if (run.tabId >= 0) drift.observe(notesOf(log, notes));
     lease.stage = debt ? 'cleanup' : 'done';
-    if (debt && run.tabId >= 0 && R.notTaken(lease)) void afterAnswer(run.tabId, owner, lease, log, idle, args.user);
+    if (strict) {
+      if (run.tabId >= 0 && R.notTaken(lease) && !await R.pause.isPaused().catch(() => true) && await R.onSite(run.tabId)) {
+        schemaOnTab.delete(run.tabId);
+        systemEntryOnTab.delete(run.tabId);
+        await closeWhenDone(owner, run.tabId).catch(() => false);
+      }
+      idle(); R.freeLane(lease);
+    } else if (debt && run.tabId >= 0 && R.notTaken(lease)) void afterAnswer(run.tabId, owner, lease, log, idle, args.user);
     else { idle(); R.freeLane(lease); }
   }
 }
@@ -994,17 +1177,34 @@ R.onIdle(async () => {
 
 // ---- cancel, status, forget, reset ----
 /** `aistudio_cancel`: a queued request leaves the queue at once (nothing typed); a running one stops at its next step. */
-export async function aistudioCancel(raw: Record<string, unknown>): Promise<Result> {
+export async function aistudioCancel(raw: Record<string, unknown>, caller?: string): Promise<Result> {
   const refused = aistudioArgsRefusal('aistudio_cancel', raw);
   if (refused) return fail(new SiteError('bad_args', refused));
-  const id = raw.request_id as string;
+  const id = caller === VIDER_CALLER ? nativeId(raw.request_id as string) : raw.request_id as string;
   const known = requests.cancel(id);
   const inQueue = R.queue.cancel(id);
-  return ok({ request_id: id, known: known || inQueue });
+  return ok({ request_id: publicId(id), known: known || inQueue });
+}
+
+// Only the local maintenance caller gets this signal. Use the last completed
+// native request's existing failure record. Never read a success body, expose
+// an id, return a message or persist a separate request history.
+async function nativeWatchFailure() {
+  const latest = (await R.readInFlight()).reverse().find(item =>
+    typeof item.id === 'string' && isNative(item.id) && item.phase === 'done');
+  if (!latest || latest.result?.ok !== false) return null;
+  const failed = JSON.parse(latest.result.text);
+  const allowed = ['stalled', 'tab_unresponsive', 'timeout', 'cancelled', 'failed', 'lost_after_send', 'empty', 'captcha', 'not_logged_in'];
+  if (failed?.stage !== 'answering' || !allowed.includes(failed.error)) return null;
+  const duration = (ms: unknown) => typeof ms === 'number' && Number.isSafeInteger(ms) && ms >= 0 && ms <= 3_600_000 ? ms : null;
+  return {
+    code: failed.error, age_ms: duration(Date.now() - latest.at), total_ms: duration(failed.timings?.total),
+    since_send_ms: duration(failed.since_send_ms), stop_seen: failed.streaming === true, thinking_seen: failed.thinking === true,
+  };
 }
 
 /** `aistudio_status`: lanes, pause, drift, the last health read, cleanup (reads no page). */
-export async function aistudioStatus(): Promise<Result> {
+export async function aistudioStatus(caller?: string): Promise<Result> {
   const pause = await R.pause.state();
   R.queue.expire();
   const registry = await R.readRegistry().catch(() => ({} as Registry));
@@ -1014,7 +1214,8 @@ export async function aistudioStatus(): Promise<Result> {
     paused: pause.paused, reason: pause.reason, since: pause.since ? new Date(pause.since).toISOString() : '', message: pause.paused ? NEEDS_YOU : '',
     selector_drift: selectorDrift, health: lastHealth.result, lanes: R.queue.snapshot(), lane_b_place: R.laneBReady(),
     lane_a_warm: R.laneTab[0] !== null && prewarmed.has(R.laneTab[0]!), cleanup: { ...cleanupState, ...(R.isRegistryCorrupt() ? { registry_reset: true } : {}) },
-    locked_models: [...lockedModels],
+    locked_models: [...lockedModels], capabilities: { native_settings_v1: true, native_text_models_v1: true, native_high_watch_v2: true, native_worker_poll: true },
+    ...(caller === 'caller:asterick' ? { last_native_watch_failure: await nativeWatchFailure().catch(() => null) } : {}),
   });
 }
 
@@ -1190,8 +1391,14 @@ export async function aistudioModels(context: Context, raw: Record<string, unkno
       const read = await settled(tabId, look => !!look.model.id);
       if (read.login) throw new SiteError('not_logged_in', 'Not signed in to AI Studio.');
       if (read.captcha) throw new SiteError('captcha', 'Google is asking for a CAPTCHA (unusual traffic): tick the check in the AI Studio tab.');
-      const thinking = await R.inPage<AiThinkingRead>(tabId, aiThinking, [SEL]).catch(() => null) ?? null;
-      models.push({ id, label: read.model.label, id_read: read.model.id, available: read.model.id === id, thinking });
+      const before = await state(tabId).catch(() => null);
+      const ready = before && onAccount(before.url, user) && !before.locked && !before.login && !before.dialog &&
+        !before.blocked && before.model.id === id && read.model.id === id;
+      const thinking = ready ? await R.inPage<AiThinkingRead>(tabId, aiThinking, [SEL]).catch(() => null) ?? null : null;
+      const after = ready ? await state(tabId).catch(() => null) : null;
+      const available = !!after && onAccount(after.url, user) && !after.login && !after.locked && !after.blocked &&
+        !after.dialog && after.model.id === id && after.model.label === read.model.label;
+      models.push({ id, label: read.model.label, id_read: read.model.id, available, thinking });
     }
     await go(tabId, newChatUrl(user, AI_DEFAULT_MODEL), log).catch(() => undefined);
     if (!models.some(model => model.id_read)) throw new SiteError('selector_drift', 'No model could be read back from Run settings.');
